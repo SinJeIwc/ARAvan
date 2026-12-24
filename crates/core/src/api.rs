@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use aravan_protocol::{
     BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    MAX_AVATAR_BYTES, MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
+    InviteId, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -17,7 +17,7 @@ use crate::identity::{Identity, IdentityError, KeyStore, random};
 use crate::journal::{Journal, JournalError};
 use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
 use crate::store::{Store, StoreError};
-use crate::view::{Channel, Message, Person};
+use crate::view::{Channel, Message, OpenInvite, Person};
 
 const HISTORY: &str = "history.db";
 const LOCK: &str = "lock";
@@ -322,7 +322,23 @@ impl Core {
             c: 0,
         };
         let ticket = Ticket::new(&self.identity.user, group, issued, peers, random()?)?;
-        Ok(ticket.to_link())
+        let link = ticket.to_link();
+        self.read(move |journal| Ok(journal.store().keep_invite(&ticket.invite)?))
+            .await?;
+        Ok(link)
+    }
+
+    /// Invites made here that nobody has used yet.
+    pub async fn invites(&self) -> Result<Vec<OpenInvite>, CoreError> {
+        let now_ms = self.node.now_ms();
+        self.read(move |journal| journal.open_invites(now_ms)).await
+    }
+
+    /// Nobody can come in with this link any more. Any admin may do it, also
+    /// with an invite of another one.
+    pub async fn cancel_invite(&self, invite: InviteId) -> Result<(), CoreError> {
+        self.write(None, Body::InviteRevoke { invite }).await?;
+        Ok(())
     }
 
     /// A link that tells a restored member where the group is.

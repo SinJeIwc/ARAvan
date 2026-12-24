@@ -106,6 +106,10 @@ fn two_profiles_chat() {
     borya.wait_for("Аня: напрямую");
     borya.enter("/invite");
     borya.wait_for("только админ");
+    borya.enter("секрет");
+    anya.wait_for("Боря: секрет");
+    borya.enter("/delete");
+    anya.wait_for("Боря: сообщение удалено");
     borya.enter("/что-то");
     borya.wait_for("/quit");
     borya.quit();
@@ -181,4 +185,41 @@ fn phrase_is_not_an_argument() {
     let output = run(dir.path(), &["recover", link, "abandon", "ability"], "");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
+}
+#[test]
+fn invite_can_be_cancelled() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invites");
+    anya.wait_for("Открытых приглашений нет");
+    let mut invites = vec![];
+    for _ in 0..3 {
+        anya.enter("/invite");
+        invites.push(link(&anya.wait_for("aravan://join/")));
+    }
+    anya.enter("/invites");
+    anya.wait_for("3. ");
+    anya.enter("/cancel 1");
+    anya.wait_for("отменено");
+    // The second one is the first now.
+    anya.enter(&format!("/cancel {}", invites[2]));
+    anya.wait_for("отменено");
+    anya.enter("/cancel 2");
+    anya.wait_for("Такого приглашения нет");
+    anya.enter("/cancel aravan://join/мусор");
+    anya.wait_for("Ссылка не подходит");
+
+    let join = |invite: &str| {
+        let args = ["--known", &address, "join", invite, "--name", "Боря"];
+        let output = run(at_borya.path(), &args, "/quit\n");
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr)
+    };
+    for cancelled in [&invites[0], &invites[2]] {
+        let answer = join(cancelled);
+        assert!(answer.contains("отменили"), "{answer}");
+    }
+    let answer = join(&invites[1]);
+    assert!(answer.contains("Ты в группе"), "{answer}");
 }

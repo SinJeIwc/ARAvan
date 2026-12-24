@@ -87,6 +87,8 @@ fn node(error: &NodeError) -> String {
             Reject::NotMember | Reject::BadDevice => "Ты больше не в этой группе.".into(),
             Reject::NotAdmin => "Это может только админ.".into(),
             Reject::NotAuthor => "Это не твоё сообщение.".into(),
+            Reject::InviteUsed => "По этому приглашению уже вошли, отменять поздно.".into(),
+            Reject::InviteRevoked => "Это приглашение уже отменено.".into(),
             Reject::LastAdmin => "Ты последний админ. Сначала назначь ещё одного.".into(),
             other => format!("Так нельзя: {other}"),
         },
@@ -186,6 +188,8 @@ mod tests {
             JournalError::Store(StoreError::NewerSchema),
             JournalError::Rejected(Reject::Suspended),
             JournalError::Rejected(Reject::LastAdmin),
+            JournalError::Rejected(Reject::InviteUsed),
+            JournalError::Rejected(Reject::InviteRevoked),
         ];
         let journal = journal.map(|error| NodeError::Journal(error).into());
         let others = [

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{ChannelId, DeviceId, EventId, Role, UserId};
+use aravan_protocol::{ChannelId, DeviceId, EventId, InviteId, Role, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -13,6 +13,9 @@ use crate::text;
 const HELP: &str = "\
 Просто пиши, и сообщение уйдёт всем. А ещё есть команды:
   /invite  ссылка для нового друга, на одного человека
+  /invites приглашения, по которым ещё никто не вошёл
+  /cancel  отменить приглашение: /cancel 2 или /cancel и сама ссылка
+  /delete  удалить своё последнее сообщение у всех
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
   /people  кто в группе
@@ -94,6 +97,24 @@ impl Chat<'_> {
                 println!("Отправь эту ссылку другу лично. Она на одного и живёт семь дней:");
                 println!("{}", self.core.invite().await?);
             }
+            "/invites" => {
+                let open = self.core.invites().await?;
+                if open.is_empty() {
+                    println!("Открытых приглашений нет.");
+                }
+                for (number, invite) in (1..).zip(open) {
+                    let left = invite.expires_ms.saturating_sub(self.core.node().now_ms());
+                    println!("  {number}. Действует ещё {}", text::duration(left));
+                }
+            }
+            "/delete" => match self.last_own().await? {
+                Some(message) => {
+                    self.core.delete(message).await?;
+                    self.shown.insert(message, None);
+                    println!("Удалено.");
+                }
+                None => println!("Удалять нечего."),
+            },
             "/device" => {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
@@ -131,6 +152,16 @@ impl Chat<'_> {
                     println!("  {name}: {way}{}", rtt.unwrap_or_default());
                 }
             }
+            command if command.starts_with("/cancel ") => {
+                let which = command.trim_start_matches("/cancel ").trim();
+                match self.find_invite(which).await? {
+                    Some(invite) => {
+                        self.core.cancel_invite(invite).await?;
+                        println!("Приглашение отменено, по этой ссылке никто не войдёт.");
+                    }
+                    None => println!("Такого приглашения нет. Посмотри номера в /invites."),
+                }
+            }
             command if command.starts_with('/') => println!("{HELP}"),
             text => {
                 let id = self.core.send(self.channel, text, None).await?;
@@ -138,6 +169,22 @@ impl Chat<'_> {
             }
         }
         Ok(())
+    }
+
+    /// By its number in `/invites` or by the link itself.
+    async fn find_invite(&self, which: &str) -> Result<Option<InviteId>, CoreError> {
+        let Ok(number) = which.parse::<usize>() else {
+            return Ok(Some(Ticket::from_link(which)?.invite.id()));
+        };
+        let open = self.core.invites().await?;
+        let found = number.checked_sub(1).and_then(|i| open.get(i));
+        Ok(found.map(|invite| invite.id))
+    }
+
+    async fn last_own(&self) -> Result<Option<EventId>, CoreError> {
+        let messages = self.core.messages(self.channel, None, RECENT).await?;
+        let own = |m: &&Message| m.author == self.core.user() && m.text.is_some();
+        Ok(messages.iter().rev().find(own).map(|message| message.id))
     }
 
     async fn react(&mut self, event: CoreEvent) -> Result<(), CoreError> {

@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, OrderKey, Role, UserId, VerifiedEvent,
+    BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, InviteId, OrderKey, Role, UserId,
+    VerifiedEvent,
 };
 use rusqlite::params;
 
@@ -36,6 +37,14 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply_to: Option<EventId>,
+}
+
+/// An invite made on this computer that somebody can still come in with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OpenInvite {
+    pub id: InviteId,
+    pub issued_ms: u64,
+    pub expires_ms: u64,
 }
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
@@ -145,6 +154,23 @@ impl Journal {
     /// Avatars that nobody has any more are only a waste of space.
     pub fn forget_old_pictures(&self) -> Result<(), JournalError> {
         Ok(self.store().keep_only(&self.avatars()?)?)
+    }
+
+    /// From the oldest to the newest. Those that are over are forgotten.
+    pub fn open_invites(&self, now_ms: u64) -> Result<Vec<OpenInvite>, JournalError> {
+        let mut open = vec![];
+        for (id, issued_ms, expires_ms) in self.store().invites()? {
+            if now_ms > expires_ms || !self.timeline().is_invite_open(&id) {
+                self.store().forget_invite(&id)?;
+                continue;
+            }
+            open.push(OpenInvite {
+                id,
+                issued_ms,
+                expires_ms,
+            });
+        }
+        Ok(open)
     }
 
     /// Up to `limit` last messages of a channel, from old to new. For the page

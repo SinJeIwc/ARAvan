@@ -6,14 +6,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
-use aravan_core::journal::Journal;
-use aravan_core::net::{JoinError, NetConfig, Network};
+use aravan_core::journal::{Journal, JournalError};
+use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
 use aravan_core::store::Store;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal,
-    MAX_AVATAR_BYTES, Role, Ticket, UserKey, VersionVector,
+    MAX_AVATAR_BYTES, Reject, Role, Ticket, UserKey, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -62,6 +62,13 @@ impl Home {
         let config = self.config(&[through]);
         Core::join(config, &link, name).await.unwrap()
     }
+}
+
+fn is(error: &CoreError, expected: Reject) -> bool {
+    let CoreError::Node(NodeError::Journal(JournalError::Rejected(reason))) = error else {
+        return false;
+    };
+    *reason == expected
 }
 
 async fn channel(core: &Core) -> ChannelId {
@@ -263,6 +270,74 @@ async fn refused_link_does_not_spoil_the_folder() {
     let vasya = at_vasya.join(&anya, "Вася").await;
     say(&vasya, "со второго раза").await;
     assert_eq!(vasya.people().await.unwrap().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_link_lets_nobody_in() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    // The link has to lead to both.
+    eventually("the device of Borya", || async {
+        let devices = anya.node().journal(|j| j.active_devices());
+        devices.await.unwrap().len() == 2
+    })
+    .await;
+    let lost = anya.invite().await.unwrap();
+    let id = Ticket::from_link(&lost).unwrap().invite.id();
+    // The one that Borya has used is not here any more.
+    let open = anya.invites().await.unwrap();
+    assert_eq!(
+        open.iter().map(|invite| invite.id).collect::<Vec<_>>(),
+        [id]
+    );
+    assert!(matches!(borya.cancel_invite(id).await, Err(e) if is(&e, Reject::NotAdmin)));
+
+    anya.cancel_invite(id).await.unwrap();
+    assert!(anya.invites().await.unwrap().is_empty());
+    let twice = anya.cancel_invite(id).await;
+    assert!(matches!(twice, Err(e) if is(&e, Reject::InviteRevoked)));
+    // Borya hears of it from Anya, so his computer refuses as well.
+    eventually("the news", || async {
+        let known = borya
+            .node()
+            .journal(move |j| !j.timeline().is_invite_open(&id));
+        known.await.unwrap()
+    })
+    .await;
+    for host in [&anya, &borya] {
+        let late = Core::join(at_vasya.config(&[host]), &lost, "Вася").await;
+        let revoked = JoinRefusal::InviteRevoked;
+        assert!(
+            matches!(&late, Err(CoreError::Join(JoinError::Refused(r))) if *r == revoked),
+            "{:?}",
+            late.err()
+        );
+    }
+    assert_eq!(anya.people().await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_invites_are_remembered_until_they_expire() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let first = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    let second = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    anya.stop().await;
+
+    let anya = home.open(&[]).await;
+    let open = anya.invites().await.unwrap();
+    let expires = |ticket: &Ticket| (ticket.invite.id(), ticket.invite.invite.expires_ms);
+    let found: Vec<_> = open.iter().map(|i| (i.id, i.expires_ms)).collect();
+    assert_eq!(found, [expires(&first), expires(&second)]);
+    anya.stop().await;
+
+    static LATER: AtomicU64 = AtomicU64::new(0);
+    LATER.store(second.invite.invite.expires_ms + 1, SeqCst);
+    let mut config = home.config(&[]);
+    config.net.now_ms = || LATER.load(SeqCst);
+    let anya = Core::open(config).await.unwrap().unwrap();
+    assert!(anya.invites().await.unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

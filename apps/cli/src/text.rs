@@ -18,6 +18,18 @@ pub fn explain(error: &CoreError) -> String {
     }
 }
 
+/// "6 дн", "5 ч", "12 мин"
+pub fn duration(ms: u64) -> String {
+    const MINUTE: u64 = 60_000;
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    match ms {
+        DAY.. => format!("{} дн", ms / DAY),
+        HOUR.. => format!("{} ч", ms / HOUR),
+        _ => format!("{} мин", ms / MINUTE),
+    }
+}
+
 fn advice(error: &CoreError) -> Option<&'static str> {
     Some(match error {
         CoreError::AlreadyRunning => "Закрой другое окно и повтори.",
@@ -35,6 +47,14 @@ fn advice(error: &CoreError) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duration_in_words() {
+        assert_eq!(duration(7 * 24 * 3_600_000), "7 дн");
+        assert_eq!(duration(24 * 3_600_000 - 1), "23 ч");
+        assert_eq!(duration(3_599_999), "59 мин");
+        assert_eq!(duration(0), "0 мин");
+    }
 
     #[test]
     fn lost_keys_suggest_the_recover_command() {

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion,
-    SeqRange, SignedEvent, UserId, VerifiedEvent, VersionVector,
+    BlobHash, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, InviteId, OrderKey,
+    ProtocolVersion, SeqRange, SignedEvent, SignedInvite, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -19,7 +19,8 @@ const OLDEST_VERSION: i64 = 4;
 /// `reads` is how far the person has read a channel, on this computer only. `seen` is the
 /// rowid of an event: rowids grow in the order of arrival, so a message that
 /// was written long ago but came just now is still new. (`VACUUM` would
-/// renumber them, do not run it.) `pictures` are avatars.
+/// renumber them, do not run it.) `pictures` are avatars. `invites` are those
+/// made on this computer, without their secrets.
 ///
 /// `events_arrived` ends with the rowid, like every index, and so has the
 /// messages of a channel in the order of arrival.
@@ -47,6 +48,11 @@ const SCHEMA: &str = "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
     CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
     CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
+    CREATE TABLE invites (
+        id      BLOB PRIMARY KEY,
+        issued  INTEGER NOT NULL,
+        expires INTEGER NOT NULL
+    ) STRICT;
 ";
 
 /// The beginning of a query for anything but messages and what is said about
@@ -413,6 +419,33 @@ impl Store {
             }
         }
         Ok(logs)
+    }
+
+    pub fn keep_invite(&self, invite: &SignedInvite) -> Result<(), StoreError> {
+        let sql = "INSERT INTO invites (id, issued, expires) VALUES (?1, ?2, ?3)";
+        let (issued, expires) = (invite.invite.issued.ms, invite.invite.expires_ms);
+        let id = invite.id();
+        self.db
+            .execute(sql, params![&id.0[..], clamp(issued), clamp(expires)])?;
+        Ok(())
+    }
+
+    /// From the oldest to the newest: when each was made and until when it is
+    /// good.
+    pub fn invites(&self) -> Result<Vec<(InviteId, u64, u64)>, StoreError> {
+        let sql = "SELECT id, issued, expires FROM invites ORDER BY rowid";
+        let mut query = self.db.prepare_cached(sql)?;
+        let rows = query.query_map([], |row| {
+            let time = |i| row.get::<_, i64>(i).map(i64::unsigned_abs);
+            Ok((InviteId(row.get(0)?), time(1)?, time(2)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn forget_invite(&self, id: &InviteId) -> Result<(), StoreError> {
+        let sql = "DELETE FROM invites WHERE id = ?1";
+        self.db.execute(sql, [&id.0[..]])?;
+        Ok(())
     }
 
     pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, StoreError> {

@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -10,7 +11,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # A minute of macOS costs as much as ten of Linux, so it only runs after a
+    # merge and by hand.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup show # installs the toolchain from rust-toolchain.toml

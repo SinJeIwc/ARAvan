@@ -17,6 +17,10 @@ use crate::journal::{Journal, JournalError};
 
 /// What gives us the right to come in.
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "there is one of them while joining"
+)]
 pub enum How {
     Invite(Ticket),
     /// We are a member, restored from the recovery phrase on a new device. The
@@ -71,6 +75,9 @@ async fn let_in(
     let request =
         JoinRequest::decode(&bytes).map_err(|_| SessionEnd::BadPeer("a damaged request"))?;
 
+    let owner = match &request {
+        JoinRequest::Invite { cert, .. } | JoinRequest::Device { cert, .. } => cert.user,
+    };
     let decision = decide(hub, device, request).await?;
     let now_ms = hub.now_ms();
     if let Err(reason) = decision {
@@ -88,7 +95,7 @@ async fn let_in(
     }
     answer(&mut send, &JoinReply::Welcome { now_ms }).await?;
     // Not in the group yet: their first event is still to come.
-    hub.expect_guest(device);
+    hub.expect_guest(device, Some(owner));
     let streams = (send, recv);
     Ok(session::run(hub.clone(), connection.clone(), streams, device, None).await)
 }
@@ -164,6 +171,13 @@ struct Known {
 
 // ---------- the one who comes in ----------
 
+/// Whether a wrong clock is a reason to stop.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Clock {
+    Checked,
+    Ignored,
+}
+
 impl Node {
     /// Asks these devices, one after another, to let us in. When it returns,
     /// the history is here and we can write.
@@ -175,7 +189,8 @@ impl Node {
     ) -> Result<(), JoinError> {
         let mut refused = None;
         for &peer in peers.iter().filter(|&&peer| peer != self.device()) {
-            match self.ask(peer, &how).await {
+            let request = self.request(Some(&how)).await?;
+            match self.ask(peer, request, Clock::Checked).await {
                 Ok(()) => return self.settle_in(&how, name).await,
                 // Another member may know more.
                 Err(JoinError::Refused(reason)) => refused = refused.or(Some(reason)),
@@ -186,14 +201,31 @@ impl Node {
         Err(refused.map_or(JoinError::Unreachable, JoinError::Refused))
     }
 
+    /// Talks to a member who does not know this device yet, although its owner
+    /// is a member. That happens if the connection was lost right after joining,
+    /// before our first event has reached anyone.
+    pub(super) async fn introduce(&self, peer: DeviceId) -> Result<(), SessionEnd> {
+        let request = self.request(None).await.map_err(|_| SessionEnd::Stopped)?;
+        match self.ask(peer, request, Clock::Ignored).await {
+            Ok(()) => Ok(()),
+            Err(JoinError::Refused(_)) => Err(SessionEnd::NotWelcome),
+            Err(JoinError::Node(_)) => Err(SessionEnd::Stopped),
+            Err(_) => Err(SessionEnd::Closed),
+        }
+    }
+
     /// Gets the history from a device.
-    async fn ask(&self, peer: DeviceId, how: &How) -> Result<(), JoinError> {
+    async fn ask(
+        &self,
+        peer: DeviceId,
+        request: JoinRequest,
+        clock: Clock,
+    ) -> Result<(), JoinError> {
         let unreachable = |end: SessionEnd| {
             tracing::debug!(?peer, "cannot join through this device: {end}");
             JoinError::Unreachable
         };
         let hub = &self.hub;
-        let request = self.request(how).await?;
         let ask = async {
             let addr = EndpointAddr::new(endpoint_id(peer)?);
             let connecting = self.router.endpoint().connect(addr, JOIN_ALPN);
@@ -221,13 +253,13 @@ impl Node {
         // With a wrong clock our events would be ordered before our admission,
         // and everyone would reject them.
         let ahead_ms = hub.now_ms() as i64 - now_ms as i64;
-        if ahead_ms.unsigned_abs() > MAX_CLOCK_SKEW_MS {
+        if clock == Clock::Checked && ahead_ms.unsigned_abs() > MAX_CLOCK_SKEW_MS {
             close(&connection, &SessionEnd::Closed);
             return Err(JoinError::WrongClock { ahead_ms });
         }
 
         // We do not know yet that they are a member.
-        hub.expect_guest(peer);
+        hub.expect_guest(peer, None);
         let mut caught_up = hub.caught_up.subscribe();
         let mut session = session::spawn(hub.clone(), connection, (send, recv), None);
         tokio::select! {
@@ -238,17 +270,17 @@ impl Node {
         }
     }
 
-    async fn request(&self, how: &How) -> Result<JoinRequest, JoinError> {
+    async fn request(&self, how: Option<&How>) -> Result<JoinRequest, JoinError> {
         let (version, now_ms) = (self.hub.config.version, self.hub.now_ms());
         let cert = self.certificate().await?;
         Ok(match how {
-            How::Invite(ticket) => JoinRequest::Invite {
+            Some(How::Invite(ticket)) => JoinRequest::Invite {
                 version,
                 now_ms,
                 ticket: ticket.clone(),
                 cert,
             },
-            How::Recovery => JoinRequest::Device {
+            Some(How::Recovery) | None => JoinRequest::Device {
                 version,
                 now_ms,
                 cert,

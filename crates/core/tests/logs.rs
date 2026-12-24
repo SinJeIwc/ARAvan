@@ -1,0 +1,86 @@
+//! People send logs to each other to find out what went wrong. There must be
+//! nothing private in them.
+
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aravan_core::identity::MemoryKeyStore;
+use aravan_core::net::{NetConfig, Network};
+use aravan_core::{Config, Core};
+use aravan_protocol::Ticket;
+use data_encoding::HEXLOWER;
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn logs_hold_no_secrets_and_no_texts() {
+    let log = Log::default();
+    let writer = log.clone();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .init();
+
+    let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let config = |i: usize, known| Config {
+        data_dir: dirs[i].path().into(),
+        keys: Arc::new(MemoryKeyStore::default()),
+        net: NetConfig {
+            network: Network::Local,
+            known,
+            ..NetConfig::default()
+        },
+    };
+    let anya = Core::create(config(0, vec![]), "Zoopark", "Anna-Maria")
+        .await
+        .unwrap();
+    let link = anya.invite().await.unwrap();
+    let known = vec![anya.node().addr()];
+    let borya = Core::join(config(1, known), &link, "Boris-Leopold")
+        .await
+        .unwrap();
+    let channel = borya.channels().await.unwrap()[0].id;
+    borya
+        .send(channel, "meet-me-at-the-fountain", None)
+        .await
+        .unwrap();
+    for _ in 0..500 {
+        if !anya.messages(channel, None, 1).await.unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let phrase = borya.phrase();
+    borya.stop().await;
+    anya.stop().await;
+
+    let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    assert!(log.contains("session is over"), "our own log is empty");
+    let secret = Ticket::from_link(&link).unwrap().secret;
+    let words: Vec<&str> = phrase.split(' ').collect();
+    for private in [
+        "fountain",
+        "Leopold",
+        "Zoopark",
+        &link["aravan://join/".len()..][..40],
+        &HEXLOWER.encode(&secret)[..16],
+        &format!("{:?}", &secret[..6]).replace(['[', ']'], ""),
+        &words[..3].join(" "),
+    ] {
+        assert!(!log.contains(private), "found in the log: {private}");
+    }
+}

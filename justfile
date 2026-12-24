@@ -4,7 +4,7 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 default:
     @just --list
 
-# Everything GitHub checks, before opening a pull request
+# Run this before opening a pull request
 check: fmt lint test wasm
 
 # All tests, or only those with NAME in their name

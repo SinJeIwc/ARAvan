@@ -1,6 +1,7 @@
 //! Everything ARAvan does without a window: keys, history, network.
 #![forbid(unsafe_code)]
 
+mod api;
 pub mod identity;
 pub mod journal;
 pub mod net;
@@ -8,6 +9,8 @@ pub mod store;
 pub mod view;
 
 use aravan_protocol::{DeviceId, EventId, ProtocolVersion, UserId};
+
+pub use api::{Config, Core, CoreError, Peer};
 
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -19,6 +22,8 @@ pub enum CoreEvent {
     GroupChanged,
     PeerConnected(DeviceId),
     PeerDisconnected(DeviceId),
+    /// This device does not count us as a member. Perhaps we were removed.
+    NotWelcome(DeviceId),
     /// Someone has to update.
     Incompatible {
         user: UserId,

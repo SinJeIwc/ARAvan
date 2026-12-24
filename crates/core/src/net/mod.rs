@@ -1,6 +1,7 @@
 //! Connections to the other devices of the group.
 
 mod desk;
+mod dialer;
 mod frame;
 mod hub;
 mod join;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, VerifiedEvent,
+    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, ConnectionError, presets};
@@ -23,6 +24,7 @@ use crate::CoreEvent;
 use crate::identity::Identity;
 use crate::journal::{Journal, JournalError};
 pub use desk::Stopped;
+pub(crate) use dialer::keep_connected;
 use hub::Hub;
 pub use join::{How, JoinError};
 
@@ -39,6 +41,9 @@ pub enum Network {
     Internet { relay: Option<RelayUrl> },
     /// Only this computer, for tests.
     Local,
+    /// Nothing but this relay, with a certificate nobody has checked.
+    #[cfg(feature = "testkit")]
+    OnlyRelay(RelayMap),
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +55,10 @@ pub struct NetConfig {
     pub now_ms: fn() -> u64,
     /// How long to wait for a peer that owes us an answer.
     pub patience: Duration,
+    /// Pauses between attempts to reach a device.
+    pub backoff: [Duration; 5],
+    /// Addresses that iroh cannot find out itself.
+    pub known: Vec<EndpointAddr>,
 }
 
 impl Default for NetConfig {
@@ -60,6 +69,8 @@ impl Default for NetConfig {
             version: PROTOCOL_VERSION,
             now_ms: system_now_ms,
             patience: Duration::from_secs(10),
+            backoff: [2, 5, 15, 60, 300].map(Duration::from_secs),
+            known: vec![],
         }
     }
 }
@@ -137,6 +148,13 @@ pub enum NodeError {
     Network(String),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PathInfo {
+    /// Without a relay in between.
+    pub direct: bool,
+    pub rtt_ms: Option<u32>,
+}
+
 /// This device in the network of the group.
 pub struct Node {
     hub: Arc<Hub>,
@@ -162,8 +180,13 @@ impl Node {
                 .clear_ip_transports()
                 .bind_addr("127.0.0.1:0")
                 .map_err(|e| network(&e))?,
+            #[cfg(feature = "testkit")]
+            Network::OnlyRelay(map) => Endpoint::builder(presets::Minimal)
+                .relay_mode(RelayMode::Custom(map.clone()))
+                .clear_ip_transports()
+                .ca_tls_config(iroh::tls::CaTlsConfig::insecure_skip_verify()),
         };
-        let lookup = MemoryLookup::new();
+        let lookup = MemoryLookup::from_endpoint_info(config.known.clone());
         let endpoint = builder
             // The key of the device is its address, so nobody can pretend to
             // be it.
@@ -232,7 +255,26 @@ impl Node {
         session::dial(self.hub.clone(), connection).await
     }
 
-    pub async fn stop(self) {
+    pub fn now_ms(&self) -> u64 {
+        self.hub.now_ms()
+    }
+
+    /// Whose device this is, `None` if it is not in the group.
+    pub async fn owner(&self, device: DeviceId) -> Result<Option<UserId>, Stopped> {
+        self.hub.owner(device).await.map_err(|_| Stopped)
+    }
+
+    /// How the connected devices are reached.
+    pub fn paths(&self) -> Vec<(DeviceId, PathInfo)> {
+        self.hub.paths()
+    }
+
+    /// Breaks the connection to a device. It will be dialed again.
+    pub fn disconnect(&self, device: DeviceId) {
+        self.hub.disconnect(device);
+    }
+
+    pub async fn stop(&self) {
         self.hub.close_all();
         if let Err(e) = self.router.shutdown().await {
             tracing::warn!("the network did not stop cleanly: {e}");

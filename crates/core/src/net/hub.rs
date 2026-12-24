@@ -1,6 +1,6 @@
 //! What all sessions of this device share.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +11,7 @@ use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
 
 use super::desk::Desk;
-use super::{NetConfig, NodeError, SessionEnd};
+use super::{NetConfig, NodeError, PathInfo, SessionEnd};
 use crate::CoreEvent;
 use crate::identity::Identity;
 use crate::journal::{Journal, JournalError, Received};
@@ -29,8 +29,9 @@ pub(crate) struct Hub {
     pub catch_up: Arc<Semaphore>,
     /// Changes when a peer has nothing more for us.
     pub caught_up: watch::Sender<u64>,
-    /// Devices that are being let in: nobody knows them yet.
-    guests: Mutex<HashSet<DeviceId>>,
+    /// Devices that are being let in, with their owners if we know them. They
+    /// are not in the group yet, but we already talk.
+    guests: Mutex<HashMap<DeviceId, Option<UserId>>>,
     sessions: Mutex<HashMap<DeviceId, Live>>,
     next_session: AtomicU64,
 }
@@ -161,23 +162,33 @@ impl Hub {
     }
 
     /// Talks to a device although it is not in the group yet.
-    pub fn expect_guest(&self, device: DeviceId) {
-        self.guests.lock().unwrap().insert(device);
+    pub fn expect_guest(&self, device: DeviceId, owner: Option<UserId>) {
+        self.guests.lock().unwrap().insert(device, owner);
     }
 
     async fn close_unwelcome(&self) {
         let devices = self.connected();
-        let split = move |journal: &mut Journal| -> (Vec<DeviceId>, Vec<DeviceId>) {
-            devices.into_iter().partition(|d| journal.is_welcome(d))
+        let guests = self.guests.lock().unwrap().clone();
+        let split = move |journal: &mut Journal| {
+            let members = journal.timeline().members();
+            let (welcome, others): (Vec<_>, Vec<_>) =
+                devices.into_iter().partition(|d| journal.is_welcome(d));
+            // A guest may stay while the owner is a member.
+            let is_guest = |device: &DeviceId| match guests.get(device) {
+                Some(Some(owner)) => members.contains_key(owner),
+                Some(None) => true,
+                None => false,
+            };
+            let unwelcome: Vec<_> = others.into_iter().filter(|d| !is_guest(d)).collect();
+            (welcome, unwelcome)
         };
         let (welcome, unwelcome) = self.desk.run(split).await.unwrap_or_default();
-        let mut guests = self.guests.lock().unwrap();
         for device in welcome {
             // From now on it can be removed like anyone else.
-            guests.remove(&device);
+            self.guests.lock().unwrap().remove(&device);
         }
         let sessions = self.sessions.lock().unwrap();
-        for device in unwelcome.iter().filter(|d| !guests.contains(d)) {
+        for device in &unwelcome {
             if let Some(live) = sessions.get(device) {
                 close(&live.connection, &SessionEnd::NotWelcome);
             }
@@ -186,6 +197,26 @@ impl Hub {
 
     pub fn connected(&self) -> Vec<DeviceId> {
         self.sessions.lock().unwrap().keys().copied().collect()
+    }
+
+    pub fn disconnect(&self, device: DeviceId) {
+        if let Some(live) = self.sessions.lock().unwrap().get(&device) {
+            close(&live.connection, &SessionEnd::Closed);
+        }
+    }
+
+    pub fn paths(&self) -> Vec<(DeviceId, PathInfo)> {
+        let sessions = self.sessions.lock().unwrap();
+        let info = |live: &Live| {
+            let paths = live.connection.paths();
+            let selected = paths.iter().find(|path| path.is_selected());
+            PathInfo {
+                direct: selected.as_ref().is_some_and(|path| path.is_ip()),
+                rtt_ms: selected.map(|path| path.rtt().as_millis() as u32),
+            }
+        };
+        let found = sessions.iter().map(|(device, live)| (*device, info(live)));
+        found.collect()
     }
 
     pub fn close_all(&self) {

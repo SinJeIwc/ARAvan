@@ -177,6 +177,14 @@ impl Journal {
         members.any(|member| member.devices.get(device) == Some(&None))
     }
 
+    /// Devices of the members, without the revoked ones.
+    pub fn active_devices(&self) -> Vec<DeviceId> {
+        let members = self.timeline.members().values();
+        let devices = members.flat_map(|member| &member.devices);
+        let active = devices.filter(|(_, last_valid_seq)| last_valid_seq.is_none());
+        active.map(|(device, _)| *device).collect()
+    }
+
     /// Ids of the events in these ranges, in the order to send them.
     pub fn outgoing(&self, ranges: &[SeqRange]) -> Result<Vec<EventId>, JournalError> {
         Ok(self.store.ids_in(ranges)?)
@@ -691,7 +699,7 @@ mod tests {
 
         let (mut a, mut b) = (watcher(group), watcher(group));
         give(&mut a, &events);
-        give(&mut a, &[removed.clone()]);
+        give(&mut a, std::slice::from_ref(&removed));
         give(&mut a, &recovery);
         give(&mut b, &events);
         give(&mut b, &recovery);
@@ -709,7 +717,7 @@ mod tests {
         let (group, mut anya, mut borya, events) = two_member_group();
         let issued = Hlc { ms: 3_500, c: 0 };
         let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
-        let mut join = |admits: &mut Actor, who: &Actor, now| {
+        let join = |admits: &mut Actor, who: &Actor, now| {
             let (user, invite) = (who.user.id(), ticket.invite.clone());
             let secret = ticket.secret;
             let via = Admission::Invite { invite, secret };

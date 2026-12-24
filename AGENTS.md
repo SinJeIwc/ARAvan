@@ -13,7 +13,7 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 ## Commands
 
-They live in the `justfile`: `just` lists them, `just check` runs everything GitHub does, `just test NAME` runs some of the tests. When calling cargo directly, pass `--all-features`, or some tests are silently skipped.
+They live in the `justfile`: `just` lists them, `just check` is for before a pull request, `just test NAME` runs some of the tests. When calling cargo directly, pass `--all-features`, or some tests are silently skipped.
 
 ## Things that are easy to break
 

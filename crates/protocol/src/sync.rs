@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::SignedEvent;
+use crate::event::{Head, SignedEvent, VerifiedEvent};
 use crate::ids::{DeviceId, GroupId, UserId};
 use crate::version::ProtocolVersion;
 
@@ -18,9 +18,9 @@ pub const MAX_APP_BYTES: usize = 64;
 /// More than the message number and the event count take.
 const EVENTS_HEADER_BYTES: usize = 16;
 
-/// The last event we have from every device.
+/// The last event we have from every device, in one group.
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-pub struct VersionVector(BTreeMap<(UserId, DeviceId), u64>);
+pub struct VersionVector(BTreeMap<(UserId, DeviceId), Head>);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Advance {
@@ -30,6 +30,9 @@ pub enum Advance {
     Gap {
         expected: u64,
     },
+    /// The device has used a number twice, and this event continues another
+    /// log than ours. The vector has not changed.
+    Fork,
 }
 
 /// Events of one device, both ends included.
@@ -73,36 +76,57 @@ pub enum SyncMsg {
 }
 
 impl VersionVector {
-    /// 0 if there are no events from this device.
-    pub fn get(&self, author: &UserId, device: &DeviceId) -> u64 {
-        self.0.get(&(*author, *device)).copied().unwrap_or(0)
+    /// `None` if there are no events from this device.
+    pub fn head(&self, author: &UserId, device: &DeviceId) -> Option<Head> {
+        self.0.get(&(*author, *device)).copied()
     }
 
     /// Records an event, if it is the next one from its device.
-    pub fn advance(&mut self, author: UserId, device: DeviceId, seq: u64) -> Advance {
-        let have = self.get(&author, &device);
+    pub fn advance(&mut self, event: &VerifiedEvent) -> Advance {
+        let key = (event.content.author, event.content.device);
+        let ours = self.0.get(&key).copied();
+        let (seq, have) = (event.content.seq, ours.map_or(0, |head| head.seq));
         if seq <= have {
-            return Advance::Duplicate;
+            let same = seq < have || ours == Some(event.head());
+            return if same {
+                Advance::Duplicate
+            } else {
+                Advance::Fork
+            };
         }
         if seq != have + 1 {
             return Advance::Gap { expected: have + 1 };
         }
-        self.0.insert((author, device), seq);
+        if event.content.prev != ours.map(|head| head.id) {
+            return Advance::Fork;
+        }
+        self.0.insert(key, event.head());
         Advance::Applied
     }
 
     /// What they have and we do not.
     pub fn missing_from(&self, theirs: &VersionVector) -> Vec<SeqRange> {
-        let missing = theirs.0.iter().filter_map(|(&(author, device), &to)| {
-            let have = self.get(&author, &device);
-            (to > have).then(|| SeqRange {
+        let missing = theirs.0.iter().filter_map(|(&(author, device), theirs)| {
+            let have = self.head(&author, &device).map_or(0, |head| head.seq);
+            (theirs.seq > have).then(|| SeqRange {
                 author,
                 device,
                 from: have + 1,
-                to,
+                to: theirs.seq,
             })
         });
         missing.collect()
+    }
+
+    /// Devices whose last event has the same number here and there, but is not
+    /// the same event. If the numbers differ, [`Advance::Fork`] tells instead.
+    pub fn forks(&self, theirs: &VersionVector) -> Vec<(UserId, DeviceId)> {
+        let forked = theirs.0.iter().filter(|(key, theirs)| {
+            self.0
+                .get(key)
+                .is_some_and(|ours| ours.seq == theirs.seq && ours.id != theirs.id)
+        });
+        forked.map(|(key, _)| *key).collect()
     }
 }
 
@@ -152,7 +176,12 @@ impl SyncMsg {
                 return Err(SyncError::TooLarge);
             }
             SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => false,
-            SyncMsg::Have(vector) => vector.0.len() > MAX_WANT_RANGES,
+            SyncMsg::Have(vector) => {
+                if vector.0.values().any(|head| head.seq == 0) {
+                    return Err(SyncError::Malformed);
+                }
+                vector.0.len() > MAX_WANT_RANGES
+            }
             SyncMsg::Want(ranges) => {
                 if ranges.iter().any(|r| r.from == 0 || r.from > r.to) {
                     return Err(SyncError::Malformed);
@@ -172,10 +201,24 @@ impl SyncMsg {
 mod tests {
     use super::*;
     use crate::testkit::Actor;
-    use crate::{Body, PROTOCOL_VERSION};
+    use crate::{Body, EventId, PROTOCOL_VERSION, VerifiedEvent};
+
+    fn head(seq: u64) -> Head {
+        Head {
+            seq,
+            id: EventId([seq as u8; 32]),
+        }
+    }
 
     fn vv(entries: &[((UserId, DeviceId), u64)]) -> VersionVector {
-        VersionVector(entries.iter().copied().collect())
+        VersionVector(entries.iter().map(|&(key, seq)| (key, head(seq))).collect())
+    }
+
+    /// A log of `count` events of one device.
+    fn log(count: usize) -> Vec<VerifiedEvent> {
+        let mut actor = Actor::new(1, 1);
+        let emit = |_| actor.emit(GroupId([9; 32]), None, Body::ChannelDelete, 1_000);
+        (0..count).map(emit).collect()
     }
 
     fn small_event() -> SignedEvent {
@@ -214,37 +257,58 @@ mod tests {
         let entry = |i: u16| {
             let mut device = [0; 32];
             device[..2].copy_from_slice(&i.to_be_bytes());
-            ((UserId([1; 32]), DeviceId(device)), 1)
+            ((UserId([1; 32]), DeviceId(device)), head(1))
         };
         VersionVector((0..count).map(entry).collect())
     }
 
     #[test]
     fn advance_detects_duplicate_and_gap() {
-        let (a, d) = (UserId([1; 32]), DeviceId([2; 32]));
+        let log = log(3);
+        let (a, d) = (log[0].content.author, log[0].content.device);
         let mut vv = VersionVector::default();
-        assert_eq!(vv.advance(a, d, 1), Advance::Applied);
-        assert_eq!(vv.advance(a, d, 1), Advance::Duplicate);
-        assert_eq!(vv.advance(a, d, 3), Advance::Gap { expected: 2 });
-        assert_eq!(vv.get(&a, &d), 1);
-        assert_eq!(vv.advance(a, d, 2), Advance::Applied);
-        assert_eq!(vv.get(&a, &d), 2);
+        assert_eq!(vv.advance(&log[1]), Advance::Gap { expected: 1 });
+        assert_eq!(vv.head(&a, &d), None);
+        assert_eq!(vv.advance(&log[0]), Advance::Applied);
+        assert_eq!(vv.advance(&log[0]), Advance::Duplicate);
+        assert_eq!(vv.advance(&log[2]), Advance::Gap { expected: 2 });
+        assert_eq!(vv.head(&a, &d), Some(log[0].head()));
+        assert_eq!(vv.advance(&log[1]), Advance::Applied);
+        assert_eq!(vv.advance(&log[0]), Advance::Duplicate);
+        assert_eq!(vv.head(&a, &d), Some(log[1].head()));
     }
 
+    /// The power went out before the database was written, and the device used
+    /// the same number again.
     #[test]
-    fn first_event_has_number_1() {
-        let (a, d) = (UserId([1; 32]), DeviceId([2; 32]));
-        let mut vv = VersionVector::default();
-        assert_eq!(vv.advance(a, d, 0), Advance::Duplicate);
-        assert_eq!(vv.advance(a, d, 2), Advance::Gap { expected: 1 });
-        assert_eq!(vv, VersionVector::default());
-    }
+    fn a_reused_number_is_noticed() {
+        let g = GroupId([9; 32]);
+        let mut actor = Actor::new(1, 1);
+        let first = actor.emit(g, None, Body::ChannelDelete, 1_000);
+        let saved = actor.head;
+        let lost = actor.emit(g, None, Body::ChannelDelete, 2_000);
+        actor.head = saved;
+        let again = actor.emit(g, None, Body::ChannelDelete, 3_000);
+        let after = actor.emit(g, None, Body::ChannelDelete, 4_000);
+        let who = (actor.user.id(), actor.device.id());
 
-    #[test]
-    fn advance_does_not_overflow() {
-        let (a, d) = (UserId([1; 32]), DeviceId([2; 32]));
-        let mut vv = vv(&[((a, d), u64::MAX)]);
-        assert_eq!(vv.advance(a, d, u64::MAX), Advance::Duplicate);
+        let (mut anya, mut gena) = (VersionVector::default(), VersionVector::default());
+        for event in [&first, &lost] {
+            assert_eq!(anya.advance(event), Advance::Applied);
+        }
+        for event in [&first, &again] {
+            assert_eq!(gena.advance(event), Advance::Applied);
+        }
+        // Equal numbers: seen when the vectors are compared, or on delivery.
+        assert_eq!(anya.forks(&gena), [who]);
+        assert_eq!(gena.forks(&anya), [who]);
+        assert_eq!(anya.advance(&again), Advance::Fork);
+        // One of them is ahead: seen on the next event.
+        assert_eq!(gena.advance(&after), Advance::Applied);
+        assert_eq!(anya.forks(&gena), []);
+        assert_eq!(anya.advance(&after), Advance::Fork);
+        assert_eq!(anya.head(&who.0, &who.1), Some(lost.head()));
+        assert_eq!(anya.forks(&anya), []);
     }
 
     #[test]
@@ -343,6 +407,13 @@ mod tests {
             let bytes = postcard::to_stdvec(&SyncMsg::Want(vec![bad])).unwrap();
             assert_eq!(SyncMsg::decode(&bytes).unwrap_err(), SyncError::Malformed);
         }
+    }
+
+    #[test]
+    fn vector_entry_without_events_is_malformed() {
+        let (a, d) = (UserId([1; 32]), DeviceId([2; 32]));
+        let bytes = postcard::to_stdvec(&SyncMsg::Have(vv(&[((a, d), 0)]))).unwrap();
+        assert_eq!(SyncMsg::decode(&bytes).unwrap_err(), SyncError::Malformed);
     }
 
     #[test]

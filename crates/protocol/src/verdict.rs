@@ -342,6 +342,7 @@ mod tests {
         let body = Body::DeviceRevoke {
             device: borya.device.id(),
             last_valid_seq: kept.content.seq,
+            owner_sig: None,
         };
         events.push(anya.emit(g, None, body, 5_000));
         let t = Timeline::build(g, &events);

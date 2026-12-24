@@ -4,6 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::hlc::Hlc;
+
 macro_rules! id32 {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -51,11 +53,15 @@ impl fmt::Debug for ChannelId {
 }
 
 impl GroupId {
-    /// Binds the group to its creator, so nobody else can claim its genesis.
-    pub fn derive(creator: UserId, nonce: [u8; 16]) -> GroupId {
+    /// Binds the group to its founding event. Otherwise whoever gets the key
+    /// of the creator could found it again at an earlier time and erase it.
+    pub fn derive(creator: UserId, device: DeviceId, founded: Hlc, nonce: [u8; 16]) -> GroupId {
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"aravan/group/v1\0");
         hasher.update(&creator.0);
+        hasher.update(&device.0);
+        hasher.update(&founded.ms.to_le_bytes());
+        hasher.update(&founded.c.to_le_bytes());
         hasher.update(&nonce);
         GroupId(*hasher.finalize().as_bytes())
     }
@@ -69,17 +75,23 @@ fn short_hex(bytes: &[u8; 32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::UserKey;
 
     #[test]
-    fn group_id_depends_on_creator_and_nonce() {
-        let (a, b) = (
-            UserKey::from_seed([1; 32]).id(),
-            UserKey::from_seed([2; 32]).id(),
-        );
-        assert_eq!(GroupId::derive(a, [0; 16]), GroupId::derive(a, [0; 16]));
-        assert_ne!(GroupId::derive(a, [0; 16]), GroupId::derive(b, [0; 16]));
-        assert_ne!(GroupId::derive(a, [0; 16]), GroupId::derive(a, [1; 16]));
+    fn group_id_depends_on_everything_that_founds_the_group() {
+        let (a, b) = (UserId([1; 32]), UserId([2; 32]));
+        let (d, e) = (DeviceId([3; 32]), DeviceId([4; 32]));
+        let at = |ms, c| Hlc { ms, c };
+        let id = GroupId::derive(a, d, at(5, 0), [0; 16]);
+        assert_eq!(id, GroupId::derive(a, d, at(5, 0), [0; 16]));
+        for other in [
+            GroupId::derive(b, d, at(5, 0), [0; 16]),
+            GroupId::derive(a, e, at(5, 0), [0; 16]),
+            GroupId::derive(a, d, at(4, 0), [0; 16]),
+            GroupId::derive(a, d, at(5, 1), [0; 16]),
+            GroupId::derive(a, d, at(5, 0), [1; 16]),
+        ] {
+            assert_ne!(id, other);
+        }
     }
 
     #[test]

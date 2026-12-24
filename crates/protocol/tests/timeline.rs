@@ -37,12 +37,36 @@ fn suspend(user: &Actor, suspended: bool) -> Body {
     }
 }
 
+/// By an admin, without the key of the owner.
 fn revoke(device: &Actor, last_valid_seq: u64) -> Body {
     Body::DeviceRevoke {
         device: device.device.id(),
         last_valid_seq,
+        owner_sig: None,
     }
 }
+
+/// By the owner: `signer` holds the user key.
+fn revoke_own(group: GroupId, signer: &Actor, device: &Actor, last_valid_seq: u64) -> Body {
+    let device = device.device.id();
+    let sig = signer.user.sign_revocation(group, device, last_valid_seq);
+    Body::DeviceRevoke {
+        device,
+        last_valid_seq,
+        owner_sig: Some(sig),
+    }
+}
+
+fn message() -> Body {
+    Body::MessageCreate {
+        text: "привет".into(),
+        reply_to: None,
+        mentions: vec![],
+        attachments: vec![],
+    }
+}
+
+const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
 
 fn ticket(admin: &Actor, group: GroupId, issued_ms: u64) -> Ticket {
     let issued = Hlc {
@@ -81,27 +105,32 @@ fn creator_becomes_admin() {
 #[test]
 fn genesis_must_match_the_group_and_be_the_first_event() {
     let anya = Actor::new(1, 1);
-    let g = GroupId::derive(anya.user.id(), [1; 16]);
-    let create = |author: &Actor, nonce, cert_group, seq| {
+    let start = Hlc { ms: 1_000, c: 0 };
+    let g = GroupId::derive(anya.user.id(), anya.device.id(), start, [1; 16]);
+    let create = |author: &Actor, nonce, cert_group, after, hlc| {
         let body = Body::GroupCreate {
             nonce,
             name: "test".into(),
             cert: author.user.certify(cert_group, author.device.id()),
         };
-        let hlc = Hlc { ms: 1_000, c: 0 };
         let (user, device) = (author.user.id(), author.device.id());
-        author.sign(&EventContent::new(g, user, device, seq, hlc, None, &body).unwrap())
+        author.sign(&EventContent::new(g, user, device, after, hlc, None, &body).unwrap())
     };
-    let good = create(&anya, [1; 16], g, 1);
-    assert_eq!(
-        verdict(&Timeline::build(g, std::slice::from_ref(&good)), &good),
-        Ok(())
-    );
+    let good = create(&anya, [1; 16], g, None, start);
+    let t = Timeline::build(g, std::slice::from_ref(&good));
+    assert_eq!(verdict(&t, &good), Ok(()));
+    let head = Head {
+        seq: 1,
+        id: EventId([0; 32]),
+    };
+    let earlier = Hlc { ms: 0, c: 0 };
     for bad in [
-        create(&anya, [2; 16], g, 1),
-        create(&Actor::new(2, 2), [1; 16], g, 1),
-        create(&anya, [1; 16], GroupId([0; 32]), 1),
-        create(&anya, [1; 16], g, 2),
+        create(&anya, [2; 16], g, None, start),
+        create(&Actor::new(2, 2), [1; 16], g, None, start),
+        create(&Actor::new(1, 5), [1; 16], g, None, start),
+        create(&anya, [1; 16], GroupId([0; 32]), None, start),
+        create(&anya, [1; 16], g, Some(head), start),
+        create(&anya, [1; 16], g, None, earlier),
     ] {
         let t = Timeline::build(g, std::slice::from_ref(&bad));
         assert_eq!(verdict(&t, &bad), Err(Reject::BadGenesis));
@@ -109,14 +138,44 @@ fn genesis_must_match_the_group_and_be_the_first_event() {
     }
 }
 
+/// The creator key is stolen, and its thief founds the group again at time 0.
 #[test]
-fn second_genesis_is_rejected() {
-    let (g, mut anya, _, mut events) = two_member_group();
-    anya.seq = 0;
-    let (_, again) = anya.create_group(4_000);
+fn stolen_creator_key_cannot_found_the_group_again() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, role(&borya, Role::Admin), 4_000));
+    events.push(borya.emit(g, None, remove(&anya), 5_000));
+    let mut thief = Actor::new(1, 77);
+    let body = Body::GroupCreate {
+        nonce: [1; 16],
+        name: "mine".into(),
+        cert: thief.user.certify(g, thief.device.id()),
+    };
+    let again = thief.emit_at(g, None, body, Hlc { ms: 0, c: 0 });
     events.push(again.clone());
     let t = Timeline::build(g, &events);
     assert_eq!(verdict(&t, &again), Err(Reject::BadGenesis));
+    assert_eq!(admins(&t), [borya.user.id()]);
+    let said = borya.emit(g, CHANNEL, message(), 6_000);
+    assert_eq!(t.verdict(&said, None), Verdict::Accept);
+}
+
+/// Two foundings that differ only in the name.
+#[test]
+fn only_one_of_two_equal_foundings_counts() {
+    let (g, anya, _, mut events) = two_member_group();
+    let Body::GroupCreate { nonce, cert, .. } = events[0].body().unwrap() else {
+        panic!("not a founding");
+    };
+    let name = "other".into();
+    let twin = Body::GroupCreate { nonce, name, cert };
+    let (user, device, hlc) = (anya.user.id(), anya.device.id(), events[0].content.hlc);
+    let twin = EventContent::new(g, user, device, None, hlc, None, &twin).unwrap();
+    let twin = anya.sign(&twin);
+    events.push(twin.clone());
+    let t = Timeline::build(g, &events);
+    let mut verdicts = [verdict(&t, &events[0]), verdict(&t, &twin)];
+    verdicts.sort_by_key(|v| v.is_err());
+    assert_eq!(verdicts, [Ok(()), Err(Reject::BadGenesis)]);
     assert_eq!(t.members().len(), 2);
 }
 
@@ -412,7 +471,7 @@ fn recovery_adds_new_device_and_revokes_old() {
     let (g, _, old, mut events) = two_member_group();
     let mut new = Actor::new(2, 5);
     let added = new.add_device(g, 4_000);
-    let revoked = new.emit(g, None, revoke(&old, 1), 5_000);
+    let revoked = new.emit(g, None, revoke_own(g, &new, &old, 1), 5_000);
     events.extend([added.clone(), revoked.clone()]);
     let t = Timeline::build(g, &events);
     assert_eq!(verdict(&t, &added), Ok(()));
@@ -422,24 +481,161 @@ fn recovery_adds_new_device_and_revokes_old() {
     assert!(!t.device_ok(&user, &old.device.id(), 2));
 }
 
+/// The thief of an admin device removes the other admin a moment before the
+/// revocation. Another admin alone cannot undo that, the owner can.
 #[test]
-fn device_needs_a_valid_certificate_and_its_first_event() {
+fn owner_undoes_what_the_thief_of_an_admin_device_backdated() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, role(&borya, Role::Admin), 4_000));
+    let last = anya.seq();
+    events.push(borya.emit(g, None, revoke(&anya, last), 100_000));
+    let hlc = Hlc { ms: 99_999, c: 0 };
+    let strike = anya.emit_at(g, None, remove(&borya), hlc);
+    events.push(strike.clone());
+
+    let mut new = Actor::new(1, 5);
+    events.push(new.add_device(g, 200_000));
+    let revoked = new.emit(g, None, revoke_own(g, &new, &anya, last), 200_001);
+    events.push(revoked.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &revoked), Ok(()));
+    assert_eq!(verdict(&t, &strike), Err(Reject::BadDevice));
+    let mut both = [anya.user.id(), borya.user.id()];
+    both.sort();
+    assert_eq!(admins(&t), both);
+    assert!(!t.device_ok(&anya.user.id(), &anya.device.id(), last + 1));
+    assert!(t.device_ok(&anya.user.id(), &new.device.id(), 2));
+}
+
+#[test]
+fn thief_of_a_device_cannot_revoke_the_other_devices_of_its_owner() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, role(&borya, Role::Admin), 4_000));
+    let mut new = Actor::new(2, 5);
+    events.push(new.add_device(g, 100_000));
+    // The thief has the device key, but not the user key.
+    let mut thief = borya;
+    let not_the_owner = Actor::new(9, 9);
+    let other_device = Actor::new(2, 6);
+    let group = GroupId([0; 32]);
+    let strikes = [
+        revoke(&new, 0),
+        revoke_own(g, &not_the_owner, &new, 0),
+        revoke_own(group, &thief, &new, 0),
+        match revoke_own(g, &thief, &other_device, 0) {
+            Body::DeviceRevoke { owner_sig, .. } => Body::DeviceRevoke {
+                device: new.device.id(),
+                last_valid_seq: 0,
+                owner_sig,
+            },
+            _ => unreachable!(),
+        },
+    ];
+    let hlc = Hlc { ms: 100_000, c: 1 };
+    let strikes = strikes.map(|body| thief.emit_at(g, None, body, hlc));
+    events.extend(strikes.clone());
+    let t = Timeline::build(g, &events);
+    for strike in &strikes {
+        assert_eq!(verdict(&t, strike), Err(Reject::NeedsOwnerKey));
+    }
+    assert!(t.device_ok(&new.user.id(), &new.device.id(), 2));
+}
+
+#[test]
+fn owner_revocation_does_not_depend_on_time_or_membership() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, remove(&borya), 4_000));
+    let mut new = Actor::new(2, 5);
+    let early = Hlc { ms: 1, c: 0 };
+    let revoked = new.emit_at(g, None, revoke_own(g, &new, &borya, 1), early);
+    events.push(revoked.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &revoked), Ok(()));
+    assert!(!t.device_ok(&borya.user.id(), &borya.device.id(), 2));
+}
+
+/// The right to join comes from the invite, not from the device that let them in.
+#[test]
+fn guest_stays_when_the_device_that_admitted_them_is_revoked() {
+    let (g, anya, mut borya, mut events) = two_member_group();
+    let vasya = Actor::new(3, 3);
+    let joined = borya.emit(g, None, join(&vasya, &ticket(&anya, g, 3_500)), 4_000);
+    let mut new = Actor::new(2, 5);
+    events.extend([joined.clone(), new.add_device(g, 5_000)]);
+    events.push(new.emit(g, None, revoke_own(g, &new, &borya, 1), 5_001));
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &joined), Ok(()));
+    assert!(t.members().contains_key(&vasya.user.id()));
+}
+
+/// Vasya and Gena use one invite at once. Gena loses, and a new invite helps.
+#[test]
+fn loser_of_an_invite_race_joins_with_the_next_invite() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    let (vasya, mut gena) = (Actor::new(3, 3), Actor::new(4, 4));
+    let shared = ticket(&anya, g, 3_500);
+    events.extend([
+        anya.emit(g, None, join(&vasya, &shared), 4_000),
+        borya.emit(g, None, join(&gena, &shared), 4_001),
+    ]);
+    let refused = gena.add_device(g, 4_101);
+    let issued = Hlc { ms: 10_000, c: 0 };
+    let next = Ticket::new(&anya.user, g, issued, vec![], [6; 32]).unwrap();
+    events.extend([
+        refused.clone(),
+        anya.emit(g, None, join(&gena, &next), 11_000),
+        gena.add_device(g, 12_000),
+    ]);
+    let said = gena.emit(g, CHANNEL, message(), 13_000);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &refused), Err(Reject::NotMember));
+    assert_eq!(t.verdict(&said, None), Verdict::Accept);
+}
+
+/// The clock of the newcomer is 5 minutes slow, so their first event is ordered
+/// before their admission.
+#[test]
+fn newcomer_with_a_slow_clock_joins_after_correcting_it() {
+    let (g, mut anya, _, mut events) = two_member_group();
+    let mut vasya = Actor::new(3, 3);
+    let (now, slow) = (10_000_000, 9_700_000);
+    let added = anya.emit(g, None, add(&vasya), now);
+    vasya.clock.observe(added.content.hlc, slow);
+    let early = vasya.add_device(g, slow);
+    let again = vasya.add_device(g, now + 60_000);
+    events.extend([added, early.clone(), again.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &early), Err(Reject::NotMember));
+    assert_eq!(verdict(&t, &again), Ok(()));
+}
+
+#[test]
+fn control_events_do_not_name_a_channel() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    let odd = anya.emit(g, CHANNEL, remove(&borya), 4_000);
+    events.push(odd.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &odd), Err(Reject::ChannelNotAllowed));
+    assert_eq!(t.members().len(), 2);
+}
+
+#[test]
+fn device_needs_a_valid_certificate() {
     let (g, _, borya, events) = two_member_group();
     let borya_id = borya.user.id();
     let vasya = Actor::new(3, 3);
-    let attempt = |seq, cert| {
+    let attempt = |cert| {
         let new = Actor::new(2, 5);
         let hlc = Hlc { ms: 4_000, c: 0 };
         let body = Body::DeviceAdd { cert };
-        let content = EventContent::new(g, borya_id, new.device.id(), seq, hlc, None, &body);
+        let content = EventContent::new(g, borya_id, new.device.id(), None, hlc, None, &body);
         let event = new.sign(&content.unwrap());
         let events = [events.clone(), vec![event.clone()]].concat();
         verdict(&Timeline::build(g, &events), &event)
     };
     let new = Actor::new(2, 5).device.id();
     let good = borya.user.certify(g, new);
-    assert_eq!(attempt(1, good.clone()), Ok(()));
-    assert_eq!(attempt(2, good.clone()), Err(Reject::BadDevice));
+    assert_eq!(attempt(good.clone()), Ok(()));
     let mut forged = good;
     forged.sig = vasya.user.certify(g, new).sig;
     for cert in [
@@ -448,7 +644,7 @@ fn device_needs_a_valid_certificate_and_its_first_event() {
         borya.user.certify(g, vasya.device.id()),
         borya.user.certify(GroupId([0; 32]), new),
     ] {
-        assert_eq!(attempt(1, cert), Err(Reject::BadDevice));
+        assert_eq!(attempt(cert), Err(Reject::BadDevice));
     }
 }
 
@@ -480,7 +676,7 @@ fn suspended_member_can_only_manage_own_devices() {
     let mut second = Actor::new(2, 5);
     let suspended = anya.emit(g, None, suspend(&borya, true), 4_000);
     let device = second.add_device(g, 5_000);
-    let own = second.emit(g, None, revoke(&borya, 9), 5_000);
+    let own = second.emit(g, None, revoke_own(g, &second, &borya, 9), 5_000);
     let foreign = borya.emit(g, None, revoke(&anya, 0), 5_000);
     let leave = borya.emit(g, None, remove(&borya), 5_000);
     events.extend([&suspended, &device, &own, &foreign, &leave].map(Clone::clone));
@@ -549,6 +745,11 @@ fn scenario() -> (GroupId, Vec<VerifiedEvent>) {
         anya.emit_at(g, None, remove(&borya), same),
         borya.emit_at(g, None, remove(&anya), same),
     ]);
+    let mut new = Actor::new(2, 5);
+    events.extend([
+        new.add_device(g, 9_500),
+        new.emit(g, None, revoke_own(g, &new, &borya, borya.seq() - 1), 9_600),
+    ]);
     (g, events)
 }
 
@@ -566,6 +767,14 @@ proptest! {
         let (a, b) = (Timeline::build(*g, events), Timeline::build(*g, &delivered));
         prop_assert_eq!(a.members(), b.members());
         for e in events {
+            let (user, device) = (e.content.author, e.content.device);
+            for seq in 0..12 {
+                prop_assert_eq!(a.device_ok(&user, &device, seq), b.device_ok(&user, &device, seq));
+            }
+            for other in events {
+                let at = other.order_key();
+                prop_assert_eq!(a.status_at(&user, &at), b.status_at(&user, &at));
+            }
             prop_assert!(a.control_verdict(&e.id).is_some());
             prop_assert_eq!(a.control_verdict(&e.id), b.control_verdict(&e.id));
         }

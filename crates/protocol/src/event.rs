@@ -37,12 +37,21 @@ pub struct EventContent {
     pub group: GroupId,
     pub author: UserId,
     pub device: DeviceId,
-    /// Number of this event in the log of its device.
+    /// Number of this event in the log its device keeps for this group, from 1.
     pub seq: u64,
+    /// The event before it in that log. Shows when a number is used twice.
+    pub prev: Option<EventId>,
     pub hlc: Hlc,
     pub channel: Option<ChannelId>,
     pub kind: String,
     pub body: Vec<u8>,
+}
+
+/// The last event of a log.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Head {
+    pub seq: u64,
+    pub id: EventId,
 }
 
 /// What goes over the network and into storage. Untrusted until [`verify`].
@@ -66,11 +75,12 @@ pub struct VerifiedEvent {
 }
 
 impl EventContent {
+    /// `last` is the last event of this device in the group, if there is one.
     pub fn new(
         group: GroupId,
         author: UserId,
         device: DeviceId,
-        seq: u64,
+        last: Option<Head>,
         hlc: Hlc,
         channel: Option<ChannelId>,
         body: &Body,
@@ -81,12 +91,23 @@ impl EventContent {
             group,
             author,
             device,
-            seq,
+            seq: last.map_or(0, |head| head.seq) + 1,
+            prev: last.map(|head| head.id),
             hlc,
             channel,
             kind: kind.into(),
             body,
         })
+    }
+
+    fn check(&self) -> Result<(), EventError> {
+        if self.kind.len() > MAX_KIND_BYTES {
+            return Err(EventError::KindTooLong);
+        }
+        if self.seq == 0 || (self.seq == 1) != self.prev.is_none() {
+            return Err(EventError::Malformed);
+        }
+        Ok(())
     }
 }
 
@@ -95,9 +116,7 @@ impl SignedEvent {
         if content.device != key.id() {
             return Err(EventError::DeviceMismatch);
         }
-        if content.kind.len() > MAX_KIND_BYTES {
-            return Err(EventError::KindTooLong);
-        }
+        content.check()?;
         let bytes = postcard::to_stdvec(content).expect("event content always encodes");
         if bytes.len() > MAX_EVENT_BYTES {
             return Err(EventError::TooLarge);
@@ -137,9 +156,7 @@ impl SignedEvent {
         if content.device != self.device {
             return Err(EventError::DeviceMismatch);
         }
-        if content.kind.len() > MAX_KIND_BYTES {
-            return Err(EventError::KindTooLong);
-        }
+        content.check()?;
         Ok(VerifiedEvent {
             id,
             content,
@@ -151,6 +168,13 @@ impl SignedEvent {
 impl VerifiedEvent {
     pub fn order_key(&self) -> OrderKey {
         (self.content.hlc, self.id)
+    }
+
+    pub fn head(&self) -> Head {
+        Head {
+            seq: self.content.seq,
+            id: self.id,
+        }
     }
 
     pub fn body(&self) -> Result<Body, BodyError> {
@@ -179,6 +203,7 @@ mod tests {
             author: user.id(),
             device: dev.id(),
             seq: 1,
+            prev: None,
             hlc: Hlc { ms: 1, c: 0 },
             channel: None,
             kind: "message.create".into(),
@@ -260,6 +285,28 @@ mod tests {
     }
 
     #[test]
+    fn number_and_link_to_the_previous_event_must_agree() {
+        let (user, dev) = keys();
+        for (seq, prev, ok) in [
+            (1, None, true),
+            (2, Some(EventId([1; 32])), true),
+            (0, None, false),
+            (0, Some(EventId([1; 32])), false),
+            (1, Some(EventId([1; 32])), false),
+            (2, None, false),
+        ] {
+            let c = EventContent {
+                seq,
+                prev,
+                ..sample(&user, &dev)
+            };
+            let raw = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), &dev);
+            assert_eq!(raw.verify().is_ok(), ok, "{seq} {prev:?}");
+            assert_eq!(SignedEvent::sign(&c, &dev).is_ok(), ok, "{seq} {prev:?}");
+        }
+    }
+
+    #[test]
     fn garbage_bytes_do_not_panic() {
         for len in 0..300 {
             let _ = SignedEvent::from_bytes(&vec![0xAB; len]).and_then(|s| s.verify());
@@ -269,9 +316,9 @@ mod tests {
     #[test]
     fn order_key_sorts_by_hlc_then_id() {
         let (user, dev) = keys();
-        let event = |seq, ms| {
+        let event = |channel, ms| {
             let c = EventContent {
-                seq,
+                channel: Some(ChannelId(EventId([channel; 32]))),
                 hlc: Hlc { ms, c: 0 },
                 ..sample(&user, &dev)
             };

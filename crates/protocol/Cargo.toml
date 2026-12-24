@@ -17,8 +17,13 @@ serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 
 [dev-dependencies]
+data-encoding = "2"
 proptest = "1"
 
 [[test]]
 name = "timeline"
+required-features = ["testkit"]
+
+[[test]]
+name = "wire_format"
 required-features = ["testkit"]

@@ -27,7 +27,14 @@ impl HlcClock {
         HlcClock::default()
     }
 
-    /// A timestamp for a new event, greater than every one seen before.
+    /// The clock after a restart. `last` is the time of our own last event: if
+    /// the wall clock was corrected backwards, new events still come after it.
+    pub fn resume(last: Hlc) -> HlcClock {
+        HlcClock { last }
+    }
+
+    /// A timestamp for a new event, greater than those of all our events and of
+    /// everything taken into account by [`observe`](HlcClock::observe).
     pub fn tick(&mut self, now_ms: u64) -> Hlc {
         self.last = if now_ms > self.last.ms {
             Hlc { ms: now_ms, c: 0 }
@@ -95,6 +102,16 @@ mod tests {
         let a = c.tick(5_000);
         c.observe(Hlc { ms: 1_000, c: 9 }, 5_000);
         assert!(c.tick(5_000) > a);
+    }
+
+    /// The clock was an hour fast, was corrected, and the app restarted.
+    #[test]
+    fn resumed_clock_stays_after_our_own_events() {
+        let last = Hlc {
+            ms: 1_000 + 3_600_000,
+            c: 0,
+        };
+        assert!(HlcClock::resume(last).tick(1_000) > last);
     }
 
     #[test]

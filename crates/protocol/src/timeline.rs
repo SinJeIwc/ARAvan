@@ -2,7 +2,8 @@
 //!
 //! The events are folded in the order of `(hlc, id)`, the same for every peer.
 //! An accepted event changes the state from its own position on; of two events
-//! that contradict each other, the earlier one wins.
+//! that contradict each other, the earlier one wins. The only exception is a
+//! device revoked by its owner: that counts from the beginning.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -10,7 +11,7 @@ use crate::body::{Admission, Body, Role, is_control_kind};
 use crate::event::{EventContent, OrderKey, VerifiedEvent};
 use crate::ids::{DeviceId, EventId, GroupId, UserId};
 use crate::invite::SignedInvite;
-use crate::keys::DeviceCert;
+use crate::keys::{DeviceCert, verify_revocation};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
@@ -36,6 +37,8 @@ pub enum Reject {
     Suspended,
     #[error("the device is not registered or is revoked")]
     BadDevice,
+    #[error("this needs a signature by the key of the device owner")]
+    NeedsOwnerKey,
     #[error("already a member of the group")]
     AlreadyMember,
     #[error("the last admin has to stay")]
@@ -78,6 +81,7 @@ pub struct Timeline {
     devices: BTreeMap<UserId, Devices>,
     changes: BTreeMap<UserId, Vec<(OrderKey, Status)>>,
     used_invites: BTreeSet<[u8; 32]>,
+    owner_cuts: BTreeMap<(UserId, DeviceId), u64>,
     verdicts: BTreeMap<EventId, Result<(), Reject>>,
 }
 
@@ -91,6 +95,7 @@ impl Timeline {
             devices: BTreeMap::new(),
             changes: BTreeMap::new(),
             used_invites: BTreeSet::new(),
+            owner_cuts: BTreeMap::new(),
             verdicts: BTreeMap::new(),
         };
         let mut control: Vec<&VerifiedEvent> = events
@@ -99,6 +104,9 @@ impl Timeline {
             .collect();
         control.sort_by_key(|e| e.order_key());
         control.dedup_by_key(|e| e.id);
+        for event in &control {
+            timeline.collect_owner_cut(event);
+        }
         for event in control {
             let verdict = match event.body() {
                 // A newer schema: not for us to judge.
@@ -147,21 +155,61 @@ impl Timeline {
         self.verdicts.get(id).copied()
     }
 
+    /// A device revoked by its owner is cut off before anything else is
+    /// decided. The order of events must not matter here: the thief of the
+    /// device can put any time into them, and could otherwise remove the owner
+    /// or revoke their new device a moment "before" being cut off.
+    fn collect_owner_cut(&mut self, event: &VerifiedEvent) {
+        if let Ok(Body::DeviceRevoke {
+            device,
+            last_valid_seq,
+            owner_sig: Some(sig),
+        }) = event.body()
+        {
+            let owner = event.content.author;
+            if event.content.group == self.group
+                && verify_revocation(self.group, owner, device, last_valid_seq, &sig)
+            {
+                self.owner_cuts
+                    .entry((owner, device))
+                    .and_modify(|last| *last = last_valid_seq.min(*last))
+                    .or_insert(last_valid_seq);
+            }
+        }
+    }
+
     fn apply(&mut self, event: &VerifiedEvent, body: Body) -> Result<(), Reject> {
         let EventContent {
             group,
             author,
             device,
             seq,
+            channel,
             ..
         } = event.content;
         let at = event.order_key();
         if group != self.group {
             return Err(Reject::WrongGroup);
         }
+        if channel.is_some() {
+            return Err(Reject::ChannelNotAllowed);
+        }
+        if let Body::DeviceRevoke {
+            device,
+            last_valid_seq,
+            owner_sig: Some(sig),
+        } = &body
+        {
+            // Already in force, see `collect_owner_cut`.
+            return if verify_revocation(group, author, *device, *last_valid_seq, sig) {
+                Ok(())
+            } else {
+                Err(Reject::NeedsOwnerKey)
+            };
+        }
         if let Body::GroupCreate { nonce, cert, .. } = &body {
             let first = self.changes.is_empty() && seq == 1;
-            let own = GroupId::derive(author, *nonce) == group;
+            let own = GroupId::derive(author, device, at.0, *nonce) == group;
             if !(first && own && self.is_cert_for(cert, author, device)) {
                 return Err(Reject::BadGenesis);
             }
@@ -177,23 +225,25 @@ impl Timeline {
 
         if let Body::DeviceAdd { cert } = &body {
             let known = self.has_device(&author, &device);
-            if seq != 1 || known || !self.is_cert_for(cert, author, device) {
+            if known || !self.is_cert_for(cert, author, device) {
                 return Err(Reject::BadDevice);
             }
             self.register(author, device);
             return Ok(());
         }
-        if !self.device_ok(&author, &device, seq) {
-            return Err(Reject::BadDevice);
-        }
-        if let Body::DeviceRevoke {
-            device,
-            last_valid_seq,
-        } = body
-            && self.has_device(&author, &device)
+        // The right to join comes from the invite, so a guest does not lose it
+        // when the device that let them in turns out to be revoked.
+        let by_invite = matches!(
+            &body,
+            Body::MemberAdd {
+                via: Admission::Invite { .. },
+                ..
+            }
+        );
+        if !(self.device_ok(&author, &device, seq)
+            || by_invite && self.has_device(&author, &device))
         {
-            self.revoke(&author, &device, last_valid_seq);
-            return Ok(());
+            return Err(Reject::BadDevice);
         }
         if is_suspended {
             return Err(Reject::Suspended);
@@ -203,7 +253,11 @@ impl Timeline {
             Body::DeviceRevoke {
                 device,
                 last_valid_seq,
+                ..
             } => {
+                if self.has_device(&author, &device) {
+                    return Err(Reject::NeedsOwnerKey);
+                }
                 require_admin(is_admin)?;
                 let owners: Vec<UserId> = self
                     .devices
@@ -309,14 +363,16 @@ impl Timeline {
         (cert.group, cert.user, cert.device) == (self.group, user, device) && cert.verify()
     }
 
-    fn has_device(&self, user: &UserId, device: &DeviceId) -> bool {
+    /// Whether the device is registered to the user, even if it was revoked later.
+    pub fn has_device(&self, user: &UserId, device: &DeviceId) -> bool {
         self.devices
             .get(user)
             .is_some_and(|d| d.contains_key(device))
     }
 
     fn register(&mut self, user: UserId, device: DeviceId) {
-        self.devices.entry(user).or_default().insert(device, None);
+        let cut = self.owner_cuts.get(&(user, device)).copied();
+        self.devices.entry(user).or_default().insert(device, cut);
     }
 
     fn revoke(&mut self, user: &UserId, device: &DeviceId, last_valid_seq: u64) {

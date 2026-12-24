@@ -1,17 +1,18 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Body};
-use crate::event::{EventContent, SignedEvent, VerifiedEvent};
+use crate::body::{Admission, Body, ChannelKind, Role};
+use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
-use crate::ids::{ChannelId, GroupId};
+use crate::ids::{BlobHash, ChannelId, EventId, GroupId};
+use crate::invite::Ticket;
 use crate::keys::{DeviceKey, UserKey};
 
 /// One person on one device.
 pub struct Actor {
     pub user: UserKey,
     pub device: DeviceKey,
-    /// Number of the last emitted event.
-    pub seq: u64,
+    /// The last emitted event.
+    pub head: Option<Head>,
     pub clock: HlcClock,
 }
 
@@ -20,9 +21,14 @@ impl Actor {
         Actor {
             user: UserKey::from_seed([user_seed; 32]),
             device: DeviceKey::from_seed([device_seed; 32]),
-            seq: 0,
+            head: None,
             clock: HlcClock::new(),
         }
+    }
+
+    /// Number of the last emitted event.
+    pub fn seq(&self) -> u64 {
+        self.head.map_or(0, |head| head.seq)
     }
 
     pub fn emit(
@@ -44,18 +50,11 @@ impl Actor {
         body: Body,
         hlc: Hlc,
     ) -> VerifiedEvent {
-        self.seq += 1;
-        let content = EventContent::new(
-            group,
-            self.user.id(),
-            self.device.id(),
-            self.seq,
-            hlc,
-            channel,
-            &body,
-        )
-        .expect("test bodies are within the limits");
-        self.sign(&content)
+        let (user, device) = (self.user.id(), self.device.id());
+        let content = EventContent::new(group, user, device, self.head, hlc, channel, &body);
+        let event = self.sign(&content.expect("test bodies are within the limits"));
+        self.head = Some(event.head());
+        event
     }
 
     pub fn sign(&self, content: &EventContent) -> VerifiedEvent {
@@ -66,13 +65,14 @@ impl Actor {
 
     pub fn create_group(&mut self, now_ms: u64) -> (GroupId, VerifiedEvent) {
         let nonce = [self.user.seed()[0]; 16];
-        let group = GroupId::derive(self.user.id(), nonce);
+        let hlc = self.clock.tick(now_ms);
+        let group = GroupId::derive(self.user.id(), self.device.id(), hlc, nonce);
         let body = Body::GroupCreate {
             nonce,
             name: "test".into(),
             cert: self.user.certify(group, self.device.id()),
         };
-        (group, self.emit(group, None, body, now_ms))
+        (group, self.emit_at(group, None, body, hlc))
     }
 
     pub fn add_device(&mut self, group: GroupId, now_ms: u64) -> VerifiedEvent {
@@ -95,13 +95,89 @@ pub fn two_member_group() -> (GroupId, Actor, Actor, Vec<VerifiedEvent>) {
     (group, anya, borya, vec![created, added, device])
 }
 
+/// One filled body of every kind, in the order of [`KINDS`](crate::KINDS).
+pub fn sample_bodies() -> Vec<Body> {
+    let user = UserKey::from_seed([1; 32]);
+    let device = DeviceKey::from_seed([2; 32]).id();
+    let group = GroupId([9; 32]);
+    let cert = user.certify(group, device);
+    let issued = Hlc { ms: 1, c: 2 };
+    let ticket = Ticket::new(&user, group, issued, vec![device], [5; 32]).expect("one peer");
+    let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
+    let emoji = String::from("🔥");
+    vec![
+        Body::GroupCreate {
+            nonce: [7; 16],
+            name: "Друзья".into(),
+            cert: cert.clone(),
+        },
+        Body::DeviceAdd { cert },
+        Body::DeviceRevoke {
+            device,
+            last_valid_seq: 300,
+            owner_sig: Some(user.sign_revocation(group, device, 300)),
+        },
+        Body::MemberAdd {
+            user: user.id(),
+            via: Admission::Invite {
+                invite: ticket.invite,
+                secret: ticket.secret,
+            },
+        },
+        Body::MemberRemove { user: user.id() },
+        Body::MemberRole {
+            user: user.id(),
+            role: Role::Admin,
+        },
+        Body::MemberSuspend {
+            user: user.id(),
+            suspended: true,
+        },
+        Body::ChannelCreate {
+            name: "игры".into(),
+            kind: ChannelKind::Voice,
+        },
+        Body::ChannelRename {
+            name: "кино".into(),
+        },
+        Body::ChannelDelete,
+        Body::MessageCreate {
+            text: "привет 👋".into(),
+            reply_to: Some(target),
+            mentions: vec![user.id()],
+            attachments: vec![EventId([6; 32])],
+        },
+        Body::MessageEdit {
+            target,
+            text: "пока".into(),
+        },
+        Body::MessageDelete { target },
+        Body::ReactionAdd {
+            target,
+            emoji: emoji.clone(),
+        },
+        Body::ReactionRemove { target, emoji },
+        Body::ProfileUpdate {
+            name: "Аня".into(),
+            avatar: Some(hash),
+        },
+        Body::FileAnnounce {
+            hash,
+            name: "кот.png".into(),
+            size: 1 << 40,
+            mime: "image/png".into(),
+            preview: None,
+        },
+        Body::FileBlock { hash },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ChannelKind;
 
     #[test]
-    fn actor_emits_increasing_seq_and_valid_signatures() {
+    fn actor_emits_a_chained_log_with_valid_signatures() {
         let mut anya = Actor::new(1, 1);
         let (group, created) = anya.create_group(1_000);
         let body = Body::ChannelCreate {
@@ -109,7 +185,12 @@ mod tests {
             kind: ChannelKind::Text,
         };
         let event = anya.emit(group, None, body.clone(), 1_000);
-        assert_eq!((created.content.seq, event.content.seq), (1, 2));
+        assert_eq!((created.content.seq, created.content.prev), (1, None));
+        assert_eq!(
+            (event.content.seq, event.content.prev),
+            (2, Some(created.id))
+        );
+        assert_eq!(anya.seq(), 2);
         assert!(created.order_key() < event.order_key());
         assert_eq!(event.raw.verify().unwrap(), event);
         assert_eq!(event.body().unwrap(), body);

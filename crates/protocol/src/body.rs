@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::EVENT_SCHEMA_V;
 use crate::ids::{BlobHash, DeviceId, EventId, UserId};
 use crate::invite::SignedInvite;
-use crate::keys::DeviceCert;
+use crate::keys::{DeviceCert, Signature};
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Names of groups, channels and people.
@@ -89,6 +89,9 @@ pub enum Body {
     DeviceRevoke {
         device: DeviceId,
         last_valid_seq: u64,
+        /// From the owner of the device: `UserKey::sign_revocation`. An admin
+        /// revokes the device of someone else without it.
+        owner_sig: Option<Signature>,
     },
     MemberAdd {
         user: UserId,
@@ -248,84 +251,8 @@ fn limit(field: &'static str, len: usize, max: usize) -> Result<(), BodyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceKey, EventId, GroupId, Hlc, Ticket, UserKey};
-
-    /// One filled body of every kind, in the order of [`KINDS`].
-    fn sample_bodies() -> Vec<Body> {
-        let user = UserKey::from_seed([1; 32]);
-        let device = DeviceKey::from_seed([2; 32]).id();
-        let group = GroupId([9; 32]);
-        let cert = user.certify(group, device);
-        let ticket = Ticket::new(&user, group, Hlc { ms: 1, c: 2 }, vec![device], [5; 32]).unwrap();
-        let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
-        vec![
-            Body::GroupCreate {
-                nonce: [7; 16],
-                name: "Друзья".into(),
-                cert: cert.clone(),
-            },
-            Body::DeviceAdd { cert },
-            Body::DeviceRevoke {
-                device,
-                last_valid_seq: 300,
-            },
-            Body::MemberAdd {
-                user: user.id(),
-                via: Admission::Invite {
-                    invite: ticket.invite,
-                    secret: ticket.secret,
-                },
-            },
-            Body::MemberRemove { user: user.id() },
-            Body::MemberRole {
-                user: user.id(),
-                role: Role::Admin,
-            },
-            Body::MemberSuspend {
-                user: user.id(),
-                suspended: true,
-            },
-            Body::ChannelCreate {
-                name: "игры".into(),
-                kind: ChannelKind::Voice,
-            },
-            Body::ChannelRename {
-                name: "кино".into(),
-            },
-            Body::ChannelDelete,
-            Body::MessageCreate {
-                text: "привет 👋".into(),
-                reply_to: Some(target),
-                mentions: vec![user.id()],
-                attachments: vec![target],
-            },
-            Body::MessageEdit {
-                target,
-                text: "пока".into(),
-            },
-            Body::MessageDelete { target },
-            Body::ReactionAdd {
-                target,
-                emoji: "🔥".into(),
-            },
-            Body::ReactionRemove {
-                target,
-                emoji: "🔥".into(),
-            },
-            Body::ProfileUpdate {
-                name: "Аня".into(),
-                avatar: Some(hash),
-            },
-            Body::FileAnnounce {
-                hash,
-                name: "кот.png".into(),
-                size: 1 << 40,
-                mime: "image/png".into(),
-                preview: None,
-            },
-            Body::FileBlock { hash },
-        ]
-    }
+    use crate::testkit::sample_bodies;
+    use crate::{DeviceKey, EventId, GroupId, UserKey};
 
     #[test]
     fn every_kind_round_trips() {

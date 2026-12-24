@@ -316,6 +316,7 @@ fn observe_ignores_remote_far_in_future() {
 **Files:**
 - Create: `crates/protocol/src/event.rs`
 - Create: `crates/protocol/fuzz/Cargo.toml`, `crates/protocol/fuzz/fuzz_targets/signed_event.rs`
+- Modify: `crates/protocol/Cargo.toml` — добавить `postcard = { version = "1", features = ["use-std"] }`
 - Modify: `lib.rs`, `.github/workflows/ci.yml` (задание `fuzz`), `docs/protocol.md` (раздел «Конверт события»)
 
 **Interfaces:**

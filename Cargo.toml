@@ -1,0 +1,10 @@
+[workspace]
+resolver = "3"
+members = ["crates/protocol"]
+
+[workspace.package]
+edition = "2024"
+
+# Signatures are slow without optimization, and the tests check thousands.
+[profile.dev.package."*"]
+opt-level = 3

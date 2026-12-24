@@ -1,0 +1,29 @@
+[package]
+name = "aravan-protocol"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+testkit = []
+
+[dependencies]
+bip39 = "2"
+blake3 = "1"
+data-encoding = "2"
+ed25519-dalek = { version = "3", features = ["serde", "zeroize"] }
+postcard = { version = "1", features = ["use-std"] }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+data-encoding = "2"
+proptest = "1"
+
+[[test]]
+name = "timeline"
+required-features = ["testkit"]
+
+[[test]]
+name = "wire_format"
+required-features = ["testkit"]

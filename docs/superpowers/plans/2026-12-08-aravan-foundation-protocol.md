@@ -6,7 +6,7 @@
 
 **Architecture:** `aravan-protocol` — чистая библиотека без сети, диска и системного времени: время и случайные байты передаёт вызывающий код. Состав группы считается сверткой управляющих событий в порядке `(hlc, id)`, поэтому у всех участников при одинаковом наборе событий получается одинаковый результат. Обычные события проверяются против этой свертки чистой функцией.
 
-**Tech Stack:** Rust (edition 2024), serde + postcard, ed25519-dalek 2, blake3, bip39 2, data-encoding, thiserror 2, proptest, cargo-fuzz; GitHub Actions, cargo-deny, Dependabot.
+**Tech Stack:** Rust (edition 2024), serde + postcard, ed25519-dalek 3, blake3, bip39 2, data-encoding, thiserror 2, proptest, cargo-fuzz; GitHub Actions, cargo-deny, Dependabot.
 
 **Spec:** `docs/superpowers/specs/2026-12-08-aravan-design.md` (разделы 7.1–7.4, 7.12, 7.14, 7.15).
 
@@ -15,8 +15,8 @@
 ТЗ охватывает несколько независимых частей, поэтому планы идут по одному. Следующий план пишется, когда закончен предыдущий:
 
 1. **Этот план:** репозиторий, CI, `aravan-protocol`. Начинается сразу и ни от кого не зависит.
-2. Прототипы рисков (этап 0): видео 1440p60 в окне Tauri, звонок WebRTC через симметричный NAT и TURN, память ядра, разрешения macOS. Для них нужны друзья с macOS и Linux и друг в другой сети. На протокол они не влияют, поэтому их можно вести параллельно.
-3. Ядро и оболочка (остаток этапа 1): `aravan-core` с iroh, ключи в хранилище системы, окно Tauri с треем, CSP.
+2. Прототипы рисков (этап 0): видео 1440p60 в окне GPUI на macOS и Linux, звонок WebRTC через симметричный NAT и TURN, память ядра, разрешения macOS. Для них нужны друзья с macOS и Linux и друг в другой сети. На протокол они не влияют, поэтому их можно вести параллельно.
+3. Ядро и оболочка (остаток этапа 1): `aravan-core` с iroh, ключи в хранилище системы, окно GPUI с треем.
 4. Дальше по разделу 8 ТЗ: чат, голос, экран, файлы, node, полировка, телефоны.
 
 ## Global Constraints
@@ -190,7 +190,7 @@ git commit -m "chore: workspace, CI, cargo-deny, dependabot, protocol version"
 
 **Files:**
 - Create: `crates/protocol/src/ids.rs`, `crates/protocol/src/keys.rs`
-- Modify: `crates/protocol/Cargo.toml` — добавить `ed25519-dalek = { version = "2", features = ["serde", "zeroize"] }`, `blake3 = "1"`, `bip39 = "2"`, `thiserror = "2"`, `postcard = { version = "1", features = ["use-std"] }`
+- Modify: `crates/protocol/Cargo.toml` — добавить `ed25519-dalek = { version = "3", features = ["serde", "zeroize"] }`, `blake3 = "1"`, `bip39 = "2"`, `thiserror = "2"`
 - Modify: `crates/protocol/src/lib.rs`, `docs/protocol.md` (раздел «Идентификаторы и ключи»)
 
 **Interfaces:**
@@ -316,6 +316,7 @@ fn observe_ignores_remote_far_in_future() {
 **Files:**
 - Create: `crates/protocol/src/event.rs`
 - Create: `crates/protocol/fuzz/Cargo.toml`, `crates/protocol/fuzz/fuzz_targets/signed_event.rs`
+- Modify: `crates/protocol/Cargo.toml` — добавить `postcard = { version = "1", features = ["use-std"] }`
 - Modify: `lib.rs`, `.github/workflows/ci.yml` (задание `fuzz`), `docs/protocol.md` (раздел «Конверт события»)
 
 **Interfaces:**

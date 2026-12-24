@@ -1,0 +1,37 @@
+[package]
+name = "aravan-protocol-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+aravan-protocol = { path = ".." }
+libfuzzer-sys = "0.4"
+postcard = "1"
+
+[[bin]]
+name = "signed_event"
+path = "fuzz_targets/signed_event.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "content"
+path = "fuzz_targets/content.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sync_msg"
+path = "fuzz_targets/sync_msg.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace: `exclude` in the root does not reach inside a member.
+[workspace]

@@ -1,0 +1,80 @@
+//! The exact bytes of everything that is stored or sent.
+//!
+//! If this test fails, the change makes existing histories unreadable or splits
+//! the group between versions. It needs a new major protocol version, see
+//! docs/protocol.md. Only then update `wire_format.txt`.
+
+use aravan_protocol::testkit::{Actor, sample_bodies};
+use aravan_protocol::*;
+use data_encoding::HEXLOWER;
+
+fn lines() -> Vec<String> {
+    let mut lines = vec![];
+    let mut add = |name: &str, bytes: &[u8]| {
+        let line = format!("{name} {}", HEXLOWER.encode(bytes));
+        lines.push(line.trim_end().to_string());
+    };
+    let user = UserKey::from_seed([1; 32]);
+    let device = DeviceKey::from_seed([2; 32]).id();
+    let hlc = Hlc { ms: 300, c: 2 };
+    let group = GroupId::derive(user.id(), device, hlc, [7; 16]);
+    add("group", &group.0);
+
+    for body in sample_bodies() {
+        let (kind, bytes) = body.encode().unwrap();
+        add(kind, &bytes);
+    }
+
+    let mut actor = Actor::new(1, 2);
+    actor.head = Some(Head {
+        seq: 199,
+        id: EventId([3; 32]),
+    });
+    let channel = Some(ChannelId(EventId([4; 32])));
+    let event = actor.emit_at(group, channel, Body::ChannelDelete, hlc);
+    add("event", &event.raw.to_bytes());
+    add("event.id", &event.id.0);
+
+    let ticket = Ticket::new(&user, group, hlc, vec![device], [5; 32]).unwrap();
+    add("invite.id", &ticket.invite.id());
+
+    let mut vector = VersionVector::default();
+    let first = Actor::new(1, 2).emit_at(group, None, Body::ChannelDelete, hlc);
+    assert_eq!(vector.advance(&first), Advance::Applied);
+    let range = SeqRange {
+        author: user.id(),
+        device,
+        from: 4,
+        to: 300,
+    };
+    let version = ProtocolVersion { major: 1, minor: 0 };
+    for (name, msg) in [
+        (
+            "sync.hello",
+            SyncMsg::Hello {
+                version,
+                group,
+                app: "0.1.0".into(),
+                now_ms: 1_800_000_000_000,
+            },
+        ),
+        ("sync.incompatible", SyncMsg::Incompatible { version }),
+        ("sync.have", SyncMsg::Have(vector)),
+        ("sync.want", SyncMsg::Want(vec![range])),
+        ("sync.events", SyncMsg::Events(vec![event.raw])),
+    ] {
+        add(name, &msg.encode().unwrap());
+    }
+    lines.push(ticket.to_link());
+    lines
+}
+
+#[test]
+fn bytes_have_not_changed() {
+    let expected: Vec<&str> = include_str!("wire_format.txt").lines().collect();
+    let actual = lines();
+    for (actual, expected) in actual.iter().zip(&expected) {
+        assert_eq!(actual, expected);
+    }
+    assert_eq!(actual.len(), expected.len(), "{actual:#?}");
+}

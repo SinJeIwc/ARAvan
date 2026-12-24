@@ -4,13 +4,9 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 ## Layout
 
-- `crates/protocol` – the rules: keys, events, who is in the group and what they may do. No network, disk or clock, and it builds to WASM.
-- `crates/core` – key store, database, history, network. No window. Its layers, bottom to top: `identity`, `store`, `journal`, `view`, `net`, `api`. The journal knows nothing about the network, so its rules can be tested without one.
-- `apps/cli` – a chat in the terminal, to try the network before there is a window.
-- `docs/how-it-works.md` – the idea in plain words. Start here.
-- `docs/protocol.md` – the exact format and rules.
-- `docs/superpowers/specs` – what we are building and why.
-- `docs/superpowers/plans` – the work, stage by stage.
+`crates/protocol` is the rules, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. Dependencies only point that way: apps use the core, the core uses the protocol.
+
+Read `docs/architecture/README.md` before moving anything between them, `docs/architecture/core.md` before working on the core, and `docs/protocol.md` before touching formats or rules. The specification is in `docs/superpowers/specs`, the plans are in `docs/superpowers/plans`.
 
 ## Commands
 
@@ -30,7 +26,7 @@ They live in the `justfile`: `just` lists them, `just check` is for before a pul
 - `main` changes only through pull requests, and the owner merges them.
 - No `unsafe`.
 - A new dependency needs a reason in the pull request.
-- When the code changes, the docs change with it.
+- When the code changes, the docs change with it. A new layer or a new app also goes into `docs/architecture`.
 
 ## Writing
 

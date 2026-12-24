@@ -4,4 +4,4 @@ Discord для своей компании, только без самого Dis
 
 Пока это стройка. Окна ещё нет, но переписываться уже можно [в терминале](docs/cli.md).
 
-Если хочешь разобраться, начни с рассказа о том, [как всё устроено](docs/how-it-works.md). Если хочешь помочь, загляни в [CONTRIBUTING.md](CONTRIBUTING.md). Полный замысел описан в [техническом задании](docs/superpowers/specs/2026-12-08-aravan-design.md).
+Если хочешь разобраться, начни с рассказа о том, [как всё устроено](docs/how-it-works.md). Если хочешь помочь, загляни в [CONTRIBUTING.md](CONTRIBUTING.md) и в [описание архитектуры](docs/architecture/README.md). Полный замысел описан в [техническом задании](docs/superpowers/specs/2026-12-08-aravan-design.md).

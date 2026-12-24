@@ -32,3 +32,7 @@ jobs:
       - run: cargo +nightly install cargo-fuzz --locked
       - run: cargo +nightly fuzz run signed_event -- -max_total_time=60
         working-directory: crates/protocol
+      - run: cargo +nightly fuzz run content -- -max_total_time=60
+        working-directory: crates/protocol
+      - run: cargo +nightly fuzz run sync_msg -- -max_total_time=60
+        working-directory: crates/protocol

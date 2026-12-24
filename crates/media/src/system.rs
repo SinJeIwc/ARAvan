@@ -79,42 +79,100 @@ fn run(choice: &Choice, line: Line, wake: &Sender<Wake>, wakes: &Receiver<Wake>)
     let mut speakers = Slot::default();
     loop {
         microphone.fill(
-            || open_microphone(&host, choice, &cutter, wake),
+            find_microphone(&host, choice),
+            |device| {
+                let channels = device.default_input_config()?.channels();
+                listen(device, channels, &cutter, wake)
+            },
             |error| (line.trouble)(Trouble::Microphone(error)),
         );
         speakers.fill(
-            || open_speakers(&host, choice, &filler, wake),
+            find_speakers(&host, choice),
+            |device| play(device, &filler, wake),
             |error| (line.trouble)(Trouble::Speakers(error)),
         );
-        let is_complete = microphone.stream.is_some() && speakers.stream.is_some();
-        let woken = match is_complete {
+        let woken = match microphone.is_settled() && speakers.is_settled() {
             true => wakes.recv().ok(),
             false => wakes.recv_timeout(LOOK_AGAIN).ok(),
         };
         match woken {
             Some(Wake::Stop) => return,
-            Some(Wake::Microphone) => microphone.stream = None,
-            Some(Wake::Speakers) => speakers.stream = None,
+            Some(Wake::Microphone) => microphone.open = None,
+            Some(Wake::Speakers) => speakers.open = None,
             None => {}
         }
     }
 }
 
-#[derive(Default)]
-struct Slot {
-    stream: Option<Stream>,
+/// A device, and whether it is the one that the person wants. If theirs is
+/// not there, another one is better than none.
+type Found = Option<(Device, bool)>;
+
+fn find_microphone(host: &Host, choice: &Choice) -> Found {
+    let default = || host.default_input_device();
+    match &choice.microphone {
+        Some(chosen) => {
+            find(host.input_devices().ok(), chosen).or_else(|| Some((default()?, false)))
+        }
+        None => Some((default()?, true)),
+    }
+}
+
+fn find_speakers(host: &Host, choice: &Choice) -> Found {
+    let default = || host.default_output_device();
+    match &choice.speakers {
+        Some(chosen) => {
+            find(host.output_devices().ok(), chosen).or_else(|| Some((default()?, false)))
+        }
+        None => Some((default()?, true)),
+    }
+}
+
+fn find(devices: Option<impl Iterator<Item = Device>>, chosen: &str) -> Found {
+    let device = devices?.find(|device| name(device).as_deref() == Some(chosen))?;
+    Some((device, true))
+}
+
+struct Slot<S = Stream> {
+    /// With whether it is the wanted one.
+    open: Option<(S, bool)>,
     /// Said once, not every two seconds.
     told: Option<String>,
 }
 
-impl Slot {
-    fn fill(&mut self, open: impl FnOnce() -> Result<Stream, Error>, tell: impl FnOnce(String)) {
-        if self.stream.is_some() {
+impl<S> Default for Slot<S> {
+    fn default() -> Slot<S> {
+        Slot {
+            open: None,
+            told: None,
+        }
+    }
+}
+
+impl<S> Slot<S> {
+    fn is_settled(&self) -> bool {
+        matches!(self.open, Some((_, true)))
+    }
+
+    fn fill<D>(
+        &mut self,
+        found: Option<(D, bool)>,
+        open: impl FnOnce(&D) -> Result<S, Error>,
+        tell: impl FnOnce(String),
+    ) {
+        let has_better = matches!((&self.open, &found), (Some((_, false)), Some((_, true))));
+        if self.open.is_some() && !has_better {
             return;
         }
-        match open() {
-            Ok(stream) => {
-                self.stream = Some(stream);
+        let missing = || Error::new(ErrorKind::DeviceNotAvailable);
+        let opened = found.ok_or_else(missing).and_then(|(device, is_wanted)| {
+            // Some systems do not let two streams use one device.
+            self.open = None;
+            Ok((open(&device)?, is_wanted))
+        });
+        match opened {
+            Ok(opened) => {
+                self.open = Some(opened);
                 self.told = None;
             }
             Err(error) => {
@@ -128,18 +186,12 @@ impl Slot {
     }
 }
 
-fn open_microphone(
-    host: &Host,
-    choice: &Choice,
+fn listen(
+    device: &Device,
+    channels: u16,
     cutter: &Arc<Mutex<Cutter>>,
     wake: &Sender<Wake>,
 ) -> Result<Stream, Error> {
-    let chosen = choice.microphone.as_ref();
-    let device = match chosen.and_then(|chosen| find(host.input_devices().ok()?, chosen)) {
-        Some(device) => device,
-        None => host.default_input_device().ok_or_else(missing)?,
-    };
-    let channels = device.default_input_config()?.channels();
     let cutter = cutter.clone();
     let stream = device.build_input_stream(
         config(channels),
@@ -154,17 +206,11 @@ fn open_microphone(
     Ok(stream)
 }
 
-fn open_speakers(
-    host: &Host,
-    choice: &Choice,
+fn play(
+    device: &Device,
     filler: &Arc<Mutex<Filler>>,
     wake: &Sender<Wake>,
 ) -> Result<Stream, Error> {
-    let chosen = choice.speakers.as_ref();
-    let device = match chosen.and_then(|chosen| find(host.output_devices().ok()?, chosen)) {
-        Some(device) => device,
-        None => host.default_output_device().ok_or_else(missing)?,
-    };
     let channels = device.default_output_config()?.channels();
     let filler = filler.clone();
     let stream = device.build_output_stream(
@@ -178,14 +224,6 @@ fn open_speakers(
     )?;
     stream.play()?;
     Ok(stream)
-}
-
-fn find(mut devices: impl Iterator<Item = Device>, chosen: &str) -> Option<Device> {
-    devices.find(|device| name(device).as_deref() == Some(chosen))
-}
-
-fn missing() -> Error {
-    Error::new(ErrorKind::DeviceNotAvailable)
 }
 
 fn config(channels: u16) -> StreamConfig {
@@ -331,25 +369,61 @@ mod tests {
         }
     }
 
-    /// Opens the real speakers and plays silence, so it is not run by itself.
+    #[test]
+    fn wanted_device_is_taken_when_it_appears() {
+        let mut slot = Slot::<&str>::default();
+        let mut told = vec![];
+        let mut fill = |slot: &mut Slot<&'static str>, found: Option<(&'static str, bool)>| {
+            let open = |device: &&'static str| match *device {
+                "broken" => Err(Error::new(ErrorKind::DeviceBusy)),
+                device => Ok(device),
+            };
+            slot.fill(found, open, |error| told.push(error));
+            slot.open.map(|(device, _)| device)
+        };
+        assert_eq!(fill(&mut slot, None), None);
+        assert_eq!(fill(&mut slot, None), None);
+        assert_eq!(fill(&mut slot, Some(("built in", false))), Some("built in"));
+        // It works, so it is not opened again and again.
+        assert_eq!(fill(&mut slot, Some(("other", false))), Some("built in"));
+        assert!(!slot.is_settled());
+        let headphones = Some(("headphones", true));
+        assert_eq!(fill(&mut slot, headphones), Some("headphones"));
+        assert!(slot.is_settled());
+        // They were pulled out, and what is left does not work.
+        slot.open = None;
+        assert_eq!(fill(&mut slot, Some(("broken", true))), None);
+        assert_eq!(fill(&mut slot, Some(("broken", true))), None);
+        assert_eq!(told.len(), 2, "{told:?}");
+    }
+
+    /// Plays silence and listens to what the speakers play, so nobody hears it
+    /// and the microphone stays closed.
     #[test]
     #[ignore = "needs speakers"]
-    fn speakers_ask_for_100_ticks_in_a_second() {
-        let count = Arc::new(Mutex::new(0));
-        let counter = count.clone();
+    fn real_devices_give_and_take_100_ticks_in_a_second() {
+        let (played, heard) = (Arc::new(Mutex::new(0)), Arc::new(Mutex::new(0)));
+        let (plays, hears) = (played.clone(), heard.clone());
         let next = move || {
-            *counter.lock().unwrap() += 1;
+            *plays.lock().unwrap() += 1;
             SILENCE
         };
+        let hear = move |_: &Tick| *hears.lock().unwrap() += 1;
         let filler = Arc::new(Mutex::new(Filler::new(Box::new(next))));
+        let cutter = Arc::new(Mutex::new(Cutter::new(Box::new(hear))));
         let (wake, wakes) = channel();
         let host = cpal::default_host();
-        let stream = open_speakers(&host, &Choice::default(), &filler, &wake).unwrap();
+        let (device, _) = find_speakers(&host, &Choice::default()).unwrap();
+        let speakers = play(&device, &filler, &wake).unwrap();
+        let channels = device.default_output_config().unwrap().channels();
+        let echo = listen(&device, channels, &cutter, &wake).unwrap();
         std::thread::sleep(Duration::from_secs(3));
-        drop(stream);
+        drop((speakers, echo));
         assert!(wakes.try_recv().is_err());
-        let count = *count.lock().unwrap();
-        assert!((295..=315).contains(&count), "{count}");
-        println!("{:?}", System.devices());
+        for count in [played, heard] {
+            let count = *count.lock().unwrap();
+            assert!((285..=315).contains(&count), "{count}");
+        }
+        assert!(!System.devices().speakers.is_empty());
     }
 }

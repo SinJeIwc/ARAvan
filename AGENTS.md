@@ -4,7 +4,7 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 ## Layout
 
-`crates/protocol` is the rules, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. Dependencies only point that way: apps use the core, the core uses the protocol.
+`crates/protocol` is the rules, `crates/media` turns a voice into packets and back, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. Dependencies only point one way: apps use the core, the core uses the protocol and the media.
 
 Read `docs/architecture/README.md` before moving anything between them, `docs/architecture/core` before working on the core, and `docs/protocol` before touching formats or rules. The specification is in `docs/superpowers/specs`, the plans are in `docs/superpowers/plans`.
 
@@ -36,4 +36,4 @@ They live in the `justfile`: `just` lists them, `just check` is for before a pul
 
 ## Commits
 
-[Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, imperative, up to 72 characters. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`. Scopes: `protocol`, `core`, `cli`, `ui`, `desktop`, `spec`. One commit is one finished thought; if the reason is not obvious, explain it in the body.
+[Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, imperative, up to 72 characters. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`. Scopes: `protocol`, `media`, `core`, `cli`, `ui`, `desktop`, `spec`. One commit is one finished thought; if the reason is not obvious, explain it in the body.

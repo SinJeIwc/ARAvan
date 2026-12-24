@@ -108,6 +108,15 @@ impl VersionVector {
         Advance::Applied
     }
 
+    /// Remembers that the peer has this event of a device, and so all before it.
+    pub fn note(&mut self, event: &VerifiedEvent) {
+        let log = (event.content.author, event.content.device);
+        let head = self.0.entry(log).or_insert(event.head());
+        if head.seq < event.content.seq {
+            *head = event.head();
+        }
+    }
+
     /// What they have and we do not.
     pub fn missing_from(&self, theirs: &VersionVector) -> Vec<SeqRange> {
         let missing = theirs.0.iter().filter_map(|(&(author, device), theirs)| {
@@ -280,6 +289,17 @@ mod tests {
         assert_eq!(vv.advance(&log[1]), Advance::Applied);
         assert_eq!(vv.advance(&log[0]), Advance::Duplicate);
         assert_eq!(vv.head(&a, &d), Some(log[1].head()));
+    }
+
+    #[test]
+    fn note_only_goes_forward() {
+        let log = log(3);
+        let who = (log[0].content.author, log[0].content.device);
+        let mut vv = VersionVector::default();
+        for (event, expected) in [(1, 1), (0, 1), (2, 2)] {
+            vv.note(&log[event]);
+            assert_eq!(vv.head(&who.0, &who.1), Some(log[expected].head()));
+        }
     }
 
     /// The power went out before the database was written, and the device used

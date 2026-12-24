@@ -6,7 +6,7 @@
 
 **Architecture:** `aravan-protocol` — чистая библиотека без сети, диска и системного времени: время и случайные байты передаёт вызывающий код. Состав группы считается сверткой управляющих событий в порядке `(hlc, id)`, поэтому у всех участников при одинаковом наборе событий получается одинаковый результат. Обычные события проверяются против этой свертки чистой функцией.
 
-**Tech Stack:** Rust (edition 2024), serde + postcard, ed25519-dalek 2, blake3, bip39 2, data-encoding, thiserror 2, proptest, cargo-fuzz; GitHub Actions, cargo-deny, Dependabot.
+**Tech Stack:** Rust (edition 2024), serde + postcard, ed25519-dalek 3, blake3, bip39 2, data-encoding, thiserror 2, proptest, cargo-fuzz; GitHub Actions, cargo-deny, Dependabot.
 
 **Spec:** `docs/superpowers/specs/2026-12-08-aravan-design.md` (разделы 7.1–7.4, 7.12, 7.14, 7.15).
 
@@ -190,7 +190,7 @@ git commit -m "chore: workspace, CI, cargo-deny, dependabot, protocol version"
 
 **Files:**
 - Create: `crates/protocol/src/ids.rs`, `crates/protocol/src/keys.rs`
-- Modify: `crates/protocol/Cargo.toml` — добавить `ed25519-dalek = { version = "2", features = ["serde", "zeroize"] }`, `blake3 = "1"`, `bip39 = "2"`, `thiserror = "2"`, `postcard = { version = "1", features = ["use-std"] }`
+- Modify: `crates/protocol/Cargo.toml` — добавить `ed25519-dalek = { version = "3", features = ["serde", "zeroize"] }`, `blake3 = "1"`, `bip39 = "2"`, `thiserror = "2"`
 - Modify: `crates/protocol/src/lib.rs`, `docs/protocol.md` (раздел «Идентификаторы и ключи»)
 
 **Interfaces:**

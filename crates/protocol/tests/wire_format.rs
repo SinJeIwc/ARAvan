@@ -71,6 +71,20 @@ fn lines() -> Vec<String> {
     ] {
         add(name, &msg.encode().unwrap());
     }
+    let mut hasher = PieceHasher::default();
+    hasher.update(&vec![6; PIECE_BYTES + 1]);
+    let pieces = hasher.finish();
+    let (file, number) = (pieces.file(), 300);
+    for (name, ask) in [
+        ("ask.picture", Ask::Picture(file)),
+        ("ask.stock", Ask::Stock(file)),
+        ("ask.hashes", Ask::Hashes(file)),
+        ("ask.piece", Ask::Piece { file, number }),
+    ] {
+        add(name, &ask.encode());
+    }
+    add("stock", &Stock::new(300, [0, 1, 5]).encode());
+    add("hashes", &pieces.to_bytes());
     let cert = user.certify(group, device);
     let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {

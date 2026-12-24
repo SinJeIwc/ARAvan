@@ -46,3 +46,7 @@ talk:
 # What a call costs the processor; also for docs/measurements.md
 call:
     cargo run --release -p aravan-media --example call
+
+# How long a picture goes from one screen to another; also for docs/measurements.md
+show:
+    cargo run --release -p aravan-media --features devices --example screen

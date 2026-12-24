@@ -11,6 +11,13 @@ pub trait Sound: Send + Sync {
     /// Goes on until the result is dropped. If a device is missing, `trouble`
     /// hears about it, and the other one works.
     fn open(&self, choice: Choice, line: Line) -> Box<dyn Send + Sync>;
+
+    /// Everything that the computer plays, except for ourselves: friends must
+    /// not hear their own voices. Goes on until the result is dropped. `None`
+    /// if this computer cannot do that.
+    fn overhear(&self, _heard: Box<dyn FnMut(&Tick) + Send>) -> Option<Box<dyn Send + Sync>> {
+        None
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Default)]

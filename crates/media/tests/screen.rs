@@ -1,0 +1,390 @@
+//! From a screen to a picture on another computer, without the network.
+
+#[path = "common/board.rs"]
+mod board;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+use aravan_media::screen::*;
+use board::{Board, number};
+use kessel_video::fake::{EncoderFault, FakeConfig};
+
+const LONG: Duration = Duration::from_secs(5);
+
+/// Waits until it is there.
+fn eventually<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(found) = look() {
+            return found;
+        }
+        assert!(start.elapsed() < LONG, "no {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+struct Shown {
+    board: Board,
+    screens: Screens,
+    capture: Capture,
+    pictures: Receiver<Picture>,
+    ended: Arc<AtomicUsize>,
+}
+
+fn show(board: Board, plan: Plan) -> Shown {
+    let screens = Screens::over(Arc::new(board.clone()));
+    let source = screens.list().unwrap().remove(0);
+    let (out, pictures) = channel();
+    let ended = Arc::new(AtomicUsize::new(0));
+    let count = ended.clone();
+    let out = move |picture| {
+        let _ = out.send(picture);
+    };
+    let end = move || {
+        count.fetch_add(1, SeqCst);
+    };
+    let capture = Capture::start(&screens, &source, plan, out, end).unwrap();
+    Shown {
+        board,
+        screens,
+        capture,
+        pictures,
+        ended,
+    }
+}
+
+impl Shown {
+    /// Waits until this number is shown.
+    fn comes(&self, expected: u32) -> Picture {
+        eventually("number", || {
+            let picture = self.pictures.try_recv().ok()?;
+            (number(&picture) == Some(expected)).then_some(picture)
+        })
+    }
+}
+
+#[test]
+fn screens_and_windows_are_listed() {
+    let screens = Screens::over(Arc::new(Board::new(640, 360)));
+    let listed = screens.list().unwrap();
+    let [board] = &listed[..] else {
+        panic!("{listed:?}")
+    };
+    assert_eq!((&*board.title, board.is_window), ("Доска", true));
+    assert_eq!(board.app.as_deref(), Some("draw.exe"));
+    assert_eq!((board.width, board.height), (640, 360));
+    assert!(Screens::none().list().unwrap().is_empty());
+    assert_eq!(Screens::none().codecs(), []);
+}
+
+#[test]
+fn screen_is_captured_only_while_somebody_watches() {
+    let shown = show(Board::new(320, 180), Plan::default());
+    shown.board.draw(1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shown.pictures.try_recv().is_err());
+    shown.capture.set_watched(true);
+    // Nothing moves on the screen, but the first viewer has to see something.
+    let picture = shown.comes(1);
+    assert_eq!((picture.width(), picture.height()), (320, 180));
+    shown.board.draw(2);
+    shown.comes(2);
+    shown.capture.set_watched(false);
+    eventually("rest", || (!shown.board.is_watched()).then_some(()));
+    while shown.pictures.try_recv().is_ok() {}
+    shown.board.draw(3);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(shown.pictures.try_recv().is_err());
+    shown.capture.set_watched(true);
+    shown.comes(3);
+    let board = shown.board.clone();
+    drop(shown);
+    assert!(!board.is_watched());
+}
+
+#[test]
+fn pictures_come_as_often_as_planned_and_the_last_one_always() {
+    let plan = Plan {
+        look: Look::Sharp,
+        lines: 1080,
+    };
+    let shown = show(Board::new(320, 180), plan);
+    shown.capture.set_watched(true);
+    shown.comes(0);
+    let start = Instant::now();
+    let mut last = 0;
+    while start.elapsed() < Duration::from_secs(1) {
+        last += 1;
+        shown.board.draw(last);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let count = shown.pictures.try_iter().count();
+    assert!((20..=33).contains(&count), "{count}");
+    shown.comes(last);
+    // It is repeated a few times, so that the codec can make it better.
+    let more = (0..2).map(|_| shown.pictures.recv_timeout(LONG).unwrap());
+    assert!(more.into_iter().all(|more| number(&more) == Some(last)));
+    std::thread::sleep(Duration::from_secs(4));
+    while shown.pictures.try_recv().is_ok() {}
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(shown.pictures.try_recv().is_err(), "still going on");
+}
+
+#[test]
+fn large_screen_becomes_smaller() {
+    let plan = Plan {
+        lines: 360,
+        ..Plan::default()
+    };
+    let shown = show(Board::new(1280, 720), plan);
+    shown.capture.set_watched(true);
+    let picture = shown.comes(0);
+    assert_eq!((picture.width(), picture.height()), (640, 360));
+    shown.board.resize(801, 401);
+    let picture = eventually("another size", || {
+        let picture = shown.pictures.try_recv().ok()?;
+        (picture.width() != 640).then_some(picture)
+    });
+    assert_eq!((picture.width(), picture.height()), (678, 338));
+}
+
+#[test]
+fn closed_window_ends_it() {
+    for is_watched in [true, false] {
+        let shown = show(Board::new(320, 180), Plan::default());
+        shown.capture.set_watched(is_watched);
+        if is_watched {
+            shown.comes(0);
+        }
+        assert_eq!(shown.ended.load(SeqCst), 0);
+        shown.board.close();
+        eventually("end", || (shown.ended.load(SeqCst) == 1).then_some(()));
+        let gone = shown.screens.list().unwrap();
+        assert!(gone.is_empty());
+        shown.capture.set_watched(!is_watched);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(shown.ended.load(SeqCst), 1);
+    }
+    let board = Board::new(320, 180);
+    let screens = Screens::over(Arc::new(board.clone()));
+    let source = screens.list().unwrap().remove(0);
+    board.close();
+    let started = Capture::start(&screens, &source, Plan::default(), |_| (), || ());
+    assert_eq!(started.err(), Some(ScreenError::Gone));
+}
+
+/// One viewer and the network to them.
+struct Way {
+    painter: Painter,
+    viewer: Viewer,
+    now: Instant,
+    shots: Vec<Shot>,
+    seen: Option<Picture>,
+}
+
+impl Way {
+    fn new(board: Board, plan: Plan, first: &Picture) -> Way {
+        let screens = Screens::over(Arc::new(board));
+        let now = Instant::now();
+        let codecs = screens.codecs();
+        let painter = Painter::new(&screens, &codecs, plan, first, now, || ()).unwrap();
+        let viewer = Viewer::new(&screens, painter.state().codec, || ()).unwrap();
+        Way {
+            painter,
+            viewer,
+            now,
+            shots: vec![],
+            seen: None,
+        }
+    }
+
+    /// The next shot, as it goes to the network. Waits until it is time.
+    fn shot(&mut self) -> Shot {
+        if let Some(due) = self.painter.due() {
+            self.now = self.now.max(due);
+            self.painter.work(self.now).unwrap();
+        }
+        eventually("shot", || self.painter.next_shot(self.now)).unwrap()
+    }
+
+    fn view(&mut self, shot: Shot) -> Result<Seen, Broken> {
+        self.viewer.take(shot).unwrap();
+        eventually("picture", || self.viewer.next_picture())
+    }
+
+    /// Shows it and waits until it is seen, `late` after it was sent.
+    fn show(&mut self, picture: &Picture, late: Duration) -> Option<Picture> {
+        self.painter.show(picture.clone(), self.now).unwrap();
+        if self.painter.due().is_some_and(|due| due > self.now) {
+            return None;
+        }
+        let shot = self.shot();
+        self.shots.push(shot.clone());
+        let Seen { count, picture, .. } = self.view(shot).unwrap();
+        self.now += late;
+        self.painter.seen(count, self.now).unwrap();
+        self.seen = Some(picture.clone());
+        Some(picture)
+    }
+}
+
+fn drawn(width: u32, height: u32, code: u32) -> Picture {
+    let frame = kessel_video::fake::pattern_frame(width, height, code, 0).unwrap();
+    let frame = kessel_video::convert(&frame, width, height, kessel_video::PixelFormat::Bgra);
+    let frame = frame.unwrap();
+    Picture::from_bgra(width, height, &frame.planes().unwrap().data).unwrap()
+}
+
+#[test]
+fn viewer_sees_what_was_shown() {
+    let first = drawn(640, 360, 0);
+    let mut way = Way::new(Board::new(640, 360), Plan::default(), &first);
+    for n in 0..30 {
+        let picture = way.show(&drawn(640, 360, n), Duration::from_millis(20));
+        let picture = picture.unwrap();
+        assert_eq!((picture.width(), picture.height()), (640, 360));
+        assert_eq!(number(&picture), Some(n));
+    }
+    // Only the first one is whole, because nothing gets lost.
+    let whole: Vec<_> = way.shots.iter().map(|shot| shot.is_whole).collect();
+    assert_eq!((whole[0], whole[1..].contains(&true)), (true, false));
+    let times: Vec<_> = way.shots.iter().map(|shot| shot.at).collect();
+    assert!(times.is_sorted());
+    assert!((500..=700).contains(&(times[29] - times[0])), "{times:?}");
+    let state = way.painter.state();
+    assert_eq!((state.width, state.height, state.fps), (640, 360, 60));
+    // Another window size makes a new beginning.
+    let picture = way.show(&drawn(320, 180, 77), Duration::from_millis(20));
+    assert_eq!(
+        picture.map(|p| (p.width(), number(&p))),
+        Some((320, Some(77)))
+    );
+}
+
+#[test]
+fn slow_network_makes_the_picture_smaller() {
+    let picture = drawn(1280, 720, 5);
+    let mut way = Way::new(Board::new(1280, 720), Plan::default(), &picture);
+    let before = way.painter.state();
+    way.show(&picture, Duration::from_millis(20));
+    for _ in 0..200 {
+        way.show(&picture, Duration::from_millis(400));
+        way.now += Duration::from_millis(20);
+    }
+    let after = way.painter.state();
+    assert!(after.rate < before.rate, "{after:?}");
+    assert!(after.width < before.width, "{after:?}");
+    assert_eq!(way.seen.as_ref().map(Picture::width), Some(after.width));
+    assert_eq!(number(&way.seen.unwrap()), Some(5));
+}
+
+#[test]
+fn skipped_picture_is_sent_as_soon_as_it_can() {
+    let mut way = Way::new(Board::new(320, 180), Plan::default(), &drawn(320, 180, 0));
+    let mut sent = 0;
+    // Nobody answers.
+    for n in 0..400 {
+        way.now += Duration::from_millis(17);
+        way.painter.show(drawn(320, 180, n), way.now).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        while let Some(shot) = way.painter.next_shot(way.now) {
+            shot.unwrap();
+            sent += 1;
+        }
+    }
+    assert!((3..200).contains(&sent), "{sent}");
+    way.painter.seen(sent, way.now).unwrap();
+    let last = way.shot();
+    let broken = way.view(last);
+    assert_eq!(broken.err(), Some(Broken), "it is not a whole one");
+    way.painter.repair(way.now).unwrap();
+    let last = way.shot();
+    assert!(last.is_whole);
+    assert_eq!(number(&way.view(last).unwrap().picture), Some(399));
+}
+
+/// Nothing of what it sees is kept.
+#[cfg(feature = "devices")]
+#[test]
+#[ignore = "looks at the real screen"]
+fn real_screen_goes_through_the_real_codecs() {
+    let screens = Screens::system();
+    assert!(screens.codecs().contains(&Codec::H264));
+    let all = screens.list().unwrap();
+    let screen = all.iter().find(|source| !source.is_window).unwrap();
+    let (out, pictures) = channel();
+    let show = move |picture| drop(out.send(picture));
+    let capture = Capture::start(&screens, screen, Plan::default(), show, || ()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(pictures.try_recv().is_err());
+    capture.set_watched(true);
+    let first = pictures.recv_timeout(LONG).unwrap();
+    let now = Instant::now();
+    let codecs = screens.codecs();
+    let painter = Painter::new(&screens, &codecs, Plan::default(), &first, now, || ());
+    let mut painter = painter.unwrap();
+    let mut viewer = Viewer::new(&screens, painter.state().codec, || ()).unwrap();
+    painter.show(first.clone(), now).unwrap();
+    let seen = eventually("picture", || {
+        if let Ok(picture) = pictures.try_recv() {
+            painter.show(picture, Instant::now()).unwrap();
+        }
+        if let Some(shot) = painter.next_shot(Instant::now()) {
+            viewer.take(shot.unwrap()).unwrap();
+        }
+        viewer.next_picture().map(Result::unwrap)
+    });
+    let size = |picture: &Picture| (picture.width(), picture.height());
+    assert_eq!(size(&seen.picture), size(&first));
+    // The same picture, only a bit worse.
+    let (sent, came) = (first.to_bgra(), seen.picture.to_bgra());
+    let apart = sent
+        .iter()
+        .zip(&came)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)));
+    let apart = apart.sum::<u64>() / sent.len() as u64;
+    assert!(apart < 12, "{apart}");
+}
+
+#[test]
+fn garbage_is_only_a_broken_picture() {
+    let first = drawn(320, 180, 1);
+    let mut way = Way::new(Board::new(320, 180), Plan::default(), &first);
+    way.show(&first, Duration::ZERO);
+    for _ in 0..2 {
+        let garbage = Shot {
+            is_whole: true,
+            at: 5,
+            video: vec![0, 0, 0, 1, 0x65, 1, 2, 3],
+        };
+        assert_eq!(way.view(garbage).err(), Some(Broken));
+    }
+    way.painter.repair(way.now).unwrap();
+    let whole = way.shot();
+    assert_eq!(number(&way.view(whole).unwrap().picture), Some(1));
+}
+
+#[test]
+fn busy_encoder_loses_nothing_and_a_dead_one_says_so() {
+    let mut faults = FakeConfig::default();
+    faults.encoder_faults = vec![(2, EncoderFault::Busy), (4, EncoderFault::SessionLost)];
+    let first = drawn(320, 180, 1);
+    let mut way = Way::new(Board::with(320, 180, faults), Plan::default(), &first);
+    way.show(&first, Duration::from_millis(20));
+    way.painter.show(drawn(320, 180, 2), way.now).unwrap();
+    way.now += Duration::from_millis(20);
+    way.painter.work(way.now).unwrap();
+    let shot = way.shot();
+    assert_eq!(number(&way.view(shot).unwrap().picture), Some(2));
+    way.now += Duration::from_millis(20);
+    let died = eventually("end", || {
+        let showed = way.painter.show(drawn(320, 180, 3), way.now);
+        showed
+            .and_then(|()| way.painter.next_shot(way.now).transpose())
+            .err()
+    });
+    assert!(matches!(died, ScreenError::Broken(_)));
+}

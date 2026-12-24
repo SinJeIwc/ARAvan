@@ -35,6 +35,11 @@ impl Sound for System {
             thread: Some(thread),
         })
     }
+
+    #[cfg(windows)]
+    fn overhear(&self, heard: Box<dyn FnMut(&Tick) + Send>) -> Option<Box<dyn Send + Sync>> {
+        Some(Box::new(crate::overhear::open(heard)?))
+    }
 }
 
 fn names(devices: impl Iterator<Item = Device>) -> Vec<String> {
@@ -247,14 +252,14 @@ fn tell_if_over(wake: &Sender<Wake>, which: Wake) -> impl FnMut(Error) + Send + 
 }
 
 /// Cuts what a microphone gives into ticks.
-struct Cutter {
+pub(crate) struct Cutter {
     heard: Box<dyn FnMut(&Tick) + Send>,
     tick: Tick,
     filled: usize,
 }
 
 impl Cutter {
-    fn new(heard: Box<dyn FnMut(&Tick) + Send>) -> Cutter {
+    pub fn new(heard: Box<dyn FnMut(&Tick) + Send>) -> Cutter {
         Cutter {
             heard,
             tick: SILENCE,
@@ -262,7 +267,7 @@ impl Cutter {
         }
     }
 
-    fn feed(&mut self, sound: &[f32], channels: usize) {
+    pub fn feed(&mut self, sound: &[f32], channels: usize) {
         for sample in sound.chunks_exact(channels.max(1)) {
             // A microphone with one channel is heard on both sides.
             let right = sample.get(1).unwrap_or(&sample[0]);
@@ -311,6 +316,22 @@ impl Filler {
                 [] => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// Without the microphone.
+    pub fn play_for_a_test(choice: &Choice, next: Box<dyn FnMut() -> Tick + Send>) -> Stream {
+        let (device, _) = find_speakers(&cpal::default_host(), choice).unwrap();
+        play(
+            &device,
+            &Arc::new(Mutex::new(Filler::new(next))),
+            &channel().0,
+        )
+        .unwrap()
     }
 }
 

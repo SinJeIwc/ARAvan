@@ -8,7 +8,7 @@ use aravan_protocol::{
 use rusqlite::params;
 
 use crate::journal::{Journal, JournalError};
-use crate::store::{Stored, pos};
+use crate::store::{RARE, Stored, pos};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Channel {
@@ -40,10 +40,14 @@ pub struct Message {
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
 
+/// Longer than any position, so it comes after all of them.
+const END: [u8; 45] = [0xFF; 45];
+
 impl Journal {
     pub fn group_name(&self) -> Result<String, JournalError> {
-        let created = "WHERE kind = 'group.create' AND status = ?1 ORDER BY pos LIMIT 1";
-        let found = self.store().select(created, [ACCEPTED])?;
+        let created =
+            format!("{RARE} AND kind = 'group.create' AND status = ?1 ORDER BY pos LIMIT 1");
+        let found = self.store().select(&created, [ACCEPTED])?;
         Ok(match found.first().map(|(event, _)| event.body()) {
             Some(Ok(Body::GroupCreate { name, .. })) => clean_line(&name),
             _ => String::new(),
@@ -53,8 +57,8 @@ impl Journal {
     /// Channels in the order they were created, without the deleted ones.
     pub fn channels(&self) -> Result<Vec<Channel>, JournalError> {
         let mut channels = vec![];
-        let created = "WHERE kind = 'channel.create' AND status = ?1 ORDER BY pos";
-        for (event, _) in self.store().select(created, [ACCEPTED])? {
+        let created = format!("{RARE} AND kind = 'channel.create' AND status = ?1 ORDER BY pos");
+        for (event, _) in self.store().select(&created, [ACCEPTED])? {
             let id = ChannelId(event.id);
             let Ok(Body::ChannelCreate { mut name, kind }) = event.body() else {
                 continue;
@@ -75,24 +79,28 @@ impl Journal {
 
     /// The last accepted event of this kind in a channel.
     fn last_about(&self, channel: &ChannelId, kind: &str) -> Result<Option<Body>, JournalError> {
-        let rest = "WHERE channel = ?1 AND kind = ?2 AND status = ?3 ORDER BY pos DESC LIMIT 1";
+        let rest = format!(
+            "{RARE} AND channel = ?1 AND kind = ?2 AND status = ?3
+             ORDER BY pos DESC LIMIT 1"
+        );
         let found = self
             .store()
-            .select(rest, params![&channel.0.0[..], kind, ACCEPTED])?;
+            .select(&rest, params![&channel.0.0[..], kind, ACCEPTED])?;
         Ok(found.first().and_then(|(event, _)| event.body().ok()))
     }
 
     /// The members of the group.
     pub fn people(&self) -> Result<Vec<Person>, JournalError> {
-        let rest = "WHERE author = ?1 AND kind = 'profile.update' AND status = ?2
-                    ORDER BY pos DESC LIMIT 1";
+        let updated = format!("{RARE} AND kind = 'profile.update' AND status = ?1 ORDER BY pos");
+        let mut profiles = HashMap::new();
+        for (event, _) in self.store().select(&updated, [ACCEPTED])? {
+            if let Ok(Body::ProfileUpdate { name, avatar }) = event.body() {
+                profiles.insert(event.content.author, (clean_line(&name), avatar));
+            }
+        }
         let mut people = vec![];
         for (&user, member) in self.timeline().members() {
-            let found = self.store().select(rest, params![&user.0[..], ACCEPTED])?;
-            let (name, avatar) = match found.first().map(|(event, _)| event.body()) {
-                Some(Ok(Body::ProfileUpdate { name, avatar })) => (clean_line(&name), avatar),
-                _ => (String::new(), None),
-            };
+            let (name, avatar) = profiles.remove(&user).unwrap_or_default();
             people.push(Person {
                 user,
                 name: if name.is_empty() {
@@ -147,15 +155,15 @@ impl Journal {
         before: Option<OrderKey>,
         limit: usize,
     ) -> Result<Vec<Message>, JournalError> {
-        let rest = "WHERE channel = ?1 AND kind = 'message.create' AND status = ?2
-                    AND (?3 IS NULL OR pos < ?3) ORDER BY pos DESC LIMIT ?4";
+        let rest = "WHERE channel = ?1 AND kind = 'message.create' AND status = ?2 AND pos < ?3
+                    ORDER BY pos DESC LIMIT ?4";
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let found = self.store().select(
             rest,
             params![
                 &channel.0.0[..],
                 ACCEPTED,
-                before.map(|key| pos(&key)),
+                before.map_or(END.to_vec(), |key| pos(&key)),
                 limit
             ],
         )?;
@@ -212,12 +220,15 @@ impl Journal {
 
     /// The person has seen everything in this channel.
     pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
-        Ok(self.store().mark_read(Some(channel))?)
+        Ok(self.store().mark_read(channel)?)
     }
 
     /// For someone who has just come: what was said before them is not news.
     pub fn mark_all_read(&self) -> Result<(), JournalError> {
-        Ok(self.store().mark_read(None)?)
+        for channel in self.channels()? {
+            self.mark_read(&channel.id)?;
+        }
+        Ok(())
     }
 
     /// The last accepted edit or deletion of a message.

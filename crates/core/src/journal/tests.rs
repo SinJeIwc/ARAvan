@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{Admission, ChannelKind, EventId, Hlc, Reject, Role, Ticket, VerifiedEvent};
@@ -51,6 +54,15 @@ fn statuses(journal: &Journal) -> Vec<(EventId, Stored)> {
         .for_each(|e, status| all.push((e.id, status)))
         .unwrap();
     all
+}
+
+/// The journal looks only at the events that a change may concern. The outcome
+/// has to be as if it had looked at all of them.
+fn assert_judged(journal: &Journal) {
+    let check = |event: VerifiedEvent, status| {
+        assert_eq!(journal.stored(&event).unwrap(), status, "{event:?}");
+    };
+    journal.store().for_each(check).unwrap();
 }
 
 /// Brings `to` everything that `from` has, the way a session does.
@@ -495,8 +507,10 @@ proptest! {
         for part in shuffled.chunks(batch) {
             give(&mut journal, part);
             give(&mut journal, &part[..1]);
+            assert_judged(&journal);
         }
         sync(&expected, &mut journal);
+        assert_judged(&journal);
         prop_assert_eq!(journal.have(), expected.have());
         prop_assert_eq!(statuses(&journal), statuses(&expected));
         prop_assert_eq!(journal.timeline().members(), expected.timeline().members());
@@ -525,4 +539,100 @@ fn newcomer_gets_the_history_in_one_pass() {
     }
     assert_eq!(newcomer.have(), full.have());
     assert_eq!(statuses(&newcomer), statuses(&full));
+}
+
+/// Anya and Borya have said so many things to each other. Anya has read
+/// everything except one message in a channel she never opens.
+fn long_talk(count: u64) -> (GroupId, Actor, Journal) {
+    let (group, mut anya, mut borya, mut all) = two_member_group();
+    let mut channels = vec![];
+    for name in ["общий", "музыка"] {
+        let (name, kind) = (name.into(), ChannelKind::Text);
+        let created = anya.emit(group, None, Body::ChannelCreate { name, kind }, 4_000);
+        channels.push(ChannelId(created.id));
+        all.push(created);
+    }
+    for actor in [&mut anya, &mut borya] {
+        let (name, avatar) = ("друг".into(), None);
+        all.push(actor.emit(group, None, Body::ProfileUpdate { name, avatar }, 4_100));
+    }
+    all.push(borya.emit(group, Some(channels[1]), message("♪"), 4_200));
+    for i in 0..count {
+        let actor = if i % 2 == 0 { &mut anya } else { &mut borya };
+        all.push(actor.emit(group, Some(channels[0]), message("м"), 5_000 + i));
+    }
+    let mut journal = watcher(group);
+    give(&mut journal, &all);
+    journal.mark_read(&channels[0]).unwrap();
+    assert_eq!(journal.channels().unwrap().len(), 2);
+    (group, anya, journal)
+}
+
+/// How many steps the database takes while `f` runs.
+fn cost<T>(mut store: Store, f: impl FnOnce(Store) -> T) -> (u64, T) {
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    let step = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    store.db.progress_handler(1, Some(step)).unwrap();
+    let result = f(store);
+    (steps.load(Ordering::Relaxed), result)
+}
+
+fn assert_does_not_grow(what: &str, cost_with: impl Fn(u64) -> u64) {
+    let (few, many) = (cost_with(50), cost_with(1_000));
+    assert!(many <= few * 2, "{what}: {few} steps, then {many}");
+}
+
+/// The window asks for these after every message, and friends will talk for
+/// years.
+#[test]
+fn long_history_does_not_slow_the_screen_down() {
+    type Ask = fn(&Journal, &UserId);
+    let asks: [(&str, Ask); 6] = [
+        ("name", |journal, _| drop(journal.group_name().unwrap())),
+        ("channels", |journal, _| drop(journal.channels().unwrap())),
+        ("people", |journal, _| drop(journal.people().unwrap())),
+        ("messages", |journal, _| {
+            let channel = journal.channels().unwrap()[0].id;
+            assert_eq!(journal.messages(&channel, None, 20).unwrap().len(), 20);
+        }),
+        ("unread", |journal, me| {
+            assert_eq!(journal.unread(me).unwrap().len(), 1);
+        }),
+        ("mark read", |journal, _| {
+            let channel = journal.channels().unwrap()[0].id;
+            journal.mark_read(&channel).unwrap();
+        }),
+    ];
+    for (what, ask) in asks {
+        assert_does_not_grow(what, |count| {
+            let (_, anya, journal) = long_talk(count);
+            let Journal { store, .. } = journal;
+            let own = DeviceId([0xEE; 32]);
+            let (opening, _) = cost(store, |store| {
+                let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+                ask(&journal, &anya.user.id());
+            });
+            opening
+        });
+    }
+}
+
+#[test]
+fn long_history_does_not_slow_down_who_comes_in() {
+    assert_does_not_grow("a new member", |count| {
+        let (group, mut anya, mut journal) = long_talk(count);
+        let (user, via) = (Actor::new(3, 3).user.id(), Admission::ByAdmin);
+        let added = anya.emit(group, None, Body::MemberAdd { user, via }, 9_000);
+        let empty = Store::open_in_memory().unwrap();
+        let store = std::mem::replace(&mut journal.store, empty);
+        let (steps, _) = cost(store, |store| {
+            journal.store = store;
+            assert!(give(&mut journal, &[added]).group_changed);
+        });
+        steps
+    });
 }

@@ -8,7 +8,7 @@ use aravan_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// `pos` sorts like `(hlc, id)`, see [`pos`]. `target` is the message that an
 /// edit, a deletion or a reaction is about.
@@ -39,6 +39,24 @@ const SCHEMA: &str = "
 const SCHEMA_2: &str = "
     CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
     CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
+";
+
+/// The beginning of a query for anything but messages and what is said about
+/// them. There is not much of it in the longest history, and it has an index
+/// of its own.
+pub(crate) const RARE: &str =
+    "INDEXED BY events_rare WHERE kind <> 'message.create' AND target IS NULL";
+
+/// `events_arrived` ends with the rowid, like every index, and so has the
+/// messages of a channel in the order of arrival.
+const SCHEMA_3: &str = "
+    DROP INDEX events_channel;
+    DROP INDEX events_target;
+    CREATE INDEX events_messages ON events (channel, pos) WHERE kind = 'message.create';
+    CREATE INDEX events_arrived ON events (channel) WHERE kind = 'message.create';
+    CREATE INDEX events_rare ON events (kind, pos)
+        WHERE kind <> 'message.create' AND target IS NULL;
+    CREATE INDEX events_target ON events (target) WHERE target IS NOT NULL;
 ";
 
 #[derive(Debug, thiserror::Error)]
@@ -95,7 +113,10 @@ impl Store {
             if version < 1 {
                 tx.execute_batch(SCHEMA)?;
             }
-            tx.execute_batch(SCHEMA_2)?;
+            if version < 2 {
+                tx.execute_batch(SCHEMA_2)?;
+            }
+            tx.execute_batch(SCHEMA_3)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -201,6 +222,13 @@ impl Store {
         })
     }
 
+    pub fn status(&self, id: &EventId) -> Result<Option<Stored>, StoreError> {
+        let sql = "SELECT status FROM events WHERE id = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let status = query.query_row([&id.0[..]], |row| row.get(0)).optional()?;
+        status.map(stored).transpose()
+    }
+
     pub fn event(&self, id: &EventId) -> Result<Option<(VerifiedEvent, Stored)>, StoreError> {
         let mut found = self.select("WHERE id = ?1", params![&id.0[..]])?;
         Ok(found.pop())
@@ -208,9 +236,12 @@ impl Store {
 
     /// The last event of a device, whoever its owner is.
     pub fn last_own(&self, device: &DeviceId) -> Result<Option<VerifiedEvent>, StoreError> {
-        let rest = "WHERE device = ?1 ORDER BY seq DESC LIMIT 1";
-        let mut found = self.select(rest, params![&device.0[..]])?;
-        Ok(found.pop().map(|(event, _)| event))
+        let logs = self.logs()?.into_iter();
+        let own = logs.filter(|((_, other), _)| other == device);
+        let Some((_, last)) = own.max_by_key(|(_, head)| head.seq) else {
+            return Ok(None);
+        };
+        Ok(self.event(&last.id)?.map(|(event, _)| event))
     }
 
     /// Ids of the events in the ranges, in the order of the protocol: whoever
@@ -255,9 +286,11 @@ impl Store {
 
     /// The events that decide who is in the group, in the order of the protocol.
     pub fn control_events(&self) -> Result<Vec<VerifiedEvent>, StoreError> {
-        let rest = "WHERE kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*'
-                    ORDER BY pos";
-        let found = self.select(rest, [])?;
+        let rest = format!(
+            "{RARE} AND (kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*')
+             ORDER BY pos"
+        );
+        let found = self.select(&rest, [])?;
         Ok(found.into_iter().map(|(event, _)| event).collect())
     }
 
@@ -274,20 +307,59 @@ impl Store {
         Ok(())
     }
 
+    /// Every event of one person, one at a time.
+    pub fn for_each_of<E: From<StoreError>>(
+        &self,
+        author: &UserId,
+        mut f: impl FnMut(VerifiedEvent, Stored) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let sql = "SELECT raw, status FROM events WHERE author = ?1";
+        let mut query = self.db.prepare_cached(sql).map_err(StoreError::from)?;
+        let mut rows = query.query([&author.0[..]]).map_err(StoreError::from)?;
+        while let Some(row) = rows.next().map_err(StoreError::from)? {
+            let (event, status) = read(row)?;
+            f(event, status)?;
+        }
+        Ok(())
+    }
+
     /// The last event of every device.
     pub fn heads(&self) -> Result<VersionVector, StoreError> {
-        // SQLite takes `id` from the row that has the maximum.
-        let sql = "SELECT author, device, MAX(seq), id FROM events GROUP BY author, device";
-        let mut query = self.db.prepare_cached(sql)?;
-        let heads = query.query_map([], |row| {
+        Ok(VersionVector::from_heads(self.logs()?))
+    }
+
+    /// Goes from the end of one log to the end of the one before it, without
+    /// reading what is in them.
+    fn logs(&self) -> Result<Vec<((UserId, DeviceId), Head)>, StoreError> {
+        // Two queries, because SQLite does not jump over a log if it is asked
+        // for `(author, device) < (?1, ?2)`.
+        let mut same_author = self.db.prepare_cached(
+            "SELECT author, device, seq, id FROM events WHERE author = ?1 AND device < ?2
+             ORDER BY device DESC, seq DESC LIMIT 1",
+        )?;
+        let mut author_before = self.db.prepare_cached(
+            "SELECT author, device, seq, id FROM events WHERE author < ?1
+             ORDER BY author DESC, device DESC, seq DESC LIMIT 1",
+        )?;
+        let read = |row: &Row<'_>| {
             let head = Head {
                 seq: row.get::<_, i64>(2)?.unsigned_abs(),
                 id: EventId(row.get(3)?),
             };
             Ok(((UserId(row.get(0)?), DeviceId(row.get(1)?)), head))
-        })?;
-        let heads: Vec<_> = heads.collect::<Result<_, _>>()?;
-        Ok(VersionVector::from_heads(heads))
+        };
+        let mut logs = vec![];
+        // Longer than any author, so it comes after all of them.
+        let mut next = author_before.query_row([[0xFF; 33]], read).optional()?;
+        while let Some(log) = next {
+            logs.push(log);
+            let (author, device) = (&log.0.0.0[..], &log.0.1.0[..]);
+            next = same_author.query_row([author, device], read).optional()?;
+            if next.is_none() {
+                next = author_before.query_row([author], read).optional()?;
+            }
+        }
+        Ok(logs)
     }
 
     pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, StoreError> {
@@ -331,10 +403,8 @@ impl Store {
         let channel = &channel.0.0[..];
         let mut query = self.db.prepare_cached(mark)?;
         let seen: i64 = query.query_row([channel], |row| row.get(0))?;
-        // The plus keeps SQLite on the rowids: there are few after the mark,
-        // and many in the channel.
         let count = "SELECT COUNT(*) FROM events AS message
-                     WHERE rowid > ?1 AND +channel = ?2 AND kind = 'message.create'
+                     WHERE channel = ?2 AND rowid > ?1 AND kind = 'message.create'
                      AND status = ?3 AND author <> ?4 AND NOT EXISTS (
                          SELECT 1 FROM events AS change WHERE change.target = message.id
                          AND change.kind = 'message.delete' AND change.status = ?3
@@ -347,16 +417,14 @@ impl Store {
         Ok(usize::try_from(count).unwrap_or(usize::MAX))
     }
 
-    /// Everything that is in the channel now has been seen. `None` is for all
-    /// channels.
-    pub fn mark_read(&self, channel: Option<&ChannelId>) -> Result<(), StoreError> {
+    /// Every message that is in the channel now has been seen.
+    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), StoreError> {
         let sql = "INSERT INTO reads (channel, seen)
-                   SELECT channel, MAX(rowid) FROM events
-                   WHERE channel IS NOT NULL AND (?1 IS NULL OR channel = ?1)
-                   GROUP BY channel
+                   SELECT channel, rowid FROM events
+                   WHERE channel = ?1 AND kind = 'message.create'
+                   ORDER BY rowid DESC LIMIT 1
                    ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
-        let channel = channel.map(|channel| &channel.0.0[..]);
-        self.db.prepare_cached(sql)?.execute([channel])?;
+        self.db.prepare_cached(sql)?.execute([&channel.0.0[..]])?;
         Ok(())
     }
 
@@ -388,14 +456,20 @@ fn clamp(x: u64) -> i64 {
 fn read(row: &Row<'_>) -> Result<(VerifiedEvent, Stored), StoreError> {
     let raw: Vec<u8> = row.get(0)?;
     let event = SignedEvent::from_bytes(&raw).and_then(SignedEvent::trusted);
-    let status = match row.get(1)? {
+    Ok((
+        event.map_err(|_| StoreError::Damaged)?,
+        stored(row.get(1)?)?,
+    ))
+}
+
+fn stored(status: i64) -> Result<Stored, StoreError> {
+    Ok(match status {
         0 => Stored::Accepted,
         1 => Stored::Hidden,
         2 => Stored::Waiting,
         3 => Stored::Rejected,
         _ => return Err(StoreError::Damaged),
-    };
-    Ok((event.map_err(|_| StoreError::Damaged)?, status))
+    })
 }
 
 #[cfg(test)]
@@ -554,24 +628,29 @@ mod tests {
 
     #[test]
     fn old_database_is_upgraded() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("history.db");
-        let (group, _, _, events) = two_member_group();
-        let mut store = Store::open(&path).unwrap();
-        store.set_group(group).unwrap();
-        store.insert(&events[0], Stored::Accepted).unwrap();
-        // What the first version left behind.
-        store
-            .batch("DROP TABLE reads; DROP TABLE pictures; PRAGMA user_version = 1")
-            .unwrap();
-        drop(store);
+        for version in 1..SCHEMA_VERSION {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(SCHEMA).unwrap();
+            if version > 1 {
+                db.execute_batch(SCHEMA_2).unwrap();
+            }
+            db.pragma_update(None, "user_version", version).unwrap();
+            let (group, _, _, events) = two_member_group();
+            let mut store = Store { db };
+            store.set_group(group).unwrap();
+            store.insert(&events[0], Stored::Accepted).unwrap();
+            drop(store);
 
-        let store = Store::open(&path).unwrap();
-        assert_eq!(store.group().unwrap(), Some(group));
-        assert_eq!(all(&store), [(events[0].id, Stored::Accepted)]);
-        store.batch("SELECT * FROM reads").unwrap();
-        drop(store);
-        assert!(Store::open(&path).is_ok());
+            let store = Store::open(&path).unwrap();
+            assert_eq!(store.group().unwrap(), Some(group));
+            assert_eq!(all(&store), [(events[0].id, Stored::Accepted)]);
+            assert_eq!(store.control_events().unwrap(), events[..1]);
+            store.batch("SELECT * FROM reads").unwrap();
+            drop(store);
+            assert!(Store::open(&path).is_ok());
+        }
     }
 
     #[test]

@@ -214,6 +214,25 @@ fn status_changes_only_after_the_event_itself() {
     assert_eq!(status, Status::Active(Role::Member));
 }
 
+/// Borya has been suspended, and nobody else has to be looked at again.
+#[test]
+fn only_what_a_change_concerns_is_judged_again() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    let before = Timeline::build(g, &events);
+    let suspended = anya.emit(g, None, suspend(&borya, true), 5_000);
+    events.push(suspended.clone());
+    let after = Timeline::build(g, &events);
+
+    let mut again = Rejudge::default();
+    after.compare(&before, &mut again);
+    assert_eq!(again.authors, [borya.user.id()].into());
+    assert_eq!(again.events, [suspended.id].into());
+
+    let mut nothing = Rejudge::default();
+    after.compare(&after, &mut nothing);
+    assert_eq!(nothing, Rejudge::default());
+}
+
 #[test]
 fn content_events_are_not_judged_here() {
     let (g, mut anya, _, mut events) = two_member_group();

@@ -79,6 +79,15 @@ pub struct Member {
     pub devices: Devices,
 }
 
+/// What has to be judged again after the group has changed.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Rejudge {
+    /// Everything these people have ever written.
+    pub authors: BTreeSet<UserId>,
+    /// Control events.
+    pub events: BTreeSet<EventId>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Timeline {
     group: GroupId,
@@ -162,6 +171,19 @@ impl Timeline {
     /// `None` for events that are not control events or were not in `build`.
     pub fn control_verdict(&self, id: &EventId) -> Option<Result<(), Reject>> {
         self.verdicts.get(id).copied()
+    }
+
+    /// Adds everything on which this timeline and an older one may disagree.
+    pub fn compare(&self, old: &Timeline, again: &mut Rejudge) {
+        let authors = self.devices.keys().chain(old.devices.keys());
+        let authors = authors.chain(self.changes.keys()).chain(old.changes.keys());
+        again.authors.extend(authors.filter(|user| {
+            self.devices.get(user) != old.devices.get(user)
+                || self.changes.get(user) != old.changes.get(user)
+        }));
+        let events = self.verdicts.keys().chain(old.verdicts.keys());
+        let changed = |id: &&EventId| self.verdicts.get(id) != old.verdicts.get(id);
+        again.events.extend(events.filter(changed));
     }
 
     /// Finds what counts whatever its place in the order: certificates, and

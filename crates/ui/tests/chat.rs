@@ -1,0 +1,488 @@
+//! The group screen.
+
+mod common;
+
+use std::collections::HashMap;
+
+use aravan_protocol::EventId;
+use aravan_ui::link::{Avatar, Command, Group, Message, Question, Update};
+use common::{BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, user};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
+
+fn row(message: &Message) -> gpui_kit::ElementId {
+    id("message", message.id.0)
+}
+
+fn top(desk: &mut Desk, message: &Message) -> f32 {
+    f32::from(desk.see(row(message)).expect("not drawn").bounds().top())
+}
+
+/// More than fits on the screen.
+fn many(count: u64) -> Vec<Message> {
+    (0..count)
+        .map(|n| said(BORYA, n * 10, &format!("сообщение {n}")))
+        .collect()
+}
+
+fn scroll(desk: &mut Desk, points: f32) {
+    let delta = ScrollDelta::Pixels(point(px(0.), px(points)));
+    desk.at(|window, cx| {
+        let place = window.find("channel-name").bounds().center() + point(px(0.), px(300.));
+        window.dispatch_event(
+            ScrollEvent {
+                position: place,
+                delta,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn channel_is_loaded_and_read(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.hear(Update::Group(group()));
+    let orders = desk.orders();
+    assert!(matches!(orders[..], [Command::Load { channel, .. }] if channel == channel_id(1)));
+    desk.page(1, vec![said(BORYA, 0, "привет")], true);
+    let orders = desk.orders();
+    assert!(matches!(orders[..], [Command::Look(Some(channel))] if channel == channel_id(1)));
+}
+
+#[gpui_kit::test]
+fn messages_are_shown_in_order(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (first, second, third) = (
+        said(BORYA, 0, "раз"),
+        said(ME, 10, "два"),
+        said(BORYA, 20, "три"),
+    );
+    desk.message(third.clone());
+    desk.message(first.clone());
+    desk.message(second.clone());
+    let tops = [&first, &second, &third].map(|message| top(&mut desk, message));
+    assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
+    assert_eq!(desk.label(row(&second)).unwrap(), "Аня: два");
+}
+
+#[gpui_kit::test]
+fn neighbours_share_one_name(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let page = vec![
+        said(BORYA, 0, "раз"),
+        said(BORYA, 1, "два"),
+        said(ME, 2, "три"),
+        said(ME, 30, "четыре"),
+    ];
+    desk.page(1, page.clone(), true);
+    let mut named = |message: &Message| desk.label(id("name", message.id.0));
+    assert_eq!(named(&page[0]).unwrap(), "Боря");
+    assert_eq!(named(&page[1]), None);
+    assert_eq!(named(&page[2]).unwrap(), "Аня");
+    assert_eq!(named(&page[3]).unwrap(), "Аня");
+}
+
+#[gpui_kit::test]
+fn enter_sends_and_clears_the_field(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("  привет ");
+    desk.press("enter");
+    let orders = desk.orders();
+    let [Command::Send { text, reply_to, .. }] = &orders[..] else {
+        panic!("not a message");
+    };
+    assert_eq!(text, "привет");
+    assert!(reply_to.is_none());
+    assert_eq!(desk.field(), "");
+    desk.press("enter");
+    desk.write("   ");
+    desk.press("enter");
+    assert!(desk.orders().is_empty(), "nothing to send");
+}
+
+#[gpui_kit::test]
+fn shift_enter_makes_a_new_line(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("раз");
+    desk.press("shift-enter");
+    desk.write("два");
+    assert!(desk.orders().is_empty());
+    assert_eq!(desk.field(), "раз\nдва");
+}
+
+#[gpui_kit::test]
+fn failed_message_stays_in_the_field(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("важное");
+    desk.press("enter");
+    let Command::Send { draft, .. } = desk.orders().remove(0) else {
+        panic!("not a message");
+    };
+    desk.write("ещё");
+    desk.hear(Update::Failed {
+        draft: Some(draft),
+        text: "Диск заполнен".into(),
+    });
+    assert_eq!(desk.field(), "важное\nещё");
+    assert_eq!(desk.label("not-sent").unwrap(), "Диск заполнен");
+    desk.write("!");
+    assert!(desk.see("not-sent").is_none());
+}
+
+#[gpui_kit::test]
+fn failed_message_waits_in_its_channel(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("важное");
+    desk.press("enter");
+    let Command::Send { draft, .. } = desk.orders().remove(0) else {
+        panic!("not a message");
+    };
+    desk.click(id("channel", [2; 32]));
+    desk.hear(Update::Failed {
+        draft: Some(draft),
+        text: "Диск заполнен".into(),
+    });
+    assert_eq!(desk.field(), "");
+    desk.click(id("channel", [1; 32]));
+    assert_eq!(desk.field(), "важное");
+}
+
+#[gpui_kit::test]
+fn up_arrow_edits_the_last_own_message(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let own = said(ME, 1, "превет");
+    let page = vec![said(ME, 0, "старое"), own.clone(), said(BORYA, 2, "?")];
+    desk.page(1, page, true);
+    desk.orders();
+    desk.click_label("Сообщение");
+    desk.press("up");
+    assert_eq!(desk.field(), "превет");
+    assert_eq!(desk.label("purpose").unwrap(), "Исправляешь сообщение");
+    desk.press("escape");
+    assert_eq!(desk.field(), "");
+    assert!(desk.see("purpose").is_none());
+
+    desk.press("up");
+    desk.write("!");
+    desk.press("enter");
+    let orders = desk.orders();
+    let [Command::Edit { id, text, .. }] = &orders[..] else {
+        panic!("not a correction");
+    };
+    assert!(*id == own.id);
+    assert_eq!(text, "превет!");
+    assert_eq!(desk.field(), "");
+}
+
+#[gpui_kit::test]
+fn answer_goes_with_the_message(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let question = said(BORYA, 0, "во сколько?");
+    desk.page(1, vec![question.clone()], true);
+    desk.orders();
+    desk.at(|window, cx| window.right_click(row(&question), cx));
+    desk.click_label("Ответить");
+    assert_eq!(desk.label("purpose").unwrap(), "Отвечаешь: Боря");
+    desk.write("в восемь");
+    desk.press("enter");
+    let orders = desk.orders();
+    let [Command::Send { reply_to, .. }] = &orders[..] else {
+        panic!("not an answer");
+    };
+    assert!(*reply_to == Some(question.id));
+    assert!(desk.see("purpose").is_none());
+}
+
+#[gpui_kit::test]
+fn other_people_cannot_be_edited(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let theirs = said(BORYA, 0, "моё");
+    desk.page(1, vec![theirs.clone()], true);
+    desk.at(|window, cx| window.right_click(row(&theirs), cx));
+    assert!(desk.sees_label("Скопировать"));
+    assert!(!desk.sees_label("Исправить"));
+    assert!(!desk.sees_label("Удалить"));
+    desk.click_label("Скопировать");
+    let copied = desk.cx.read_from_clipboard().unwrap();
+    assert_eq!(copied.text().unwrap(), "моё");
+}
+
+#[gpui_kit::test]
+fn deleting_asks_first(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let mut admin = group();
+    admin.people[0].admin = true;
+    desk.hear(Update::Group(admin));
+    let theirs = said(BORYA, 0, "чужое");
+    desk.page(1, vec![theirs.clone()], true);
+    desk.orders();
+    desk.at(|window, cx| window.right_click(row(&theirs), cx));
+    desk.click_label("Удалить");
+    assert!(desk.orders().is_empty(), "not yet");
+    desk.press("escape");
+    assert!(desk.orders().is_empty());
+
+    desk.at(|window, cx| window.right_click(row(&theirs), cx));
+    desk.click_label("Удалить");
+    desk.click_label("Удалить");
+    let orders = desk.orders();
+    assert!(matches!(orders[..], [Command::Delete(id)] if id == theirs.id));
+    desk.message(Message {
+        text: None,
+        ..theirs.clone()
+    });
+    assert_eq!(desk.label(row(&theirs)).unwrap(), "Сообщение удалено");
+}
+
+#[gpui_kit::test]
+fn reading_old_messages_is_not_interrupted(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let page = many(50);
+    desk.page(1, page.clone(), true);
+    desk.orders();
+    scroll(&mut desk, 900.);
+    assert!(matches!(desk.orders()[..], [Command::Look(None)]));
+    let shown = page.iter().rev().find(|message| {
+        let row = desk.see(row(message));
+        row.is_some_and(|row| row.visible())
+    });
+    let shown = shown.unwrap().clone();
+    let before = top(&mut desk, &shown);
+    desk.message(said(BORYA, 1000, "новое"));
+    assert_eq!(top(&mut desk, &shown), before);
+    desk.hear(Update::Stale);
+    let mut page = page;
+    page.push(said(BORYA, 1000, "новое"));
+    page.push(said(BORYA, 1001, "и ещё"));
+    desk.page(1, page, true);
+    assert!((top(&mut desk, &shown) - before).abs() < 1.);
+    assert!(
+        desk.orders()
+            .iter()
+            .all(|order| matches!(order, Command::Load { .. }))
+    );
+    scroll(&mut desk, -5000.);
+    assert!(matches!(desk.orders()[..], [Command::Look(Some(_))]));
+}
+
+#[gpui_kit::test]
+fn new_message_is_in_sight_at_the_end(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.page(1, many(50), true);
+    let new = said(BORYA, 1000, "новое");
+    desk.message(new.clone());
+    assert!(desk.see(row(&new)).unwrap().visible());
+}
+
+#[gpui_kit::test]
+fn older_page_is_asked_for_once(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let page: Vec<_> = many(100).split_off(50);
+    let first = page[0].clone();
+    desk.page(1, page, false);
+    desk.orders();
+    scroll(&mut desk, 20_000.);
+    let older = |orders: Vec<Command>| {
+        let older = |order: &Command| matches!(order, Command::Older { .. });
+        orders.iter().filter(|order| older(order)).count()
+    };
+    assert_eq!(older(desk.orders()), 1);
+    scroll(&mut desk, 100.);
+    assert_eq!(older(desk.orders()), 0);
+    let before = top(&mut desk, &first);
+    let mut messages = many(100);
+    messages.truncate(50);
+    desk.hear(Update::Page {
+        channel: channel_id(1),
+        messages,
+        whole: true,
+        older: true,
+    });
+    let moved = top(&mut desk, &first) - before;
+    // The date above it is gone, the message itself is where it was.
+    assert!(moved.abs() < 60., "{moved}");
+}
+
+#[gpui_kit::test]
+fn long_words_do_not_widen_the_window(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let mut long = group();
+    long.name = "Г".repeat(120);
+    long.channels[0].name = "к".repeat(60);
+    long.people[1].name = "Ы".repeat(60);
+    desk.hear(Update::Group(long));
+    let page = vec![
+        said(BORYA, 0, &"А".repeat(4000)),
+        said(BORYA, 1, &format!("https://ya.ru/{}", "a".repeat(2000))),
+        said(ME, 9, &"строка\n".repeat(100)),
+    ];
+    desk.page(1, page.clone(), true);
+    desk.cx
+        .simulate_window_resize(desk.window, gpui_kit::size(px(720.), px(480.)));
+    let elements = desk.at(|window, _| window.elements());
+    for element in elements.iter().filter(|element| element.visible()) {
+        let right = f32::from(element.bounds().right());
+        assert!(right <= 720.5, "{:?} ends at {right}", element.path());
+    }
+    let field = desk.at(|window, _| window.find_by_label("Сообщение").bounds());
+    assert!(field.bottom() <= px(480.));
+}
+
+#[gpui_kit::test]
+fn switching_the_channel_keeps_the_draft(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("недописанное");
+    desk.click(id("channel", [2; 32]));
+    assert_eq!(desk.label("channel-name").unwrap(), "игры");
+    assert_eq!(desk.field(), "");
+    desk.write("другое");
+    desk.click(id("channel", [1; 32]));
+    assert_eq!(desk.field(), "недописанное");
+    desk.click(id("channel", [2; 32]));
+    assert_eq!(desk.field(), "другое");
+}
+
+#[gpui_kit::test]
+fn links_open_in_the_browser(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let message = said(BORYA, 0, "https://ya.ru/a");
+    desk.page(1, vec![message.clone()], true);
+    let text = desk.at(|window, _| window.find(row(&message)).bounds());
+    // Past the picture and the name.
+    let place = text.origin + point(px(90.), text.size.height - px(14.));
+    gpui_kit::VisualTestContext::from_window(desk.window, desk.cx)
+        .simulate_click(place, gpui_kit::Modifiers::default());
+    assert_eq!(desk.cx.opened_url().as_deref(), Some("https://ya.ru/a"));
+}
+
+#[gpui_kit::test]
+fn unread_messages_are_counted(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(Update::Unread(HashMap::from([(channel_id(2), 120)])));
+    assert_eq!(desk.label(id("unread", [2; 32])).unwrap(), "99+");
+    desk.hear(Update::Unread(HashMap::new()));
+    assert!(desk.see(id("unread", [2; 32])).is_none());
+}
+
+#[gpui_kit::test]
+fn channel_is_created_and_opened(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("new-channel");
+    desk.write("кино");
+    desk.press("enter");
+    let orders = desk.orders();
+    let created = |order: &Command| matches!(order, Command::AddChannel(name) if name == "кино");
+    assert!(orders.iter().any(created));
+    desk.hear(Update::Show(channel_id(2)));
+    assert_eq!(desk.label("channel-name").unwrap(), "игры");
+}
+
+#[gpui_kit::test]
+fn invite_is_shown_only_to_the_admin(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    assert!(desk.see("invite").is_none());
+    let mut admin = group();
+    admin.people[0].admin = true;
+    desk.hear(Update::Group(admin));
+    desk.orders();
+    desk.click("invite");
+    assert!(matches!(
+        desk.orders()[..],
+        [Command::Ask(Question::Invite)]
+    ));
+    let link = "aravan://join/abc";
+    desk.hear(Update::Secret(Question::Invite, link.into()));
+    assert_eq!(desk.label("secret-link").unwrap(), link);
+    desk.click("copy");
+    let copied = desk.cx.read_from_clipboard().unwrap();
+    assert_eq!(copied.text().unwrap(), link);
+}
+
+#[gpui_kit::test]
+fn chosen_picture_becomes_the_avatar(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let photo = folder.path().join("я.png");
+    image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 10, 10, 255]))
+        .save(&photo)
+        .unwrap();
+    let choose = |desk: &mut Desk, file: std::path::PathBuf| {
+        desk.click("myself");
+        desk.click_label("Поставить аву…");
+        desk.cx.simulate_path_prompt_response(|_| Some(vec![file]));
+        desk.orders()
+    };
+    let orders = choose(&mut desk, photo);
+    let [Command::Avatar(Some(picture))] = &orders[..] else {
+        panic!("not a picture");
+    };
+    let picture = image::load_from_memory(picture).unwrap();
+    assert_eq!((picture.width(), picture.height()), (256, 256));
+
+    let film = folder.path().join("film.png");
+    std::fs::write(&film, b"not a picture").unwrap();
+    assert!(choose(&mut desk, film).is_empty());
+    let shown = desk.at(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.notifications(cx).len()
+    });
+    assert_eq!(shown, 1, "it is explained");
+}
+
+#[gpui_kit::test]
+fn avatar_can_be_taken_away(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("myself");
+    assert!(!desk.sees_label("Убрать аву"));
+    desk.press("escape");
+    let mut with_avatar: Group = group();
+    // A friend may send anything instead of a picture.
+    for person in &mut with_avatar.people {
+        person.avatar = Some(Avatar {
+            hash: aravan_protocol::BlobHash([9; 32]),
+            data: (*b"garbage").into(),
+        });
+    }
+    desk.hear(Update::Group(with_avatar));
+    desk.orders();
+    desk.click("myself");
+    desk.click_label("Убрать аву");
+    assert!(matches!(desk.orders()[..], [Command::Avatar(None)]));
+}
+
+#[gpui_kit::test]
+fn friends_who_are_here_come_first(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let mut many = group();
+    many.people[1].online = false;
+    many.people.push(person(3, "Вася"));
+    desk.hear(Update::Group(many));
+    let mut place = |n| desk.see(id("friend", user(n).0)).unwrap();
+    assert_eq!(place(3).label(), Some("Вася, в сети"));
+    assert_eq!(place(BORYA).label(), Some("Боря, не в сети"));
+    assert!(place(3).bounds().top() < place(BORYA).bounds().top());
+    assert!(desk.see(id("friend", user(ME).0)).is_none());
+}
+
+#[gpui_kit::test]
+fn lost_reply_and_an_empty_channel_are_drawn(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    assert!(desk.see("empty").is_some());
+    let mut answer = said(BORYA, 0, "ага");
+    answer.reply = Some(aravan_ui::link::Reply {
+        to: EventId([7; 32]),
+        author: None,
+        text: None,
+    });
+    desk.message(answer.clone());
+    assert!(desk.see("empty").is_none());
+    assert!(desk.see(row(&answer)).unwrap().visible());
+}

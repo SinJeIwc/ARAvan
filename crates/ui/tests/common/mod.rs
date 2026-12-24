@@ -1,0 +1,195 @@
+//! A window without the rest of the program: the test plays the engine.
+#![allow(dead_code)]
+
+use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Update};
+use aravan_ui::{AppWindow, look};
+use gpui_kit::base::Root;
+use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext,
+    Window, px, size,
+};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+pub const ME: u8 = 1;
+pub const BORYA: u8 = 2;
+/// 25 December 2026, noon in London.
+pub const NOON: u64 = 1_798_200_000_000;
+
+pub struct Desk<'a> {
+    pub cx: &'a mut TestAppContext,
+    pub window: AnyWindowHandle,
+    pub updates: UnboundedSender<Update>,
+    commands: UnboundedReceiver<Command>,
+}
+
+pub fn open(cx: &mut TestAppContext) -> Desk<'_> {
+    cx.update(|cx| {
+        look::init(cx);
+    });
+    let (commands, inbox) = unbounded_channel();
+    let (updates, news) = unbounded_channel();
+    let link = Link {
+        commands,
+        updates: news,
+    };
+    let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+        let view = cx.new(|cx| AppWindow::new(link, window, cx));
+        Root::new(view, window, cx)
+    });
+    let mut desk = Desk {
+        cx,
+        window: window.into(),
+        updates,
+        commands: inbox,
+    };
+    desk.at(|window, _| window.activate_window());
+    desk
+}
+
+/// A window with a group and an empty channel before the eyes.
+pub fn open_group(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = open(cx);
+    desk.hear(Update::Group(group()));
+    desk.page(1, vec![], true);
+    desk.orders();
+    desk
+}
+
+impl Desk<'_> {
+    pub fn at<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        self.cx.run_until_parked();
+        let done = self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            let done = act(window, cx);
+            window.render_frame(cx);
+            done
+        });
+        self.cx.run_until_parked();
+        done.unwrap()
+    }
+
+    pub fn hear(&mut self, update: Update) {
+        assert!(self.updates.send(update).is_ok());
+        self.at(|_, _| ());
+    }
+
+    pub fn page(&mut self, channel: u8, messages: Vec<Message>, whole: bool) {
+        self.hear(Update::Page {
+            channel: channel_id(channel),
+            messages,
+            whole,
+            older: false,
+        });
+    }
+
+    pub fn message(&mut self, message: Message) {
+        let channel = channel_id(1);
+        self.hear(Update::Message { channel, message });
+    }
+
+    /// Everything the window has asked for since the last time.
+    pub fn orders(&mut self) -> Vec<Command> {
+        self.cx.run_until_parked();
+        std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
+    }
+
+    pub fn click(&mut self, id: impl Into<ElementId>) {
+        self.at(|window, cx| window.click(id, cx));
+    }
+
+    /// Clicks a menu item or a field by what is written on it.
+    pub fn click_label(&mut self, label: &str) {
+        let place = self.at(|window, _| {
+            // A menu lies over buttons that say the same.
+            let mut found = window.find_all_by_label(label).into_iter();
+            let found = found.rfind(|found| found.visible());
+            found.expect("nothing says that").bounds().center()
+        });
+        VisualTestContext::from_window(self.window, self.cx)
+            .simulate_click(place, Modifiers::default());
+    }
+
+    pub fn write(&mut self, text: &str) {
+        self.at(|window, cx| window.input(text, cx));
+    }
+
+    pub fn press(&mut self, key: &str) {
+        self.at(|window, cx| window.press(key, cx));
+    }
+
+    pub fn see(&mut self, id: impl Into<ElementId>) -> Option<ElementSnapshot> {
+        self.at(|window, _| window.try_find(id))
+    }
+
+    pub fn label(&mut self, id: impl Into<ElementId>) -> Option<String> {
+        let found = self.see(id)?;
+        found.label().map(ToString::to_string)
+    }
+
+    pub fn sees_label(&mut self, label: &str) -> bool {
+        self.at(|window, _| window.try_find_by_label(label).is_some())
+    }
+
+    /// What is written in the field for messages.
+    pub fn field(&mut self) -> String {
+        self.at(|window, _| {
+            let field = window.find_by_label("Сообщение");
+            field.value().unwrap_or_default().to_string()
+        })
+    }
+}
+
+pub fn id(kind: &'static str, hash: [u8; 32]) -> ElementId {
+    (kind, u64::from_be_bytes(hash[..8].try_into().unwrap())).into()
+}
+
+pub fn user(n: u8) -> UserId {
+    UserId([n; 32])
+}
+
+pub fn channel_id(n: u8) -> ChannelId {
+    ChannelId(EventId([n; 32]))
+}
+
+pub fn person(n: u8, name: &str) -> Person {
+    Person {
+        id: user(n),
+        name: name.into(),
+        admin: false,
+        suspended: false,
+        online: true,
+        avatar: None,
+    }
+}
+
+pub fn group() -> Group {
+    let channel = |n, name: &str| Channel {
+        id: channel_id(n),
+        name: name.into(),
+    };
+    Group {
+        name: "Наши".into(),
+        me: user(ME),
+        channels: vec![channel(1, "общий"), channel(2, "игры")],
+        people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
+    }
+}
+
+/// `minute` is counted from noon.
+pub fn said(author: u8, minute: u64, text: &str) -> Message {
+    let mut hash = [author; 32];
+    hash[..8].copy_from_slice(&minute.to_be_bytes());
+    Message {
+        id: EventId(hash),
+        author: user(author),
+        at: Hlc {
+            ms: NOON + minute * 60_000,
+            c: 0,
+        },
+        text: Some(text.into()),
+        edited: false,
+        reply: None,
+    }
+}

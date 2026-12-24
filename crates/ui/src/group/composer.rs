@@ -1,0 +1,331 @@
+//! The field at the bottom: new messages, replies and corrections.
+
+use std::collections::HashMap;
+
+use aravan_protocol::{ChannelId, EventId};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Escape, InputEvent, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Disableable, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, Context, Entity, SharedString, Window, div};
+
+use super::GroupScreen;
+use crate::link::Command;
+use crate::look::{Look, dp};
+use crate::words;
+use crate::words::group as say;
+
+pub struct Composer {
+    field: Entity<TextareaState>,
+    purpose: Purpose,
+    /// What was not finished in other channels.
+    drafts: HashMap<ChannelId, Draft>,
+    /// Messages that may still come back.
+    sending: HashMap<u64, (ChannelId, Draft)>,
+    next: u64,
+    trouble: Option<SharedString>,
+}
+
+#[derive(Default)]
+struct Draft {
+    text: String,
+    purpose: Purpose,
+}
+
+impl Draft {
+    /// Together with what has been written since.
+    fn before(mut self, written: String) -> Draft {
+        match &mut self.purpose {
+            Purpose::Edit { aside, .. } => *aside = written,
+            _ if written.trim().is_empty() => {}
+            _ => self.text = format!("{}\n{written}", self.text),
+        }
+        self
+    }
+}
+
+#[derive(Default, Clone, PartialEq)]
+enum Purpose {
+    #[default]
+    Say,
+    Reply(EventId),
+    Edit {
+        id: EventId,
+        /// What was in the field before.
+        aside: String,
+    },
+}
+
+impl Composer {
+    pub fn new(window: &mut Window, cx: &mut Context<GroupScreen>) -> Composer {
+        let field = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .submit_on_enter(true)
+        });
+        Composer {
+            field,
+            purpose: Purpose::Say,
+            drafts: HashMap::new(),
+            sending: HashMap::new(),
+            next: 0,
+            trouble: None,
+        }
+    }
+
+    pub fn field(&self) -> &Entity<TextareaState> {
+        &self.field
+    }
+
+    pub fn sent(&mut self, draft: u64) {
+        self.sending.remove(&draft);
+    }
+
+    fn text(&self, cx: &App) -> String {
+        self.field.read(cx).value().to_string()
+    }
+
+    fn set(&self, text: &str, window: &mut Window, cx: &mut App) {
+        self.field.update(cx, |field, cx| {
+            field.set_value(text.to_string(), window, cx);
+            field.set_selected_range(text.len()..text.len(), cx);
+            field.focus(window, cx);
+        });
+    }
+}
+
+impl GroupScreen {
+    pub fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
+            InputEvent::Change => {
+                self.composer.trouble = None;
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(channel) = self.channel else { return };
+        let text = self.composer.text(cx).trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let draft = self.composer.next;
+        self.composer.next += 1;
+        self.composer.trouble = None;
+        let purpose = std::mem::take(&mut self.composer.purpose);
+        let kept = Draft {
+            text: text.clone(),
+            purpose: purpose.clone(),
+        };
+        self.composer.sending.insert(draft, (channel, kept));
+        match purpose {
+            Purpose::Edit { id, aside } => {
+                self.composer.set(&aside, window, cx);
+                self.send(Command::Edit { draft, id, text });
+            }
+            purpose => {
+                self.composer.set("", window, cx);
+                self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
+                self.send(Command::Send {
+                    draft,
+                    channel,
+                    text,
+                    reply_to: match purpose {
+                        Purpose::Reply(id) => Some(id),
+                        _ => None,
+                    },
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// Puts the text back, and nothing written since is lost.
+    pub fn not_sent(
+        &mut self,
+        draft: u64,
+        trouble: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((channel, returned)) = self.composer.sending.remove(&draft) else {
+            return;
+        };
+        if self.channel != Some(channel) {
+            let written = self.composer.drafts.remove(&channel).unwrap_or_default();
+            let draft = returned.before(written.text);
+            self.composer.drafts.insert(channel, draft);
+            return;
+        }
+        let draft = returned.before(self.composer.text(cx));
+        self.composer.purpose = draft.purpose;
+        self.composer.set(&draft.text, window, cx);
+        self.composer.trouble = Some(trouble.into());
+    }
+
+    pub fn keep_draft(&mut self, cx: &App) {
+        if let Some(channel) = self.channel {
+            let draft = Draft {
+                text: self.composer.text(cx),
+                purpose: std::mem::take(&mut self.composer.purpose),
+            };
+            self.composer.drafts.insert(channel, draft);
+        }
+    }
+
+    pub fn bring_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let channel = self.channel;
+        let draft = channel.and_then(|channel| self.composer.drafts.remove(&channel));
+        let draft = draft.unwrap_or_default();
+        self.composer.purpose = draft.purpose;
+        self.composer.trouble = None;
+        self.composer.set(&draft.text, window, cx);
+        let name = self.current().map(|channel| words::write_to(&channel.name));
+        self.composer.field.update(cx, |field, cx| {
+            field.set_placeholder(name.unwrap_or_default(), window, cx);
+        });
+    }
+
+    pub fn reply(&mut self, id: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop(window, cx);
+        self.composer.purpose = Purpose::Reply(id);
+        let field = self.composer.field.clone();
+        field.update(cx, |field, cx| field.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn edit(&mut self, id: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.feed.get(id);
+        let Some(text) = message.and_then(|message| message.text.clone()) else {
+            return;
+        };
+        self.stop(window, cx);
+        let aside = self.composer.text(cx);
+        self.composer.purpose = Purpose::Edit { id, aside };
+        self.composer.set(&text, window, cx);
+        cx.notify();
+    }
+
+    fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.composer.purpose != Purpose::Say || !self.composer.text(cx).is_empty() {
+            return false;
+        }
+        let mut last = self.feed.messages().iter().rev();
+        let own = last.find(|message| message.author == self.group.me && message.text.is_some());
+        let Some(id) = own.map(|message| message.id) else {
+            return false;
+        };
+        self.edit(id, window, cx);
+        true
+    }
+
+    /// Neither replying nor correcting any more.
+    fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let purpose = std::mem::take(&mut self.composer.purpose);
+        if let Purpose::Edit { aside, .. } = &purpose {
+            self.composer.set(aside, window, cx);
+        }
+        self.composer.trouble = None;
+        cx.notify();
+        purpose != Purpose::Say
+    }
+
+    pub fn composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let about = match &self.composer.purpose {
+            Purpose::Say => None,
+            Purpose::Reply(id) => {
+                let author = self.feed.get(*id).map(|message| message.author);
+                let name = author.map(|author| self.name_of(author));
+                let name = name.unwrap_or(say::UNKNOWN.into());
+                Some((words::replying_to(&name).into(), say::STOP_REPLYING))
+            }
+            Purpose::Edit { .. } => Some((SharedString::from(say::EDITING), say::STOP_EDITING)),
+        };
+        let about = about.map(|(what, stop)| {
+            let what = div()
+                .id("purpose")
+                .test_support()
+                .aria_label(what.clone())
+                .flex_1()
+                .truncate()
+                .text_size(dp(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child(what);
+            let stop = Button::new("stop")
+                .ghost()
+                .icon(IconName::X)
+                .tooltip(stop)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.stop(window, cx);
+                }));
+            h_flex()
+                .w_full()
+                .pl(dp(18.))
+                .pr(dp(8.))
+                .pt(dp(6.))
+                .child(what)
+                .child(stop)
+        });
+        let trouble = self.composer.trouble.clone().map(|trouble| {
+            div()
+                .id("not-sent")
+                .test_support()
+                .aria_label(trouble.clone())
+                .px(dp(18.))
+                .pb(dp(8.))
+                .text_size(dp(13.))
+                .text_color(cx.theme().danger)
+                .child(trouble)
+        });
+        let empty = self.composer.text(cx).trim().is_empty();
+        let send = Button::new("send")
+            .primary()
+            .icon(IconName::ArrowUp)
+            .size(dp(34.))
+            .mb(dp(2.))
+            .tooltip(words::group::SEND)
+            .disabled(empty)
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let line = h_flex()
+            .w_full()
+            .items_end()
+            .gap(dp(8.))
+            // The field adds ten more on its own.
+            .pl(dp(8.))
+            .pr(dp(8.))
+            .py(dp(6.))
+            .child(
+                div().flex_1().min_w_0().child(
+                    Textarea::new(&self.composer.field)
+                        .aria_label(say::MESSAGE)
+                        .appearance(false)
+                        .text_size(dp(15.)),
+                ),
+            )
+            .child(send);
+        v_flex()
+            .flex_none()
+            .mx(dp(14.))
+            .mb(dp(14.))
+            .rounded(dp(12.))
+            .bg(cx.theme().faint().opacity(0.07))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.edit_last(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                if !this.stop(window, cx) {
+                    cx.propagate();
+                }
+            }))
+            .children(about)
+            .child(line)
+            .children(trouble)
+    }
+}

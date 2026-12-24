@@ -1,0 +1,247 @@
+//! Avatars: drawn ones for those who have not chosen their own, and everything
+//! that happens to an uploaded picture.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::sync::{Arc, LazyLock};
+
+use aravan_protocol::{MAX_AVATAR_BYTES, UserId};
+use gpui_kit::{Img, ObjectFit, RenderImage, Styled, StyledImage, img};
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+
+/// The largest size on the screen is 96 points, and screens may be doubled.
+const SHOWN: u32 = 192;
+/// What is sent to friends.
+const SENT: u32 = 256;
+/// A photo of 50 megapixels.
+const MAX_FILE_SIDE: u32 = 12_000;
+const MAX_FILE_MEMORY: u64 = 256 * 1024 * 1024;
+
+static DRAWN: LazyLock<Vec<(&str, Arc<RenderImage>)>> = LazyLock::new(|| {
+    macro_rules! faces {
+        ($($name:literal)*) => {
+            vec![$((
+                $name,
+                built_in(include_bytes!(concat!("../../assets/faces/", $name, ".png"))),
+            )),*]
+        };
+    }
+    faces!["balloon" "cactus" "cat" "daisy" "egg" "fox" "ghost" "melon"
+           "moon" "mountains" "mushroom" "planet" "robot" "shades" "sunset" "whale"]
+});
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NotAPicture;
+
+/// A round picture of a person.
+pub fn face(picture: Arc<RenderImage>, points: f32) -> Img {
+    img(picture)
+        .size(super::dp(points))
+        .flex_none()
+        .rounded_full()
+        .object_fit(ObjectFit::Cover)
+}
+
+/// A drawn picture by the name of its file.
+pub fn drawn(name: &str) -> Arc<RenderImage> {
+    let found = DRAWN.iter().find(|(known, _)| *known == name);
+    found.unwrap_or(&DRAWN[0]).1.clone()
+}
+
+/// Which drawn picture everyone gets. All friends see the same, and no two are
+/// alike while there are enough of them.
+pub fn hand_out(people: &[UserId]) -> BTreeMap<UserId, Arc<RenderImage>> {
+    let mut people = people.to_vec();
+    people.sort();
+    let mut taken = vec![false; DRAWN.len()];
+    let mut handed = BTreeMap::new();
+    for user in people {
+        let first = usize::from(user.0[0]) % DRAWN.len();
+        let mut order = (first..DRAWN.len()).chain(0..first);
+        let free = order.find(|&i| !taken[i]).unwrap_or(first);
+        taken[free] = true;
+        handed.insert(user, DRAWN[free].1.clone());
+    }
+    handed
+}
+
+/// Reads an avatar that a friend has sent. It may be anything at all.
+pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let picture = decode(bytes, &[ImageFormat::Png, ImageFormat::Jpeg], 1024).ok()?;
+    Some(shown(square(picture, SHOWN)))
+}
+
+/// Makes an avatar of a file: a small square without the place and the time
+/// that phones write into photos.
+pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
+    use ImageFormat::{Gif, Jpeg, Png, WebP};
+    let picture = decode(file, &[Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)?;
+    let picture = square(picture, SENT);
+    if picture.pixels().any(|dot| dot.0[3] < 255) {
+        let mut png = vec![];
+        let written = picture.write_to(&mut Cursor::new(&mut png), Png);
+        if written.is_ok() && png.len() <= MAX_AVATAR_BYTES {
+            return Ok(png);
+        }
+    }
+    let mut jpeg = vec![];
+    let opaque = DynamicImage::ImageRgba8(picture).into_rgb8();
+    let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
+    opaque
+        .write_with_encoder(encoder)
+        .map_err(|_| NotAPicture)?;
+    Ok(jpeg)
+}
+
+fn decode(bytes: &[u8], formats: &[ImageFormat], side: u32) -> Result<DynamicImage, NotAPicture> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| NotAPicture)?;
+    if !reader
+        .format()
+        .is_some_and(|format| formats.contains(&format))
+    {
+        return Err(NotAPicture);
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(side);
+    limits.max_image_height = Some(side);
+    limits.max_alloc = Some(MAX_FILE_MEMORY);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|_| NotAPicture)?;
+    // Phones store photos lying on their side and say how to turn them.
+    let orientation = decoder.orientation().map_err(|_| NotAPicture)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(|_| NotAPicture)?;
+    picture.apply_orientation(orientation);
+    Ok(picture)
+}
+
+/// The middle of the picture.
+fn square(picture: DynamicImage, side: u32) -> RgbaImage {
+    picture
+        .resize_to_fill(side, side, FilterType::CatmullRom)
+        .into_rgba8()
+}
+
+pub(super) fn built_in(png: &[u8]) -> Arc<RenderImage> {
+    let picture = image::load_from_memory(png).expect("our own picture is fine");
+    shown(picture.into_rgba8())
+}
+
+/// GPUI wants blue first.
+fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
+    for Rgba([r, _, b, _]) in picture.pixels_mut() {
+        std::mem::swap(r, b);
+    }
+    Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(picture)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use image::ExtendedColorType::Rgb8;
+    use image::ImageEncoder;
+
+    use super::*;
+
+    const RED: Rgba<u8> = Rgba([220, 30, 30, 255]);
+    const BLUE: Rgba<u8> = Rgba([30, 30, 220, 255]);
+
+    fn encoded(picture: &RgbaImage, format: ImageFormat) -> Vec<u8> {
+        let mut bytes = vec![];
+        let picture = DynamicImage::ImageRgba8(picture.clone());
+        let picture = match format {
+            ImageFormat::Jpeg => picture.into_rgb8().into(),
+            _ => picture,
+        };
+        picture
+            .write_to(&mut Cursor::new(&mut bytes), format)
+            .unwrap();
+        bytes
+    }
+
+    fn user(first: u8) -> UserId {
+        let mut id = [0; 32];
+        id[0] = first;
+        UserId(id)
+    }
+
+    #[test]
+    fn drawn_faces_differ_while_there_are_enough() {
+        // All of them want the same picture.
+        let people: Vec<_> = (0..DRAWN.len() as u8).map(|n| user(n * 16)).collect();
+        let faces = hand_out(&people);
+        let mut ids: Vec<_> = faces.values().map(|face| face.id).collect();
+        ids.sort_by_key(|id| id.0);
+        ids.dedup();
+        assert_eq!(ids.len(), DRAWN.len());
+        let mut reversed = people.clone();
+        reversed.reverse();
+        let same = hand_out(&reversed);
+        assert!(people.iter().all(|who| same[who].id == faces[who].id));
+        let crowd: Vec<_> = (0..40).map(user).collect();
+        assert_eq!(hand_out(&crowd).len(), 40);
+    }
+
+    #[test]
+    fn photo_becomes_a_small_square() {
+        let photo = RgbaImage::from_fn(1_600, 900, |x, _| if x < 800 { RED } else { BLUE });
+        for format in [ImageFormat::Png, ImageFormat::Jpeg, ImageFormat::WebP] {
+            let avatar = prepare(&encoded(&photo, format)).unwrap();
+            assert!(avatar.len() < 20_000, "{}", avatar.len());
+            let picture = image::load_from_memory(&avatar).unwrap().into_rgba8();
+            assert_eq!(picture.dimensions(), (SENT, SENT));
+            assert!(picture.get_pixel(10, 128).0[0] > 180);
+            assert!(picture.get_pixel(246, 128).0[2] > 180);
+            assert!(read(&avatar).is_some());
+        }
+    }
+
+    #[test]
+    fn transparent_picture_stays_transparent() {
+        let mut picture = RgbaImage::new(64, 64);
+        picture.put_pixel(32, 32, RED);
+        let avatar = prepare(&encoded(&picture, ImageFormat::Png)).unwrap();
+        let avatar = image::load_from_memory(&avatar).unwrap().into_rgba8();
+        assert_eq!(avatar.get_pixel(0, 0).0[3], 0);
+    }
+
+    /// A phone held upright: the picture lies on its side, and a note says so.
+    #[test]
+    fn photo_is_turned_upright_and_loses_its_notes() {
+        let lying = RgbaImage::from_fn(200, 200, |x, _| if x < 100 { RED } else { BLUE });
+        let lying = DynamicImage::ImageRgba8(lying).into_rgb8();
+        // TIFF with one entry: orientation 6, turn clockwise. Then a secret.
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+        exif.extend(b"home address");
+        let mut photo = vec![];
+        let mut encoder = JpegEncoder::new(&mut photo);
+        encoder.set_exif_metadata(exif).unwrap();
+        encoder.write_image(&lying, 200, 200, Rgb8).unwrap();
+        let has_secret = |bytes: &[u8]| bytes.windows(12).any(|part| part == b"home address");
+        assert!(has_secret(&photo));
+
+        let avatar = prepare(&photo).unwrap();
+        assert!(!has_secret(&avatar));
+        let picture = image::load_from_memory(&avatar).unwrap().into_rgba8();
+        assert!(picture.get_pixel(128, 10).0[0] > 180, "red is on top now");
+        assert!(picture.get_pixel(128, 246).0[2] > 180);
+    }
+
+    #[test]
+    fn anything_else_is_refused() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>";
+        let png = encoded(&RgbaImage::new(8, 8), ImageFormat::Png);
+        for bytes in [&svg[..], b"", b"MZ\x90", &png[..20]] {
+            assert_eq!(prepare(bytes), Err(NotAPicture));
+            assert!(read(bytes).is_none());
+        }
+        // A few kilobytes that would take gigabytes when opened.
+        let bomb = encoded(&RgbaImage::new(3_000, 3_000), ImageFormat::Png);
+        assert!(bomb.len() < MAX_AVATAR_BYTES);
+        assert!(read(&bomb).is_none());
+        let gif = encoded(&RgbaImage::new(8, 8), ImageFormat::Gif);
+        assert!(read(&gif).is_none(), "friends send only PNG and JPEG");
+    }
+}

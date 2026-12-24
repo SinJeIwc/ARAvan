@@ -96,6 +96,7 @@ fn config(folder: &std::path::Path, keys: Arc<MemoryKeyStore>, known: &[&Core]) 
     Config {
         data_dir: folder.into(),
         keys,
+        sound: Arc::new(aravan_core::sound::NoSound),
         net,
     }
 }

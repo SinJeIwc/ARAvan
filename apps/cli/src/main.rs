@@ -4,6 +4,7 @@
 
 mod chat;
 mod text;
+mod voice;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::sound::{NoSound, Sound};
 use aravan_core::{Config, Core, CoreError, local};
 use clap::{Parser, Subcommand};
 use iroh::RelayUrl;
@@ -148,9 +150,15 @@ fn config(args: &Args) -> Result<Config, String> {
         .iter()
         .map(|text| local::parse(text).ok_or_else(|| format!("Непонятный адрес: {text}")))
         .collect();
+    // Tests must not listen to the room they run in.
+    let sound: Arc<dyn Sound> = match args.local {
+        true => Arc::new(NoSound),
+        false => Arc::new(aravan_media::System),
+    };
     Ok(Config {
         data_dir,
         keys,
+        sound,
         net: NetConfig {
             network: match args.local {
                 true => Network::Local,

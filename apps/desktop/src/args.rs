@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::sound::{NoSound, Sound};
 use aravan_core::{Config, local};
 use clap::Parser;
 
@@ -56,9 +57,15 @@ impl Args {
         for text in &self.known {
             known.push(local::parse(text).ok_or_else(|| format!("Непонятный адрес: {text}"))?);
         }
+        // Tests must not listen to the room they run in.
+        let sound: Arc<dyn Sound> = match self.local {
+            true => Arc::new(NoSound),
+            false => Arc::new(aravan_media::System),
+        };
         Ok(Config {
             data_dir,
             keys,
+            sound,
             net: NetConfig {
                 network: match self.local {
                     true => Network::Local,

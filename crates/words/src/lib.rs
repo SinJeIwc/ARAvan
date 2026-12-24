@@ -8,6 +8,7 @@ use aravan_core::files::Danger;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
+use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
 use aravan_core::{CoreError, CoreEvent};
 use aravan_protocol::{BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject};
@@ -20,7 +21,7 @@ pub fn explain(error: &CoreError) -> String {
             "История на месте, а ключей от неё нет. Вернись по своим 24 словам.".into()
         }
         CoreError::NotAdmin => "Это может только админ.".into(),
-        CoreError::Unknown => "Такого сообщения или человека нет.".into(),
+        CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
         CoreError::TooManyFiles => {
             format!("В одном сообщении может быть не больше {MAX_ATTACHMENTS} файлов.")
@@ -160,11 +161,18 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
         }
         CoreEvent::Failed(e) => format!("Историю больше не получается записать: {e}"),
         CoreEvent::FilesFailed(e) => format!("Файлы не получается сохранять: {e}"),
+        CoreEvent::SoundTrouble(Trouble::Microphone(e)) => {
+            format!("Микрофон не работает, поэтому тебя не слышно. Причина: {e}")
+        }
+        CoreEvent::SoundTrouble(Trouble::Speakers(e)) => {
+            format!("Колонки не работают, поэтому ничего не слышно. Причина: {e}")
+        }
         CoreEvent::Message(_)
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files
         | CoreEvent::GroupChanged
+        | CoreEvent::Presence
         | CoreEvent::PeerConnected(_)
         | CoreEvent::PeerDisconnected(_) => return None,
     })

@@ -390,6 +390,7 @@ name = "aravan-cli"
 version = "0.1.0"
 dependencies = [
  "aravan-core",
+ "aravan-media",
  "aravan-protocol",
  "aravan-words",
  "clap",
@@ -404,6 +405,7 @@ dependencies = [
 name = "aravan-core"
 version = "0.1.0"
 dependencies = [
+ "aravan-media",
  "aravan-protocol",
  "data-encoding",
  "getrandom 0.3.4",
@@ -426,6 +428,7 @@ name = "aravan-desktop"
 version = "0.1.0"
 dependencies = [
  "aravan-core",
+ "aravan-media",
  "aravan-protocol",
  "aravan-ui",
  "aravan-words",

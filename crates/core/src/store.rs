@@ -22,6 +22,9 @@ const OLDEST_VERSION: i64 = 4;
 /// renumber them, do not run it.) `pictures` are avatars. `invites` are those
 /// made on this computer, without their secrets.
 ///
+/// `voice` holds the settings of calls, and `volumes` how loud the person wants
+/// to hear their friends.
+///
 /// `words` is the index for search. `mentions` says who is mentioned in which
 /// message, `message` being its rowid. `attachments` are the files of messages,
 /// and `files` is what this computer has to remember about them.
@@ -52,6 +55,8 @@ const SCHEMA: &str = "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
     CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
     CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
+    CREATE TABLE voice (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+    CREATE TABLE volumes (user BLOB PRIMARY KEY, volume REAL NOT NULL) STRICT;
     CREATE TABLE muted (channel BLOB PRIMARY KEY) STRICT;
     CREATE TABLE mentions (
         user    BLOB NOT NULL,

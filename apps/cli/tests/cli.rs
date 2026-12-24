@@ -178,6 +178,65 @@ fn files_go_between_friends() {
 }
 
 #[test]
+fn friends_meet_in_a_voice_room() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/join");
+    anya.wait_for("Голосовых комнат пока нет");
+    anya.enter("/room болталка");
+    anya.wait_for("Комната «болталка» создана");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+
+    // There is only one, so the name is not needed.
+    borya.enter("/join");
+    borya.wait_for("Ты в «болталка»");
+    anya.wait_for("Боря теперь в «болталка»");
+    anya.enter("/join нет такой");
+    anya.wait_for("Такой комнаты нет");
+    anya.enter("/join БОЛТ");
+    anya.wait_for("Ты в «болталка»");
+    borya.wait_for("Аня теперь в «болталка»");
+    borya.enter("/mute");
+    borya.wait_for("Тебя не слышно");
+    anya.enter("/rooms");
+    anya.wait_for("болталка: Аня, Боря (без микрофона)");
+    borya.enter("/deaf");
+    borya.wait_for("Ты никого не слышишь");
+    anya.enter("/rooms");
+    anya.wait_for("Боря (не слушает)");
+    borya.enter("/deaf");
+    borya.wait_for("Ты снова слышишь");
+    borya.enter("/mute");
+    borya.wait_for("Тебя снова слышно");
+    anya.enter("/rooms");
+    anya.wait_for("болталка: Аня, Боря");
+
+    anya.enter("/volume Боря 50");
+    anya.wait_for("Громкость Боря: 50%");
+    anya.enter("/volume Боря громко");
+    anya.wait_for("Напиши имя и число");
+    anya.enter("/sound");
+    anya.wait_for("Микрофон: как в системе");
+    anya.enter("/sound music");
+    anya.wait_for("Чистый звук включён");
+    anya.enter("/sound speakers 0");
+    anya.wait_for("Готово");
+    anya.enter("/sound mic 5");
+    anya.wait_for("Такого микрофона нет");
+
+    borya.enter("/leave");
+    borya.wait_for("Ты больше не в комнате");
+    anya.wait_for("Боря больше не в «болталка»");
+    borya.quit();
+    anya.quit();
+}
+
+#[test]
 fn person_comes_back_with_the_phrase() {
     let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);

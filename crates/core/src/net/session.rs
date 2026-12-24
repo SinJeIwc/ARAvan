@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::hub::{Guest, Hub, close};
-use super::{SessionEnd, ahead, ask, device_of, frame, pictures};
+use super::{SessionEnd, ahead, ask, device_of, frame, pictures, voice};
 use crate::CoreEvent;
 use crate::journal::Journal;
 
@@ -211,6 +211,8 @@ enum Out {
     Want(Vec<aravan_protocol::SeqRange>),
     Events(VecDeque<EventId>),
     Batch(SyncMsg),
+    /// What our person is doing.
+    Presence,
     /// Also ends an answer to `Want`: this is all we have.
     Have,
 }
@@ -218,7 +220,7 @@ enum Out {
 impl Session {
     async fn talk(&mut self) -> Result<(), SessionEnd> {
         self.greet().await?;
-        let _registered = self.hub.register(
+        let registered = self.hub.register(
             self.device,
             self.dialer,
             self.connection.clone(),
@@ -234,8 +236,13 @@ impl Session {
         }
         let (hub, connection) = (self.hub.clone(), self.connection.clone());
         let _answers = Task(tokio::spawn(ask::answer(hub.clone(), connection.clone())));
+        let _voices = Task(tokio::spawn(voice::listen(
+            hub.clone(),
+            self.device,
+            connection.clone(),
+        )));
         let _pictures = Task(tokio::spawn(pictures::take(hub, connection)));
-        self.sync().await?;
+        self.sync(registered.session).await?;
         // We are leaving. The peer closes the connection when it has read
         // everything.
         self.to_peer = mpsc::channel(1).0;
@@ -302,16 +309,17 @@ impl Session {
     }
 
     /// Ends well only when the program is about to stop.
-    async fn sync(&mut self) -> Result<(), SessionEnd> {
+    async fn sync(&mut self, session: u64) -> Result<(), SessionEnd> {
         let hub = self.hub.clone();
         let patience = hub.config.patience;
         let mut news = self.hub.news.subscribe();
+        let mut presence = self.hub.presence.subscribe();
         // What we have told the peer about; anything after that is news.
         let mut announced = self.hub.offer().await?;
         self.say(&SyncMsg::Have(announced.clone())).await?;
         // What the peer has, as far as we know.
         let mut theirs = VersionVector::default();
-        let mut outbox: VecDeque<Out> = VecDeque::new();
+        let mut outbox = VecDeque::from([Out::Presence]);
         // Something is missing; the turn to ask for it; what we had when we
         // asked the last time.
         let mut hungry = false;
@@ -374,6 +382,9 @@ impl Session {
                             }
                             hungry |= received.incomplete && deadline.is_none();
                         }
+                        SyncMsg::Presence(presence) => {
+                            self.hub.see(self.device, session, presence).await;
+                        }
                         SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => {
                             return Err(SessionEnd::BadPeer("a second greeting"));
                         }
@@ -430,6 +441,14 @@ impl Session {
                         outbox.push_back(Out::Events(ids.into()));
                     }
                 }
+                changed = presence.changed() => {
+                    changed.map_err(|_| SessionEnd::Stopped)?;
+                    // Always the latest, so one is enough. It does not wait
+                    // for the history.
+                    if !outbox.iter().any(|out| matches!(out, Out::Presence)) {
+                        outbox.push_front(Out::Presence);
+                    }
+                }
                 changed = self.written.changed(), if deadline.is_some() => {
                     changed.map_err(|_| SessionEnd::Closed)?;
                     if *self.written.borrow_and_update() <= question {
@@ -466,6 +485,10 @@ impl Session {
         match outbox.pop_front() {
             None => Ok(None),
             Some(Out::Batch(message)) => Ok(Some(message)),
+            Some(Out::Presence) => {
+                let presence = self.hub.presence.borrow().clone();
+                Ok(Some(SyncMsg::Presence(presence)))
+            }
             Some(Out::Want(ranges)) => Ok(Some(SyncMsg::Want(ranges))),
             Some(Out::Have) => Ok(Some(SyncMsg::Have(self.hub.offer().await?))),
             Some(Out::Events(mut ids)) => {

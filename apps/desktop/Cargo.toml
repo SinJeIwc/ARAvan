@@ -13,6 +13,7 @@ driver = ["aravan-ui/driver"]
 
 [dependencies]
 aravan-core = { path = "../../crates/core" }
+aravan-media = { path = "../../crates/media", features = ["devices"] }
 aravan-protocol = { path = "../../crates/protocol" }
 aravan-ui = { path = "../../crates/ui" }
 aravan-words = { path = "../../crates/words" }

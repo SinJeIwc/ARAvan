@@ -38,3 +38,11 @@ years EVENTS="100000":
 # How fast a large file goes from one core to another; also for docs/measurements.md
 film MEGABYTES="1024":
     cargo run --release -p aravan-core --features testkit --example film -- {{ MEGABYTES }}
+
+# How long a voice goes from one friend to another; also for docs/measurements.md
+talk:
+    cargo run --release -p aravan-core --features testkit --example talk
+
+# What a call costs the processor; also for docs/measurements.md
+call:
+    cargo run --release -p aravan-media --example call

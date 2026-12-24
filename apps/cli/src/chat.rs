@@ -1,12 +1,15 @@
 //! The chat itself: reads lines, prints what friends write.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use aravan_core::files::{Attached, Choice, FileState};
+use aravan_core::room::Seated;
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, InviteId, Role, Ticket, UserId};
+use aravan_protocol::{
+    BlobHash, ChannelId, ChannelKind, DeviceId, EventId, InviteId, Role, Ticket, UserId,
+};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -23,6 +26,13 @@ const HELP: &str = "\
   /save    скачать файл и сохранить: /save 1, номера стоят перед файлами
   /check   что о файле говорит VirusTotal: /check 1
   /block   удалить файл у всех и больше не пускать, для админа: /block 1
+  /join    зайти в голосовую комнату: /join или /join и её название
+  /leave   выйти из неё
+  /rooms   кто где сидит, а /room болталка создаст новую комнату
+  /mute    выключить и включить микрофон
+  /deaf    никого не слышать и снова слышать
+  /volume  сделать друга громче или тише: /volume Боря 50
+  /sound   выбрать микрофон и колонки
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
   /people  кто в группе
@@ -56,8 +66,8 @@ impl Input {
     }
 }
 
-struct Chat<'a> {
-    core: &'a Core,
+pub struct Chat<'a> {
+    pub core: &'a Core,
     channel: ChannelId,
     shown: HashMap<EventId, Option<String>>,
     /// Those that are on the screen. People see numbers from one.
@@ -65,12 +75,19 @@ struct Chat<'a> {
     downloads: PathBuf,
     /// Are saved when they come.
     asked: HashSet<BlobHash>,
+    pub muted: bool,
+    pub deaf: bool,
+    /// Friends in the voice rooms, as the person has seen them last.
+    pub seats: BTreeMap<UserId, Seated>,
 }
 
 pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
     let mut events = core.subscribe();
     let channels = core.channels().await?;
-    let channel = channels.first().ok_or(CoreError::Unknown)?;
+    let mut texts = channels
+        .iter()
+        .filter(|channel| channel.kind == ChannelKind::Text);
+    let channel = texts.next().ok_or(CoreError::Unknown)?;
     let mut chat = Chat {
         core,
         channel: channel.id,
@@ -78,6 +95,9 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         files: vec![],
         downloads,
         asked: HashSet::new(),
+        muted: false,
+        deaf: false,
+        seats: BTreeMap::new(),
     };
     println!("Ты в группе. Команды покажет /help.");
     chat.show_new(AT_START).await?;
@@ -210,7 +230,11 @@ impl Chat<'_> {
                     println!("Файл заблокирован, у всех он удалится.");
                 }
             }
-            command if command.starts_with('/') => println!("{HELP}"),
+            command if command.starts_with('/') => {
+                if !self.enter_voice(command).await? {
+                    println!("{HELP}");
+                }
+            }
             text => {
                 let id = self.core.send(self.channel, text, None).await?;
                 self.shown.insert(id, Some(clean(text)));
@@ -282,6 +306,7 @@ impl Chat<'_> {
                 }
             }
             CoreEvent::PeerDisconnected(device) => {
+                self.show_seats().await?;
                 if let Some(name) = self.owner(device).await? {
                     println!("* {name} больше не на связи");
                 }
@@ -297,11 +322,13 @@ impl Chat<'_> {
                     println!("{}", text::explain(&e));
                 }
             }
+            CoreEvent::Presence => self.show_seats().await?,
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) => {}
-            CoreEvent::NotWelcome(_) | CoreEvent::Failed(_) | CoreEvent::FilesFailed(_) => {
-                self.warn(&event, "")
-            }
+            CoreEvent::NotWelcome(_)
+            | CoreEvent::Failed(_)
+            | CoreEvent::FilesFailed(_)
+            | CoreEvent::SoundTrouble(_) => self.warn(&event, ""),
         }
         Ok(())
     }
@@ -375,7 +402,7 @@ impl Chat<'_> {
         Ok(())
     }
 
-    async fn name(&self, user: UserId) -> Result<String, CoreError> {
+    pub async fn name(&self, user: UserId) -> Result<String, CoreError> {
         let people = self.core.people().await?;
         let found = people.into_iter().find(|person| person.user == user);
         Ok(found.map_or_else(|| short_id(&user), |person| person.name))

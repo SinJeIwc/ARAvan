@@ -9,17 +9,19 @@ mod hub;
 mod join;
 mod pictures;
 mod session;
+mod voice;
 
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aravan_media::sound::Sound;
 use aravan_protocol::{
     Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{Connection, ConnectionError, presets};
+use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use tokio::sync::broadcast;
@@ -178,6 +180,7 @@ impl Node {
         journal: Journal,
         identity: Identity,
         folder: PathBuf,
+        sound: Arc<dyn Sound>,
         config: NetConfig,
     ) -> Result<Node, NodeError> {
         let network = |e: &dyn fmt::Display| NodeError::Network(e.to_string());
@@ -204,10 +207,11 @@ impl Node {
             // be it.
             .secret_key(SecretKey::from_bytes(&identity.device.seed()))
             .address_lookup(lookup.clone())
+            .transport_config(transport())
             .bind()
             .await
             .map_err(|e| network(&e))?;
-        let hub = Arc::new(Hub::new(journal, identity, folder, config)?);
+        let hub = Arc::new(Hub::new(journal, identity, folder, sound, config)?);
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
@@ -241,6 +245,10 @@ impl Node {
     /// Devices we are talking to.
     pub fn connected(&self) -> Vec<DeviceId> {
         self.hub.connected()
+    }
+
+    pub(crate) fn hub(&self) -> &Arc<Hub> {
+        &self.hub
     }
 
     pub(crate) fn files(&self) -> &Files {
@@ -297,6 +305,7 @@ impl Node {
     }
 
     pub async fn stop(&self) {
+        self.hub.leave_room().await;
         self.hub.leave().await;
         if let Err(e) = self.router.shutdown().await {
             tracing::warn!("the network did not stop cleanly: {e}");
@@ -309,6 +318,15 @@ impl Drop for Node {
     fn drop(&mut self) {
         self.librarian.abort();
     }
+}
+
+/// When the connection is slow, sound waits here to be sent. The oldest is
+/// thrown away first, and a third of a second of it is late enough.
+const SOUND_WAITING: usize = 4 * 1024;
+
+fn transport() -> QuicTransportConfig {
+    let builder = QuicTransportConfig::builder();
+    builder.datagram_send_buffer_size(SOUND_WAITING).build()
 }
 
 /// For work with the disk, which would hold up the network.

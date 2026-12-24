@@ -18,6 +18,7 @@ fn config(folder: std::path::PathBuf, known: &[&Core]) -> Config {
     Config {
         data_dir: folder,
         keys: Arc::new(MemoryKeyStore::default()),
+        sound: Arc::new(aravan_core::sound::NoSound),
         net: NetConfig {
             network: Network::Local,
             known: known.iter().map(|core| core.node().addr()).collect(),

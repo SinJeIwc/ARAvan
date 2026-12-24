@@ -7,6 +7,7 @@ pub mod identity;
 pub mod journal;
 pub mod local;
 pub mod net;
+pub mod room;
 pub mod search;
 pub mod store;
 #[cfg(test)]
@@ -17,6 +18,7 @@ pub mod view;
 use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
 pub use api::{Config, Core, CoreError, Peer};
+pub use aravan_media::sound;
 
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -34,6 +36,11 @@ pub enum CoreEvent {
     /// Channels, people or their rights have changed; messages may have
     /// appeared or disappeared with them.
     GroupChanged,
+    /// Someone has entered or left a voice room, or begun to write.
+    Presence,
+    /// We are in a room, but something is wrong with a device. The other one
+    /// works.
+    SoundTrouble(sound::Trouble),
     PeerConnected(DeviceId),
     PeerDisconnected(DeviceId),
     /// This device does not count us as a member. Perhaps we were removed.

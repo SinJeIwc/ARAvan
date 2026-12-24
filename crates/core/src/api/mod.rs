@@ -1,12 +1,14 @@
 //! What the window and the terminal use.
 
 mod files;
+mod voice;
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aravan_media::sound::Sound;
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc,
     InviteError, InviteId, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
@@ -31,6 +33,8 @@ pub struct Config {
     /// One folder is one person in one group.
     pub data_dir: PathBuf,
     pub keys: Arc<dyn KeyStore>,
+    /// Microphone and speakers for voice rooms.
+    pub sound: Arc<dyn Sound>,
     pub net: NetConfig,
 }
 
@@ -121,7 +125,7 @@ impl Core {
         };
         journal.forget_old_pictures()?;
         let files = config.data_dir.join(FILES);
-        let node = Node::start(journal, identity.clone(), files, config.net).await?;
+        let node = Node::start(journal, identity.clone(), files, config.sound, config.net).await?;
         Ok(Some(Core::run(node, identity, lock)))
     }
 
@@ -140,7 +144,7 @@ impl Core {
         let profile = Body::ProfileUpdate { name, avatar: None };
         journal.write(&identity, None, profile, now_ms)?;
         let files = config.data_dir.join(FILES);
-        let node = Node::start(journal, identity.clone(), files, config.net).await?;
+        let node = Node::start(journal, identity.clone(), files, config.sound, config.net).await?;
         Ok(Core::run(node, identity, lock))
     }
 
@@ -203,7 +207,8 @@ impl Core {
         let device = identity.device.id();
         let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
         let files = folder.join(FILES);
-        let node = Node::start(journal, identity.clone(), files, config.net.clone()).await?;
+        let (sound, net) = (config.sound.clone(), config.net.clone());
+        let node = Node::start(journal, identity.clone(), files, sound, net).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
             if let Some(old) = old {
@@ -447,7 +452,9 @@ impl Core {
             mentions,
             attachments,
         };
-        self.write(Some(channel), body).await
+        let written = self.write(Some(channel), body).await;
+        self.node.hub().stop_typing();
+        written
     }
 
     pub async fn edit(&self, target: EventId, text: &str) -> Result<(), CoreError> {
@@ -499,10 +506,16 @@ impl Core {
         Ok(())
     }
 
-    pub async fn add_channel(&self, name: &str) -> Result<ChannelId, CoreError> {
-        let (name, kind) = (name.into(), ChannelKind::Text);
+    pub async fn add_channel(&self, name: &str, kind: ChannelKind) -> Result<ChannelId, CoreError> {
+        let name = name.into();
         let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
         Ok(ChannelId(created))
+    }
+
+    /// With everything that was said there.
+    pub async fn delete_channel(&self, channel: ChannelId) -> Result<(), CoreError> {
+        self.write(Some(channel), Body::ChannelDelete).await?;
+        Ok(())
     }
 
     pub async fn set_role(&self, user: UserId, role: Role) -> Result<(), CoreError> {

@@ -79,7 +79,13 @@ async fn group_with(file: Attachment, folder: &Path) -> (Node, Vec<Member>) {
         patience: Duration::from_millis(500),
         ..config()
     };
-    let node = Node::start(first.journal, first.identity, folder.into(), config);
+    let node = Node::start(
+        first.journal,
+        first.identity,
+        folder.into(),
+        Arc::new(NoSound),
+        config,
+    );
     (node.await.unwrap(), members)
 }
 

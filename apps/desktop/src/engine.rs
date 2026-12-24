@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 
 use aravan_core::view::Message as Said;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, EventId, Role, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
 use aravan_ui::link::{
     Avatar, Channel, Command, Group, Link, Message, Person, Question, Reply, Update,
 };
@@ -393,7 +393,7 @@ impl Worker {
             Command::Edit { id, text, .. } => core.edit(id, &text).await?,
             Command::Delete(id) => core.delete(id).await?,
             Command::AddChannel(name) => {
-                let channel = core.add_channel(&name).await?;
+                let channel = core.add_channel(&name, ChannelKind::Text).await?;
                 self.tell_group().await;
                 self.tell(Update::Show(channel));
             }
@@ -620,6 +620,7 @@ fn copy(config: &Config) -> Config {
     Config {
         data_dir: config.data_dir.clone(),
         keys: config.keys.clone(),
+        sound: config.sound.clone(),
         net: config.net.clone(),
     }
 }
@@ -630,6 +631,7 @@ mod tests {
 
     use aravan_core::identity::MemoryKeyStore;
     use aravan_core::net::{NetConfig, Network};
+    use aravan_core::sound::NoSound;
     use aravan_ui::look::Scheme;
     use tokio::time::timeout;
 
@@ -652,6 +654,7 @@ mod tests {
             Config {
                 data_dir: self.dir.path().into(),
                 keys: self.keys.clone(),
+                sound: Arc::new(NoSound),
                 net: NetConfig {
                     network: Network::Local,
                     known: known.iter().map(|core| core.node().addr()).collect(),

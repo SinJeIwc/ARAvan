@@ -43,6 +43,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
     let config = |i: usize, known| Config {
         data_dir: dirs[i].path().into(),
         keys: keys[i].clone(),
+        sound: Arc::new(aravan_core::sound::NoSound),
         net: NetConfig {
             network: Network::Local,
             known,

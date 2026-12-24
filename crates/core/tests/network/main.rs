@@ -6,6 +6,7 @@ mod joining;
 mod sync;
 
 use std::future::Future;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_core::CoreEvent;
@@ -14,6 +15,7 @@ use aravan_core::journal::Journal;
 use aravan_core::net::{
     How, JOIN_ALPN, JoinError, NetConfig, Network, Node, SYNC_ALPN, SessionEnd,
 };
+use aravan_core::sound::NoSound;
 use aravan_core::store::{Store, Stored};
 use aravan_protocol::*;
 use tokio::sync::broadcast;
@@ -53,9 +55,15 @@ impl Member {
     }
 
     async fn start_with(self, config: NetConfig) -> Node {
-        Node::start(self.journal, self.identity, "no files".into(), config)
-            .await
-            .unwrap()
+        Node::start(
+            self.journal,
+            self.identity,
+            "no files".into(),
+            Arc::new(NoSound),
+            config,
+        )
+        .await
+        .unwrap()
     }
 }
 

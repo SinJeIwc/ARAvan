@@ -1,6 +1,7 @@
 //! The core the way the interface uses it.
 
 mod files;
+mod voice;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,13 +11,14 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
 use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
+use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
-    Admission, BlobHash, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal,
-    MAX_AVATAR_BYTES, Reject, Role, Ticket, UserKey, VersionVector,
+    Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, GroupId, Hlc,
+    JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, Ticket, UserKey, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -41,6 +43,7 @@ impl Home {
         Config {
             data_dir: self.dir.path().into(),
             keys: self.keys.clone(),
+            sound: Arc::new(NoSound),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
@@ -400,7 +403,7 @@ async fn admin_actions_work() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     let user = borya.user();
-    let games = anya.add_channel("игры").await.unwrap();
+    let games = anya.add_channel("игры", ChannelKind::Text).await.unwrap();
     eventually("the channel", || async {
         borya.channels().await.unwrap().len() == 2
     })

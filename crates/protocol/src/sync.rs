@@ -76,6 +76,10 @@ pub enum SyncMsg {
 }
 
 impl VersionVector {
+    pub fn from_heads(heads: impl IntoIterator<Item = ((UserId, DeviceId), Head)>) -> Self {
+        VersionVector(heads.into_iter().collect())
+    }
+
     /// `None` if there are no events from this device.
     pub fn head(&self, author: &UserId, device: &DeviceId) -> Option<Head> {
         self.0.get(&(*author, *device)).copied()
@@ -211,7 +215,7 @@ mod tests {
     }
 
     fn vv(entries: &[((UserId, DeviceId), u64)]) -> VersionVector {
-        VersionVector(entries.iter().map(|&(key, seq)| (key, head(seq))).collect())
+        VersionVector::from_heads(entries.iter().map(|&(key, seq)| (key, head(seq))))
     }
 
     /// A log of `count` events of one device.

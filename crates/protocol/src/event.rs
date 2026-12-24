@@ -142,6 +142,17 @@ impl SignedEvent {
         postcard::from_bytes(bytes).map_err(|_| EventError::Malformed)
     }
 
+    /// Decodes an event without checking its signature: only for events that
+    /// were verified before, read back from our own storage.
+    pub fn trusted(self) -> Result<VerifiedEvent, EventError> {
+        let content = postcard::from_bytes(&self.content).map_err(|_| EventError::Malformed)?;
+        Ok(VerifiedEvent {
+            id: content_id(&self.content),
+            content,
+            raw: self,
+        })
+    }
+
     /// Size and signature are checked before the content is decoded.
     pub fn verify(&self) -> Result<VerifiedEvent, EventError> {
         if self.content.len() > MAX_EVENT_BYTES {
@@ -222,6 +233,7 @@ mod tests {
             .unwrap();
         assert_eq!(v.content, c);
         assert_eq!(v.raw, s);
+        assert_eq!(s.clone().trusted().unwrap(), v);
         assert_eq!(v.id, EventId(*blake3::hash(&s.content).as_bytes()));
     }
 

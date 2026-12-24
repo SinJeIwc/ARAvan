@@ -1,1 +1,428 @@
 //! The history on disk.
+
+use std::path::Path;
+
+use aravan_protocol::{
+    Body, DeviceId, EventId, GroupId, Head, OrderKey, SeqRange, SignedEvent, UserId, VerifiedEvent,
+    VersionVector,
+};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+const SCHEMA_VERSION: i64 = 1;
+
+/// `pos` sorts like `(hlc, id)`, see [`pos`]. `target` is the message that an
+/// edit, a deletion or a reaction is about.
+const SCHEMA: &str = "
+    CREATE TABLE events (
+        id      BLOB PRIMARY KEY,
+        author  BLOB NOT NULL,
+        device  BLOB NOT NULL,
+        seq     INTEGER NOT NULL,
+        pos     BLOB NOT NULL,
+        kind    TEXT NOT NULL,
+        channel BLOB,
+        target  BLOB,
+        status  INTEGER NOT NULL,
+        raw     BLOB NOT NULL,
+        UNIQUE (author, device, seq)
+    ) STRICT;
+    CREATE INDEX events_pos ON events (pos);
+    CREATE INDEX events_channel ON events (channel, pos);
+    CREATE INDEX events_target ON events (target);
+    CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
+";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("the history was written by a newer version of ARAvan")]
+    NewerSchema,
+    #[error("another event of this device already has this number")]
+    NumberTaken,
+    #[error("the history file is damaged")]
+    Damaged,
+    #[error("cannot use the history file: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// What we think of a stored event. It can change when an older control event
+/// arrives, so events are kept whatever it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stored {
+    Accepted,
+    /// From a newer version, not shown.
+    Hidden,
+    /// About an event that has not arrived.
+    Waiting,
+    Rejected,
+}
+
+pub struct Store {
+    pub(crate) db: Connection,
+}
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Store, StoreError> {
+        Store::prepare(Connection::open(path)?)
+    }
+
+    pub fn open_in_memory() -> Result<Store, StoreError> {
+        Store::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Store, StoreError> {
+        // FULL: a power loss must not take back an event that was already
+        // sent, or its number would be used again.
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "FULL")?;
+        let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        match version {
+            0 => {
+                let tx = db.transaction()?;
+                tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
+            }
+            SCHEMA_VERSION => {}
+            _ => return Err(StoreError::NewerSchema),
+        }
+        Ok(Store { db })
+    }
+
+    pub fn set_group(&mut self, group: GroupId) -> Result<(), StoreError> {
+        let sql = "INSERT INTO meta (key, value) VALUES ('group', ?1)
+                   ON CONFLICT (key) DO UPDATE SET value = ?1";
+        self.db.execute(sql, [&group.0[..]])?;
+        Ok(())
+    }
+
+    pub fn group(&self) -> Result<Option<GroupId>, StoreError> {
+        let sql = "SELECT value FROM meta WHERE key = 'group'";
+        let value = self.db.query_row(sql, [], |row| row.get(0)).optional()?;
+        Ok(value.map(GroupId))
+    }
+
+    /// Does nothing if the event is already there.
+    pub fn insert(&mut self, event: &VerifiedEvent, status: Stored) -> Result<(), StoreError> {
+        let content = &event.content;
+        let seq = i64::try_from(content.seq).map_err(|_| StoreError::Damaged)?;
+        let target = match event.body() {
+            Ok(
+                Body::MessageEdit { target, .. }
+                | Body::MessageDelete { target }
+                | Body::ReactionAdd { target, .. }
+                | Body::ReactionRemove { target, .. },
+            ) => Some(target.0),
+            _ => None,
+        };
+        let sql = "INSERT INTO events
+                   (id, author, device, seq, pos, kind, channel, target, status, raw)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                   ON CONFLICT (id) DO NOTHING";
+        let inserted = self.db.prepare_cached(sql)?.execute(params![
+            &event.id.0[..],
+            &content.author.0[..],
+            &content.device.0[..],
+            seq,
+            pos(&event.order_key()),
+            content.kind,
+            content.channel.map(|c| c.0.0),
+            target,
+            status as i64,
+            event.raw.to_bytes(),
+        ]);
+        match inserted {
+            Ok(_) => Ok(()),
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation =>
+            {
+                Err(StoreError::NumberTaken)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// All or none of them.
+    pub fn set_statuses(&mut self, changes: &[(EventId, Stored)]) -> Result<(), StoreError> {
+        let tx = self.db.transaction()?;
+        {
+            let mut update = tx.prepare_cached("UPDATE events SET status = ?2 WHERE id = ?1")?;
+            for (id, status) in changes {
+                update.execute(params![&id.0[..], *status as i64])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn event(&self, id: &EventId) -> Result<Option<(VerifiedEvent, Stored)>, StoreError> {
+        let mut found = self.select("WHERE id = ?1", params![&id.0[..]])?;
+        Ok(found.pop())
+    }
+
+    /// The last event of a device, whoever its owner is.
+    pub fn last_own(&self, device: &DeviceId) -> Result<Option<VerifiedEvent>, StoreError> {
+        let rest = "WHERE device = ?1 ORDER BY seq DESC LIMIT 1";
+        let mut found = self.select(rest, params![&device.0[..]])?;
+        Ok(found.pop().map(|(event, _)| event))
+    }
+
+    /// Events of one device in the order of their numbers.
+    pub fn range(&self, range: &SeqRange, limit: usize) -> Result<Vec<SignedEvent>, StoreError> {
+        let rest = "WHERE author = ?1 AND device = ?2 AND seq BETWEEN ?3 AND ?4
+                    ORDER BY seq LIMIT ?5";
+        let clamp = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
+        let found = self.select(
+            rest,
+            params![
+                &range.author.0[..],
+                &range.device.0[..],
+                clamp(range.from),
+                clamp(range.to),
+                clamp(limit as u64),
+            ],
+        )?;
+        Ok(found.into_iter().map(|(event, _)| event.raw).collect())
+    }
+
+    /// The events that decide who is in the group, in the order of the protocol.
+    pub fn control_events(&self) -> Result<Vec<VerifiedEvent>, StoreError> {
+        let rest = "WHERE kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*'
+                    ORDER BY pos";
+        let found = self.select(rest, [])?;
+        Ok(found.into_iter().map(|(event, _)| event).collect())
+    }
+
+    /// Every event in the order of the protocol, one at a time.
+    pub fn for_each(&self, mut f: impl FnMut(VerifiedEvent, Stored)) -> Result<(), StoreError> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT raw, status FROM events ORDER BY pos")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let (event, status) = read(row)?;
+            f(event, status);
+        }
+        Ok(())
+    }
+
+    /// The last event of every device.
+    pub fn heads(&self) -> Result<VersionVector, StoreError> {
+        // SQLite takes `id` from the row that has the maximum.
+        let sql = "SELECT author, device, MAX(seq), id FROM events GROUP BY author, device";
+        let mut query = self.db.prepare_cached(sql)?;
+        let heads = query.query_map([], |row| {
+            let head = Head {
+                seq: row.get::<_, i64>(2)?.unsigned_abs(),
+                id: EventId(row.get(3)?),
+            };
+            Ok(((UserId(row.get(0)?), DeviceId(row.get(1)?)), head))
+        })?;
+        let heads: Vec<_> = heads.collect::<Result<_, _>>()?;
+        Ok(VersionVector::from_heads(heads))
+    }
+
+    pub(crate) fn select(
+        &self,
+        rest: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<(VerifiedEvent, Stored)>, StoreError> {
+        let sql = format!("SELECT raw, status FROM events {rest}");
+        let mut query = self.db.prepare_cached(&sql)?;
+        let mut rows = query.query(params)?;
+        let mut found = vec![];
+        while let Some(row) = rows.next()? {
+            found.push(read(row)?);
+        }
+        Ok(found)
+    }
+}
+
+/// Bytes that sort like the order of events: time, counter, id.
+pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
+    [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
+}
+
+fn read(row: &Row<'_>) -> Result<(VerifiedEvent, Stored), StoreError> {
+    let raw: Vec<u8> = row.get(0)?;
+    let event = SignedEvent::from_bytes(&raw).and_then(SignedEvent::trusted);
+    let status = match row.get(1)? {
+        0 => Stored::Accepted,
+        1 => Stored::Hidden,
+        2 => Stored::Waiting,
+        3 => Stored::Rejected,
+        _ => return Err(StoreError::Damaged),
+    };
+    Ok((event.map_err(|_| StoreError::Damaged)?, status))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aravan_protocol::testkit::{Actor, two_member_group};
+    use aravan_protocol::{Body, ChannelId, EventId, Hlc};
+
+    const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
+
+    fn message(text: &str) -> Body {
+        Body::MessageCreate {
+            text: text.into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        }
+    }
+
+    fn all(store: &Store) -> Vec<(EventId, Stored)> {
+        let mut found = vec![];
+        store
+            .for_each(|event, status| found.push((event.id, status)))
+            .unwrap();
+        found
+    }
+
+    #[test]
+    fn events_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let (group, _, mut borya, mut events) = two_member_group();
+        events.push(borya.emit(group, CHANNEL, message("привет"), 4_000));
+        let mut store = Store::open(&path).unwrap();
+        assert_eq!(store.group().unwrap(), None);
+        store.set_group(group).unwrap();
+        for event in &events {
+            store.insert(event, Stored::Accepted).unwrap();
+        }
+        store
+            .set_statuses(&[(events[3].id, Stored::Rejected)])
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.group().unwrap(), Some(group));
+        for event in &events[..3] {
+            let found = store.event(&event.id).unwrap();
+            assert_eq!(found, Some((event.clone(), Stored::Accepted)));
+        }
+        let (last, status) = store.event(&events[3].id).unwrap().unwrap();
+        assert_eq!((last, status), (events[3].clone(), Stored::Rejected));
+        assert_eq!(store.event(&EventId([0; 32])).unwrap(), None);
+        assert_eq!(store.control_events().unwrap(), events[..3]);
+        let own = store.last_own(&borya.device.id()).unwrap();
+        assert_eq!(own, Some(events[3].clone()));
+    }
+
+    #[test]
+    fn same_event_twice_is_stored_once() {
+        let (_, _, _, events) = two_member_group();
+        let mut store = Store::open_in_memory().unwrap();
+        store.insert(&events[0], Stored::Accepted).unwrap();
+        store.insert(&events[0], Stored::Rejected).unwrap();
+        assert_eq!(all(&store), [(events[0].id, Stored::Accepted)]);
+    }
+
+    #[test]
+    fn second_event_with_the_same_number_is_refused() {
+        let (group, _, mut borya, _) = two_member_group();
+        let saved = borya.head;
+        let first = borya.emit(group, CHANNEL, message("раз"), 4_000);
+        borya.head = saved;
+        let second = borya.emit(group, CHANNEL, message("два"), 5_000);
+        let mut store = Store::open_in_memory().unwrap();
+        store.insert(&first, Stored::Accepted).unwrap();
+        let refused = store.insert(&second, Stored::Accepted);
+        assert!(matches!(refused, Err(StoreError::NumberTaken)));
+        assert_eq!(all(&store).len(), 1);
+    }
+
+    #[test]
+    fn range_is_ordered_and_limited() {
+        let (group, _, mut borya, _) = two_member_group();
+        let mut store = Store::open_in_memory().unwrap();
+        let mut events: Vec<_> = (0..5)
+            .map(|i| borya.emit(group, CHANNEL, message("м"), 4_000 + i))
+            .collect();
+        events.reverse();
+        for event in &events {
+            store.insert(event, Stored::Accepted).unwrap();
+        }
+        let range = |from, to| aravan_protocol::SeqRange {
+            author: borya.user.id(),
+            device: borya.device.id(),
+            from,
+            to,
+        };
+        let seqs = |from, to, limit| -> Vec<u64> {
+            let found = store.range(&range(from, to), limit).unwrap();
+            let seq = |e: &aravan_protocol::SignedEvent| e.verify().unwrap().content.seq;
+            found.iter().map(seq).collect()
+        };
+        assert_eq!(seqs(3, 5, 10), [3, 4, 5]);
+        assert_eq!(seqs(1, u64::MAX, 2), [2, 3]);
+        assert!(seqs(7, u64::MAX, 10).is_empty());
+    }
+
+    /// The author chooses the time, so the largest one must not break anything.
+    #[test]
+    fn events_come_in_the_order_of_the_protocol() {
+        let (group, _, mut borya, _) = two_member_group();
+        let mut store = Store::open_in_memory().unwrap();
+        let times = [(u64::MAX, u32::MAX), (0, 0), (5, 1), (5, 0), (1 << 63, 0)];
+        let mut events: Vec<_> = times
+            .iter()
+            .map(|&(ms, c)| borya.emit_at(group, CHANNEL, message("м"), Hlc { ms, c }))
+            .collect();
+        for event in &events {
+            store.insert(event, Stored::Waiting).unwrap();
+        }
+        events.sort_by_key(|e| e.order_key());
+        let expected: Vec<_> = events.iter().map(|e| (e.id, Stored::Waiting)).collect();
+        assert_eq!(all(&store), expected);
+    }
+
+    #[test]
+    fn heads_match_the_last_events() {
+        let (_, anya, borya, events) = two_member_group();
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.heads().unwrap(), Default::default());
+        for event in &events {
+            store.insert(event, Stored::Accepted).unwrap();
+        }
+        let heads = store.heads().unwrap();
+        for actor in [&anya, &borya] {
+            let head = heads.head(&actor.user.id(), &actor.device.id());
+            assert_eq!(head, actor.head);
+        }
+    }
+
+    #[test]
+    fn newer_schema_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        drop(Store::open(&path).unwrap());
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.pragma_update(None, "user_version", 99).unwrap();
+        drop(db);
+        assert!(matches!(Store::open(&path), Err(StoreError::NewerSchema)));
+    }
+
+    #[test]
+    fn file_that_is_not_a_database_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        std::fs::write(&path, "not a database, just some text".repeat(100)).unwrap();
+        assert!(Store::open(&path).is_err());
+    }
+
+    /// An event has to be on the disk itself before anyone sees it.
+    #[test]
+    fn database_uses_full_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("history.db")).unwrap();
+        let pragma = |name: &str| -> String {
+            let sql = format!("SELECT CAST({name} AS TEXT) FROM pragma_{name}");
+            store.db.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(pragma("synchronous"), "2");
+        assert_eq!(pragma("journal_mode"), "wal");
+    }
+}

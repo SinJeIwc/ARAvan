@@ -1,0 +1,5 @@
+//! Everything ARAvan does without a window: keys, history, network.
+#![forbid(unsafe_code)]
+
+pub mod identity;
+pub mod store;

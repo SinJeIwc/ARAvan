@@ -96,6 +96,10 @@ impl DeviceKey {
         DeviceKey(SigningKey::from_bytes(&seed))
     }
 
+    pub fn seed(&self) -> [u8; 32] {
+        self.0.to_bytes()
+    }
+
     pub fn id(&self) -> DeviceId {
         DeviceId(self.0.verifying_key().to_bytes())
     }

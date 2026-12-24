@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, tokio 1, iroh 1.7, rusqlite 0.44 (`bundled`), keyring 4 (`v1`), tracing, clap 4; для тестов proptest и tempfile.
 
-**Spec:** [2026-12-08-aravan-design.md](../specs/2026-12-08-aravan-design.md), разделы 7.2, 7.3, 7.4, 7.7, 7.9, 7.12, 7.15. Формат — [docs/protocol.md](../../protocol.md).
+**Spec:** [2026-12-08-aravan-design.md](../specs/2026-12-08-aravan-design.md), разделы 7.2, 7.3, 7.4, 7.7, 7.9, 7.12, 7.15. Формат — [docs/protocol](../../protocol/README.md).
 
 ## Решения этого плана, которых нет в ТЗ
 
@@ -21,9 +21,9 @@
 
 - Ноль платных серверов и сервисов. Ретрансляторы — публичные n0, адрес можно поменять (7.7).
 - «В фоне до 60 МБ оперативной памяти, в простое почти 0% процессора» (раздел 2).
-- Событие сначала записано на диск, потом отправлено (docs/protocol.md, «Раздвоение журнала»). SQLite: `journal_mode = WAL`, `synchronous = FULL`.
+- Событие сначала записано на диск, потом отправлено (docs/protocol, «Раздвоение журнала»). SQLite: `journal_mode = WAL`, `synchronous = FULL`.
 - Всё входящее: сначала размер и подпись, потом разбор (7.15).
-- События зарегистрированных устройств хранятся и передаются, даже если отклонены. События незнакомых устройств ждут в буфере и в `Have` не попадают (docs/protocol.md).
+- События зарегистрированных устройств хранятся и передаются, даже если отклонены. События незнакомых устройств ждут в буфере и в `Have` не попадают (docs/protocol).
 - Ключи хранятся в хранилище системы (7.15). Ключи, секреты приглашений, фраза и тексты сообщений не попадают в логи.
 - Часы сравниваются при подключении, расхождение больше 60 секунд — предупреждение (7.3).
 - Изменение управляющих событий — только с новой мажорной версией. Тест `wire_format` меняется только добавлением строк.
@@ -65,7 +65,7 @@ docs/measurements.md               # замеры памяти и сети
 
 **Files:**
 - Create: `crates/protocol/src/join.rs`
-- Modify: `body.rs`, `verdict.rs`, `invite.rs`, `lib.rs`, `tests/wire_format.rs`, `tests/wire_format.txt`, `fuzz/`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `docs/protocol.md` (раздел «Вступление»)
+- Modify: `body.rs`, `verdict.rs`, `invite.rs`, `lib.rs`, `tests/wire_format.rs`, `tests/wire_format.txt`, `fuzz/`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, `docs/protocol` (раздел «Вступление»)
 
 **Interfaces:**
 - Produces:

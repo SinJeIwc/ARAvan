@@ -2,7 +2,7 @@
 //!
 //! If this test fails, the change makes existing histories unreadable or splits
 //! the group between versions. It needs a new major protocol version, see
-//! docs/protocol.md. Only then update `wire_format.txt`.
+//! docs/protocol. Only then update `wire_format.txt`.
 
 use aravan_protocol::testkit::{Actor, sample_bodies};
 use aravan_protocol::*;

@@ -1,0 +1,415 @@
+//! The history of one group: takes events in, decides what they are worth and
+//! writes new ones. Knows nothing about the network.
+
+mod waiting;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use aravan_protocol::{
+    Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
+    MAX_CLOCK_SKEW_MS, Reject, SeqRange, SignedEvent, TargetInfo, Timeline, UserId, Verdict,
+    VerifiedEvent, VersionVector, is_control_kind,
+};
+
+use crate::identity::{Identity, IdentityError, random};
+use crate::store::{Store, StoreError, Stored};
+use waiting::WaitingRoom;
+pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
+
+/// After [`Store`] the journal must not be used any more: what it has in
+/// memory may be ahead of the disk.
+///
+/// [`Store`]: JournalError::Store
+#[derive(Debug, thiserror::Error)]
+pub enum JournalError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error("not allowed: {0}")]
+    Rejected(Reject),
+    #[error(transparent)]
+    Body(#[from] BodyError),
+    #[error("the event is larger than the protocol allows")]
+    TooLarge,
+    #[error("the message is not in the history")]
+    UnknownTarget,
+    #[error("this history belongs to another group")]
+    OtherGroup,
+}
+
+/// What became of a batch of events.
+#[derive(Debug, Default)]
+pub struct Received {
+    /// Everything that got into the history, also from the waiting room.
+    pub new: Vec<VerifiedEvent>,
+    /// Members, roles or devices may have changed.
+    pub group_changed: bool,
+    /// Something is missing before some of these events.
+    pub incomplete: bool,
+    /// Devices that used a number twice.
+    pub forks: BTreeSet<(UserId, DeviceId)>,
+    /// There were events that no honest peer sends.
+    pub invalid: bool,
+}
+
+pub struct Journal {
+    store: Store,
+    group: GroupId,
+    own: DeviceId,
+    control: Vec<VerifiedEvent>,
+    timeline: Timeline,
+    have: VersionVector,
+    clock: HlcClock,
+    waiting: WaitingRoom,
+}
+
+impl Journal {
+    /// A new group with the first channel.
+    pub fn create(
+        mut store: Store,
+        identity: &Identity,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<Journal, JournalError> {
+        let mut nonce = [0; 16];
+        nonce.copy_from_slice(&random()?[..16]);
+        let mut clock = HlcClock::new();
+        let founded = clock.tick(now_ms);
+        let device = identity.device.id();
+        let group = GroupId::derive(identity.user.id(), device, founded, nonce);
+        let create = Body::GroupCreate {
+            nonce,
+            name: name.into(),
+            cert: identity.user.certify(group, device),
+        };
+        create.encode()?;
+        // One step, so that a power loss does not leave a group half founded.
+        store.begin()?;
+        let mut journal = Journal::empty(store, group, device)?;
+        journal.clock = clock;
+        journal.write_at(identity, None, create, founded)?;
+        let general = Body::ChannelCreate {
+            name: "общий".into(),
+            kind: aravan_protocol::ChannelKind::Text,
+        };
+        journal.write(identity, None, general, now_ms)?;
+        journal.store.commit()?;
+        Ok(journal)
+    }
+
+    /// A group we are about to join: nothing is known but its id.
+    pub fn empty(mut store: Store, group: GroupId, own: DeviceId) -> Result<Journal, JournalError> {
+        if store.group()?.is_some_and(|other| other != group) {
+            return Err(JournalError::OtherGroup);
+        }
+        store.set_group(group)?;
+        Journal::load_from(store, group, own, 0)
+    }
+
+    /// The history of a previous run, `None` if there is no group in it.
+    pub fn open(store: Store, own: DeviceId, now_ms: u64) -> Result<Option<Journal>, JournalError> {
+        match store.group()? {
+            Some(group) => Journal::load_from(store, group, own, now_ms).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    fn load_from(
+        store: Store,
+        group: GroupId,
+        own: DeviceId,
+        now_ms: u64,
+    ) -> Result<Journal, JournalError> {
+        let last_own = store.last_own(&own)?;
+        let mut clock = HlcClock::resume(last_own.map(|e| e.content.hlc).unwrap_or_default());
+        // New events come after everything we have already seen.
+        if let Some(seen) = store.latest_until(now_ms.saturating_add(MAX_CLOCK_SKEW_MS))? {
+            clock.observe(seen.content.hlc, now_ms);
+        }
+        let control = store.control_events()?;
+        Ok(Journal {
+            timeline: Timeline::build(group, &control),
+            have: store.heads()?,
+            waiting: WaitingRoom::default(),
+            store,
+            group,
+            own,
+            control,
+            clock,
+        })
+    }
+
+    pub fn group(&self) -> GroupId {
+        self.group
+    }
+
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    pub fn have(&self) -> &VersionVector {
+        &self.have
+    }
+
+    /// What we tell others we have. A device that turned out to be a stranger
+    /// stays on our disk, but we do not spread its events.
+    pub fn offer(&self) -> VersionVector {
+        let mut offer = self.have.clone();
+        offer.retain(|user, device| *device == self.own || self.timeline.belongs(user, device));
+        offer
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    /// Number of events whose devices nobody has let in yet.
+    pub fn waiting(&self) -> usize {
+        self.waiting.count
+    }
+
+    /// Whether to talk to this device at all: it belongs to a member and is
+    /// not revoked.
+    pub fn is_welcome(&self, device: &DeviceId) -> bool {
+        let mut members = self.timeline.members().values();
+        members.any(|member| member.devices.get(device) == Some(&None))
+    }
+
+    /// Devices of the members, without the revoked ones.
+    pub fn active_devices(&self) -> Vec<DeviceId> {
+        let members = self.timeline.members().values();
+        let devices = members.flat_map(|member| &member.devices);
+        let active = devices.filter(|(_, last_valid_seq)| last_valid_seq.is_none());
+        active.map(|(device, _)| *device).collect()
+    }
+
+    /// Ids of the events in these ranges, in the order to send them.
+    pub fn outgoing(&self, ranges: &[SeqRange]) -> Result<Vec<EventId>, JournalError> {
+        Ok(self.store.ids_in(ranges)?)
+    }
+
+    pub fn load(&self, ids: &[EventId]) -> Result<Vec<SignedEvent>, JournalError> {
+        let mut events = vec![];
+        for id in ids {
+            events.extend(self.store.event(id)?.map(|(event, _)| event.raw));
+        }
+        Ok(events)
+    }
+
+    /// Signs an event and saves it. When this returns, the event is on the
+    /// disk and may be sent.
+    pub fn write(
+        &mut self,
+        identity: &Identity,
+        channel: Option<ChannelId>,
+        body: Body,
+        now_ms: u64,
+    ) -> Result<VerifiedEvent, JournalError> {
+        let hlc = self.clock.tick(now_ms);
+        self.write_at(identity, channel, body, hlc)
+    }
+
+    fn write_at(
+        &mut self,
+        identity: &Identity,
+        channel: Option<ChannelId>,
+        body: Body,
+        hlc: Hlc,
+    ) -> Result<VerifiedEvent, JournalError> {
+        let (user, device) = (identity.user.id(), identity.device.id());
+        debug_assert_eq!(device, self.own);
+        let last = self.have.head(&user, &device);
+        let content = EventContent::new(self.group, user, device, last, hlc, channel, &body)?;
+        let event = SignedEvent::sign(&content, &identity.device)
+            .and_then(SignedEvent::trusted)
+            .map_err(|_| JournalError::TooLarge)?;
+        self.check_own(&event)?;
+
+        self.store.begin()?;
+        let mut out = Received::default();
+        self.append(event.clone(), &mut out)?;
+        self.settle(&mut out)?;
+        self.judge(&out)?;
+        self.store.commit()?;
+        Ok(event)
+    }
+
+    /// Refuses an event that the other members would reject.
+    fn check_own(&self, event: &VerifiedEvent) -> Result<(), JournalError> {
+        let verdict = if is_control_kind(&event.content.kind) {
+            let mut control = self.control.clone();
+            control.push(event.clone());
+            Timeline::build(self.group, &control).verdict(event, None)
+        } else {
+            self.verdict(event)?
+        };
+        match verdict {
+            Verdict::Accept | Verdict::AcceptHidden => Ok(()),
+            Verdict::NeedTarget(_) => Err(JournalError::UnknownTarget),
+            Verdict::Reject(reason) => Err(JournalError::Rejected(reason)),
+        }
+    }
+
+    /// Takes events from a peer, in any order and any number of times.
+    pub fn receive(
+        &mut self,
+        events: Vec<SignedEvent>,
+        now_ms: u64,
+    ) -> Result<Received, JournalError> {
+        let mut out = Received::default();
+        let mut waited = BTreeSet::new();
+        self.store.begin()?;
+        for raw in events {
+            let event = match raw.verify() {
+                Ok(event) if event.content.group == self.group => event,
+                _ => {
+                    out.invalid = true;
+                    continue;
+                }
+            };
+            self.clock.observe(event.content.hlc, now_ms);
+            let log = (event.content.author, event.content.device);
+            if self.timeline.belongs(&log.0, &log.1) {
+                self.append(event, &mut out)?;
+            } else {
+                let control = is_control_kind(&event.content.kind);
+                self.waiting.add(event);
+                waited.insert(log);
+                if control {
+                    self.settle(&mut out)?;
+                }
+            }
+        }
+        self.judge(&out)?;
+        self.store.commit()?;
+        out.incomplete |= waited.iter().any(|log| self.waiting.logs.contains_key(log));
+        out.new.sort_by_key(VerifiedEvent::order_key);
+        Ok(out)
+    }
+
+    /// Adds an event to the log of its device, if it is the next one there.
+    fn append(&mut self, event: VerifiedEvent, out: &mut Received) -> Result<(), JournalError> {
+        match self.have.advance(&event) {
+            Advance::Applied => {}
+            Advance::Duplicate => return Ok(()),
+            Advance::Gap { .. } => {
+                out.incomplete = true;
+                return Ok(());
+            }
+            Advance::Fork => {
+                out.forks
+                    .insert((event.content.author, event.content.device));
+                return Ok(());
+            }
+        }
+        self.store.insert(&event, Stored::Waiting)?;
+        out.new.push(event.clone());
+        if is_control_kind(&event.content.kind) {
+            self.control.push(event);
+            self.timeline = Timeline::build(self.group, &self.control);
+            out.group_changed = true;
+            self.settle(out)?;
+        }
+        Ok(())
+    }
+
+    /// Moves logs from the waiting room into the history, if their devices are
+    /// let in by what we have together with what waits.
+    fn settle(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        if self.waiting.logs.is_empty() {
+            return Ok(());
+        }
+        let mut control = self.control.clone();
+        let mut ready: BTreeMap<_, Vec<VerifiedEvent>> = BTreeMap::new();
+        for (log, events) in &self.waiting.logs {
+            // Only what continues our history: an event after a gap must not
+            // let anyone in.
+            let mut have = self.have.clone();
+            let known = have.head(&log.0, &log.1).map_or(0, |head| head.seq);
+            let run: Vec<_> = events
+                .range(known + 1..)
+                .map(|(_, event)| event)
+                .take_while(|event| have.advance(event) == Advance::Applied)
+                .cloned()
+                .collect();
+            let is_control = |e: &&VerifiedEvent| is_control_kind(&e.content.kind);
+            control.extend(run.iter().filter(is_control).cloned());
+            ready.insert(*log, run);
+        }
+        let trial = Timeline::build(self.group, &control);
+        ready.retain(|log, run| !run.is_empty() && trial.belongs(&log.0, &log.1));
+        if ready.is_empty() {
+            return Ok(());
+        }
+        for (log, run) in ready {
+            // The rest comes after a gap: it will be asked for again.
+            let last = run.last().map(|event| event.content.seq);
+            out.incomplete |= last < self.waiting.last_seq(&log);
+            self.waiting.remove(&log);
+            for event in run {
+                self.have.advance(&event);
+                self.store.insert(&event, Stored::Waiting)?;
+                if is_control_kind(&event.content.kind) {
+                    self.control.push(event.clone());
+                    out.group_changed = true;
+                }
+                out.new.push(event);
+            }
+        }
+        self.timeline = Timeline::build(self.group, &self.control);
+        // They may have let in someone else.
+        self.settle(out)
+    }
+
+    /// Decides what the new events are worth. A change in the group may also
+    /// change what the old ones are worth.
+    fn judge(&mut self, out: &Received) -> Result<(), JournalError> {
+        let mut changes = vec![];
+        let mut failed = None;
+        if out.group_changed {
+            self.store.for_each(|event, old| {
+                match self.stored(&event) {
+                    Ok(new) if new != old => changes.push((event.id, new)),
+                    Ok(_) => {}
+                    Err(e) => failed = Some(e),
+                };
+            })?;
+        } else {
+            for event in &out.new {
+                changes.push((event.id, self.stored(event)?));
+                for waiting in self.store.waiting_for(&event.id)? {
+                    changes.push((waiting.id, self.stored(&waiting)?));
+                }
+            }
+        }
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        Ok(self.store.set_statuses(&changes)?)
+    }
+
+    fn stored(&self, event: &VerifiedEvent) -> Result<Stored, JournalError> {
+        Ok(match self.verdict(event)? {
+            Verdict::Accept => Stored::Accepted,
+            Verdict::AcceptHidden => Stored::Hidden,
+            Verdict::NeedTarget(_) => Stored::Waiting,
+            Verdict::Reject(_) => Stored::Rejected,
+        })
+    }
+
+    fn verdict(&self, event: &VerifiedEvent) -> Result<Verdict, JournalError> {
+        match self.timeline.verdict(event, None) {
+            Verdict::NeedTarget(target) => {
+                let target = self.store.event(&target)?.map(|(target, _)| TargetInfo {
+                    author: target.content.author,
+                });
+                Ok(self.timeline.verdict(event, target.as_ref()))
+            }
+            verdict => Ok(verdict),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,529 @@
+
+use super::*;
+use aravan_protocol::testkit::{Actor, two_member_group};
+use aravan_protocol::{Admission, ChannelKind, EventId, Hlc, Reject, Role, Ticket, VerifiedEvent};
+use proptest::prelude::*;
+
+const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
+const NOW: u64 = 1_000_000;
+
+fn message(text: &str) -> Body {
+    Body::MessageCreate {
+        text: text.into(),
+        reply_to: None,
+        mentions: vec![],
+        attachments: vec![],
+    }
+}
+
+fn identity(actor: &Actor) -> Identity {
+    Identity {
+        user: actor.user.clone(),
+        device: actor.device.clone(),
+    }
+}
+
+fn watcher(group: GroupId) -> Journal {
+    let store = Store::open_in_memory().unwrap();
+    Journal::empty(store, group, DeviceId([0xEE; 32])).unwrap()
+}
+
+fn raws(events: &[VerifiedEvent]) -> Vec<SignedEvent> {
+    events.iter().map(|e| e.raw.clone()).collect()
+}
+
+fn give(journal: &mut Journal, events: &[VerifiedEvent]) -> Received {
+    journal.receive(raws(events), NOW).unwrap()
+}
+
+fn ids(events: &[VerifiedEvent]) -> Vec<EventId> {
+    events.iter().map(|e| e.id).collect()
+}
+
+fn status(journal: &Journal, event: &VerifiedEvent) -> Option<Stored> {
+    let found = journal.store().event(&event.id).unwrap();
+    found.map(|(_, status)| status)
+}
+
+fn statuses(journal: &Journal) -> Vec<(EventId, Stored)> {
+    let mut all = vec![];
+    let store = journal.store();
+    store
+        .for_each(|e, status| all.push((e.id, status)))
+        .unwrap();
+    all
+}
+
+/// Brings `to` everything that `from` has, the way a session does.
+fn sync(from: &Journal, to: &mut Journal) {
+    loop {
+        let missing = to.have().missing_from(from.have());
+        if missing.is_empty() {
+            return;
+        }
+        let before = to.have().clone();
+        for ids in from.outgoing(&missing).unwrap().chunks(7) {
+            to.receive(from.load(ids).unwrap(), NOW).unwrap();
+        }
+        assert_ne!(&before, to.have(), "no progress");
+    }
+}
+
+#[test]
+fn new_group_has_a_founder_and_a_channel() {
+    let anya = identity(&Actor::new(1, 1));
+    let store = Store::open_in_memory().unwrap();
+    let journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let members = journal.timeline().members();
+    assert_eq!(members[&anya.user.id()].role, Role::Admin);
+    assert!(journal.is_welcome(&anya.device.id()));
+    let kinds: Vec<String> = statuses(&journal)
+        .iter()
+        .map(|(id, _)| journal.store().event(id).unwrap().unwrap().0)
+        .map(|e| e.content.kind)
+        .collect();
+    assert_eq!(kinds, ["group.create", "channel.create"]);
+}
+
+/// If the power goes out right after a message is sent, its number must
+/// not be used again.
+#[test]
+fn event_is_on_disk_before_it_is_returned() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let anya = identity(&Actor::new(1, 1));
+    let mut journal = Journal::create(Store::open(&path).unwrap(), &anya, "Друзья", NOW).unwrap();
+    let first = journal.write(&anya, CHANNEL, message("раз"), NOW).unwrap();
+    // A second connection sees only what is committed.
+    let copy = Store::open(&path).unwrap();
+    assert_eq!(copy.event(&first.id).unwrap().unwrap().0, first);
+    drop((journal, copy));
+
+    let store = Store::open(&path).unwrap();
+    let mut journal = Journal::open(store, anya.device.id(), 0).unwrap().unwrap();
+    let second = journal.write(&anya, CHANNEL, message("два"), 0).unwrap();
+    assert_eq!(second.content.seq, first.content.seq + 1);
+    assert_eq!(second.content.prev, Some(first.id));
+    assert!(second.order_key() > first.order_key());
+}
+
+#[test]
+fn answer_after_a_restart_comes_after_the_question() {
+    let (group, anya, mut borya, events) = two_member_group();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let own = anya.device.id();
+    let mut journal = Journal::empty(Store::open(&path).unwrap(), group, own).unwrap();
+    give(&mut journal, &events);
+    // The clock of Borya is half a minute ahead.
+    let question = borya.emit(group, CHANNEL, message("?"), NOW + 30_000);
+    give(&mut journal, std::slice::from_ref(&question));
+    drop(journal);
+    let store = Store::open(&path).unwrap();
+    let mut journal = Journal::open(store, own, NOW).unwrap().unwrap();
+    let answer = journal.write(&identity(&anya), CHANNEL, message("!"), NOW);
+    assert!(answer.unwrap().order_key() > question.order_key());
+}
+
+#[test]
+fn open_without_a_group_is_none() {
+    let store = Store::open_in_memory().unwrap();
+    let journal = Journal::open(store, DeviceId([1; 32]), NOW).unwrap();
+    assert!(journal.is_none());
+}
+
+#[test]
+fn write_refuses_what_others_would_reject() {
+    let (group, mut anya, borya, mut events) = two_member_group();
+    let suspend = Body::MemberSuspend {
+        user: borya.user.id(),
+        suspended: true,
+    };
+    events.push(anya.emit(group, None, suspend, 4_000));
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, group, borya.device.id()).unwrap();
+    give(&mut journal, &events);
+    let before = statuses(&journal);
+    let borya = identity(&borya);
+    let refused = |r: Result<_, JournalError>| match r {
+        Err(JournalError::Rejected(reason)) => reason,
+        _ => panic!("not refused"),
+    };
+    let said = journal.write(&borya, CHANNEL, message("эй"), NOW);
+    assert_eq!(refused(said), Reject::Suspended);
+    let user = anya.user.id();
+    let removed = journal.write(&borya, None, Body::MemberRemove { user }, NOW);
+    assert_eq!(refused(removed), Reject::Suspended);
+    assert_eq!(statuses(&journal), before);
+    assert_eq!(journal.have(), &journal.store().heads().unwrap());
+}
+
+#[test]
+fn events_of_a_newcomer_wait_for_their_admission() {
+    let (group, mut anya, _, events) = two_member_group();
+    let mut vasya = Actor::new(3, 3);
+    let user = vasya.user.id();
+    let via = Admission::ByAdmin;
+    let added = anya.emit(group, None, Body::MemberAdd { user, via }, 4_000);
+    let device = vasya.add_device(group, 5_000);
+    let said = vasya.emit(group, CHANNEL, message("привет"), 6_000);
+
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    for early in [&said, &device] {
+        let received = give(&mut journal, std::slice::from_ref(early));
+        assert!(received.new.is_empty() && received.incomplete);
+        assert_eq!(status(&journal, early), None);
+    }
+    let received = give(&mut journal, std::slice::from_ref(&added));
+    assert_eq!(ids(&received.new), ids(&[added, device, said.clone()]));
+    assert!(received.group_changed);
+    assert_eq!(status(&journal, &said), Some(Stored::Accepted));
+}
+
+/// Gena lost the race for an invite: their first event is refused for good,
+/// but it is a link in the chain of the later ones.
+#[test]
+fn refused_device_is_stored_once_it_registers() {
+    let (group, mut anya, _, mut events) = two_member_group();
+    let mut gena = Actor::new(4, 4);
+    let refused = gena.add_device(group, 4_000);
+    let (user, via) = (gena.user.id(), Admission::ByAdmin);
+    events.push(anya.emit(group, None, Body::MemberAdd { user, via }, 5_000));
+    let device = gena.add_device(group, 6_000);
+    let mut journal = watcher(group);
+    give(&mut journal, std::slice::from_ref(&refused));
+    assert_eq!(status(&journal, &refused), None);
+    // Now Gena is known, and what they wrote belongs in the history.
+    give(&mut journal, &events);
+    assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
+    assert!(!journal.is_welcome(&gena.device.id()));
+    give(&mut journal, std::slice::from_ref(&device));
+    assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
+    assert_eq!(status(&journal, &device), Some(Stored::Accepted));
+    assert!(journal.is_welcome(&gena.device.id()));
+}
+
+/// Anya removes Borya while he restores himself through someone who has not
+/// heard of it. His new device is refused, but his word about the old one
+/// has to count for everyone, whatever they hear first.
+#[test]
+fn revocation_from_a_refused_device_counts_for_everyone() {
+    let (group, mut anya, mut borya, mut events) = two_member_group();
+    let kept = borya.emit(group, CHANNEL, message("это я"), 4_000);
+    let thief = borya.emit(group, CHANNEL, message("а это вор"), 4_500);
+    events.extend([kept.clone(), thief.clone()]);
+    let user = borya.user.id();
+    let removed = anya.emit(group, None, Body::MemberRemove { user }, 5_000);
+    let mut new = Actor::new(2, 5);
+    let (device, last_valid_seq) = (borya.device.id(), kept.content.seq);
+    let sig = new.user.sign_revocation(group, device, last_valid_seq);
+    let revoke = Body::DeviceRevoke {
+        device,
+        last_valid_seq,
+        owner_sig: Some(sig),
+    };
+    let recovery = [
+        new.add_device(group, 5_100),
+        new.emit(group, None, revoke, 5_200),
+    ];
+
+    let (mut a, mut b) = (watcher(group), watcher(group));
+    give(&mut a, &events);
+    give(&mut a, std::slice::from_ref(&removed));
+    give(&mut a, &recovery);
+    give(&mut b, &events);
+    give(&mut b, &recovery);
+    give(&mut b, &[removed]);
+    assert_eq!(status(&a, &kept), Some(Stored::Accepted));
+    assert_eq!(status(&a, &thief), Some(Stored::Rejected));
+    assert_eq!(statuses(&a), statuses(&b));
+    assert_eq!(a.offer(), b.offer());
+}
+
+/// Two members let in two people with one invite. Whoever loses is a
+/// stranger again, and nobody spreads what they wrote.
+#[test]
+fn events_of_the_loser_of_an_invite_race_are_not_offered() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let issued = Hlc { ms: 3_500, c: 0 };
+    let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
+    let join = |admits: &mut Actor, who: &Actor, now| {
+        let (user, invite) = (who.user.id(), ticket.invite.clone());
+        let secret = ticket.secret;
+        let via = Admission::Invite { invite, secret };
+        admits.emit(group, None, Body::MemberAdd { user, via }, now)
+    };
+    let (vasya, mut gena) = (Actor::new(3, 3), Actor::new(4, 4));
+    let first = join(&mut anya, &vasya, 4_000);
+    let second = join(&mut borya, &gena, 4_001);
+    let device = gena.add_device(group, 4_100);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, &[second, device]);
+    let log = (gena.user.id(), gena.device.id());
+    assert!(journal.offer().head(&log.0, &log.1).is_some());
+    give(&mut journal, &[first]);
+    assert!(journal.offer().head(&log.0, &log.1).is_none());
+}
+
+#[test]
+fn stranger_does_not_enter_the_vector() {
+    let (group, _, borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let have = journal.have().clone();
+    for i in 0..1_000u32 {
+        let mut seed = [0xAA; 32];
+        seed[..4].copy_from_slice(&i.to_be_bytes());
+        let device = aravan_protocol::DeviceKey::from_seed(seed);
+        // Under the name of a real member.
+        let user = borya.user.clone();
+        let mut stranger = Actor {
+            user,
+            device,
+            ..Actor::new(1, 1)
+        };
+        let said = stranger.emit(group, CHANNEL, message("спам"), 7_000);
+        give(&mut journal, &[said]);
+    }
+    assert_eq!(journal.have(), &have);
+    assert_eq!(statuses(&journal).len(), events.len());
+    assert!(journal.waiting() <= MAX_WAITING);
+}
+
+#[test]
+fn one_device_cannot_fill_the_whole_buffer() {
+    let (group, ..) = two_member_group();
+    let mut journal = watcher(group);
+    let mut noisy = Actor::new(3, 3);
+    let noise: Vec<_> = (0..200)
+        .map(|_| noisy.emit(group, CHANNEL, message("м"), 7_000))
+        .collect();
+    give(&mut journal, &noise);
+    assert_eq!(journal.waiting(), MAX_WAITING_PER_DEVICE);
+}
+
+#[test]
+fn late_control_event_changes_old_verdicts() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let body = Body::MemberSuspend {
+        user: borya.user.id(),
+        suspended: true,
+    };
+    let suspended = anya.emit(group, None, body, 5_000);
+    let said = borya.emit(group, CHANNEL, message("эй"), 6_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, std::slice::from_ref(&said));
+    assert_eq!(status(&journal, &said), Some(Stored::Accepted));
+    let received = give(&mut journal, &[suspended]);
+    assert!(received.group_changed);
+    assert_eq!(status(&journal, &said), Some(Stored::Rejected));
+}
+
+#[test]
+fn edit_waits_for_its_message() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("превет"), 4_000);
+    let target = said.id;
+    let delete = anya.emit(group, CHANNEL, Body::MessageDelete { target }, 5_000);
+    let text = "привет".to_string();
+    let foreign = anya.emit(group, CHANNEL, Body::MessageEdit { target, text }, 6_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, &[delete.clone(), foreign.clone()]);
+    assert_eq!(status(&journal, &delete), Some(Stored::Waiting));
+    assert_eq!(status(&journal, &foreign), Some(Stored::Waiting));
+    give(&mut journal, &[said]);
+    assert_eq!(status(&journal, &delete), Some(Stored::Accepted));
+    assert_eq!(status(&journal, &foreign), Some(Stored::Rejected));
+}
+
+#[test]
+fn reused_number_is_reported_as_a_fork() {
+    let (group, _, mut borya, events) = two_member_group();
+    let saved = borya.head;
+    let first = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    borya.head = saved;
+    let second = borya.emit(group, CHANNEL, message("два"), 5_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    assert!(
+        give(&mut journal, std::slice::from_ref(&first))
+            .forks
+            .is_empty()
+    );
+    let received = give(&mut journal, std::slice::from_ref(&second));
+    let who = (borya.user.id(), borya.device.id());
+    assert_eq!(Vec::from_iter(received.forks), [who]);
+    assert_eq!(status(&journal, &first), Some(Stored::Accepted));
+    assert_eq!(status(&journal, &second), None);
+}
+
+#[test]
+fn gaps_duplicates_and_garbage() {
+    let (group, _, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let again = give(&mut journal, &events);
+    assert!(again.new.is_empty() && !again.incomplete && !again.group_changed);
+
+    let _lost = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    let after = borya.emit(group, CHANNEL, message("два"), 5_000);
+    let gap = give(&mut journal, &[after]);
+    assert!(gap.new.is_empty() && gap.incomplete);
+
+    let mut forged = events[1].raw.clone();
+    forged.content[40] ^= 1;
+    let bad = journal.receive(vec![forged], NOW).unwrap();
+    assert!(bad.invalid && bad.new.is_empty());
+    let mut elsewhere = Actor::new(2, 2);
+    let foreign = elsewhere.emit(GroupId([0; 32]), CHANNEL, message("м"), 4_000);
+    assert!(give(&mut journal, &[foreign]).invalid);
+}
+
+#[test]
+fn removed_and_revoked_devices_are_not_welcome() {
+    let (group, mut anya, borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let device = borya.device.id();
+    assert!(journal.is_welcome(&device));
+    assert!(!journal.is_welcome(&DeviceId([9; 32])));
+    let mut other = watcher(group);
+    give(&mut other, &events);
+
+    let body = Body::DeviceRevoke {
+        device,
+        last_valid_seq: 1,
+        owner_sig: None,
+    };
+    let saved = anya.head;
+    give(&mut journal, &[anya.emit(group, None, body, 4_000)]);
+    assert!(!journal.is_welcome(&device));
+    anya.head = saved;
+    let user = borya.user.id();
+    let removed = anya.emit(group, None, Body::MemberRemove { user }, 4_000);
+    give(&mut other, &[removed]);
+    assert!(!other.is_welcome(&device));
+}
+
+/// 5 people, 40 events: joins, an invite, roles, a suspension, a revoked
+/// device, messages with edits and deletions, a wrong clock.
+fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
+    let (group, mut anya, mut borya, mut all) = two_member_group();
+    let mut others: Vec<Actor> = (3..6).map(|i| Actor::new(i, i)).collect();
+    let issued = Hlc { ms: 3_500, c: 0 };
+    let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
+    let mut now = 4_000;
+    for (i, other) in others.iter_mut().enumerate() {
+        let via = match i {
+            0 => Admission::Invite {
+                invite: ticket.invite.clone(),
+                secret: ticket.secret,
+            },
+            _ => Admission::ByAdmin,
+        };
+        let user = other.user.id();
+        let admits = if i == 0 { &mut borya } else { &mut anya };
+        all.push(admits.emit(group, None, Body::MemberAdd { user, via }, now));
+        all.push(other.add_device(group, now + 10));
+        now += 100;
+    }
+    let kind = ChannelKind::Text;
+    let name = "игры".to_string();
+    all.push(anya.emit(group, None, Body::ChannelCreate { name, kind }, now));
+    let mut said: Vec<EventId> = vec![];
+    for round in 0..6u64 {
+        for (i, other) in others.iter_mut().enumerate() {
+            now += 50;
+            let wrong_clock = if i == 2 { 40_000 } else { 0 };
+            let event = other.emit(group, CHANNEL, message("м"), now + wrong_clock);
+            said.push(event.id);
+            all.push(event);
+        }
+        let target = said[(round * 3) as usize];
+        let body = match round {
+            0 => Body::MessageDelete { target },
+            1 => Body::MemberSuspend {
+                user: others[1].user.id(),
+                suspended: true,
+            },
+            2 => Body::MemberRole {
+                user: borya.user.id(),
+                role: Role::Admin,
+            },
+            3 => Body::DeviceRevoke {
+                device: others[0].device.id(),
+                last_valid_seq: 4,
+                owner_sig: None,
+            },
+            4 => Body::MemberSuspend {
+                user: others[1].user.id(),
+                suspended: false,
+            },
+            _ => Body::MemberRemove {
+                user: others[2].user.id(),
+            },
+        };
+        let channel = matches!(body, Body::MessageDelete { .. })
+            .then_some(CHANNEL)
+            .flatten();
+        all.push(anya.emit(group, channel, body, now));
+        let (target, text) = (said[round as usize], "правка".to_string());
+        let author = &mut others[round as usize % 3];
+        all.push(author.emit(group, CHANNEL, Body::MessageEdit { target, text }, now));
+    }
+    (group, all)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    #[test]
+    fn journals_converge_in_any_delivery_order(
+        order in Just((0..busy_group().1.len()).collect::<Vec<_>>()).prop_shuffle(),
+        batch in 1usize..9,
+    ) {
+        let (group, all) = busy_group();
+        prop_assert!(all.len() >= 35);
+        let mut expected = watcher(group);
+        give(&mut expected, &all);
+        prop_assert_eq!(statuses(&expected).len(), all.len());
+
+        let shuffled: Vec<_> = order.iter().map(|&i| all[i].clone()).collect();
+        let mut journal = watcher(group);
+        for part in shuffled.chunks(batch) {
+            give(&mut journal, part);
+            give(&mut journal, &part[..1]);
+        }
+        sync(&expected, &mut journal);
+        prop_assert_eq!(journal.have(), expected.have());
+        prop_assert_eq!(statuses(&journal), statuses(&expected));
+        prop_assert_eq!(journal.timeline().members(), expected.timeline().members());
+
+        // The same after a restart.
+        let own = DeviceId([0xEE; 32]);
+        let Journal { store, .. } = journal;
+        let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+        prop_assert_eq!(journal.have(), expected.have());
+        prop_assert_eq!(journal.timeline().members(), expected.timeline().members());
+    }
+}
+
+/// A newcomer understands everything on the first pass, because the events
+/// come in the order of the protocol and not device by device.
+#[test]
+fn newcomer_gets_the_history_in_one_pass() {
+    let (group, all) = busy_group();
+    let mut full = watcher(group);
+    give(&mut full, &all);
+    let mut newcomer = watcher(group);
+    let missing = newcomer.have().missing_from(full.have());
+    for ids in full.outgoing(&missing).unwrap().chunks(5) {
+        let received = newcomer.receive(full.load(ids).unwrap(), NOW).unwrap();
+        assert!(!received.incomplete);
+    }
+    assert_eq!(newcomer.have(), full.have());
+    assert_eq!(statuses(&newcomer), statuses(&full));
+}

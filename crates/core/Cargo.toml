@@ -35,4 +35,5 @@ required-features = ["testkit"]
 
 [[test]]
 name = "network"
+path = "tests/network/main.rs"
 required-features = ["testkit"]

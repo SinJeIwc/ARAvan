@@ -1,4 +1,4 @@
-//! Who is in the group: every rule of the membership table in docs/protocol.md.
+//! Who is in the group: every rule of the membership table in docs/protocol.
 
 use std::sync::LazyLock;
 

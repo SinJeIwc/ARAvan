@@ -736,8 +736,12 @@ mod tests {
         let second = borya.emit(group, CHANNEL, message("два"), 5_000);
         let mut journal = watcher(group);
         give(&mut journal, &events);
-        assert!(give(&mut journal, &[first.clone()]).forks.is_empty());
-        let received = give(&mut journal, &[second.clone()]);
+        assert!(
+            give(&mut journal, std::slice::from_ref(&first))
+                .forks
+                .is_empty()
+        );
+        let received = give(&mut journal, std::slice::from_ref(&second));
         let who = (borya.user.id(), borya.device.id());
         assert_eq!(Vec::from_iter(received.forks), [who]);
         assert_eq!(status(&journal, &first), Some(Stored::Accepted));

@@ -441,6 +441,10 @@ impl Journal {
         let mut erased = BTreeSet::new();
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);
+            if let Some((event, _)) = self.store.event(message)? {
+                let shown = self.shown(&event)?;
+                self.store.describe(message, shown.as_ref())?;
+            }
         }
         for event in &mut out.new {
             if erased.contains(&event.id) {
@@ -465,7 +469,10 @@ impl Journal {
             let new = self.stored(&event)?;
             if new != old {
                 changes.push((event.id, new));
-                if event.content.kind == "message.delete" {
+                if matches!(
+                    event.content.kind.as_str(),
+                    "message.edit" | "message.delete"
+                ) {
                     touched.extend(event.content.target);
                 }
             }

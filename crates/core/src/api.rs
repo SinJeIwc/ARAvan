@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use aravan_protocol::{
     BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    InviteId, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
+    InviteId, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS, OrderKey, Role, Ticket, UserId,
+    UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -17,6 +18,7 @@ use crate::identity::{Identity, IdentityError, KeyStore, random};
 use crate::journal::{Journal, JournalError};
 use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
 use crate::store::{Store, StoreError};
+use crate::unread::{Unread, mentioned};
 use crate::view::{Channel, Message, OpenInvite, Person};
 
 const HISTORY: &str = "history.db";
@@ -276,8 +278,21 @@ impl Core {
         self.read(move |journal| journal.message(&id)).await
     }
 
+    /// See [`Journal::search`].
+    pub async fn search(
+        &self,
+        words: &str,
+        channel: Option<ChannelId>,
+        before: Option<OrderKey>,
+        limit: usize,
+    ) -> Result<Vec<(ChannelId, Message)>, CoreError> {
+        let words = words.to_string();
+        self.read(move |journal| journal.search(&words, channel.as_ref(), before, limit))
+            .await
+    }
+
     /// How many messages of others the person has not seen, by channel.
-    pub async fn unread(&self) -> Result<HashMap<ChannelId, usize>, CoreError> {
+    pub async fn unread(&self) -> Result<HashMap<ChannelId, Unread>, CoreError> {
         let me = self.user();
         self.read(move |journal| journal.unread(&me)).await
     }
@@ -285,6 +300,12 @@ impl Core {
     /// The person is looking at the last message of this channel.
     pub async fn mark_read(&self, channel: ChannelId) -> Result<(), CoreError> {
         self.read(move |journal| journal.mark_read(&channel)).await
+    }
+
+    /// See [`Journal::mute`].
+    pub async fn mute(&self, channel: ChannelId, muted: bool) -> Result<(), CoreError> {
+        self.read(move |journal| journal.mute(&channel, muted))
+            .await
     }
 
     pub async fn peers(&self) -> Result<Vec<Peer>, CoreError> {
@@ -373,16 +394,32 @@ impl Core {
         Ok(self.node.write(channel, body).await?.id)
     }
 
+    /// Calls those whose names are in the text after an `@`, and the author of
+    /// the message that it answers.
     pub async fn send(
         &self,
         channel: ChannelId,
         text: &str,
         reply_to: Option<EventId>,
     ) -> Result<EventId, CoreError> {
+        let text = text.to_string();
+        let (names, me) = (text.clone(), self.user());
+        let find = move |journal: &mut Journal| {
+            let mut called = mentioned(&names, &journal.people()?);
+            let answered = reply_to.map(|id| journal.message(&id)).transpose()?;
+            if let Some((_, answered)) = answered.flatten() {
+                called.retain(|user| *user != answered.author);
+                called.insert(0, answered.author);
+            }
+            called.retain(|user| *user != me);
+            called.truncate(MAX_MENTIONS);
+            Ok(called)
+        };
+        let mentions = self.read(find).await?;
         let body = Body::MessageCreate {
-            text: text.into(),
+            text,
             reply_to,
-            mentions: vec![],
+            mentions,
             attachments: vec![],
         };
         self.write(Some(channel), body).await

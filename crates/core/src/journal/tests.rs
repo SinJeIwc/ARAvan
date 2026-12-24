@@ -712,8 +712,16 @@ fn deleted_text_is_not_in_the_files() {
             _ => message(secret),
         }));
     }
-    // A long text lies in pieces, so look only for its beginning.
-    let secrets = ["пароль от сейфа", "длинная тайна", "другой пароль"];
+    // A long text lies in pieces, so look only for its beginning. The single
+    // words are what the search keeps.
+    let secrets = [
+        "пароль от сейфа",
+        "длинная тайна",
+        "другой пароль",
+        "сейфа",
+        "длинная",
+        "другой",
+    ];
     for secret in secrets {
         assert!(is_in_files(secret));
     }
@@ -722,7 +730,7 @@ fn deleted_text_is_not_in_the_files() {
     for secret in secrets {
         assert!(!is_in_files(secret), "{secret}");
     }
-    assert!(is_in_files("сосед 49"));
+    assert!(is_in_files("сосед 49") && is_in_files("сосед"));
 }
 
 #[test]
@@ -790,6 +798,35 @@ fn only_a_deletion_that_counts_erases() {
     give(&mut journal, &[promoted]);
     assert_eq!(status(&journal, &deleted), Some(Stored::Accepted));
     assert!(!has_text(&journal, &said));
+}
+
+#[test]
+fn search_follows_what_an_edit_is_worth() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let (name, kind) = ("общий".into(), ChannelKind::Text);
+    let created = anya.emit(group, None, Body::ChannelCreate { name, kind }, 3_500);
+    let channel = Some(ChannelId(created.id));
+    let said = borya.emit(group, channel, message("первое"), 4_000);
+    let edited = borya.emit(group, channel, edit(&said, "второе"), 6_000);
+    give(&mut journal, &[created, said, edited]);
+    let count =
+        |journal: &Journal, words: &str| journal.search(words, None, None, 10).unwrap().len();
+    assert_eq!(
+        (count(&journal, "первое"), count(&journal, "второе")),
+        (0, 1)
+    );
+    // The news that nobody listens to Borya any more has come late.
+    let user = borya.user.id();
+    let suspended = true;
+    let body = Body::MemberSuspend { user, suspended };
+    let late = anya.emit(group, None, body, 5_000);
+    give(&mut journal, &[late]);
+    assert_eq!(
+        (count(&journal, "первое"), count(&journal, "второе")),
+        (1, 0)
+    );
 }
 
 #[test]

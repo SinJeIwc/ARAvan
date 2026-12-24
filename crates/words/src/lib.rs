@@ -144,6 +144,7 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
         }
         CoreEvent::Failed(e) => format!("Историю больше не получается записать: {e}"),
         CoreEvent::Message(_)
+        | CoreEvent::Notice(_)
         | CoreEvent::GroupChanged
         | CoreEvent::PeerConnected(_)
         | CoreEvent::PeerDisconnected(_) => return None,

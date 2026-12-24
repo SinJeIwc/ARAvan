@@ -15,6 +15,7 @@ const HELP: &str = "\
   /invite  ссылка для нового друга, на одного человека
   /invites приглашения, по которым ещё никто не вошёл
   /cancel  отменить приглашение: /cancel 2 или /cancel и сама ссылка
+  /find    найти сообщения: /find собака
   /delete  удалить своё последнее сообщение у всех
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
@@ -162,6 +163,16 @@ impl Chat<'_> {
                     None => println!("Такого приглашения нет. Посмотри номера в /invites."),
                 }
             }
+            command if command.starts_with("/find ") => {
+                let words = command.trim_start_matches("/find ");
+                let found = self.core.search(words, None, None, RECENT).await?;
+                if found.is_empty() {
+                    println!("Ничего не нашлось.");
+                }
+                for (_, message) in found.iter().rev() {
+                    self.print(message, false).await?;
+                }
+            }
             command if command.starts_with('/') => println!("{HELP}"),
             text => {
                 let id = self.core.send(self.channel, text, None).await?;
@@ -206,6 +217,8 @@ impl Chat<'_> {
                 let name = self.name(user).await?;
                 self.warn(&event, &name);
             }
+            // Everything is on the screen anyway.
+            CoreEvent::Notice(_) => {}
             CoreEvent::NotWelcome(_) | CoreEvent::Failed(_) => self.warn(&event, ""),
         }
         Ok(())

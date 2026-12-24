@@ -16,6 +16,7 @@ pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub kind: ChannelKind,
+    pub muted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -37,6 +38,8 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply_to: Option<EventId>,
+    /// Whom it is for. The author of the message it answers is here too.
+    pub mentions: Vec<UserId>,
 }
 
 /// An invite made on this computer that somebody can still come in with.
@@ -50,7 +53,7 @@ pub struct OpenInvite {
 const ACCEPTED: i64 = Stored::Accepted as i64;
 
 /// Longer than any position, so it comes after all of them.
-const END: [u8; 45] = [0xFF; 45];
+pub(crate) const END: [u8; 45] = [0xFF; 45];
 
 impl Journal {
     pub fn group_name(&self) -> Result<String, JournalError> {
@@ -81,7 +84,13 @@ impl Journal {
                 name = newer;
             }
             let name = clean_line(&name);
-            channels.push(Channel { id, name, kind });
+            let muted = self.store().is_muted(&id)?;
+            channels.push(Channel {
+                id,
+                name,
+                kind,
+                muted,
+            });
         }
         Ok(channels)
     }
@@ -210,10 +219,15 @@ impl Journal {
     }
 
     /// `None` if it is not a message at all.
-    fn shown(&self, event: &VerifiedEvent) -> Result<Option<Message>, JournalError> {
-        let (text, reply_to) = match event.body() {
-            Ok(Body::MessageCreate { text, reply_to, .. }) => (Some(text), reply_to),
-            Ok(Body::Erased) if event.content.kind == "message.create" => (None, None),
+    pub(crate) fn shown(&self, event: &VerifiedEvent) -> Result<Option<Message>, JournalError> {
+        let (text, reply_to, mentions) = match event.body() {
+            Ok(Body::MessageCreate {
+                text,
+                reply_to,
+                mentions,
+                ..
+            }) => (Some(text), reply_to, mentions),
+            Ok(Body::Erased) if event.content.kind == "message.create" => (None, None, vec![]),
             _ => return Ok(None),
         };
         let edit = self.change_of(&event.id, "message.edit")?;
@@ -231,33 +245,8 @@ impl Journal {
             text: text.filter(|_| !deleted).map(|text| clean(&text)),
             edited,
             reply_to,
+            mentions,
         }))
-    }
-
-    /// How many messages of others have come to each channel since it was read.
-    /// Channels without news are not here.
-    pub fn unread(&self, me: &UserId) -> Result<HashMap<ChannelId, usize>, JournalError> {
-        let mut unread = HashMap::new();
-        for channel in self.channels()? {
-            let count = self.store().unread(&channel.id, me)?;
-            if count > 0 {
-                unread.insert(channel.id, count);
-            }
-        }
-        Ok(unread)
-    }
-
-    /// The person has seen everything in this channel.
-    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
-        Ok(self.store().mark_read(channel)?)
-    }
-
-    /// For someone who has just come: what was said before them is not news.
-    pub fn mark_all_read(&self) -> Result<(), JournalError> {
-        for channel in self.channels()? {
-            self.mark_read(&channel.id)?;
-        }
-        Ok(())
     }
 
     /// The last accepted edit or deletion of a message.
@@ -294,68 +283,8 @@ fn clean_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aravan_protocol::testkit::{Actor, two_member_group};
-    use aravan_protocol::{Body, DeviceId, VerifiedEvent};
-
-    const NOW: u64 = 1_000_000;
-    const CHANNEL: ChannelId = ChannelId(EventId([7; 32]));
-
-    struct Chat {
-        group: aravan_protocol::GroupId,
-        anya: Actor,
-        borya: Actor,
-        journal: Journal,
-        now: u64,
-    }
-
-    impl Chat {
-        fn new() -> Chat {
-            let (group, anya, borya, events) = two_member_group();
-            let store = crate::store::Store::open_in_memory().unwrap();
-            let journal = Journal::empty(store, group, DeviceId([0xEE; 32])).unwrap();
-            let mut chat = Chat {
-                group,
-                anya,
-                borya,
-                journal,
-                now: 10_000,
-            };
-            chat.give(&events);
-            chat
-        }
-
-        fn give(&mut self, events: &[VerifiedEvent]) {
-            let raws = events.iter().map(|e| e.raw.clone()).collect();
-            self.journal.receive(raws, NOW).unwrap();
-        }
-
-        fn emit(&mut self, by_anya: bool, channel: Option<ChannelId>, body: Body) -> EventId {
-            self.now += 10;
-            let actor = if by_anya {
-                &mut self.anya
-            } else {
-                &mut self.borya
-            };
-            let event = actor.emit(self.group, channel, body, self.now);
-            self.give(std::slice::from_ref(&event));
-            event.id
-        }
-
-        fn say(&mut self, by_anya: bool, text: &str) -> EventId {
-            let body = Body::MessageCreate {
-                text: text.into(),
-                reply_to: None,
-                mentions: vec![],
-                attachments: vec![],
-            };
-            self.emit(by_anya, Some(CHANNEL), body)
-        }
-
-        fn texts(&self) -> Vec<Option<String>> {
-            let messages = self.journal.messages(&CHANNEL, None, 100).unwrap();
-            messages.into_iter().map(|m| m.text).collect()
-        }
-    }
+    use crate::testchat::{CHANNEL, Chat};
+    use aravan_protocol::testkit::Actor;
 
     fn some(texts: &[&str]) -> Vec<Option<String>> {
         texts.iter().map(|t| Some(t.to_string())).collect()
@@ -469,6 +398,7 @@ mod tests {
             id,
             name: name.into(),
             kind,
+            muted: false,
         };
         assert_eq!(
             chat.journal.channels().unwrap(),
@@ -499,62 +429,6 @@ mod tests {
             vec!["0", "1"],
         ];
         assert_eq!(pages, expected);
-    }
-
-    #[test]
-    fn new_messages_are_unread_until_read() {
-        let mut chat = Chat::new();
-        let create = Body::ChannelCreate {
-            name: "игры".into(),
-            kind: ChannelKind::Text,
-        };
-        let games = ChannelId(chat.emit(true, None, create));
-        let me = chat.anya.user.id();
-        let unread = |chat: &Chat, channel| {
-            let unread = chat.journal.unread(&me).unwrap();
-            unread.get(&channel).copied().unwrap_or(0)
-        };
-        let body = |text: &str| Body::MessageCreate {
-            text: text.into(),
-            reply_to: None,
-            mentions: vec![],
-            attachments: vec![],
-        };
-        let first = chat.emit(false, Some(games), body("раз"));
-        chat.emit(false, Some(games), body("два"));
-        chat.emit(true, Some(games), body("своё"));
-        assert_eq!(unread(&chat, games), 2);
-        chat.emit(false, Some(games), Body::MessageDelete { target: first });
-        assert_eq!(unread(&chat, games), 1, "a deleted message is not news");
-
-        chat.journal.mark_read(&games).unwrap();
-        assert_eq!(unread(&chat, games), 0);
-        chat.emit(false, Some(games), body("три"));
-        assert_eq!(unread(&chat, games), 1);
-    }
-
-    /// Borya wrote it without a connection, while the others went on talking.
-    #[test]
-    fn message_that_comes_late_is_unread() {
-        let mut chat = Chat::new();
-        let name = "игры".into();
-        let kind = ChannelKind::Text;
-        let games = ChannelId(chat.emit(true, None, Body::ChannelCreate { name, kind }));
-        let body = Body::MessageCreate {
-            text: "пишу из поезда".into(),
-            reply_to: None,
-            mentions: vec![],
-            attachments: vec![],
-        };
-        let late = chat
-            .borya
-            .emit(chat.group, Some(games), body.clone(), chat.now + 1);
-        chat.now += 1_000;
-        chat.emit(true, Some(games), body);
-        chat.journal.mark_read(&games).unwrap();
-        chat.give(&[late]);
-        let unread = chat.journal.unread(&chat.anya.user.id()).unwrap();
-        assert_eq!(unread.get(&games), Some(&1));
     }
 
     #[test]

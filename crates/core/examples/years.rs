@@ -195,6 +195,14 @@ async fn main() -> Result<(), Failure> {
     time("100 messages before them", 20, || {
         journal.messages(&channels[0], before, 100)
     })?;
+    for (what, words) in [
+        ("find a word that is everywhere", "сообщение"),
+        ("find it while it is being typed", "со"),
+        ("find one message of all", "сообщение 777"),
+        ("find nothing", "бегемот"),
+    ] {
+        time(what, 5, || journal.search(words, None, None, 50))?;
+    }
     time("write a message", 50, || {
         journal.write(&me, Some(channels[0]), say("привет".into()), now_ms())
     })?;

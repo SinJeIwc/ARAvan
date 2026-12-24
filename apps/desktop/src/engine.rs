@@ -213,7 +213,7 @@ impl Worker {
 
     async fn enter(&mut self, core: Core) {
         self.events = Some(core.subscribe());
-        self.unread = core.unread().await.unwrap_or_default();
+        self.unread = unread(&core).await.unwrap_or_default();
         self.state = State::Inside(Arc::new(core));
     }
 
@@ -533,7 +533,7 @@ impl Worker {
         core: &Core,
         last: &HashMap<ChannelId, Said>,
     ) -> Result<(), CoreError> {
-        let unread = core.unread().await?;
+        let unread = unread(core).await?;
         for (channel, message) in last {
             let count = unread.get(channel).copied().unwrap_or(0);
             let before = self.unread.get(channel).copied().unwrap_or(0);
@@ -579,6 +579,11 @@ impl Worker {
             self.tell(Update::Trouble(text));
         }
     }
+}
+
+async fn unread(core: &Core) -> Result<HashMap<ChannelId, usize>, CoreError> {
+    let unread = core.unread().await?.into_iter();
+    Ok(unread.map(|(id, unread)| (id, unread.messages)).collect())
 }
 
 async fn name_of(core: &Core, user: UserId) -> Result<String, CoreError> {

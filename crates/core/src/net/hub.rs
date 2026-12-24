@@ -18,6 +18,7 @@ use crate::CoreEvent;
 use crate::identity::Identity;
 use crate::journal::{Journal, JournalError, Received};
 use crate::store::Stored;
+use crate::unread::Notice;
 
 pub(crate) struct Hub {
     pub desk: Desk,
@@ -150,10 +151,15 @@ impl Hub {
     }
 
     pub async fn receive(&self, events: Vec<SignedEvent>) -> Result<Received, SessionEnd> {
-        let now_ms = self.now_ms();
+        let (me, now_ms) = (self.identity.user.id(), self.now_ms());
         let receive = move |journal: &mut Journal| {
             let received = journal.receive(events, now_ms)?;
-            let news = News::of(journal, &received.new, received.group_changed)?;
+            let mut news = News::of(journal, &received.new, received.group_changed)?;
+            for event in &received.new {
+                if event.content.kind == "message.create" {
+                    news.notices.extend(journal.notice(&me, &event.id, now_ms)?);
+                }
+            }
             Ok((received, news))
         };
         let result = self.try_journal(receive).await;
@@ -172,6 +178,9 @@ impl Hub {
         self.news.send_modify(|count| *count += 1);
         for id in news.messages {
             self.emit(CoreEvent::Message(id));
+        }
+        for notice in news.notices {
+            self.emit(CoreEvent::Notice(Box::new(notice)));
         }
         if news.group {
             self.people.send_modify(|count| *count += 1);
@@ -346,6 +355,7 @@ pub(crate) fn close(connection: &Connection, end: &SessionEnd) {
 /// What to tell the interface about.
 struct News {
     messages: Vec<EventId>,
+    notices: Vec<Notice>,
     group: bool,
     members: bool,
 }
@@ -358,6 +368,7 @@ impl News {
     ) -> Result<News, JournalError> {
         let mut news = News {
             messages: vec![],
+            notices: vec![],
             group: group_changed,
             members: group_changed,
         };

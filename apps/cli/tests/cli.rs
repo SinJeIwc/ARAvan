@@ -106,6 +106,10 @@ fn two_profiles_chat() {
     borya.wait_for("Аня: напрямую");
     borya.enter("/invite");
     borya.wait_for("только админ");
+    borya.enter("/find ТЕБ");
+    borya.wait_for("Аня: и тебе");
+    borya.enter("/find собака");
+    borya.wait_for("Ничего не нашлось");
     borya.enter("секрет");
     anya.wait_for("Боря: секрет");
     borya.enter("/delete");

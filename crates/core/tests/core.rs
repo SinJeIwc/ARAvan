@@ -9,6 +9,7 @@ use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
 use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
 use aravan_core::store::Store;
+use aravan_core::unread::Notice;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
@@ -18,6 +19,7 @@ use aravan_protocol::{
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
 use iroh_relay::server::{CertConfig, RelayConfig, RelayUrls, Server, ServerConfig, TlsConfig};
+use tokio::sync::broadcast::Receiver;
 
 /// The computer of one person.
 struct Home {
@@ -742,7 +744,7 @@ async fn read_mark_survives_a_restart() {
     let channel = channel(&borya).await;
     let unread = async |core: &Core| {
         let unread = core.unread().await.unwrap();
-        unread.get(&channel).copied().unwrap_or(0)
+        unread.get(&channel).copied().unwrap_or_default().messages
     };
     assert_eq!(
         unread(&borya).await,
@@ -764,6 +766,63 @@ async fn read_mark_survives_a_restart() {
     let last = messages(&borya).await.pop().unwrap();
     let found = borya.message(last.id).await.unwrap();
     assert_eq!(found, Some((channel, last)));
+}
+
+/// The next notice about a message, if there is one soon.
+async fn notice(events: &mut Receiver<CoreEvent>) -> Option<Notice> {
+    let next = async {
+        loop {
+            if let CoreEvent::Notice(notice) = events.recv().await.unwrap() {
+                return *notice;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(1), next)
+        .await
+        .ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_tell_who_is_called() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let channel = channel(&anya).await;
+    let mut events = borya.subscribe();
+    // Anya has to learn the name before she can call it.
+    eventually("the name", async || {
+        let people = anya.people().await.unwrap();
+        people.iter().any(|person| person.name == "Боря")
+    })
+    .await;
+
+    say(&anya, "всем привет").await;
+    let first = notice(&mut events).await.unwrap();
+    assert_eq!(first.message.text.as_deref(), Some("всем привет"));
+    assert!(!first.mentions_me);
+    anya.edit(first.message.id, "всем приветы").await.unwrap();
+    assert_eq!(notice(&mut events).await, None, "a correction is not news");
+
+    borya.mute(channel, true).await.unwrap();
+    assert!(borya.channels().await.unwrap()[0].muted);
+    let own = borya.send(channel, "сам пишу", None).await.unwrap();
+    eventually("the question", async || {
+        anya.message(own).await.unwrap().is_some()
+    })
+    .await;
+    say(&anya, "шум").await;
+    anya.send(channel, "@Боря, ау", None).await.unwrap();
+    let called = notice(&mut events).await.unwrap();
+    assert_eq!(called.message.text.as_deref(), Some("@Боря, ау"));
+    assert!(called.mentions_me);
+    anya.send(channel, "отвечаю", Some(own)).await.unwrap();
+    let answer = notice(&mut events).await.unwrap();
+    assert_eq!(answer.message.mentions, [borya.user()]);
+    let unread = borya.unread().await.unwrap()[&channel];
+    assert_eq!((unread.messages, unread.mentions), (4, 2));
+
+    let found = borya.search("ау бор", None, None, 10).await.unwrap();
+    assert_eq!(found, [(channel, called.message)]);
 }
 
 async fn avatar(core: &Core, name: &str) -> Option<Vec<u8>> {

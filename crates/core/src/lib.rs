@@ -6,7 +6,11 @@ pub mod identity;
 pub mod journal;
 pub mod local;
 pub mod net;
+pub mod search;
 pub mod store;
+#[cfg(test)]
+mod testchat;
+pub mod unread;
 pub mod view;
 
 use aravan_protocol::{DeviceId, EventId, ProtocolVersion, UserId};
@@ -18,6 +22,8 @@ pub use api::{Config, Core, CoreError, Peer};
 pub enum CoreEvent {
     /// This message is new, edited or deleted.
     Message(EventId),
+    /// Worth telling the person about, even if they are doing something else.
+    Notice(Box<unread::Notice>),
     /// Channels, people or their rights have changed; messages may have
     /// appeared or disappeared with them.
     GroupChanged,

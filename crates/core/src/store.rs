@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, InviteId, OrderKey,
-    ProtocolVersion, SeqRange, SignedEvent, SignedInvite, UserId, VerifiedEvent, VersionVector,
+    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, InviteId, OrderKey, ProtocolVersion, SeqRange,
+    SignedEvent, SignedInvite, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -21,6 +21,9 @@ const OLDEST_VERSION: i64 = 4;
 /// was written long ago but came just now is still new. (`VACUUM` would
 /// renumber them, do not run it.) `pictures` are avatars. `invites` are those
 /// made on this computer, without their secrets.
+///
+/// `words` is the index for search. `mentions` says who is mentioned in which
+/// message, `message` being its rowid.
 ///
 /// `events_arrived` ends with the rowid, like every index, and so has the
 /// messages of a channel in the order of arrival.
@@ -48,6 +51,17 @@ const SCHEMA: &str = "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
     CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
     CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
+    CREATE TABLE muted (channel BLOB PRIMARY KEY) STRICT;
+    CREATE TABLE mentions (
+        user    BLOB NOT NULL,
+        message INTEGER NOT NULL,
+        PRIMARY KEY (user, message)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX mentions_message ON mentions (message);
+    CREATE VIRTUAL TABLE words USING fts5 (
+        text, columnsize = 0, tokenize = 'unicode61 remove_diacritics 0'
+    );
+    INSERT INTO words (words, rank) VALUES ('secure-delete', 1);
     CREATE TABLE invites (
         id      BLOB PRIMARY KEY,
         issued  INTEGER NOT NULL,
@@ -478,39 +492,6 @@ impl Store {
                 self.db.execute(sql, [&hash[..]])?;
             }
         }
-        Ok(())
-    }
-
-    /// Messages of others that came to a channel after it was read, or after it
-    /// was created if nobody has opened it.
-    pub fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<usize, StoreError> {
-        let mark = "SELECT COALESCE((SELECT seen FROM reads WHERE channel = ?1),
-                                    (SELECT rowid FROM events WHERE id = ?1), 0)";
-        let channel = &channel.0.0[..];
-        let mut query = self.db.prepare_cached(mark)?;
-        let seen: i64 = query.query_row([channel], |row| row.get(0))?;
-        let count = "SELECT COUNT(*) FROM events AS message
-                     WHERE channel = ?2 AND rowid > ?1 AND kind = 'message.create'
-                     AND status = ?3 AND author <> ?4 AND NOT EXISTS (
-                         SELECT 1 FROM events AS change WHERE change.target = message.id
-                         AND change.kind = 'message.delete' AND change.status = ?3
-                     )";
-        let accepted = Stored::Accepted as i64;
-        let mut query = self.db.prepare_cached(count)?;
-        let count: i64 = query.query_row(params![seen, channel, accepted, &me.0[..]], |row| {
-            row.get(0)
-        })?;
-        Ok(usize::try_from(count).unwrap_or(usize::MAX))
-    }
-
-    /// Every message that is in the channel now has been seen.
-    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), StoreError> {
-        let sql = "INSERT INTO reads (channel, seen)
-                   SELECT channel, rowid FROM events
-                   WHERE channel = ?1 AND kind = 'message.create'
-                   ORDER BY rowid DESC LIMIT 1
-                   ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
-        self.db.prepare_cached(sql)?.execute([&channel.0.0[..]])?;
         Ok(())
     }
 

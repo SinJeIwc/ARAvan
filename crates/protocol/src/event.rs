@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::body::{Body, BodyError};
 use crate::hlc::Hlc;
 use crate::ids::{ChannelId, DeviceId, EventId, GroupId, UserId};
 use crate::keys::{DOMAIN_EVENT, DeviceKey, Signature, verify_sig};
@@ -62,6 +63,31 @@ pub struct VerifiedEvent {
     pub id: EventId,
     pub content: EventContent,
     pub raw: SignedEvent,
+}
+
+impl EventContent {
+    pub fn new(
+        group: GroupId,
+        author: UserId,
+        device: DeviceId,
+        seq: u64,
+        hlc: Hlc,
+        channel: Option<ChannelId>,
+        body: &Body,
+    ) -> Result<EventContent, BodyError> {
+        let (kind, body) = body.encode()?;
+        Ok(EventContent {
+            v: EVENT_SCHEMA_V,
+            group,
+            author,
+            device,
+            seq,
+            hlc,
+            channel,
+            kind: kind.into(),
+            body,
+        })
+    }
 }
 
 impl SignedEvent {
@@ -125,6 +151,11 @@ impl SignedEvent {
 impl VerifiedEvent {
     pub fn order_key(&self) -> OrderKey {
         (self.content.hlc, self.id)
+    }
+
+    pub fn body(&self) -> Result<Body, BodyError> {
+        let EventContent { v, kind, body, .. } = &self.content;
+        Body::decode(kind, *v, body)
     }
 }
 

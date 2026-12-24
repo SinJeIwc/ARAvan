@@ -1,12 +1,16 @@
 #![forbid(unsafe_code)]
 
+pub mod body;
 pub mod event;
 pub mod hlc;
 pub mod ids;
 pub mod invite;
 pub mod keys;
+#[cfg(any(test, feature = "testkit"))]
+pub mod testkit;
 pub mod version;
 
+pub use body::*;
 pub use event::*;
 pub use hlc::*;
 pub use ids::*;

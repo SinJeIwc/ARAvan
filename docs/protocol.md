@@ -70,7 +70,7 @@
 | `kind` | строка до 64 байт | тип события |
 | `body` | байты | тело, формат зависит от `kind` |
 
-Всё кодируется форматом [postcard](https://postcard.jamesmunns.com). Лишние байты после известных полей не считаются ошибкой: так следующая `minor`-версия сможет добавить поле в конец.
+Всё кодируется форматом [postcard](https://postcard.jamesmunns.com). Лишние байты после известных полей не считаются ошибкой: так следующая версия сможет добавить поле в конец конверта, и старые клиенты всё равно проверят и передадут событие.
 
 **Проверка**, строго в этом порядке:
 
@@ -103,6 +103,35 @@
 - Срок и одноразовость проверяются по событиям группы, а не по часам получателя: см. «Состав группы».
 
 ## Типы событий
+
+`body` — это `postcard` от полей в порядке из таблицы. Варианты перечислений: `Role` — `Member` 0, `Admin` 1; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite { invite: SignedInvite, secret: [u8; 32] }` 1.
+
+| Тип | Поля тела | Канал |
+|---|---|---|
+| `group.create` | `nonce: [u8; 16]`, `name`, `cert: DeviceCert` | нет |
+| `device.add` | `cert: DeviceCert` | нет |
+| `device.revoke` | `device: DeviceId`, `last_valid_seq: u64` | нет |
+| `member.add` | `user: UserId`, `via: Admission` | нет |
+| `member.remove` | `user: UserId` | нет |
+| `member.role` | `user: UserId`, `role: Role` | нет |
+| `member.suspend` | `user: UserId`, `suspended: bool` | нет |
+| `channel.create` | `name`, `kind: ChannelKind` | нет |
+| `channel.rename` | `name` | да |
+| `channel.delete` | — | да |
+| `message.create` | `text`, `reply_to: Option<EventId>`, `mentions: Vec<UserId>`, `attachments: Vec<EventId>` | да |
+| `message.edit` | `target: EventId`, `text` | да |
+| `message.delete` | `target: EventId` | да |
+| `reaction.add` | `target: EventId`, `emoji` | да |
+| `reaction.remove` | `target: EventId`, `emoji` | да |
+| `profile.update` | `name`, `avatar: Option<BlobHash>` | нет |
+| `file.announce` | `hash: BlobHash`, `name`, `size: u64`, `mime`, `preview: Option<BlobHash>` | да |
+| `file.block` | `hash: BlobHash` | нет |
+
+`attachments` — это `EventId` событий `file.announce`.
+
+**Лимиты.** Текст сообщения — 16 КиБ; имя группы, канала и человека — 128 байт; имя файла — 255 байт; `mime` — 128 байт; эмодзи — 32 байта; упоминаний — 50; вложений — 10. Событие с превышением не создаётся, а полученное отклоняется.
+
+**Новые версии.** Событие с неизвестным `kind` или с `v`, отличным от 1, хранится и передаётся дальше, но не показывается. Если меняются поля тела, растёт `v`.
 
 ## Состав группы
 

@@ -1,20 +1,17 @@
-# Памятка для ИИ-агентов
+# ARAvan
 
-ARAvan — замена Discord для одной компании друзей, 5–10 человек. Своего сервера нет: устройства соединяются друг с другом напрямую, историю хранит каждый.
+A Discord replacement for one group of friends, 5 to 10 people. There is no server: devices talk to each other directly and everyone keeps the whole history.
 
-## Где что
+## Layout
 
-| Место | Что там |
-|---|---|
-| `crates/protocol` | правила: ключи, события, состав группы, права. Без сети, диска и часов, собирается в WASM |
-| `crates/core` | ключи в хранилище системы, база, журнал, сеть. Без окна |
-| `docs/protocol.md` | формат данных, байт в байт. Меняется вместе с кодом |
-| `docs/superpowers/specs` | ТЗ: что делаем и почему |
-| `docs/superpowers/plans` | планы по этапам |
+- `crates/protocol` – the rules: keys, events, who is in the group and what they may do. No network, disk or clock, and it builds to WASM.
+- `crates/core` – key store, database, history, network. No window. Its layers, bottom to top: `identity`, `store`, `journal`, `view`, `net`, `api`. The journal knows nothing about the network, so its rules can be tested without one.
+- `docs/how-it-works.md` – the idea in plain words. Start here.
+- `docs/protocol.md` – the exact format and rules.
+- `docs/superpowers/specs` – what we are building and why.
+- `docs/superpowers/plans` – the work, stage by stage.
 
-Слои `crates/core` снизу вверх: `identity` → `store` → `journal` → `view` → `net`. Журнал не знает о сети, поэтому его правила проверяются без неё.
-
-## Команды
+## Commands
 
 ```sh
 cargo test --workspace --all-features
@@ -23,37 +20,30 @@ cargo fmt --all
 cargo build -p aravan-protocol --target wasm32-unknown-unknown
 ```
 
-Без `--all-features` часть тестов молча не запускается.
+Without `--all-features` some tests are silently skipped.
 
-## Правила
+## Things that are easy to break
 
-- Сначала тест, который падает, потом код.
-- В `main` — только через pull request. Сливает владелец.
-- Упал `wire_format` — изменились сами байты, и старые истории больше не прочитать. Так можно только с новой мажорной версией протокола.
-- Управляющие события (`group.*`, `device.*`, `member.*`) и их правила одинаковы у всех участников. Любая правка здесь может расколоть группу: сверяйтесь с `docs/protocol.md`.
-- Всё, что пришло по сети, непроверенное: сначала размер и подпись, потом разбор. Никакие чужие байты не должны вызывать панику.
-- Событие сначала на диск, потом в сеть.
-- Ключи, фраза, секреты приглашений и тексты сообщений не попадают в логи.
-- `unsafe` запрещён.
-- Новая библиотека — отдельной строкой в описании PR: что даёт и почему без неё не обойтись.
+- If `wire_format` fails, you changed the bytes themselves, and old histories can no longer be read. That needs a new major protocol version.
+- Every peer must come to the same conclusion about who is in the group. Be careful with `group.*`, `device.*` and `member.*` events and check `docs/protocol.md`.
+- Whatever comes from the network is untrusted. Check the size and the signature before parsing. No input may cause a panic.
+- An event goes to the disk first and to the network second.
+- Keys, the recovery phrase, invite secrets and message texts never go to the logs.
 
-## Как писать
+## How we work
 
-- Документы и сообщения для людей пишем по-человечески: на русском, простыми словами, коротко, без канцелярита и без воды. Так, как объясняли бы другу.
-- Код поменялся — документ меняется в том же PR.
-- Комментарий нужен, когда из кода не видно «почему». Пересказывать код не надо.
-- Имена говорят сами за себя. Если к имени нужен комментарий, лучше сменить имя.
-- Комментарии в коде — на английском, такими же простыми словами.
+- Write a failing test first, then the code.
+- `main` changes only through pull requests, and the owner merges them.
+- No `unsafe`.
+- A new dependency needs a reason in the pull request.
+- When the code changes, the docs change with it.
 
-## Коммиты
+## Writing
 
-[Conventional Commits](https://www.conventionalcommits.org/ru/v1.0.0/): `тип(область): что сделано`, на английском, в повелительном наклонении, до 72 символов.
+- Docs are in Russian, comments and commits in English.
+- Write the way you would explain it to a friend. Full sentences, no buzzwords, no bold label at the start of every line. Use a table only for data that is really a table.
+- Comment only when the code cannot say why. If a name needs a comment, find a better name.
 
-- Типы: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`.
-- Области: `protocol`, `core`, `cli`, `ui`, `spec`.
-- Один коммит — одна законченная мысль. Если нужно объяснить «почему», это идёт в тело коммита.
+## Commits
 
-```
-feat(core): joining by link and recovery by phrase
-fix(protocol): keep the log of a refused device
-```
+[Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, imperative, up to 72 characters. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`. Scopes: `protocol`, `core`, `cli`, `ui`, `spec`. One commit is one finished thought; if the reason is not obvious, explain it in the body.

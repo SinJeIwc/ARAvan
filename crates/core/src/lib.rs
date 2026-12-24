@@ -4,6 +4,7 @@
 mod api;
 pub mod identity;
 pub mod journal;
+pub mod local;
 pub mod net;
 pub mod store;
 pub mod view;

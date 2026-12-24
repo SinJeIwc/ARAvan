@@ -1,10 +1,11 @@
-//! For tests with `--local`, where nothing leaves this computer.
+//! For trying things out on one computer, where nothing leaves it.
 
 use std::path::PathBuf;
 
-use aravan_core::Core;
-use aravan_core::identity::{IdentityError, KeyStore};
 use iroh::EndpointAddr;
+
+use crate::Core;
+use crate::identity::{IdentityError, KeyStore};
 
 /// Keys in an open file. Never used for a real group: anyone could read them.
 pub struct FileKeys(pub PathBuf);
@@ -31,15 +32,16 @@ impl KeyStore for FileKeys {
     }
 }
 
+/// Where to find this device, for [`parse`].
 pub fn address(core: &Core) -> String {
     let addr = core.node().addr();
     let ips: Vec<String> = addr.ip_addrs().map(|ip| ip.to_string()).collect();
     format!("{}@{}", addr.id, ips.join(","))
 }
 
-pub fn parse(text: &str) -> Result<EndpointAddr, String> {
-    let bad = || format!("Непонятный адрес: {text}");
-    let (id, ip) = text.trim().split_once('@').ok_or_else(bad)?;
-    let id = id.parse().map_err(|_| bad())?;
-    Ok(EndpointAddr::new(id).with_ip_addr(ip.parse().map_err(|_| bad())?))
+/// `None` if it is not an address.
+pub fn parse(text: &str) -> Option<EndpointAddr> {
+    let (id, ip) = text.trim().split_once('@')?;
+    let addr = EndpointAddr::new(id.parse().ok()?);
+    Some(addr.with_ip_addr(ip.parse().ok()?))
 }

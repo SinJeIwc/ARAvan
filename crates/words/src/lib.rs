@@ -2,12 +2,12 @@
 //! same, so there is nothing here about commands or buttons.
 #![forbid(unsafe_code)]
 
-use aravan_core::CoreError;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
 use aravan_core::store::StoreError;
-use aravan_protocol::{BodyError, JoinRefusal, Reject};
+use aravan_core::{CoreError, CoreEvent};
+use aravan_protocol::{BodyError, JoinRefusal, PROTOCOL_VERSION, Reject};
 
 pub fn explain(error: &CoreError) -> String {
     match error {
@@ -112,6 +112,32 @@ pub fn clock(ahead_ms: i64) -> String {
         0..120 => format!("{way} на {minutes} мин"),
         _ => format!("{way} на {} ч", (minutes + 30) / 60),
     }
+}
+
+/// What a person should know about an event, `name` being the friend it is
+/// about. `None` if it is not a trouble.
+pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
+    Some(match event {
+        CoreEvent::NotWelcome(_) => {
+            "Похоже, тебя больше нет в группе: друзья не принимают соединение.".into()
+        }
+        CoreEvent::Incompatible { version, .. } if version.major < PROTOCOL_VERSION.major => {
+            format!("{name}: старая версия ARAvan, там нужно обновиться.")
+        }
+        CoreEvent::Incompatible { .. } => format!("{name}: новая версия ARAvan. Обнови свою."),
+        CoreEvent::WrongClock { ahead_ms, .. } => {
+            let clock = clock(*ahead_ms);
+            format!("{name}: часы {clock} по сравнению с твоими. Проверьте время.")
+        }
+        CoreEvent::LogForked { .. } => {
+            format!("{name}: история раздвоилась. Нужно войти заново по 24 словам.")
+        }
+        CoreEvent::Failed(e) => format!("Историю больше не получается записать: {e}"),
+        CoreEvent::Message(_)
+        | CoreEvent::GroupChanged
+        | CoreEvent::PeerConnected(_)
+        | CoreEvent::PeerDisconnected(_) => return None,
+    })
 }
 
 #[cfg(test)]

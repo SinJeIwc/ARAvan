@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{ChannelId, DeviceId, EventId, PROTOCOL_VERSION, Role, UserId};
+use aravan_protocol::{ChannelId, DeviceId, EventId, Role, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -153,29 +153,21 @@ impl Chat<'_> {
                     println!("* {name} больше не на связи");
                 }
             }
-            CoreEvent::NotWelcome(_) => {
-                println!("* Похоже, тебя больше нет в группе: друзья не принимают соединение.");
-            }
-            CoreEvent::Incompatible { user, version, .. } => {
+            CoreEvent::Incompatible { user, .. }
+            | CoreEvent::WrongClock { user, .. }
+            | CoreEvent::LogForked { user, .. } => {
                 let name = self.name(user).await?;
-                if version.major < PROTOCOL_VERSION.major {
-                    println!("* {name}: старая версия ARAvan, там нужно обновиться.");
-                } else {
-                    println!("* {name}: новая версия ARAvan. Обнови свою.");
-                }
+                self.warn(&event, &name);
             }
-            CoreEvent::WrongClock { user, ahead_ms } => {
-                let name = self.name(user).await?;
-                let clock = aravan_words::clock(ahead_ms);
-                println!("* {name}: часы {clock} по сравнению с твоими. Проверьте время.");
-            }
-            CoreEvent::LogForked { user, .. } => {
-                let name = self.name(user).await?;
-                println!("* {name}: история раздвоилась. Нужно войти заново по 24 словам.");
-            }
-            CoreEvent::Failed(_) => {}
+            CoreEvent::NotWelcome(_) | CoreEvent::Failed(_) => self.warn(&event, ""),
         }
         Ok(())
+    }
+
+    fn warn(&self, event: &CoreEvent, name: &str) {
+        if let Some(text) = aravan_words::trouble(event, name) {
+            println!("* {text}");
+        }
     }
 
     /// Prints messages that are not on the screen yet, and changes in those

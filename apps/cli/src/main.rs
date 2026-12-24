@@ -3,7 +3,6 @@
 #![forbid(unsafe_code)]
 
 mod chat;
-mod local;
 mod text;
 
 use std::io::IsTerminal;
@@ -13,7 +12,7 @@ use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
-use aravan_core::{Config, Core, CoreError};
+use aravan_core::{Config, Core, CoreError, local};
 use clap::{Parser, Subcommand};
 use iroh::RelayUrl;
 use tracing_subscriber::EnvFilter;
@@ -134,7 +133,11 @@ fn config(args: &Args) -> Result<Config, String> {
         })
     };
     let relay = args.relay.clone();
-    let known: Result<_, _> = args.known.iter().map(|text| local::parse(text)).collect();
+    let known: Result<_, _> = args
+        .known
+        .iter()
+        .map(|text| local::parse(text).ok_or_else(|| format!("Непонятный адрес: {text}")))
+        .collect();
     Ok(Config {
         data_dir,
         keys,

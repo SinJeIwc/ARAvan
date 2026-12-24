@@ -1,0 +1,354 @@
+//! Who is in the group and what they may do, derived from control events.
+//!
+//! The events are folded in the order of `(hlc, id)`, the same for every peer.
+//! An accepted event changes the state from its own position on; of two events
+//! that contradict each other, the earlier one wins.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::body::{Admission, Body, Role, is_control_kind};
+use crate::event::{EventContent, OrderKey, VerifiedEvent};
+use crate::ids::{DeviceId, EventId, GroupId, UserId};
+use crate::invite::SignedInvite;
+use crate::keys::DeviceCert;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    NotMember,
+    Active(Role),
+    Suspended(Role),
+}
+
+/// Why an event does not count.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
+pub enum Reject {
+    #[error("the event belongs to another group")]
+    WrongGroup,
+    #[error("the group does not exist yet")]
+    NoGroup,
+    #[error("the event does not found this group")]
+    BadGenesis,
+    #[error("not a member of the group")]
+    NotMember,
+    #[error("only an admin may do this")]
+    NotAdmin,
+    #[error("the author is suspended")]
+    Suspended,
+    #[error("the device is not registered or is revoked")]
+    BadDevice,
+    #[error("already a member of the group")]
+    AlreadyMember,
+    #[error("the last admin has to stay")]
+    LastAdmin,
+    #[error("an admin cannot be suspended")]
+    AdminCannotBeSuspended,
+    #[error("the invite is not valid")]
+    BadInvite,
+    #[error("the invite has expired")]
+    InviteExpired,
+    #[error("the invite is already used")]
+    InviteUsed,
+    #[error("only the author may do this")]
+    NotAuthor,
+    #[error("the event needs a channel")]
+    NoChannel,
+    #[error("the event must not name a channel")]
+    ChannelNotAllowed,
+    #[error("the event body is not valid")]
+    BadBody,
+}
+
+/// Devices of one person. The value is the last sequence number that counts,
+/// if the device is revoked.
+type Devices = BTreeMap<DeviceId, Option<u64>>;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Member {
+    pub role: Role,
+    pub suspended: bool,
+    pub devices: Devices,
+}
+
+#[derive(Clone, Debug)]
+pub struct Timeline {
+    group: GroupId,
+    members: BTreeMap<UserId, Member>,
+    /// Everyone who has ever been a member. Kept after they leave: their old
+    /// messages still count, and a revoked device stays revoked if they return.
+    devices: BTreeMap<UserId, Devices>,
+    changes: BTreeMap<UserId, Vec<(OrderKey, Status)>>,
+    used_invites: BTreeSet<[u8; 32]>,
+    verdicts: BTreeMap<EventId, Result<(), Reject>>,
+}
+
+impl Timeline {
+    /// Accepts events in any order and with duplicates, and looks only at
+    /// control events.
+    pub fn build(group: GroupId, events: &[VerifiedEvent]) -> Timeline {
+        let mut timeline = Timeline {
+            group,
+            members: BTreeMap::new(),
+            devices: BTreeMap::new(),
+            changes: BTreeMap::new(),
+            used_invites: BTreeSet::new(),
+            verdicts: BTreeMap::new(),
+        };
+        let mut control: Vec<&VerifiedEvent> = events
+            .iter()
+            .filter(|e| is_control_kind(&e.content.kind))
+            .collect();
+        control.sort_by_key(|e| e.order_key());
+        control.dedup_by_key(|e| e.id);
+        for event in control {
+            let verdict = match event.body() {
+                // A newer schema: not for us to judge.
+                Ok(Body::Unknown) => continue,
+                Ok(body) => timeline.apply(event, body),
+                Err(_) => Err(Reject::BadBody),
+            };
+            timeline.verdicts.insert(event.id, verdict);
+        }
+        for (user, member) in &mut timeline.members {
+            member.devices = timeline.devices.get(user).cloned().unwrap_or_default();
+        }
+        timeline
+    }
+
+    pub fn group(&self) -> GroupId {
+        self.group
+    }
+
+    /// The members after all events.
+    pub fn members(&self) -> &BTreeMap<UserId, Member> {
+        &self.members
+    }
+
+    /// The status set by the changes strictly before `at`.
+    pub fn status_at(&self, user: &UserId, at: &OrderKey) -> Status {
+        let changes = self.changes.get(user).map_or(&[][..], Vec::as_slice);
+        match changes.partition_point(|(key, _)| key < at) {
+            0 => Status::NotMember,
+            n => changes[n - 1].1,
+        }
+    }
+
+    /// Whether the device belongs to the user and its event `seq` counts.
+    /// A revocation cuts by number, not by time: the thief of a device can
+    /// put any time into its events.
+    pub fn device_ok(&self, user: &UserId, device: &DeviceId, seq: u64) -> bool {
+        match self.devices.get(user).and_then(|d| d.get(device)) {
+            Some(last_valid_seq) => last_valid_seq.is_none_or(|last| seq <= last),
+            None => false,
+        }
+    }
+
+    /// `None` for events that are not control events or were not in `build`.
+    pub fn control_verdict(&self, id: &EventId) -> Option<Result<(), Reject>> {
+        self.verdicts.get(id).copied()
+    }
+
+    fn apply(&mut self, event: &VerifiedEvent, body: Body) -> Result<(), Reject> {
+        let EventContent {
+            group,
+            author,
+            device,
+            seq,
+            ..
+        } = event.content;
+        let at = event.order_key();
+        if group != self.group {
+            return Err(Reject::WrongGroup);
+        }
+        if let Body::GroupCreate { nonce, cert, .. } = &body {
+            let first = self.changes.is_empty() && seq == 1;
+            let own = GroupId::derive(author, *nonce) == group;
+            if !(first && own && self.is_cert_for(cert, author, device)) {
+                return Err(Reject::BadGenesis);
+            }
+            self.register(author, device);
+            self.set_member(at, author, Role::Admin, false);
+            return Ok(());
+        }
+        if self.changes.is_empty() {
+            return Err(Reject::NoGroup);
+        }
+        let member = self.members.get(&author).ok_or(Reject::NotMember)?;
+        let (is_admin, is_suspended) = (member.role == Role::Admin, member.suspended);
+
+        if let Body::DeviceAdd { cert } = &body {
+            let known = self.has_device(&author, &device);
+            if seq != 1 || known || !self.is_cert_for(cert, author, device) {
+                return Err(Reject::BadDevice);
+            }
+            self.register(author, device);
+            return Ok(());
+        }
+        if !self.device_ok(&author, &device, seq) {
+            return Err(Reject::BadDevice);
+        }
+        if let Body::DeviceRevoke {
+            device,
+            last_valid_seq,
+        } = body
+            && self.has_device(&author, &device)
+        {
+            self.revoke(&author, &device, last_valid_seq);
+            return Ok(());
+        }
+        if is_suspended {
+            return Err(Reject::Suspended);
+        }
+
+        match body {
+            Body::DeviceRevoke {
+                device,
+                last_valid_seq,
+            } => {
+                require_admin(is_admin)?;
+                let owners: Vec<UserId> = self
+                    .devices
+                    .iter()
+                    .filter(|(_, devices)| devices.contains_key(&device))
+                    .map(|(user, _)| *user)
+                    .collect();
+                if owners.is_empty() {
+                    return Err(Reject::BadDevice);
+                }
+                for owner in owners {
+                    self.revoke(&owner, &device, last_valid_seq);
+                }
+            }
+            Body::MemberAdd { user, via } => {
+                let invite = match &via {
+                    Admission::ByAdmin => {
+                        require_admin(is_admin)?;
+                        None
+                    }
+                    Admission::Invite { invite, secret } => {
+                        self.check_invite(invite, secret, at.0.ms)?;
+                        Some(invite.id())
+                    }
+                };
+                if self.members.contains_key(&user) {
+                    return Err(Reject::AlreadyMember);
+                }
+                self.used_invites.extend(invite);
+                self.set_member(at, user, Role::Member, false);
+            }
+            Body::MemberRemove { user } => {
+                if user != author {
+                    require_admin(is_admin)?;
+                }
+                self.require_another_admin(&user)?;
+                self.members.remove(&user);
+                self.record(at, user, Status::NotMember);
+            }
+            Body::MemberRole { user, role } => {
+                require_admin(is_admin)?;
+                let member = self.members.get(&user).ok_or(Reject::NotMember)?;
+                let suspended = member.suspended;
+                match role {
+                    // Otherwise the only admin left could be unable to act.
+                    Role::Admin if suspended => return Err(Reject::AdminCannotBeSuspended),
+                    Role::Admin => {}
+                    Role::Member => self.require_another_admin(&user)?,
+                }
+                self.set_member(at, user, role, suspended);
+            }
+            Body::MemberSuspend { user, suspended } => {
+                require_admin(is_admin)?;
+                let member = self.members.get(&user).ok_or(Reject::NotMember)?;
+                if member.role == Role::Admin {
+                    return Err(Reject::AdminCannotBeSuspended);
+                }
+                self.set_member(at, user, Role::Member, suspended);
+            }
+            _ => unreachable!("build passes only control events, the rest is handled above"),
+        }
+        Ok(())
+    }
+
+    fn check_invite(
+        &self,
+        signed: &SignedInvite,
+        secret: &[u8; 32],
+        now_ms: u64,
+    ) -> Result<(), Reject> {
+        let invite = &signed.invite;
+        let from_admin = self
+            .members
+            .get(&invite.admin)
+            .is_some_and(|m| m.role == Role::Admin);
+        if invite.group != self.group
+            || !from_admin
+            || !signed.secret_matches(secret)
+            || !signed.verify_sig()
+        {
+            return Err(Reject::BadInvite);
+        }
+        if now_ms > invite.expires_ms {
+            return Err(Reject::InviteExpired);
+        }
+        if self.used_invites.contains(&signed.id()) {
+            return Err(Reject::InviteUsed);
+        }
+        Ok(())
+    }
+
+    /// Fails if `user` is not a member or is the only admin.
+    fn require_another_admin(&self, user: &UserId) -> Result<(), Reject> {
+        let member = self.members.get(user).ok_or(Reject::NotMember)?;
+        let admins = self.members.values().filter(|m| m.role == Role::Admin);
+        if member.role == Role::Admin && admins.count() == 1 {
+            return Err(Reject::LastAdmin);
+        }
+        Ok(())
+    }
+
+    fn is_cert_for(&self, cert: &DeviceCert, user: UserId, device: DeviceId) -> bool {
+        (cert.group, cert.user, cert.device) == (self.group, user, device) && cert.verify()
+    }
+
+    fn has_device(&self, user: &UserId, device: &DeviceId) -> bool {
+        self.devices
+            .get(user)
+            .is_some_and(|d| d.contains_key(device))
+    }
+
+    fn register(&mut self, user: UserId, device: DeviceId) {
+        self.devices.entry(user).or_default().insert(device, None);
+    }
+
+    fn revoke(&mut self, user: &UserId, device: &DeviceId, last_valid_seq: u64) {
+        if let Some(last) = self.devices.get_mut(user).and_then(|d| d.get_mut(device)) {
+            *last = Some(last.map_or(last_valid_seq, |old| old.min(last_valid_seq)));
+        }
+    }
+
+    fn set_member(&mut self, at: OrderKey, user: UserId, role: Role, suspended: bool) {
+        let member = Member {
+            role,
+            suspended,
+            devices: Devices::new(), // filled in at the end of `build`
+        };
+        self.members.insert(user, member);
+        let status = if suspended {
+            Status::Suspended(role)
+        } else {
+            Status::Active(role)
+        };
+        self.record(at, user, status);
+    }
+
+    fn record(&mut self, at: OrderKey, user: UserId, status: Status) {
+        self.changes.entry(user).or_default().push((at, status));
+    }
+}
+
+fn require_admin(is_admin: bool) -> Result<(), Reject> {
+    if is_admin {
+        Ok(())
+    } else {
+        Err(Reject::NotAdmin)
+    }
+}

@@ -233,6 +233,11 @@ impl Body {
     }
 }
 
+/// Tells a control event apart even if its body cannot be decoded.
+pub(crate) fn is_control_kind(kind: &str) -> bool {
+    KINDS[..7].contains(&kind)
+}
+
 fn limit(field: &'static str, len: usize, max: usize) -> Result<(), BodyError> {
     if len > max {
         return Err(BodyError::Limit(field));
@@ -494,6 +499,7 @@ mod tests {
                 .iter()
                 .any(|p| kind.starts_with(p));
             assert_eq!(body.is_control(), control, "{kind}");
+            assert_eq!(is_control_kind(kind), control, "{kind}");
         }
         assert!(!Body::Unknown.is_control());
     }

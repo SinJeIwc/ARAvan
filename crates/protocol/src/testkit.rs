@@ -1,6 +1,6 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::Body;
+use crate::body::{Admission, Body};
 use crate::event::{EventContent, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
 use crate::ids::{ChannelId, GroupId};
@@ -79,6 +79,20 @@ impl Actor {
         let cert = self.user.certify(group, self.device.id());
         self.emit(group, None, Body::DeviceAdd { cert }, now_ms)
     }
+}
+
+/// Anya (1, 1) creates a group at 1000 ms and adds Borya (2, 2) at 2000 ms;
+/// Borya registers his device at 3000 ms.
+pub fn two_member_group() -> (GroupId, Actor, Actor, Vec<VerifiedEvent>) {
+    let (mut anya, mut borya) = (Actor::new(1, 1), Actor::new(2, 2));
+    let (group, created) = anya.create_group(1_000);
+    let add = Body::MemberAdd {
+        user: borya.user.id(),
+        via: Admission::ByAdmin,
+    };
+    let added = anya.emit(group, None, add, 2_000);
+    let device = borya.add_device(group, 3_000);
+    (group, anya, borya, vec![created, added, device])
 }
 
 #[cfg(test)]

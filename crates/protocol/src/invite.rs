@@ -3,6 +3,7 @@
 use std::fmt;
 
 use data_encoding::BASE64URL_NOPAD;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::hlc::Hlc;
@@ -100,19 +101,11 @@ impl Ticket {
     }
 
     pub fn to_link(&self) -> String {
-        let bytes = postcard::to_stdvec(self).expect("a ticket always encodes");
-        format!("{LINK_PREFIX}{}", BASE64URL_NOPAD.encode(&bytes))
+        to_link(LINK_PREFIX, self)
     }
 
     pub fn from_link(link: &str) -> Result<Ticket, InviteError> {
-        let data = link
-            .trim()
-            .strip_prefix(LINK_PREFIX)
-            .ok_or(InviteError::Malformed)?;
-        let bytes = BASE64URL_NOPAD
-            .decode(data.as_bytes())
-            .map_err(|_| InviteError::Malformed)?;
-        let ticket: Ticket = postcard::from_bytes(&bytes).map_err(|_| InviteError::Malformed)?;
+        let ticket: Ticket = from_link(LINK_PREFIX, link)?;
         if ticket.invite.invite.peers.len() > MAX_INVITE_PEERS {
             return Err(InviteError::TooManyPeers);
         }
@@ -126,6 +119,19 @@ impl fmt::Debug for Ticket {
             .field("invite", &self.invite)
             .finish_non_exhaustive()
     }
+}
+
+pub(crate) fn to_link(prefix: &str, value: &impl Serialize) -> String {
+    let bytes = postcard::to_stdvec(value).expect("a link always encodes");
+    format!("{prefix}{}", BASE64URL_NOPAD.encode(&bytes))
+}
+
+pub(crate) fn from_link<T: DeserializeOwned>(prefix: &str, link: &str) -> Result<T, InviteError> {
+    let data = link.trim().strip_prefix(prefix);
+    let bytes = data.and_then(|d| BASE64URL_NOPAD.decode(d.as_bytes()).ok());
+    bytes
+        .and_then(|b| postcard::from_bytes(&b).ok())
+        .ok_or(InviteError::Malformed)
 }
 
 fn encode(invite: &Invite) -> Vec<u8> {

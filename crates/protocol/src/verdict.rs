@@ -62,6 +62,8 @@ impl Timeline {
 
         let needs_channel = match &body {
             Body::Unknown => return Ok(Verdict::AcceptHidden),
+            // The timeline was built without it, so nobody has judged it.
+            body if body.is_control() => return Err(Reject::NoGroup),
             Body::ChannelCreate { .. } | Body::ProfileUpdate { .. } | Body::FileBlock { .. } => {
                 false
             }
@@ -371,6 +373,16 @@ mod tests {
             let verdict = t.verdict(&ev, Some(&by(&anya)));
             assert_eq!(verdict, Verdict::Reject(reason), "{}", ev.content.kind);
         }
+    }
+
+    #[test]
+    fn control_event_outside_the_timeline_is_not_accepted() {
+        let (g, mut anya, borya, events) = two_member_group();
+        let user = borya.user.id();
+        let missing = anya.emit(g, None, Body::MemberRemove { user }, 4_000);
+        let t = Timeline::build(g, &events);
+        let verdict = t.verdict(&missing, None);
+        assert_eq!(verdict, Verdict::Reject(Reject::NoGroup));
     }
 
     #[test]

@@ -694,6 +694,28 @@ fn suspended_member_can_only_manage_own_devices() {
 }
 
 #[test]
+fn role_change_keeps_a_suspension() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, suspend(&borya, true), 4_000));
+    let same = anya.emit(g, None, role(&borya, Role::Member), 5_000);
+    events.push(same.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &same), Ok(()));
+    assert!(t.members()[&borya.user.id()].suspended);
+}
+
+#[test]
+fn device_of_a_removed_member_can_be_revoked() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, remove(&borya), 4_000));
+    let revoked = anya.emit(g, None, revoke(&borya, 1), 5_000);
+    events.push(revoked.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &revoked), Ok(()));
+    assert!(!t.device_ok(&borya.user.id(), &borya.device.id(), 2));
+}
+
+#[test]
 fn an_admin_is_never_suspended() {
     let (g, mut anya, borya, mut events) = two_member_group();
     let itself = anya.emit(g, None, suspend(&anya, true), 4_000);

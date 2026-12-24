@@ -65,7 +65,40 @@ fn lines() -> Vec<String> {
     ] {
         add(name, &msg.encode().unwrap());
     }
+    let cert = user.certify(group, device);
+    let (version, now_ms) = (ProtocolVersion { major: 1, minor: 0 }, 1_800_000_000_000);
+    let invited = JoinRequest::Invite {
+        version,
+        now_ms,
+        ticket: ticket.clone(),
+        cert: cert.clone(),
+    };
+    let known = JoinRequest::Device {
+        version,
+        now_ms,
+        cert,
+    };
+    let refused = JoinReply::Refused {
+        reason: JoinRefusal::NotMember,
+        version,
+        now_ms,
+    };
+    let link = DeviceLink {
+        group,
+        peers: vec![device],
+    };
+    let mut join = vec![];
+    for (name, bytes) in [
+        ("join.invite", invited.encode()),
+        ("join.device", known.encode()),
+        ("join.welcome", JoinReply::Welcome { now_ms }.encode()),
+        ("join.refused", refused.encode()),
+    ] {
+        join.push(format!("{name} {}", HEXLOWER.encode(&bytes)));
+    }
     lines.push(ticket.to_link());
+    lines.extend(join);
+    lines.push(link.to_link());
     lines
 }
 

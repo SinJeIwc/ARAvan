@@ -13,6 +13,7 @@ allow = [
     "Zlib",
     "CC0-1.0",
     "MPL-2.0",
+    "NCSA", # libFuzzer, used only for fuzzing
 ]
 # The project's own license is not chosen yet.
 private = { ignore = true }

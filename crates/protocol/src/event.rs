@@ -306,6 +306,17 @@ mod tests {
         }
     }
 
+    /// A newer version may append fields.
+    #[test]
+    fn extra_bytes_after_event_content_are_ignored() {
+        let (user, dev) = keys();
+        let c = sample(&user, &dev);
+        let mut bytes = postcard::to_stdvec(&c).unwrap();
+        bytes.extend([1, 2, 3]);
+        let event = SignedEvent::sign_raw(bytes, &dev);
+        assert_eq!(event.verify().unwrap().content, c);
+    }
+
     #[test]
     fn garbage_bytes_do_not_panic() {
         for len in 0..300 {

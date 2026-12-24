@@ -5,6 +5,7 @@ pub mod event;
 pub mod hlc;
 pub mod ids;
 pub mod invite;
+pub mod join;
 pub mod keys;
 pub mod sync;
 #[cfg(any(test, feature = "testkit"))]
@@ -18,6 +19,7 @@ pub use event::*;
 pub use hlc::*;
 pub use ids::*;
 pub use invite::*;
+pub use join::*;
 pub use keys::*;
 pub use sync::*;
 pub use timeline::*;

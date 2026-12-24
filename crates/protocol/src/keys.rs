@@ -249,6 +249,18 @@ mod tests {
         assert!(!verify_revocation(g, user.id(), d, 8, &sig));
     }
 
+    /// Anyone can make signatures for a key of small order that a lenient
+    /// check accepts for some messages.
+    #[test]
+    fn weak_key_signature_is_refused() {
+        let mut sig = [0; 64];
+        sig[0] = 1; // R is the neutral point, s is 0
+        let sig = Signature::from_bytes(&sig);
+        for msg in 0..64u8 {
+            assert!(!verify_sig(&[0; 32], DOMAIN_EVENT, &[msg], &sig));
+        }
+    }
+
     #[test]
     fn debug_does_not_leak_secret() {
         let k = UserKey::from_seed([0xAB; 32]);

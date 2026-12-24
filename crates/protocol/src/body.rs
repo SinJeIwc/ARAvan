@@ -1,5 +1,7 @@
 //! What events say: the typed bodies, their names and size limits.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 use crate::event::EVENT_SCHEMA_V;
@@ -65,13 +67,26 @@ pub enum ChannelKind {
     clippy::large_enum_variant,
     reason = "bodies are decoded one at a time, never kept in bulk"
 )]
-#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Admission {
     ByAdmin,
     Invite {
         invite: SignedInvite,
         secret: [u8; 32],
     },
+}
+
+/// Without the secret: logs can be exported from the application.
+impl fmt::Debug for Admission {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Admission::ByAdmin => f.write_str("ByAdmin"),
+            Admission::Invite { invite, .. } => f
+                .debug_struct("Invite")
+                .field("invite", invite)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
@@ -416,6 +431,14 @@ mod tests {
                 BodyError::Limit(field)
             );
         }
+    }
+
+    #[test]
+    fn debug_of_a_body_does_not_leak_the_invite_secret() {
+        let body = sample_bodies().remove(3);
+        assert!(matches!(body, Body::MemberAdd { .. }));
+        let shown = format!("{body:?}");
+        assert!(!shown.contains("5, 5, 5"), "{shown}");
     }
 
     #[test]

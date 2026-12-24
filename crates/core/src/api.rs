@@ -1,0 +1,501 @@
+//! What the window and the terminal use.
+
+use std::fs::{File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aravan_protocol::{
+    Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
+    MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
+};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+
+use crate::CoreEvent;
+use crate::identity::{Identity, IdentityError, KeyStore, random};
+use crate::journal::{Journal, JournalError};
+use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
+use crate::store::{Store, StoreError};
+use crate::view::{Channel, Message, Person};
+
+const HISTORY: &str = "history.db";
+const LOCK: &str = "lock";
+
+pub struct Config {
+    /// One folder is one person in one group.
+    pub data_dir: PathBuf,
+    pub keys: Arc<dyn KeyStore>,
+    pub net: NetConfig,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CoreError {
+    #[error("ARAvan is already running")]
+    AlreadyRunning,
+    #[error("this profile is already in a group")]
+    AlreadyInGroup,
+    #[error("there is a history, but its keys are gone from the key store")]
+    KeysLost,
+    #[error("only an admin can do this")]
+    NotAdmin,
+    #[error("the message or the person is not known")]
+    Unknown,
+    #[error("the link is not valid: {0}")]
+    Link(#[from] InviteError),
+    #[error("cannot use the data folder: {0}")]
+    Folder(#[from] std::io::Error),
+    #[error(transparent)]
+    Identity(#[from] IdentityError),
+    #[error(transparent)]
+    Join(#[from] JoinError),
+    #[error(transparent)]
+    Node(#[from] NodeError),
+}
+
+impl From<JournalError> for CoreError {
+    fn from(error: JournalError) -> CoreError {
+        CoreError::Node(error.into())
+    }
+}
+
+impl From<StoreError> for CoreError {
+    fn from(error: StoreError) -> CoreError {
+        JournalError::from(error).into()
+    }
+}
+
+impl From<Stopped> for CoreError {
+    fn from(stopped: Stopped) -> CoreError {
+        CoreError::Node(stopped.into())
+    }
+}
+
+/// Another device we are talking to.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Peer {
+    pub user: UserId,
+    pub device: DeviceId,
+    /// Without a relay in between.
+    pub direct: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+/// A running member of a group.
+pub struct Core {
+    node: Arc<Node>,
+    identity: Identity,
+    dialer: JoinHandle<()>,
+    /// Released when the core is gone, also if the program crashes.
+    _lock: File,
+}
+
+impl Core {
+    /// Continues where the last run has stopped. `None` if this profile is not
+    /// in a group yet.
+    pub async fn open(config: Config) -> Result<Option<Core>, CoreError> {
+        let lock = lock(&config.data_dir)?;
+        let Some(identity) = Identity::load(&*config.keys)? else {
+            return match has_history(&config.data_dir)? {
+                true => Err(CoreError::KeysLost),
+                false => Ok(None),
+            };
+        };
+        let Some(journal) = joined(&config, &identity)? else {
+            return Ok(None);
+        };
+        let node = Node::start(journal, identity.clone(), config.net).await?;
+        Ok(Some(Core::run(node, identity, lock)))
+    }
+
+    /// Founds a group.
+    pub async fn create(config: Config, group: &str, name: &str) -> Result<Core, CoreError> {
+        let lock = lock(&config.data_dir)?;
+        let identity = own_identity(&*config.keys)?;
+        if joined(&config, &identity)?.is_some() {
+            return Err(CoreError::AlreadyInGroup);
+        }
+        set_aside(&config.data_dir)?;
+        let store = Store::open(&config.data_dir.join(HISTORY))?;
+        let now_ms = (config.net.now_ms)();
+        let mut journal = Journal::create(store, &identity, group, now_ms)?;
+        let name = name.into();
+        let profile = Body::ProfileUpdate { name, avatar: None };
+        journal.write(&identity, None, profile, now_ms)?;
+        let node = Node::start(journal, identity.clone(), config.net).await?;
+        Ok(Core::run(node, identity, lock))
+    }
+
+    /// Joins a group with an invite link. When it returns, the history is here.
+    pub async fn join(config: Config, link: &str, name: &str) -> Result<Core, CoreError> {
+        let ticket = Ticket::from_link(link)?;
+        let lock = lock(&config.data_dir)?;
+        let identity = own_identity(&*config.keys)?;
+        let invite = &ticket.invite.invite;
+        let link = DeviceLink {
+            group: invite.group,
+            peers: invite.peers.clone(),
+        };
+        let how = How::Invite(ticket);
+        let node = Core::enter(&config, &identity, link, how, Some(name)).await?;
+        Ok(Core::run(node, identity, lock))
+    }
+
+    /// Restores a member on a new computer. The old one is revoked.
+    pub async fn recover(config: Config, phrase: &str, link: &str) -> Result<Core, CoreError> {
+        let link = DeviceLink::from_link(link)?;
+        let lock = lock(&config.data_dir)?;
+        let user = UserKey::from_phrase(phrase).map_err(|_| IdentityError::BadPhrase)?;
+        // The keys are here already if the last attempt was cut short.
+        let unfinished = Identity::load(&*config.keys)?.filter(|old| old.user.id() == user.id());
+        let is_new = unfinished.is_none();
+        let identity = match unfinished {
+            Some(identity) => identity,
+            None => Identity::recover(&*config.keys, phrase)?,
+        };
+        match Core::enter(&config, &identity, link, How::Recovery, None).await {
+            Ok(node) => Ok(Core::run(node, identity, lock)),
+            Err(e) => {
+                if is_new {
+                    config.keys.delete()?;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn enter(
+        config: &Config,
+        identity: &Identity,
+        link: DeviceLink,
+        how: How,
+        name: Option<&str>,
+    ) -> Result<Node, CoreError> {
+        if joined(config, identity)?.is_some() {
+            return Err(CoreError::AlreadyInGroup);
+        }
+        let folder = &config.data_dir;
+        let path = folder.join(HISTORY);
+        // Someone who comes back to a group goes on with what they have.
+        let same_group = path.exists() && Store::open(&path)?.group()? == Some(link.group);
+        let old = match same_group {
+            true => None,
+            false => set_aside(folder)?,
+        };
+        let device = identity.device.id();
+        let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
+        let node = Node::start(journal, identity.clone(), config.net.clone()).await?;
+        if let Err(e) = node.join(&link.peers, how, name).await {
+            node.stop().await;
+            if let Some(old) = old {
+                set_aside(folder)?;
+                rename(&old, &path)?;
+            }
+            return Err(e.into());
+        }
+        Ok(node)
+    }
+
+    fn run(node: Node, identity: Identity, lock: File) -> Core {
+        let node = Arc::new(node);
+        let dialer = tokio::spawn(keep_connected(node.clone()));
+        Core {
+            node,
+            identity,
+            dialer,
+            _lock: lock,
+        }
+    }
+
+    /// Closes the connections and the history.
+    pub async fn stop(self) {
+        self.dialer.abort();
+        self.node.stop().await;
+    }
+
+    pub fn node(&self) -> &Node {
+        &self.node
+    }
+
+    pub fn user(&self) -> UserId {
+        self.identity.user.id()
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<CoreEvent> {
+        self.node.events()
+    }
+
+    /// 24 words that bring this person back on another computer.
+    pub fn phrase(&self) -> String {
+        self.identity.user.to_phrase()
+    }
+
+    // ---------- reading ----------
+
+    async fn read<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Journal) -> Result<T, JournalError> + Send + 'static,
+    ) -> Result<T, CoreError> {
+        Ok(self.node.journal(f).await??)
+    }
+
+    pub async fn channels(&self) -> Result<Vec<Channel>, CoreError> {
+        self.read(|journal| journal.channels()).await
+    }
+
+    pub async fn people(&self) -> Result<Vec<Person>, CoreError> {
+        self.read(|journal| journal.people()).await
+    }
+
+    /// See [`Journal::messages`].
+    pub async fn messages(
+        &self,
+        channel: ChannelId,
+        before: Option<OrderKey>,
+        limit: usize,
+    ) -> Result<Vec<Message>, CoreError> {
+        self.read(move |journal| journal.messages(&channel, before, limit))
+            .await
+    }
+
+    pub async fn peers(&self) -> Result<Vec<Peer>, CoreError> {
+        let mut peers = vec![];
+        for (device, path) in self.node.paths() {
+            let Some(user) = self.node.owner(device).await? else {
+                continue;
+            };
+            peers.push(Peer {
+                user,
+                device,
+                direct: path.direct,
+                rtt_ms: path.rtt_ms,
+            });
+        }
+        Ok(peers)
+    }
+
+    // ---------- links ----------
+
+    /// A link for one new person. Whoever has it can come in, so it should be
+    /// sent in private.
+    pub async fn invite(&self) -> Result<String, CoreError> {
+        let user = self.user();
+        let is_admin = move |journal: &mut Journal| {
+            let member = journal.timeline().members().get(&user);
+            member.is_some_and(|member| member.role == Role::Admin)
+        };
+        if !self.node.journal(is_admin).await? {
+            return Err(CoreError::NotAdmin);
+        }
+        let DeviceLink { group, peers } = self.whereabouts().await?;
+        let issued = Hlc {
+            ms: self.node.now_ms(),
+            c: 0,
+        };
+        let ticket = Ticket::new(&self.identity.user, group, issued, peers, random()?)?;
+        Ok(ticket.to_link())
+    }
+
+    /// A link that tells a restored member where the group is.
+    pub async fn device_link(&self) -> Result<String, CoreError> {
+        Ok(self.whereabouts().await?.to_link())
+    }
+
+    /// Devices to ask: we ourselves, then whoever is online, then the others.
+    async fn whereabouts(&self) -> Result<DeviceLink, CoreError> {
+        let (own, mut online) = (self.node.device(), self.node.connected());
+        let choose = move |journal: &mut Journal| {
+            let mut peers = vec![own];
+            online.retain(|device| journal.is_welcome(device));
+            peers.append(&mut online);
+            for device in journal.active_devices() {
+                if !peers.contains(&device) {
+                    peers.push(device);
+                }
+            }
+            peers.truncate(MAX_INVITE_PEERS);
+            DeviceLink {
+                group: journal.group(),
+                peers,
+            }
+        };
+        Ok(self.node.journal(choose).await?)
+    }
+
+    // ---------- writing ----------
+
+    async fn write(&self, channel: Option<ChannelId>, body: Body) -> Result<EventId, CoreError> {
+        Ok(self.node.write(channel, body).await?.id)
+    }
+
+    pub async fn send(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        reply_to: Option<EventId>,
+    ) -> Result<EventId, CoreError> {
+        let body = Body::MessageCreate {
+            text: text.into(),
+            reply_to,
+            mentions: vec![],
+            attachments: vec![],
+        };
+        self.write(Some(channel), body).await
+    }
+
+    pub async fn edit(&self, target: EventId, text: &str) -> Result<(), CoreError> {
+        let text = text.into();
+        self.change(target, Body::MessageEdit { target, text })
+            .await
+    }
+
+    /// Our own message, or any if we are an admin.
+    pub async fn delete(&self, target: EventId) -> Result<(), CoreError> {
+        self.change(target, Body::MessageDelete { target }).await
+    }
+
+    async fn change(&self, target: EventId, body: Body) -> Result<(), CoreError> {
+        let find = move |journal: &mut Journal| {
+            let found = journal.store().event(&target)?;
+            Ok(found.and_then(|(message, _)| message.content.channel))
+        };
+        let channel = self.read(find).await?.ok_or(CoreError::Unknown)?;
+        self.write(Some(channel), body).await?;
+        Ok(())
+    }
+
+    pub async fn add_channel(&self, name: &str) -> Result<ChannelId, CoreError> {
+        let (name, kind) = (name.into(), ChannelKind::Text);
+        let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
+        Ok(ChannelId(created))
+    }
+
+    pub async fn set_role(&self, user: UserId, role: Role) -> Result<(), CoreError> {
+        self.write(None, Body::MemberRole { user, role }).await?;
+        Ok(())
+    }
+
+    /// Removes a person, or leaves the group if it is ourselves.
+    pub async fn remove(&self, user: UserId) -> Result<(), CoreError> {
+        self.write(None, Body::MemberRemove { user }).await?;
+        Ok(())
+    }
+
+    /// Until this is taken back, nobody accepts anything from the person.
+    pub async fn suspend(&self, user: UserId, suspended: bool) -> Result<(), CoreError> {
+        self.write(None, Body::MemberSuspend { user, suspended })
+            .await?;
+        Ok(())
+    }
+
+    /// Cuts off a device after the last event we have from it.
+    pub async fn revoke(&self, device: DeviceId) -> Result<(), CoreError> {
+        let find = move |journal: &mut Journal| {
+            let mut members = journal.timeline().members().iter();
+            let owner = members.find(|(_, member)| member.devices.contains_key(&device));
+            let owner = owner.map(|(user, _)| *user);
+            let last = owner.and_then(|user| journal.have().head(&user, &device));
+            owner.map(|user| (journal.group(), user, last.map_or(0, |head| head.seq)))
+        };
+        let found = self.node.journal(find).await?;
+        let (group, owner, last_valid_seq) = found.ok_or(CoreError::Unknown)?;
+        let user = &self.identity.user;
+        let owner_sig =
+            (owner == user.id()).then(|| user.sign_revocation(group, device, last_valid_seq));
+        let revoke = Body::DeviceRevoke {
+            device,
+            last_valid_seq,
+            owner_sig,
+        };
+        self.write(None, revoke).await?;
+        Ok(())
+    }
+}
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.dialer.abort();
+    }
+}
+
+fn lock(folder: &Path) -> Result<File, CoreError> {
+    std::fs::create_dir_all(folder)?;
+    let file = File::create(folder.join(LOCK))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(CoreError::AlreadyRunning),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// The keys of this profile, new ones if there are none. They outlive a failed
+/// attempt to join: the same person tries again.
+fn own_identity(keys: &dyn KeyStore) -> Result<Identity, IdentityError> {
+    match Identity::load(keys)? {
+        Some(identity) => Ok(identity),
+        None => Identity::create(keys),
+    }
+}
+
+/// The history of a group that we are in. After an attempt to join that was
+/// cut short we may be a member already, but nobody knows this device.
+fn joined(config: &Config, identity: &Identity) -> Result<Option<Journal>, CoreError> {
+    let path = config.data_dir.join(HISTORY);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let now_ms = (config.net.now_ms)();
+    let journal = Journal::open(Store::open(&path)?, identity.device.id(), now_ms)?;
+    let (user, device) = (identity.user.id(), identity.device.id());
+    Ok(journal.filter(|journal| {
+        let timeline = journal.timeline();
+        timeline.members().contains_key(&user) && timeline.has_device(&user, &device)
+    }))
+}
+
+fn has_history(folder: &Path) -> Result<bool, CoreError> {
+    let path = folder.join(HISTORY);
+    Ok(path.exists() && !Store::open(&path)?.is_empty()?)
+}
+
+/// Makes room for another history. The old one is never deleted, it gets
+/// another name: it may be the only copy. Returns where it is now, or `None` if
+/// there was nothing in it.
+fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
+    let path = folder.join(HISTORY);
+    if !path.exists() {
+        return Ok(None);
+    }
+    if !has_history(folder)? {
+        for suffix in SIDE_FILES {
+            match std::fs::remove_file(with_suffix(&path, suffix)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        return Ok(None);
+    }
+    let free = (1..).map(|n| folder.join(format!("history-old-{n}.db")));
+    let mut free = free.filter(|path| !path.exists());
+    let old = free.next().expect("numbers do not end");
+    rename(&path, &old)?;
+    Ok(Some(old))
+}
+
+/// SQLite keeps the newest changes in files next to the database.
+const SIDE_FILES: [&str; 3] = ["", "-wal", "-shm"];
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), CoreError> {
+    for suffix in SIDE_FILES {
+        match std::fs::rename(with_suffix(from, suffix), with_suffix(to, suffix)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+    }
+    Ok(())
+}

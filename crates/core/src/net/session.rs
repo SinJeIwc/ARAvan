@@ -1,0 +1,488 @@
+//! One conversation with another device: who has what, old events on request,
+//! new ones as they appear.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use aravan_protocol::{
+    Compat, DeviceId, EventId, MAX_CLOCK_SKEW_MS, MAX_SYNC_MSG_BYTES, SignedEvent, SyncMsg,
+    VersionVector, compat,
+};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, sleep_until, timeout};
+
+use super::hub::{Guest, Hub, close};
+use super::{SessionEnd, ahead, device_of, frame};
+use crate::CoreEvent;
+use crate::journal::Journal;
+
+/// Events loaded from the disk at a time.
+const CHUNK: usize = 256;
+
+/// How long to wait for a peer to read our last words.
+pub(super) const FAREWELL: Duration = Duration::from_secs(1);
+
+/// The other side has opened the connection.
+pub(crate) async fn accept(hub: Arc<Hub>, connection: Connection) {
+    let device = device_of(connection.remote_id());
+    let end = async {
+        if !hub.is_welcome(device).await? {
+            return Err(SessionEnd::NotWelcome);
+        }
+        let streams = timeout(hub.config.patience, connection.accept_bi());
+        let streams = streams.await.map_err(|_| SessionEnd::Silent)?;
+        let streams = streams.map_err(|e| SessionEnd::from_close(&e))?;
+        let talk = Talk {
+            dialer: device,
+            guest: None,
+            agreed: None,
+        };
+        let end = run(hub.clone(), connection.clone(), streams, talk).await;
+        Err::<(), _>(end)
+    };
+    let end = end.await.expect_err("a session always ends");
+    tracing::debug!(?device, "session is over: {end}");
+    close(&connection, &end);
+    // Lets the peer hear why.
+    let _ = timeout(FAREWELL, connection.closed()).await;
+}
+
+/// We have opened the connection.
+pub(crate) async fn dial(hub: Arc<Hub>, connection: Connection) -> Result<(), SessionEnd> {
+    let streams = connection.open_bi().await;
+    let streams = streams.map_err(|e| SessionEnd::from_close(&e))?;
+    let (agreed, answer) = oneshot::channel();
+    spawn(hub, connection, streams, None, Some(agreed));
+    answer.await.unwrap_or(Err(SessionEnd::Closed))
+}
+
+/// Runs a session in the background, on a connection that we have opened.
+pub(crate) fn spawn(
+    hub: Arc<Hub>,
+    connection: Connection,
+    streams: (SendStream, RecvStream),
+    guest: Option<Guest>,
+    agreed: Agreed,
+) -> JoinHandle<SessionEnd> {
+    tokio::spawn(async move {
+        let device = device_of(connection.remote_id());
+        let talk = Talk {
+            dialer: hub.identity.device.id(),
+            guest,
+            agreed,
+        };
+        let end = run(hub, connection.clone(), streams, talk).await;
+        tracing::debug!(?device, "session is over: {end}");
+        close(&connection, &end);
+        let _ = timeout(FAREWELL, connection.closed()).await;
+        end
+    })
+}
+
+/// Learns whether both sides want to talk.
+type Agreed = Option<oneshot::Sender<Result<(), SessionEnd>>>;
+
+/// How the conversation has come about.
+pub(crate) struct Talk {
+    pub dialer: DeviceId,
+    pub guest: Option<Guest>,
+    pub agreed: Agreed,
+}
+
+/// Runs a session on an open stream until it ends.
+pub(crate) async fn run(
+    hub: Arc<Hub>,
+    connection: Connection,
+    (send, recv): (SendStream, RecvStream),
+    talk: Talk,
+) -> SessionEnd {
+    let (to_peer, outgoing) = mpsc::channel(4);
+    let (incoming, from_peer) = mpsc::channel(4);
+    let (count, written) = watch::channel(0);
+    let writer = Task(tokio::spawn(write_all(send, outgoing, count)));
+    let _reader = Task(tokio::spawn(read_all(recv, incoming)));
+    let mut session = Session {
+        device: device_of(connection.remote_id()),
+        dialer: talk.dialer,
+        guest: talk.guest,
+        hub,
+        to_peer,
+        sent: 0,
+        written,
+        from_peer,
+        agreed: talk.agreed,
+        connection,
+    };
+    let result = session.talk().await;
+    let end = match result {
+        Err(end) => end,
+        Ok(()) => SessionEnd::Closed,
+    };
+    let Session {
+        to_peer,
+        agreed,
+        connection,
+        ..
+    } = session;
+    // If the connection is gone, the peer may have said why.
+    let end = match (end, connection.close_reason()) {
+        (SessionEnd::Closed | SessionEnd::Network(_), Some(reason)) => {
+            SessionEnd::from_close(&reason)
+        }
+        (end, _) => end,
+    };
+    if let Some(agreed) = agreed {
+        let _ = agreed.send(Err(end.clone()));
+    }
+    if end == SessionEnd::Incompatible {
+        // The peer needs our last message to understand.
+        drop(to_peer);
+        let _ = timeout(FAREWELL, writer.finished()).await;
+    }
+    end
+}
+
+/// Stops the task when dropped.
+struct Task(JoinHandle<()>);
+
+impl Task {
+    async fn finished(mut self) {
+        let _ = (&mut self.0).await;
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn write_all(
+    mut send: SendStream,
+    mut outgoing: mpsc::Receiver<Vec<u8>>,
+    written: watch::Sender<u64>,
+) {
+    while let Some(bytes) = outgoing.recv().await {
+        if frame::write(&mut send, &bytes).await.is_err() {
+            return;
+        }
+        written.send_modify(|count| *count += 1);
+    }
+    let _ = send.finish();
+    let _ = send.stopped().await;
+}
+
+async fn read_all(mut recv: RecvStream, incoming: mpsc::Sender<Result<SyncMsg, SessionEnd>>) {
+    loop {
+        let message = match frame::read(&mut recv, MAX_SYNC_MSG_BYTES).await {
+            Ok(Some(bytes)) => {
+                SyncMsg::decode(&bytes).map_err(|_| SessionEnd::BadPeer("a damaged message"))
+            }
+            Ok(None) => return,
+            Err(end) => Err(end),
+        };
+        let last = message.is_err();
+        if incoming.send(message).await.is_err() || last {
+            return;
+        }
+    }
+}
+
+struct Session {
+    hub: Arc<Hub>,
+    device: DeviceId,
+    dialer: DeviceId,
+    guest: Option<Guest>,
+    connection: Connection,
+    to_peer: mpsc::Sender<Vec<u8>>,
+    /// Messages given to `to_peer`, and how many of them have left us.
+    sent: u64,
+    written: watch::Receiver<u64>,
+    from_peer: mpsc::Receiver<Result<SyncMsg, SessionEnd>>,
+    agreed: Agreed,
+}
+
+/// What is left to say. Taken one message at a time, so a long answer does not
+/// stop us from listening.
+enum Out {
+    Want(Vec<aravan_protocol::SeqRange>),
+    Events(VecDeque<EventId>),
+    Batch(SyncMsg),
+    /// Also ends an answer to `Want`: this is all we have.
+    Have,
+}
+
+impl Session {
+    async fn talk(&mut self) -> Result<(), SessionEnd> {
+        self.greet().await?;
+        let _registered = self.hub.register(
+            self.device,
+            self.dialer,
+            self.connection.clone(),
+            self.guest,
+        )?;
+        // They may have been removed while we were greeting each other. From
+        // here on the hub watches over it.
+        if !self.hub.may_stay(self.device, self.guest).await? {
+            return Err(SessionEnd::NotWelcome);
+        }
+        if let Some(agreed) = self.agreed.take() {
+            let _ = agreed.send(Ok(()));
+        }
+        self.sync().await?;
+        // We are leaving. The peer closes the connection when it has read
+        // everything.
+        self.to_peer = mpsc::channel(1).0;
+        let _ = timeout(FAREWELL, self.connection.closed()).await;
+        Ok(())
+    }
+
+    async fn say(&mut self, message: &SyncMsg) -> Result<(), SessionEnd> {
+        let bytes = message
+            .encode()
+            .map_err(|_| SessionEnd::BadPeer("our own message is over the limit"))?;
+        self.sent += 1;
+        let sent = self.to_peer.send(bytes).await;
+        sent.map_err(|_| SessionEnd::Closed)
+    }
+
+    async fn hear(&mut self) -> Result<SyncMsg, SessionEnd> {
+        self.from_peer.recv().await.ok_or(SessionEnd::Closed)?
+    }
+
+    /// Both sides say who they are and check that they can talk.
+    async fn greet(&mut self) -> Result<(), SessionEnd> {
+        let group = self.hub.desk.run(|journal| journal.group()).await?;
+        self.say(&SyncMsg::Hello {
+            version: self.hub.config.version,
+            group,
+            app: self.hub.config.app.clone(),
+            now_ms: self.hub.now_ms(),
+        })
+        .await?;
+        let hello = timeout(self.hub.config.patience, self.hear()).await;
+        let (version, app, now_ms) = match hello.map_err(|_| SessionEnd::Silent)?? {
+            SyncMsg::Hello {
+                version,
+                group: theirs,
+                app,
+                now_ms,
+            } => {
+                if theirs != group {
+                    return Err(SessionEnd::NotWelcome);
+                }
+                (version, app, now_ms)
+            }
+            SyncMsg::Incompatible { .. } => return Err(SessionEnd::Incompatible),
+            _ => return Err(SessionEnd::BadPeer("no greeting")),
+        };
+        let user = self.hub.owner(self.device).await?;
+        if compat(self.hub.config.version, version) != Compat::Compatible {
+            if let Some(user) = user {
+                self.hub
+                    .emit(CoreEvent::Incompatible { user, version, app });
+            }
+            let version = self.hub.config.version;
+            self.say(&SyncMsg::Incompatible { version }).await?;
+            return Err(SessionEnd::Incompatible);
+        }
+        let ahead_ms = ahead(now_ms, self.hub.now_ms());
+        if ahead_ms.unsigned_abs() > MAX_CLOCK_SKEW_MS
+            && let Some(user) = user
+        {
+            self.hub.emit(CoreEvent::WrongClock { user, ahead_ms });
+        }
+        Ok(())
+    }
+
+    /// Ends well only when the program is about to stop.
+    async fn sync(&mut self) -> Result<(), SessionEnd> {
+        let hub = self.hub.clone();
+        let patience = hub.config.patience;
+        let mut news = self.hub.news.subscribe();
+        // What we have told the peer about; anything after that is news.
+        let mut announced = self.hub.offer().await?;
+        self.say(&SyncMsg::Have(announced.clone())).await?;
+        // What the peer has, as far as we know.
+        let mut theirs = VersionVector::default();
+        let mut outbox: VecDeque<Out> = VecDeque::new();
+        // Something is missing; the turn to ask for it; what we had when we
+        // asked the last time.
+        let mut hungry = false;
+        let mut turn: Option<OwnedSemaphorePermit> = None;
+        let mut asked: Option<VersionVector> = None;
+        // Until when the peer has to answer, if it owes us an answer. It gets
+        // more time while it is still reading what we sent before the question.
+        let mut deadline = Some(Instant::now() + patience);
+        // A slow answer may go on, but others get their turn.
+        let mut turn_ends = Instant::now();
+        // The number of our last question among the messages we have sent.
+        let mut question = 0;
+        // We owe the peer an answer.
+        let mut answering = false;
+
+        loop {
+            let waits_for_turn = hungry && deadline.is_none();
+            tokio::select! {
+                message = self.from_peer.recv() => {
+                    let message = message.ok_or(SessionEnd::Closed)??;
+                    match message {
+                        SyncMsg::Have(have) => {
+                            theirs = have;
+                            deadline = None;
+                            turn = None;
+                            let (ours, missing) = self.compare(&theirs).await?;
+                            // If the last answer brought nothing, asking again
+                            // will not help.
+                            hungry = missing && asked.as_ref() != Some(&ours);
+                            if !hungry {
+                                self.hub.caught_up(self.device).await;
+                            }
+                        }
+                        SyncMsg::Want(ranges) => {
+                            // Whoever is honest waits for the answer first.
+                            if std::mem::replace(&mut answering, true) {
+                                return Err(SessionEnd::BadPeer("two questions at once"));
+                            }
+                            let find = move |journal: &mut Journal| journal.outgoing(&ranges);
+                            let ids = self.hub.try_journal(find).await;
+                            let ids = ids.map_err(|_| SessionEnd::Stopped)?;
+                            outbox.push_back(Out::Events(ids.into()));
+                            outbox.push_back(Out::Have);
+                        }
+                        SyncMsg::Events(events) => {
+                            if events.is_empty() {
+                                return Err(SessionEnd::BadPeer("nothing in it"));
+                            }
+                            if turn.is_some() || asked.is_some() && deadline.is_some() {
+                                deadline = Some(Instant::now() + patience);
+                            }
+                            for event in &events {
+                                if let Ok(event) = event.clone().trusted() {
+                                    theirs.note(&event);
+                                }
+                            }
+                            let received = self.hub.receive(events).await?;
+                            if received.invalid {
+                                return Err(SessionEnd::BadPeer("an invalid event"));
+                            }
+                            hungry |= received.incomplete && deadline.is_none();
+                        }
+                        SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => {
+                            return Err(SessionEnd::BadPeer("a second greeting"));
+                        }
+                    }
+                }
+                got = self.hub.catch_up.clone().acquire_owned(), if waits_for_turn => {
+                    hungry = false;
+                    let ours = self.hub.have().await?;
+                    let missing = ours.missing_from(&theirs);
+                    if !missing.is_empty() {
+                        turn = got.ok();
+                        turn_ends = Instant::now() + patience * 6;
+                        asked = Some(ours);
+                        // The rest of a long answer can wait.
+                        deadline = Some(Instant::now() + patience);
+                        outbox.push_front(Out::Want(missing));
+                    }
+                }
+                slot = self.to_peer.clone().reserve_owned(), if !outbox.is_empty() => {
+                    let slot = slot.map_err(|_| SessionEnd::Closed)?;
+                    if let Some(message) = self.next(&mut outbox).await? {
+                        self.sent += 1;
+                        match &message {
+                            SyncMsg::Have(have) => {
+                                announced = have.clone();
+                                answering = false;
+                            }
+                            SyncMsg::Want(_) => {
+                                question = self.sent;
+                                deadline = Some(Instant::now() + patience);
+                            }
+                            _ => {}
+                        }
+                        let bytes = message.encode();
+                        slot.send(bytes.map_err(|_| SessionEnd::BadPeer("over the limit"))?);
+                    }
+                }
+                changed = news.changed() => {
+                    changed.map_err(|_| SessionEnd::Stopped)?;
+                    news.mark_unchanged();
+                    let ours = self.hub.offer().await?;
+                    let mut fresh = announced.missing_from(&ours);
+                    announced = ours;
+                    fresh.retain_mut(|range| {
+                        let known = theirs.head(&range.author, &range.device);
+                        let known = known.map_or(0, |head| head.seq);
+                        range.from = range.from.max(known.saturating_add(1));
+                        range.from <= range.to
+                    });
+                    if !fresh.is_empty() {
+                        let find = move |journal: &mut Journal| journal.outgoing(&fresh);
+                        let ids = self.hub.try_journal(find).await;
+                        let ids = ids.map_err(|_| SessionEnd::Stopped)?;
+                        outbox.push_back(Out::Events(ids.into()));
+                    }
+                }
+                changed = self.written.changed(), if deadline.is_some() => {
+                    changed.map_err(|_| SessionEnd::Closed)?;
+                    if *self.written.borrow_and_update() <= question {
+                        deadline = Some(Instant::now() + patience);
+                    }
+                }
+                () = hub.left(), if outbox.is_empty() => {
+                    // What was written a moment ago goes first.
+                    if !news.has_changed().unwrap_or(false) {
+                        return Ok(());
+                    }
+                }
+                () = sleep_until(turn_ends), if turn.is_some() => turn = None,
+                () = sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
+                    return Err(SessionEnd::Silent);
+                }
+            }
+        }
+    }
+
+    /// Our own vector, and whether the peer has something we lack. Reports
+    /// logs that have split.
+    async fn compare(&self, theirs: &VersionVector) -> Result<(VersionVector, bool), SessionEnd> {
+        let ours = self.hub.have().await?;
+        for (user, device) in ours.forks(theirs) {
+            self.hub.emit(CoreEvent::LogForked { user, device });
+        }
+        let missing = !ours.missing_from(theirs).is_empty();
+        Ok((ours, missing))
+    }
+
+    /// The next message to send.
+    async fn next(&self, outbox: &mut VecDeque<Out>) -> Result<Option<SyncMsg>, SessionEnd> {
+        match outbox.pop_front() {
+            None => Ok(None),
+            Some(Out::Batch(message)) => Ok(Some(message)),
+            Some(Out::Want(ranges)) => Ok(Some(SyncMsg::Want(ranges))),
+            Some(Out::Have) => Ok(Some(SyncMsg::Have(self.hub.offer().await?))),
+            Some(Out::Events(mut ids)) => {
+                let chunk: Vec<EventId> = ids.drain(..ids.len().min(CHUNK)).collect();
+                if !ids.is_empty() {
+                    outbox.push_front(Out::Events(ids));
+                }
+                let load = move |journal: &mut Journal| journal.load(&chunk);
+                let events: Vec<SignedEvent> = self
+                    .hub
+                    .try_journal(load)
+                    .await
+                    .map_err(|_| SessionEnd::Stopped)?;
+                let mut batches = SyncMsg::event_batches(events).into_iter();
+                let first = batches.next();
+                for batch in batches.rev() {
+                    outbox.push_front(Out::Batch(batch));
+                }
+                Ok(first)
+            }
+        }
+    }
+}

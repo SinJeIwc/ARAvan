@@ -1,4 +1,4 @@
-//! Who is in the group: every rule of the membership table in docs/protocol.md.
+//! Who is in the group: every rule of the membership table in docs/protocol.
 
 use std::sync::LazyLock;
 
@@ -610,6 +610,69 @@ fn newcomer_with_a_slow_clock_joins_after_correcting_it() {
 }
 
 #[test]
+fn events_of_a_refused_device_belong_to_the_history_of_a_known_person() {
+    let (g, mut anya, _, mut events) = two_member_group();
+    let mut gena = Actor::new(4, 4);
+    let (user, device) = (gena.user.id(), gena.device.id());
+    events.push(gena.add_device(g, 4_000));
+    let t = Timeline::build(g, &events);
+    assert!(!t.belongs(&user, &device), "nobody has let them in");
+    events.push(anya.emit(g, None, add(&gena), 5_000));
+    let t = Timeline::build(g, &events);
+    assert!(!t.has_device(&user, &device) && t.belongs(&user, &device));
+    // Under the name of Gena, but without a certificate.
+    let mut liar = Actor::new(3, 9);
+    let cert = liar.user.certify(g, liar.device.id());
+    let hlc = Hlc { ms: 6_000, c: 0 };
+    let body = Body::DeviceAdd { cert };
+    let content = EventContent::new(g, user, liar.device.id(), None, hlc, None, &body);
+    events.push(liar.sign(&content.unwrap()));
+    liar.head = None;
+    let t = Timeline::build(g, &events);
+    assert!(!t.belongs(&user, &liar.device.id()));
+}
+
+/// Otherwise one person could fill the vectors of everyone else.
+#[test]
+fn person_has_a_limit_on_devices() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    let user = borya.user.id();
+    let hlc = |c| Hlc { ms: 4_000, c };
+    let add = |n: usize, c: u32| {
+        let mut seed = [0xAB; 32];
+        seed[..8].copy_from_slice(&n.to_be_bytes());
+        let device = DeviceKey::from_seed(seed);
+        let cert = borya.user.certify(g, device.id());
+        let body = Body::DeviceAdd { cert };
+        let content = EventContent::new(g, user, device.id(), None, hlc(c), None, &body);
+        let raw = SignedEvent::sign(&content.unwrap(), &device).unwrap();
+        raw.verify().unwrap()
+    };
+    // One is already there.
+    let many: Vec<_> = (0..MAX_DEVICES + 3).map(|n| add(n, n as u32)).collect();
+    events.extend(many.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(t.members()[&user].devices.len(), MAX_DEVICES);
+    for (n, event) in many.iter().enumerate() {
+        let device = event.content.device;
+        let fits = n < MAX_DEVICES - 1;
+        let expected = if fits {
+            Ok(())
+        } else {
+            Err(Reject::TooManyDevices)
+        };
+        assert_eq!(verdict(&t, event), expected);
+        assert_eq!(t.belongs(&user, &device), fits);
+        assert_eq!(t.knows_device(&device), fits);
+    }
+    // The others have their own limit.
+    let mut new = Actor::new(1, 5);
+    let device = new.add_device(g, 5_000);
+    events.extend([device.clone(), anya.emit(g, None, message(), 5_000)]);
+    assert_eq!(verdict(&Timeline::build(g, &events), &device), Ok(()));
+}
+
+#[test]
 fn control_events_do_not_name_a_channel() {
     let (g, mut anya, borya, mut events) = two_member_group();
     let odd = anya.emit(g, CHANNEL, remove(&borya), 4_000);
@@ -691,6 +754,28 @@ fn suspended_member_can_only_manage_own_devices() {
     events.push(anya.emit(g, None, suspend(&borya, false), 6_000));
     let t = Timeline::build(g, &events);
     assert!(!t.members()[&borya.user.id()].suspended);
+}
+
+#[test]
+fn role_change_keeps_a_suspension() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, suspend(&borya, true), 4_000));
+    let same = anya.emit(g, None, role(&borya, Role::Member), 5_000);
+    events.push(same.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &same), Ok(()));
+    assert!(t.members()[&borya.user.id()].suspended);
+}
+
+#[test]
+fn device_of_a_removed_member_can_be_revoked() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    events.push(anya.emit(g, None, remove(&borya), 4_000));
+    let revoked = anya.emit(g, None, revoke(&borya, 1), 5_000);
+    events.push(revoked.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &revoked), Ok(()));
+    assert!(!t.device_ok(&borya.user.id(), &borya.device.id(), 2));
 }
 
 #[test]

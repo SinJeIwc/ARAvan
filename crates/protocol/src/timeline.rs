@@ -13,6 +13,11 @@ use crate::ids::{DeviceId, EventId, GroupId, UserId};
 use crate::invite::SignedInvite;
 use crate::keys::{DeviceCert, verify_revocation};
 
+/// Devices of one person over the whole life of the group, revoked ones
+/// included. Everyone keeps the last event of every device, so without a limit
+/// one person could fill the memory of all the others.
+pub const MAX_DEVICES: usize = 64;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     NotMember,
@@ -37,6 +42,8 @@ pub enum Reject {
     Suspended,
     #[error("the device is not registered or is revoked")]
     BadDevice,
+    #[error("the person already has {MAX_DEVICES} devices")]
+    TooManyDevices,
     #[error("this needs a signature by the key of the device owner")]
     NeedsOwnerKey,
     #[error("already a member of the group")]
@@ -82,6 +89,7 @@ pub struct Timeline {
     changes: BTreeMap<UserId, Vec<(OrderKey, Status)>>,
     used_invites: BTreeSet<[u8; 32]>,
     owner_cuts: BTreeMap<(UserId, DeviceId), u64>,
+    certified: BTreeSet<(UserId, DeviceId)>,
     verdicts: BTreeMap<EventId, Result<(), Reject>>,
 }
 
@@ -96,6 +104,7 @@ impl Timeline {
             changes: BTreeMap::new(),
             used_invites: BTreeSet::new(),
             owner_cuts: BTreeMap::new(),
+            certified: BTreeSet::new(),
             verdicts: BTreeMap::new(),
         };
         let mut control: Vec<&VerifiedEvent> = events
@@ -105,7 +114,7 @@ impl Timeline {
         control.sort_by_key(|e| e.order_key());
         control.dedup_by_key(|e| e.id);
         for event in &control {
-            timeline.collect_owner_cut(event);
+            timeline.collect_timeless(event);
         }
         for event in control {
             let verdict = match event.body() {
@@ -155,11 +164,18 @@ impl Timeline {
         self.verdicts.get(id).copied()
     }
 
-    /// A device revoked by its owner is cut off before anything else is
-    /// decided. The order of events must not matter here: the thief of the
+    /// Finds what counts whatever its place in the order: certificates, and
+    /// devices revoked by their owners. The order of events must not matter here: the thief of the
     /// device can put any time into them, and could otherwise remove the owner
     /// or revoke their new device a moment "before" being cut off.
-    fn collect_owner_cut(&mut self, event: &VerifiedEvent) {
+    fn collect_timeless(&mut self, event: &VerifiedEvent) {
+        if let Ok(Body::DeviceAdd { cert }) = event.body() {
+            let EventContent { author, device, .. } = event.content;
+            let own = self.certified.iter().filter(|(user, _)| *user == author);
+            if own.count() < MAX_DEVICES && self.is_cert_for(&cert, author, device) {
+                self.certified.insert((author, device));
+            }
+        }
         if let Ok(Body::DeviceRevoke {
             device,
             last_valid_seq,
@@ -200,7 +216,7 @@ impl Timeline {
             owner_sig: Some(sig),
         } = &body
         {
-            // Already in force, see `collect_owner_cut`.
+            // Already in force, see `collect_timeless`.
             return if verify_revocation(group, author, *device, *last_valid_seq, sig) {
                 Ok(())
             } else {
@@ -227,6 +243,9 @@ impl Timeline {
             let known = self.has_device(&author, &device);
             if known || !self.is_cert_for(cert, author, device) {
                 return Err(Reject::BadDevice);
+            }
+            if self.devices.get(&author).map_or(0, BTreeMap::len) >= MAX_DEVICES {
+                return Err(Reject::TooManyDevices);
             }
             self.register(author, device);
             return Ok(());
@@ -361,6 +380,22 @@ impl Timeline {
 
     fn is_cert_for(&self, cert: &DeviceCert, user: UserId, device: DeviceId) -> bool {
         (cert.group, cert.user, cert.device) == (self.group, user, device) && cert.verify()
+    }
+
+    /// Whether the device is or was registered to anyone.
+    pub fn knows_device(&self, device: &DeviceId) -> bool {
+        let mut everyone = self.devices.values();
+        everyone.any(|devices| devices.contains_key(device))
+    }
+
+    /// Whether events of this device are a part of the history, even if they do
+    /// not count. The device is registered, or it was refused but has a valid
+    /// certificate of someone who has ever been a member. Without the second
+    /// part, a revocation from a refused device would reach only those who
+    /// had it before the refusal.
+    pub fn belongs(&self, user: &UserId, device: &DeviceId) -> bool {
+        self.has_device(user, device)
+            || self.changes.contains_key(user) && self.certified.contains(&(*user, *device))
     }
 
     /// Whether the device is registered to the user, even if it was revoked later.

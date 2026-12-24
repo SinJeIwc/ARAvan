@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 
@@ -10,7 +11,13 @@ permissions:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    # A minute of macOS costs as much as ten of Linux, so it only runs after a
+    # merge and by hand.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
       - run: rustup show # installs the toolchain from rust-toolchain.toml
@@ -24,6 +31,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: crates/protocol/fuzz/Cargo.toml
   fuzz:
     runs-on: ubuntu-latest
     steps:
@@ -35,4 +45,6 @@ jobs:
       - run: cargo +nightly fuzz run content -- -max_total_time=60
         working-directory: crates/protocol
       - run: cargo +nightly fuzz run sync_msg -- -max_total_time=60
+        working-directory: crates/protocol
+      - run: cargo +nightly fuzz run join -- -max_total_time=60
         working-directory: crates/protocol

@@ -1,0 +1,428 @@
+//! What all sessions of this device share.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use aravan_protocol::{
+    Body, ChannelId, DeviceId, EventId, SignedEvent, UserId, VerifiedEvent, VersionVector,
+};
+use iroh::endpoint::Connection;
+use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::time::timeout;
+
+use super::desk::Desk;
+use super::session::FAREWELL;
+use super::{NetConfig, NodeError, PathInfo, SessionEnd};
+use crate::CoreEvent;
+use crate::identity::Identity;
+use crate::journal::{Journal, JournalError, Received};
+use crate::store::Stored;
+
+pub(crate) struct Hub {
+    pub desk: Desk,
+    pub identity: Identity,
+    pub config: NetConfig,
+    pub events: broadcast::Sender<CoreEvent>,
+    /// Changes when there is something new to send.
+    pub news: watch::Sender<u64>,
+    /// Old events are asked from one peer at a time, or everyone would send
+    /// the same history to someone who comes back after a month.
+    pub catch_up: Arc<Semaphore>,
+    /// Changes when a peer has nothing more for us.
+    pub caught_up: watch::Sender<u64>,
+    sessions: Mutex<HashMap<DeviceId, Live>>,
+    /// How many sessions are open.
+    open: watch::Sender<usize>,
+    /// Set once, when the program is about to stop.
+    leaving: watch::Sender<bool>,
+    next_session: AtomicU64,
+}
+
+struct Live {
+    session: u64,
+    dialer: DeviceId,
+    connection: Connection,
+    guest: Option<Guest>,
+}
+
+/// Why we talk to a device that is not in the group, while it is getting in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Guest {
+    /// It belongs to this member, and its first event is still to come.
+    Of(UserId),
+    /// We are the one who is getting in, and do not know anyone yet.
+    Host,
+}
+
+/// Keeps the session in the list while it runs.
+pub(crate) struct Registered {
+    hub: Arc<Hub>,
+    device: DeviceId,
+    session: u64,
+}
+
+impl Hub {
+    pub fn new(journal: Journal, identity: Identity, config: NetConfig) -> Hub {
+        Hub {
+            desk: Desk::new(journal),
+            identity,
+            config,
+            events: broadcast::channel(1024).0,
+            news: watch::channel(0).0,
+            catch_up: Arc::new(Semaphore::new(1)),
+            caught_up: watch::channel(0).0,
+            sessions: Mutex::default(),
+            open: watch::Sender::new(0),
+            leaving: watch::Sender::new(false),
+            next_session: AtomicU64::new(0),
+        }
+    }
+
+    pub fn emit(&self, event: CoreEvent) {
+        // Nobody listens while the window is closed.
+        let _ = self.events.send(event);
+    }
+
+    pub fn now_ms(&self) -> u64 {
+        (self.config.now_ms)()
+    }
+
+    pub async fn have(&self) -> Result<VersionVector, SessionEnd> {
+        Ok(self.desk.run(|journal| journal.have().clone()).await?)
+    }
+
+    pub async fn offer(&self) -> Result<VersionVector, SessionEnd> {
+        Ok(self.desk.run(|journal| journal.offer()).await?)
+    }
+
+    pub async fn is_welcome(&self, device: DeviceId) -> Result<bool, SessionEnd> {
+        let check = move |journal: &mut Journal| journal.is_welcome(&device);
+        Ok(self.desk.run(check).await?)
+    }
+
+    /// Whose device this is.
+    pub async fn owner(&self, device: DeviceId) -> Result<Option<UserId>, SessionEnd> {
+        let find = move |journal: &mut Journal| {
+            let mut members = journal.timeline().members().iter();
+            let owner = members.find(|(_, member)| member.devices.contains_key(&device));
+            owner.map(|(user, _)| *user)
+        };
+        Ok(self.desk.run(find).await?)
+    }
+
+    /// Runs `f` on the journal. If the history cannot be written, stops
+    /// everything: going on would send events that are not on the disk.
+    pub async fn try_journal<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Journal) -> Result<T, JournalError> + Send + 'static,
+    ) -> Result<T, NodeError> {
+        let result = self.desk.attempt(f).await?;
+        if let Err(e @ JournalError::Store(_)) = &result {
+            tracing::error!("the history cannot be written: {e}");
+            self.desk.close();
+            self.emit(CoreEvent::Failed(e.to_string()));
+            self.close_all();
+        }
+        Ok(result?)
+    }
+
+    pub async fn write(
+        &self,
+        channel: Option<ChannelId>,
+        body: Body,
+    ) -> Result<VerifiedEvent, NodeError> {
+        let (identity, now_ms) = (self.identity.clone(), self.now_ms());
+        let write = move |journal: &mut Journal| {
+            let event = journal.write(&identity, channel, body, now_ms)?;
+            let news = News::of(journal, std::slice::from_ref(&event), false)?;
+            Ok((event, news))
+        };
+        let (event, news) = self.try_journal(write).await?;
+        self.announce(news).await;
+        Ok(event)
+    }
+
+    pub async fn receive(&self, events: Vec<SignedEvent>) -> Result<Received, SessionEnd> {
+        let now_ms = self.now_ms();
+        let receive = move |journal: &mut Journal| {
+            let received = journal.receive(events, now_ms)?;
+            let news = News::of(journal, &received.new, received.group_changed)?;
+            Ok((received, news))
+        };
+        let result = self.try_journal(receive).await;
+        let (received, news) = result.map_err(|_| SessionEnd::Stopped)?;
+        for &(user, device) in &received.forks {
+            self.emit(CoreEvent::LogForked { user, device });
+        }
+        if !received.new.is_empty() {
+            self.announce(news).await;
+        }
+        Ok(received)
+    }
+
+    /// Tells the sessions and the interface about new events in the history.
+    async fn announce(&self, news: News) {
+        self.news.send_modify(|count| *count += 1);
+        for id in news.messages {
+            self.emit(CoreEvent::Message(id));
+        }
+        if news.group {
+            self.emit(CoreEvent::GroupChanged);
+        }
+        if news.members {
+            self.close_unwelcome().await;
+        }
+    }
+
+    /// Closes the connections to those who are not in the group any more.
+    async fn close_unwelcome(&self) {
+        let live: Vec<_> = {
+            let sessions = self.sessions.lock().unwrap();
+            let live = sessions.iter().map(|(device, live)| (*device, live.guest));
+            live.collect()
+        };
+        let filter = move |journal: &mut Journal| -> Vec<DeviceId> {
+            let gone = live
+                .into_iter()
+                .filter(|(d, guest)| !may_stay(journal, d, *guest));
+            gone.map(|(device, _)| device).collect()
+        };
+        for device in self.desk.run(filter).await.unwrap_or_default() {
+            if let Some(live) = self.sessions.lock().unwrap().get(&device) {
+                close(&live.connection, &SessionEnd::NotWelcome);
+            }
+        }
+    }
+
+    /// Whether the connection to a device may go on.
+    pub async fn may_stay(
+        &self,
+        device: DeviceId,
+        guest: Option<Guest>,
+    ) -> Result<bool, SessionEnd> {
+        let check = move |journal: &mut Journal| may_stay(journal, &device, guest);
+        Ok(self.desk.run(check).await?)
+    }
+
+    /// We have the whole history now, so our host is judged like anyone else.
+    pub async fn caught_up(&self, device: DeviceId) {
+        if let Some(live) = self.sessions.lock().unwrap().get_mut(&device)
+            && live.guest == Some(Guest::Host)
+        {
+            live.guest = None;
+        }
+        self.close_unwelcome().await;
+        self.caught_up.send_modify(|count| *count += 1);
+    }
+
+    pub fn connected(&self) -> Vec<DeviceId> {
+        self.sessions.lock().unwrap().keys().copied().collect()
+    }
+
+    pub fn sessions(&self) -> usize {
+        *self.open.borrow()
+    }
+
+    pub fn disconnect(&self, device: DeviceId) {
+        if let Some(live) = self.sessions.lock().unwrap().get(&device) {
+            close(&live.connection, &SessionEnd::Closed);
+        }
+    }
+
+    pub fn paths(&self) -> Vec<(DeviceId, PathInfo)> {
+        let sessions = self.sessions.lock().unwrap();
+        let info = |live: &Live| {
+            let paths = live.connection.paths();
+            let selected = paths.iter().find(|path| path.is_selected());
+            PathInfo {
+                direct: selected.as_ref().is_some_and(|path| path.is_ip()),
+                rtt_ms: selected.map(|path| path.rtt().as_millis() as u32),
+            }
+        };
+        let found = sessions.iter().map(|(device, live)| (*device, info(live)));
+        found.collect()
+    }
+
+    /// Lets every session say what it still has to say, then ends them all.
+    pub async fn leave(&self) {
+        self.leaving.send_replace(true);
+        let mut open = self.open.subscribe();
+        let _ = timeout(FAREWELL, open.wait_for(|open| *open == 0)).await;
+        self.close_all();
+    }
+
+    /// Resolves when the program is about to stop.
+    pub async fn left(&self) {
+        let _ = self.leaving.subscribe().wait_for(|leaving| *leaving).await;
+    }
+
+    fn close_all(&self) {
+        for live in self.sessions.lock().unwrap().values() {
+            close(&live.connection, &SessionEnd::Closed);
+        }
+    }
+
+    /// Of two connections between the same devices, the one opened by the
+    /// smaller id stays. Both sides decide the same way without asking.
+    pub fn register(
+        self: &Arc<Hub>,
+        device: DeviceId,
+        dialer: DeviceId,
+        connection: Connection,
+        guest: Option<Guest>,
+    ) -> Result<Registered, SessionEnd> {
+        let session = self.next_session.fetch_add(1, Ordering::Relaxed);
+        let mut sessions = self.sessions.lock().unwrap();
+        if let Some(live) = sessions.get(&device) {
+            if live.dialer < dialer {
+                return Err(SessionEnd::Duplicate);
+            }
+            close(&live.connection, &SessionEnd::Duplicate);
+        }
+        let is_new = sessions
+            .insert(
+                device,
+                Live {
+                    session,
+                    dialer,
+                    connection,
+                    guest,
+                },
+            )
+            .is_none();
+        drop(sessions);
+        if is_new {
+            self.emit(CoreEvent::PeerConnected(device));
+        }
+        self.open.send_modify(|open| *open += 1);
+        Ok(Registered {
+            hub: self.clone(),
+            device,
+            session,
+        })
+    }
+}
+
+impl Drop for Registered {
+    fn drop(&mut self) {
+        self.hub.open.send_modify(|open| *open -= 1);
+        let mut sessions = self.hub.sessions.lock().unwrap();
+        // It may have been replaced by a newer connection.
+        if sessions
+            .get(&self.device)
+            .is_some_and(|live| live.session == self.session)
+        {
+            sessions.remove(&self.device);
+            drop(sessions);
+            self.hub.emit(CoreEvent::PeerDisconnected(self.device));
+        }
+    }
+}
+
+fn may_stay(journal: &Journal, device: &DeviceId, guest: Option<Guest>) -> bool {
+    let timeline = journal.timeline();
+    match guest {
+        Some(Guest::Host) => true,
+        // Once the device is known, being a guest protects it no more.
+        Some(Guest::Of(owner)) if !timeline.knows_device(device) => {
+            timeline.members().contains_key(&owner)
+        }
+        _ => journal.is_welcome(device),
+    }
+}
+
+pub(crate) fn close(connection: &Connection, end: &SessionEnd) {
+    connection.close(end.code().into(), b"");
+}
+
+/// What to tell the interface about.
+struct News {
+    messages: Vec<EventId>,
+    group: bool,
+    members: bool,
+}
+
+impl News {
+    fn of(
+        journal: &Journal,
+        events: &[VerifiedEvent],
+        group_changed: bool,
+    ) -> Result<News, JournalError> {
+        let mut news = News {
+            messages: vec![],
+            group: group_changed,
+            members: group_changed,
+        };
+        for event in events {
+            let kind = event.content.kind.as_str();
+            if aravan_protocol::is_control_kind(kind) {
+                (news.group, news.members) = (true, true);
+            } else if !kind.starts_with("message.") {
+                news.group = true;
+            } else if let Some((_, Stored::Accepted)) = journal.store().event(&event.id)? {
+                news.messages.push(match event.body() {
+                    Ok(Body::MessageEdit { target, .. } | Body::MessageDelete { target }) => target,
+                    _ => event.id,
+                });
+            }
+        }
+        Ok(news)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::MemoryKeyStore;
+    use crate::store::Store;
+
+    fn message(text: &str) -> Body {
+        Body::MessageCreate {
+            text: text.into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        }
+    }
+
+    /// The disk is full. The big message does not fit, and the small one waits
+    /// right behind it. If it went through, its number would leave a hole that
+    /// friends can never fill.
+    #[tokio::test]
+    async fn failed_write_stops_the_writes_behind_it() {
+        for room in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
+            let store = Store::open(&path).unwrap();
+            let config = NetConfig::default();
+            let now = (config.now_ms)();
+            let journal = Journal::create(store, &identity, "g", now).unwrap();
+            let channel = Some(journal.channels().unwrap()[0].id);
+            let db = &journal.store().db;
+            let pages: i64 = db
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .unwrap();
+            let limit = format!("PRAGMA max_page_count = {}", pages + room);
+            let _: i64 = db.query_row(&limit, [], |row| row.get(0)).unwrap();
+
+            let hub = Hub::new(journal, identity.clone(), config);
+            let big = "б".repeat(8_000);
+            let (first, second) = tokio::join!(
+                hub.write(channel, message(&big)),
+                hub.write(channel, message("привет")),
+            );
+            assert!(first.is_err(), "the disk was not full");
+            assert!(second.is_err(), "wrote after a failed write");
+            hub.desk.stop().await;
+
+            let store = Store::open(&path).unwrap();
+            let mut seqs = vec![];
+            store
+                .for_each(|event, _| seqs.push(event.content.seq))
+                .unwrap();
+            assert_eq!(seqs, [1, 2]);
+        }
+    }
+}

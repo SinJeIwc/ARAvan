@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol"]
+members = ["crates/protocol", "crates/core", "apps/cli"]
 
 [workspace.package]
 edition = "2024"

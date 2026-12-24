@@ -76,6 +76,10 @@ pub enum SyncMsg {
 }
 
 impl VersionVector {
+    pub fn from_heads(heads: impl IntoIterator<Item = ((UserId, DeviceId), Head)>) -> Self {
+        VersionVector(heads.into_iter().collect())
+    }
+
     /// `None` if there are no events from this device.
     pub fn head(&self, author: &UserId, device: &DeviceId) -> Option<Head> {
         self.0.get(&(*author, *device)).copied()
@@ -104,6 +108,20 @@ impl VersionVector {
         Advance::Applied
     }
 
+    /// Drops the devices for which `keep` is false.
+    pub fn retain(&mut self, mut keep: impl FnMut(&UserId, &DeviceId) -> bool) {
+        self.0.retain(|(user, device), _| keep(user, device));
+    }
+
+    /// Remembers that the peer has this event of a device, and so all before it.
+    pub fn note(&mut self, event: &VerifiedEvent) {
+        let log = (event.content.author, event.content.device);
+        let head = self.0.entry(log).or_insert(event.head());
+        if head.seq < event.content.seq {
+            *head = event.head();
+        }
+    }
+
     /// What they have and we do not.
     pub fn missing_from(&self, theirs: &VersionVector) -> Vec<SeqRange> {
         let missing = theirs.0.iter().filter_map(|(&(author, device), theirs)| {
@@ -111,7 +129,7 @@ impl VersionVector {
             (theirs.seq > have).then(|| SeqRange {
                 author,
                 device,
-                from: have + 1,
+                from: have.saturating_add(1),
                 to: theirs.seq,
             })
         });
@@ -211,7 +229,7 @@ mod tests {
     }
 
     fn vv(entries: &[((UserId, DeviceId), u64)]) -> VersionVector {
-        VersionVector(entries.iter().map(|&(key, seq)| (key, head(seq))).collect())
+        VersionVector::from_heads(entries.iter().map(|&(key, seq)| (key, head(seq))))
     }
 
     /// A log of `count` events of one device.
@@ -276,6 +294,17 @@ mod tests {
         assert_eq!(vv.advance(&log[1]), Advance::Applied);
         assert_eq!(vv.advance(&log[0]), Advance::Duplicate);
         assert_eq!(vv.head(&a, &d), Some(log[1].head()));
+    }
+
+    #[test]
+    fn note_only_goes_forward() {
+        let log = log(3);
+        let who = (log[0].content.author, log[0].content.device);
+        let mut vv = VersionVector::default();
+        for (event, expected) in [(1, 1), (0, 1), (2, 2)] {
+            vv.note(&log[event]);
+            assert_eq!(vv.head(&who.0, &who.1), Some(log[expected].head()));
+        }
     }
 
     /// The power went out before the database was written, and the device used

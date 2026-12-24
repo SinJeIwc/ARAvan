@@ -1,0 +1,184 @@
+//! Runs the real program, one process per person.
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Duration;
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aravan-cli"));
+    command
+        .args(["--local", "--data-dir"])
+        .arg(dir)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command
+}
+
+struct Terminal {
+    process: Child,
+    input: Option<ChildStdin>,
+    lines: Receiver<String>,
+}
+
+impl Terminal {
+    fn open(dir: &Path, args: &[&str]) -> Terminal {
+        let mut process = command(dir, args).spawn().unwrap();
+        let (send, lines) = channel();
+        let output = BufReader::new(process.stdout.take().unwrap());
+        std::thread::spawn(move || {
+            for line in output.lines().map_while(Result::ok) {
+                let _ = send.send(line);
+            }
+        });
+        let input = process.stdin.take();
+        Terminal {
+            process,
+            input,
+            lines,
+        }
+    }
+
+    fn enter(&mut self, line: &str) {
+        let input = self.input.as_mut().unwrap();
+        writeln!(input, "{line}").unwrap();
+        input.flush().unwrap();
+    }
+
+    /// The first line that contains `text`.
+    fn wait_for(&self, text: &str) -> String {
+        let mut seen = vec![];
+        while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(15)) {
+            if line.contains(text) {
+                return line;
+            }
+            seen.push(line);
+        }
+        panic!("no «{text}» in {seen:#?}");
+    }
+
+    fn quit(mut self) {
+        self.enter("/quit");
+        assert!(self.process.wait().unwrap().success());
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+    }
+}
+
+fn run(dir: &Path, args: &[&str], input: &str) -> Output {
+    let mut process = command(dir, args).spawn().unwrap();
+    let mut stdin = process.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    process.wait_with_output().unwrap()
+}
+
+fn link(line: &str) -> String {
+    let start = line.find("aravan://").unwrap();
+    line[start..].trim().to_string()
+}
+
+#[test]
+fn two_profiles_chat() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+    borya.enter("привет");
+    anya.wait_for("Боря: привет");
+    anya.enter("и тебе");
+    borya.wait_for("Аня: и тебе");
+    borya.enter("/people");
+    borya.wait_for("Аня, админ");
+    borya.enter("/peers");
+    borya.wait_for("Аня: напрямую");
+    borya.enter("/invite");
+    borya.wait_for("только админ");
+    borya.enter("/что-то");
+    borya.wait_for("/quit");
+    borya.quit();
+    anya.quit();
+
+    let again = Terminal::open(at_anya.path(), &["run"]);
+    again.wait_for("Боря: привет");
+    again.wait_for("Аня: и тебе");
+    again.quit();
+}
+
+#[test]
+fn person_comes_back_with_the_phrase() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+    borya.enter("/phrase");
+    let phrase = loop {
+        let line = borya.lines.recv_timeout(Duration::from_secs(15)).unwrap();
+        if line.split_whitespace().count() == 24 && line.is_ascii() {
+            break line;
+        }
+    };
+    borya.quit();
+
+    anya.enter("/device");
+    let device = link(&anya.wait_for("aravan://device/"));
+    let new_home = tempfile::tempdir().unwrap();
+    let args = ["--known", &address, "recover", &device];
+    let mut borya = Terminal::open(new_home.path(), &args);
+    borya.enter(&phrase);
+    borya.wait_for("Ты в группе");
+    borya.enter("я с нового компьютера");
+    anya.wait_for("Боря: я с нового компьютера");
+}
+
+#[test]
+fn bad_link_is_explained() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(
+        dir.path(),
+        &["join", "aravan://join/мусор", "--name", "Вася"],
+        "",
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("Ссылка"), "{error}");
+    assert!(!error.contains("Error"), "{error}");
+}
+
+#[test]
+fn run_without_a_group_says_what_to_do() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(dir.path(), &["run"], "");
+    assert_eq!(output.status.code(), Some(1));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.contains("create") && error.contains("join"),
+        "{error}"
+    );
+}
+
+/// Arguments stay in the history of the terminal.
+#[test]
+fn phrase_is_not_an_argument() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = "aravan://device/AAAA";
+    let output = run(dir.path(), &["recover", link, "abandon", "ability"], "");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
+}

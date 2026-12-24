@@ -53,6 +53,12 @@ impl HlcClock {
         self.last
     }
 
+    /// Moves the clock past a timestamp, however far it is. Only for events
+    /// that ours have to come after, such as our own admission.
+    pub fn follow(&mut self, seen: Hlc) {
+        self.last = self.last.max(seen);
+    }
+
     /// Takes a received timestamp into account. The event itself is never
     /// rejected for its time: peers with different clocks would then disagree.
     pub fn observe(&mut self, remote: Hlc, now_ms: u64) {
@@ -102,6 +108,20 @@ mod tests {
         let a = c.tick(5_000);
         c.observe(Hlc { ms: 1_000, c: 9 }, 5_000);
         assert!(c.tick(5_000) > a);
+    }
+
+    #[test]
+    fn follow_has_no_limit_and_never_goes_back() {
+        let mut c = HlcClock::new();
+        let far = Hlc {
+            ms: 1_000 + 10 * MAX_CLOCK_SKEW_MS,
+            c: 4,
+        };
+        c.follow(far);
+        assert!(c.tick(1_000) > far);
+        let last = c.tick(1_000);
+        c.follow(Hlc { ms: 5, c: 0 });
+        assert!(c.tick(1_000) > last);
     }
 
     /// The clock was an hour fast, was corrected, and the app restarted.

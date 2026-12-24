@@ -59,6 +59,10 @@ fn lines() -> Vec<String> {
         take: 5,
         muted: true,
         deaf: false,
+        screen: Some(Screen {
+            take: 300,
+            sound: true,
+        }),
     };
     let presence = Presence {
         typing: None,
@@ -86,11 +90,13 @@ fn lines() -> Vec<String> {
     hasher.update(&vec![6; PIECE_BYTES + 1]);
     let pieces = hasher.finish();
     let (file, number) = (pieces.file(), 300);
+    let (take, codecs) = (300, Codecs::H264 | Codecs::VP8);
     for (name, ask) in [
         ("ask.picture", Ask::Picture(file)),
         ("ask.stock", Ask::Stock(file)),
         ("ask.hashes", Ask::Hashes(file)),
         ("ask.piece", Ask::Piece { file, number }),
+        ("ask.screen", Ask::Screen { take, codecs }),
     ] {
         add(name, &ask.encode());
     }
@@ -103,6 +109,15 @@ fn lines() -> Vec<String> {
     };
     let frames = vec![frame(300, vec![0xf8, 1, 2]), frame(299, vec![0xf8])];
     add("voice", &Voice { take: 5, frames }.encode());
+    let shot = Shot {
+        codec: Codecs::H264,
+        is_whole: true,
+        at: 300,
+        video: vec![0, 0, 0, 1, 0x67],
+    };
+    add("shot", &shot.encode());
+    add("viewing.seen", &Viewing::Seen(300).encode());
+    add("viewing.broken", &Viewing::Broken.encode());
     let cert = user.certify(group, device);
     let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {

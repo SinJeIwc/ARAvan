@@ -54,5 +54,12 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "screen"
+path = "fuzz_targets/screen.rs"
+test = false
+doc = false
+bench = false
+
 # Its own workspace: `exclude` in the root does not reach inside a member.
 [workspace]

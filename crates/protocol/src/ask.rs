@@ -1,9 +1,10 @@
-//! Questions about pictures and files. Each has a stream of its own.
+//! Questions besides the history. Each has a stream of its own.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ids::BlobHash;
 use crate::pieces::MAX_FILE_BYTES;
+use crate::screen::Codecs;
 
 pub const MAX_ASK_BYTES: usize = 64;
 /// Limit on the ranges in a [`Stock`].
@@ -21,6 +22,13 @@ pub enum Ask {
     Hashes(BlobHash),
     /// The answer is the piece.
     Piece { file: BlobHash, number: u64 },
+    /// The answer is one [`crate::Shot`] after another while the screen is
+    /// shown. In the meantime the one who asks sends [`crate::Viewing`].
+    Screen {
+        /// The same as in [`crate::Screen`].
+        take: u32,
+        codecs: Codecs,
+    },
 }
 
 /// What a peer has of a file: maybe not all of it yet.
@@ -111,6 +119,10 @@ mod tests {
             assert!(bytes.len() <= MAX_ASK_BYTES);
             assert_eq!(Ask::decode(&bytes), Some(ask));
         }
+        let (take, codecs) = (300, Codecs::H264);
+        let ask = Ask::Screen { take, codecs };
+        assert_eq!(ask.encode(), [4, 0xAC, 2, 1]);
+        assert_eq!(Ask::decode(&ask.encode()), Some(ask));
         assert_eq!(Ask::decode(&[]), None);
         assert_eq!(Ask::decode(&[9; 40]), None);
         assert_eq!(Ask::decode(&[0; 65]), None);

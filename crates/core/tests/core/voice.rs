@@ -476,6 +476,7 @@ impl Stranger {
             take,
             muted: false,
             deaf: false,
+            screen: None,
         });
         let presence = Presence { typing: None, room };
         self.say(&SyncMsg::Presence(presence)).await;

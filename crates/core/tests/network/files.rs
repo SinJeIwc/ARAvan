@@ -10,7 +10,7 @@ use super::*;
 /// Answers questions about files like a peer that has these pieces.
 fn serve(connection: Connection, stock: Stock, hashes: Vec<u8>, pieces: HashMap<u64, Vec<u8>>) {
     let answer = move |question| match question {
-        Ask::Picture(_) => vec![],
+        Ask::Picture(_) | Ask::Screen { .. } => vec![],
         Ask::Stock(_) => stock.encode(),
         Ask::Hashes(_) => hashes.clone(),
         Ask::Piece { number, .. } => pieces.get(&number).cloned().unwrap_or_default(),

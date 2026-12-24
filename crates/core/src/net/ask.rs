@@ -74,6 +74,7 @@ async fn answer_one(hub: &Hub, mut send: SendStream, mut recv: RecvStream) -> Op
             let _ = send.set_priority(FILE_PRIORITY);
             piece(hub, file, number).await
         }
+        Ask::Screen { .. } => return None,
     };
     let answer = found.unwrap_or_default();
     frame::write(&mut send, &answer).await.ok()?;

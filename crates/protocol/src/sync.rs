@@ -95,6 +95,17 @@ pub struct Seat {
     pub muted: bool,
     /// Does not hear the others.
     pub deaf: bool,
+    pub screen: Option<Screen>,
+}
+
+/// The person shows their screen to whoever asks with [`crate::Ask::Screen`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Screen {
+    /// Another number every time they begin to show it. The sound of the
+    /// screen comes with it, as [`crate::Voice`].
+    pub take: u32,
+    /// What the computer plays can be heard too.
+    pub sound: bool,
 }
 
 impl VersionVector {

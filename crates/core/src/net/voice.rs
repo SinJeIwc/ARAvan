@@ -248,6 +248,7 @@ impl Hub {
             take: room.take,
             muted: state.muted || state.deaf,
             deaf: state.deaf,
+            screen: None,
         });
         drop(state);
         self.show(|presence| presence.room = seat);

@@ -53,3 +53,7 @@ jobs:
         working-directory: crates/protocol
       - run: cargo +nightly fuzz run join -- -max_total_time=60
         working-directory: crates/protocol
+      - run: cargo +nightly fuzz run voice -- -max_total_time=60
+        working-directory: crates/protocol
+      - run: cargo +nightly fuzz run screen -- -max_total_time=60
+        working-directory: crates/protocol

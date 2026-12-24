@@ -1,0 +1,4 @@
+/target
+crates/protocol/fuzz/target
+crates/protocol/fuzz/corpus
+crates/protocol/fuzz/artifacts

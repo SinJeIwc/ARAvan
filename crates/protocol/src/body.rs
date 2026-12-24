@@ -252,7 +252,7 @@ impl Body {
 }
 
 /// Tells a control event apart even if its body cannot be decoded.
-pub(crate) fn is_control_kind(kind: &str) -> bool {
+pub fn is_control_kind(kind: &str) -> bool {
     KINDS[..7].contains(&kind)
 }
 

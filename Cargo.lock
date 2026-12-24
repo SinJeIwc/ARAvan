@@ -40,6 +40,7 @@ dependencies = [
  "aravan-protocol",
  "getrandom 0.3.4",
  "keyring",
+ "proptest",
  "rusqlite",
  "tempfile",
  "thiserror",

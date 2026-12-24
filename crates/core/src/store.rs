@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    Body, DeviceId, EventId, GroupId, Head, OrderKey, SeqRange, SignedEvent, UserId, VerifiedEvent,
-    VersionVector,
+    Body, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange, SignedEvent, UserId,
+    VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -141,17 +141,45 @@ impl Store {
         }
     }
 
+    /// Everything `f` writes gets to the disk together or not at all. May be
+    /// nested.
+    pub fn atomically<T, E: From<StoreError>>(
+        &mut self,
+        f: impl FnOnce(&mut Store) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.batch("SAVEPOINT step")?;
+        let result = f(self);
+        self.batch(match &result {
+            Ok(_) => "RELEASE step",
+            Err(_) => "ROLLBACK TO step; RELEASE step",
+        })?;
+        result
+    }
+
+    /// Starts a step that [`commit`](Store::commit) ends. If the step fails,
+    /// dropping the store takes everything back.
+    pub(crate) fn begin(&mut self) -> Result<(), StoreError> {
+        self.batch("SAVEPOINT step")
+    }
+
+    pub(crate) fn commit(&mut self) -> Result<(), StoreError> {
+        self.batch("RELEASE step")
+    }
+
+    fn batch(&self, sql: &str) -> Result<(), StoreError> {
+        Ok(self.db.execute_batch(sql)?)
+    }
+
     /// All or none of them.
     pub fn set_statuses(&mut self, changes: &[(EventId, Stored)]) -> Result<(), StoreError> {
-        let tx = self.db.transaction()?;
-        {
-            let mut update = tx.prepare_cached("UPDATE events SET status = ?2 WHERE id = ?1")?;
+        self.atomically(|store| {
+            let sql = "UPDATE events SET status = ?2 WHERE id = ?1";
+            let mut update = store.db.prepare_cached(sql)?;
             for (id, status) in changes {
                 update.execute(params![&id.0[..], *status as i64])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub fn event(&self, id: &EventId) -> Result<Option<(VerifiedEvent, Stored)>, StoreError> {
@@ -166,22 +194,44 @@ impl Store {
         Ok(found.pop().map(|(event, _)| event))
     }
 
-    /// Events of one device in the order of their numbers.
-    pub fn range(&self, range: &SeqRange, limit: usize) -> Result<Vec<SignedEvent>, StoreError> {
-        let rest = "WHERE author = ?1 AND device = ?2 AND seq BETWEEN ?3 AND ?4
-                    ORDER BY seq LIMIT ?5";
-        let clamp = |x: u64| i64::try_from(x).unwrap_or(i64::MAX);
-        let found = self.select(
-            rest,
-            params![
-                &range.author.0[..],
-                &range.device.0[..],
-                clamp(range.from),
-                clamp(range.to),
-                clamp(limit as u64),
-            ],
-        )?;
-        Ok(found.into_iter().map(|(event, _)| event.raw).collect())
+    /// Ids of the events in the ranges, in the order of the protocol: whoever
+    /// receives them in this order knows every author before their events.
+    pub fn ids_in(&self, ranges: &[SeqRange]) -> Result<Vec<EventId>, StoreError> {
+        let sql = "SELECT pos, id FROM events
+                   WHERE author = ?1 AND device = ?2 AND seq BETWEEN ?3 AND ?4";
+        let mut query = self.db.prepare_cached(sql)?;
+        let mut found: Vec<(Vec<u8>, EventId)> = vec![];
+        for range in ranges {
+            let rows = query.query_map(
+                params![
+                    &range.author.0[..],
+                    &range.device.0[..],
+                    clamp(range.from),
+                    clamp(range.to),
+                ],
+                |row| Ok((row.get(0)?, EventId(row.get(1)?))),
+            )?;
+            for row in rows {
+                found.push(row?);
+            }
+        }
+        found.sort_unstable();
+        Ok(found.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Edits, deletions and reactions that wait for this event.
+    pub fn waiting_for(&self, target: &EventId) -> Result<Vec<VerifiedEvent>, StoreError> {
+        let rest = "WHERE target = ?1 AND status = ?2";
+        let found = self.select(rest, params![&target.0[..], Stored::Waiting as i64])?;
+        Ok(found.into_iter().map(|(event, _)| event).collect())
+    }
+
+    /// The last event that is not later than this time.
+    pub fn latest_until(&self, ms: u64) -> Result<Option<VerifiedEvent>, StoreError> {
+        let end = pos(&(Hlc { ms, c: u32::MAX }, EventId([0xFF; 32])));
+        let rest = "WHERE pos <= ?1 ORDER BY pos DESC LIMIT 1";
+        let mut found = self.select(rest, params![end])?;
+        Ok(found.pop().map(|(event, _)| event))
     }
 
     /// The events that decide who is in the group, in the order of the protocol.
@@ -240,6 +290,10 @@ impl Store {
 /// Bytes that sort like the order of events: time, counter, id.
 pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
     [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
+}
+
+fn clamp(x: u64) -> i64 {
+    i64::try_from(x).unwrap_or(i64::MAX)
 }
 
 fn read(row: &Row<'_>) -> Result<(VerifiedEvent, Stored), StoreError> {
@@ -335,30 +389,45 @@ mod tests {
     }
 
     #[test]
-    fn range_is_ordered_and_limited() {
-        let (group, _, mut borya, _) = two_member_group();
+    fn ranges_come_in_the_order_of_the_protocol() {
+        let (group, mut anya, mut borya, _) = two_member_group();
         let mut store = Store::open_in_memory().unwrap();
-        let mut events: Vec<_> = (0..5)
-            .map(|i| borya.emit(group, CHANNEL, message("м"), 4_000 + i))
-            .collect();
-        events.reverse();
-        for event in &events {
+        let mut events = vec![];
+        for i in 0..3 {
+            events.push(anya.emit(group, CHANNEL, message("а"), 4_000 + i * 10));
+            events.push(borya.emit(group, CHANNEL, message("б"), 4_005 + i * 10));
+        }
+        for event in events.iter().rev() {
             store.insert(event, Stored::Accepted).unwrap();
         }
-        let range = |from, to| aravan_protocol::SeqRange {
-            author: borya.user.id(),
-            device: borya.device.id(),
+        let range = |actor: &Actor, from, to| aravan_protocol::SeqRange {
+            author: actor.user.id(),
+            device: actor.device.id(),
             from,
             to,
         };
-        let seqs = |from, to, limit| -> Vec<u64> {
-            let found = store.range(&range(from, to), limit).unwrap();
-            let seq = |e: &aravan_protocol::SignedEvent| e.verify().unwrap().content.seq;
-            found.iter().map(seq).collect()
-        };
-        assert_eq!(seqs(3, 5, 10), [3, 4, 5]);
-        assert_eq!(seqs(1, u64::MAX, 2), [2, 3]);
-        assert!(seqs(7, u64::MAX, 10).is_empty());
+        let expected: Vec<_> = events.iter().map(|e| e.id).collect();
+        let all = [range(&borya, 1, u64::MAX), range(&anya, 1, u64::MAX)];
+        assert_eq!(store.ids_in(&all).unwrap(), expected);
+        // Borya has written numbers 2, 3 and 4.
+        let some = store.ids_in(&[range(&borya, 3, 4)]).unwrap();
+        assert_eq!(some, [expected[3], expected[5]]);
+        assert!(store.ids_in(&[range(&borya, 5, 9)]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn failed_step_leaves_nothing() {
+        let (_, _, _, events) = two_member_group();
+        let mut store = Store::open_in_memory().unwrap();
+        let result: Result<(), StoreError> = store.atomically(|store| {
+            store.insert(&events[0], Stored::Accepted)?;
+            store.set_statuses(&[(events[0].id, Stored::Hidden)])?;
+            Err(StoreError::Damaged)
+        });
+        assert!(result.is_err());
+        assert!(all(&store).is_empty());
+        store.insert(&events[0], Stored::Accepted).unwrap();
+        assert_eq!(all(&store).len(), 1);
     }
 
     /// The author chooses the time, so the largest one must not break anything.

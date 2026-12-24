@@ -16,4 +16,5 @@ thiserror = "2"
 
 [dev-dependencies]
 aravan-protocol = { path = "../protocol", features = ["testkit"] }
+proptest = "1"
 tempfile = "3"

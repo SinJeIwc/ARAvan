@@ -17,7 +17,7 @@ pub mod welcome {
     pub const JOIN_ABOUT: &str = "Ссылку присылает тот, кто создал группу. Пока ты входишь, \
          кто-нибудь из друзей должен быть в сети.";
     pub const RECOVER_ABOUT: &str = "Попроси друга из группы прислать ссылку для твоего \
-         устройства и введи слова, которые ты записывал.";
+         устройства и введи свои 24 слова.";
 
     pub const GROUP: &str = "Название группы";
     pub const GROUP_EXAMPLE: &str = "Наши";
@@ -26,7 +26,6 @@ pub mod welcome {
     pub const LINK: &str = "Ссылка";
     pub const PHRASE: &str = "24 слова по порядку";
     pub const PHRASE_EXAMPLE: &str = "Через пробел";
-    pub const AUTOSTART: &str = "Запускать вместе с компьютером";
     pub const AUTOSTART_ABOUT: &str = "Тогда сообщения приходят и без открытого окна";
 
     pub const DO_CREATE: &str = "Создать";
@@ -92,6 +91,14 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+pub const AUTOSTART: &str = "Запускать вместе с компьютером";
+pub const AUTOSTART_FAILED: &str = "Не получилось изменить запуск вместе с компьютером.";
+
+pub mod tray {
+    pub const OPEN: &str = "Открыть";
+    pub const QUIT: &str = "Выйти";
+}
+
 pub fn write_to(channel: &str) -> String {
     format!("Написать в «{channel}»")
 }
@@ -104,6 +111,23 @@ pub fn online(count: usize) -> String {
     match count {
         0 | 1 => "сейчас в сети только ты".into(),
         n => format!("сейчас в сети {n} {}", people(n)),
+    }
+}
+
+/// The title of a notice.
+pub fn news(author: &str, channel: &str, count: usize) -> String {
+    match count {
+        0 | 1 => format!("{author} в «{channel}»"),
+        n => format!("«{channel}»: {n} {}", new_messages(n)),
+    }
+}
+
+fn new_messages(n: usize) -> &'static str {
+    let teen = (11..=14).contains(&(n % 100));
+    match n % 10 {
+        1 if !teen => "новое сообщение",
+        2..=4 if !teen => "новых сообщения",
+        _ => "новых сообщений",
     }
 }
 
@@ -164,5 +188,8 @@ mod tests {
         assert_eq!(online(5), "сейчас в сети 5 человек");
         assert_eq!(online(13), "сейчас в сети 13 человек");
         assert_eq!(online(22), "сейчас в сети 22 человека");
+        assert_eq!(news("Боря", "общий", 21), "«общий»: 21 новое сообщение");
+        assert_eq!(news("Боря", "общий", 112), "«общий»: 112 новых сообщений");
+        assert_eq!(news("Боря", "общий", 3), "«общий»: 3 новых сообщения");
     }
 }

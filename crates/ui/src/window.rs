@@ -47,6 +47,7 @@ enum Screen {
 
 impl AppWindow {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> AppWindow {
+        window.set_window_title(words::APP);
         AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,

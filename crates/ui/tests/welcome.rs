@@ -4,7 +4,7 @@ mod common;
 
 use aravan_ui::link::{Command, Question, Update};
 use common::{Desk, group, open};
-use gpui_kit::TestAppContext;
+use gpui_kit::{TestAppContext, VisualTestContext};
 
 fn outside(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open(cx);
@@ -126,6 +126,14 @@ fn returning_takes_the_words_and_does_not_show_them(cx: &mut TestAppContext) {
     assert_eq!(link, "aravan://device/abc");
     desk.hear(Update::Group(group()));
     assert_eq!(desk.label("channel-name").unwrap(), "общий");
+}
+
+#[gpui_kit::test]
+fn window_has_a_name_and_speaks_russian(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let title = VisualTestContext::from_window(desk.window, desk.cx).window_title();
+    assert_eq!(title.as_deref(), Some("ARAvan"));
+    assert!(desk.sees_label("Закрыть"));
 }
 
 #[gpui_kit::test]

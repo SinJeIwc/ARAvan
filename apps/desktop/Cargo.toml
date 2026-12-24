@@ -1,0 +1,33 @@
+[package]
+name = "aravan-desktop"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[[bin]]
+name = "aravan"
+path = "src/main.rs"
+
+[features]
+driver = ["aravan-ui/driver"]
+
+[dependencies]
+aravan-core = { path = "../../crates/core" }
+aravan-protocol = { path = "../../crates/protocol" }
+aravan-ui = { path = "../../crates/ui" }
+aravan-words = { path = "../../crates/words" }
+auto-launch = "0.6"
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+gpui-kit = "=1.1.0"
+image = { version = "0.25", default-features = false, features = ["png"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# Without the default features the tray on Linux does not need GTK.
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+aravan-core = { path = "../../crates/core", features = ["testkit"] }
+tempfile = "3"

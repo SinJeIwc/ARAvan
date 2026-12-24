@@ -9,10 +9,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, Context, Div, ExternalPaths, FontWeight, SharedString, Window, div};
 
 use super::{GroupScreen, id};
-use crate::link::{Channel, Person, Question};
+use crate::link::{Channel, Command, Person, Question};
 use crate::look::face::face;
 use crate::look::{Look, dp};
-use crate::words::group as say;
+use crate::words::{self, group as say};
 
 impl GroupScreen {
     pub fn sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -178,6 +178,7 @@ impl GroupScreen {
         let me = self.group.me;
         let name = self.name_of(me);
         let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
+        let autostart = self.autostart;
         let screen = cx.weak_entity();
         let label: SharedString = format!("{}: {name}", say::ME).into();
         let button = Button::new("myself")
@@ -231,13 +232,20 @@ impl GroupScreen {
                     IconName::MonitorSmartphone,
                     |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
                 ))
-                .item(item(
-                    say::PHRASE,
-                    IconName::KeyRound,
-                    |this, window, cx| {
-                        this.show_secret(Question::Phrase, window, cx);
-                    },
-                ))
+                .item(item(say::PHRASE, IconName::KeyRound, |this, window, cx| {
+                    this.show_secret(Question::Phrase, window, cx);
+                }))
+                .when_some(autostart, |menu, on| {
+                    let screen = screen.clone();
+                    let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(
+                        move |_, _, cx| {
+                            let _ = screen.update(cx, |screen, _| {
+                                screen.send(Command::Autostart(!on));
+                            });
+                        },
+                    );
+                    menu.separator().item(item)
+                })
             });
         let accent = cx.theme().primary;
         div()

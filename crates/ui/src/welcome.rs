@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::link::Command;
 use crate::look::face::{drawn, face};
 use crate::look::{Look, dp};
-use crate::words::welcome as say;
+use crate::words::{self, welcome as say};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Way {
@@ -221,7 +221,7 @@ impl Welcome {
             .gap(dp(4.))
             .child(
                 Checkbox::new("autostart")
-                    .label(say::AUTOSTART)
+                    .label(words::AUTOSTART)
                     .checked(self.autostart)
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.autostart = *on;

@@ -36,4 +36,4 @@ They live in the `justfile`: `just` lists them, `just check` is for before a pul
 
 ## Commits
 
-[Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, imperative, up to 72 characters. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`. Scopes: `protocol`, `core`, `cli`, `ui`, `spec`. One commit is one finished thought; if the reason is not obvious, explain it in the body.
+[Conventional Commits](https://www.conventionalcommits.org/): `type(scope): summary`, imperative, up to 72 characters. Types: `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `chore`, `ci`. Scopes: `protocol`, `core`, `cli`, `ui`, `desktop`, `spec`. One commit is one finished thought; if the reason is not obvious, explain it in the body.

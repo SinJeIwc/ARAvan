@@ -8,6 +8,6 @@ pub mod look;
 mod secret;
 mod welcome;
 mod window;
-mod words;
+pub mod words;
 
 pub use window::{AppWindow, window_options};

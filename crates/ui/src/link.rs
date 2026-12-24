@@ -105,6 +105,8 @@ pub enum Update {
     Secret(Question, String),
     /// Something a person should know about, but can go on.
     Trouble(String),
+    /// Whether the program starts together with the computer.
+    Autostart(bool),
     /// Open this channel.
     Show(ChannelId),
 }

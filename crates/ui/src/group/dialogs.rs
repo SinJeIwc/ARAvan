@@ -96,6 +96,7 @@ impl GroupScreen {
                                 Button::new("cancel")
                                     .ghost()
                                     .h(dp(40.))
+                                    .px(dp(16.))
                                     .label(say::CANCEL)
                                     .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
@@ -103,6 +104,7 @@ impl GroupScreen {
                                 Button::new("create-channel")
                                     .primary()
                                     .h(dp(40.))
+                                    .px(dp(16.))
                                     .label(say::CREATE)
                                     .on_click(move |_, window, cx| create(window, cx)),
                             ),

@@ -459,6 +459,21 @@ fn avatar_can_be_taken_away(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn autostart_is_changed_from_the_menu(cx: &mut TestAppContext) {
+    const LABEL: &str = "Запускать вместе с компьютером";
+    let mut desk = open_group(cx);
+    desk.click("myself");
+    assert!(!desk.sees_label(LABEL), "it is not known to be possible");
+    desk.press("escape");
+    for on in [true, false] {
+        desk.hear(Update::Autostart(on));
+        desk.click("myself");
+        desk.click_label(LABEL);
+        assert!(matches!(desk.orders()[..], [Command::Autostart(new)] if new != on));
+    }
+}
+
+#[gpui_kit::test]
 fn friends_who_are_here_come_first(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     let mut many = group();

@@ -41,6 +41,8 @@ pub struct GroupScreen {
     /// The channel whose end the person has before their eyes.
     seen: Option<ChannelId>,
     secret: Option<Entity<Secret>>,
+    /// `None` where it cannot be changed.
+    autostart: Option<bool>,
     _watching: Vec<Subscription>,
 }
 
@@ -77,6 +79,7 @@ impl GroupScreen {
             composer,
             seen: None,
             secret: None,
+            autostart: None,
             _watching: watching,
         };
         screen.faces.meet(&screen.group.people, window, cx);
@@ -173,6 +176,7 @@ impl GroupScreen {
                     secret.update(cx, |secret, cx| secret.answer(answer, cx));
                 }
             }
+            Update::Autostart(on) => self.autostart = Some(on),
             Update::Show(channel) => self.open(channel, window, cx),
             // Pages and messages of other channels, and what the window
             // itself takes care of.

@@ -18,6 +18,7 @@ const THEME: &str = include_str!("../../assets/light.json");
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    gpui_kit::component::set_locale("ru");
     let theme = Rc::new(theme());
     Theme::update(cx, |current| current.apply_config(&theme));
     Light::home().shine(cx);

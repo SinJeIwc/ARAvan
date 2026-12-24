@@ -8,12 +8,13 @@ use crate::store::{Store, StoreError, Stored, pos};
 use crate::view::{END, Message};
 
 impl Store {
-    /// Makes the message findable by its text, `None` if it has none any more.
+    /// Writes down what a message says for those who look for it: its words,
+    /// whom it mentions, its files. Returns whether it is about files.
     pub(crate) fn describe(
         &self,
         message: &EventId,
         shown: Option<&Message>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let id = &message.0[..];
         let find = "SELECT rowid FROM events WHERE id = ?1";
         let row: i64 = self
@@ -22,10 +23,12 @@ impl Store {
             .query_row([id], |row| row.get(0))?;
         let forget = "DELETE FROM mentions WHERE message = ?1";
         self.db.prepare_cached(forget)?.execute([row])?;
+        let files = shown.map(|message| &message.files[..]);
+        let has_files = self.keep_attached(row, files.unwrap_or_default())?;
         let Some((shown, text)) = shown.and_then(|m| Some((m, m.text.as_ref()?))) else {
             let forget = "DELETE FROM words WHERE rowid = ?1";
             self.db.prepare_cached(forget)?.execute([row])?;
-            return Ok(());
+            return Ok(has_files);
         };
         let keep = "INSERT OR REPLACE INTO words (rowid, text) VALUES (?1, ?2)";
         self.db
@@ -37,7 +40,7 @@ impl Store {
                 .prepare_cached(keep)?
                 .execute(params![&user.0[..], row])?;
         }
-        Ok(())
+        Ok(has_files)
     }
 }
 

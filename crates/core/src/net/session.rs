@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::hub::{Guest, Hub, close};
-use super::{SessionEnd, ahead, device_of, frame, pictures};
+use super::{SessionEnd, ahead, ask, device_of, frame, pictures};
 use crate::CoreEvent;
 use crate::journal::Journal;
 
@@ -233,11 +233,8 @@ impl Session {
             let _ = agreed.send(Ok(()));
         }
         let (hub, connection) = (self.hub.clone(), self.connection.clone());
-        let _give = Task(tokio::spawn(pictures::give(
-            hub.clone(),
-            connection.clone(),
-        )));
-        let _take = Task(tokio::spawn(pictures::take(hub, connection)));
+        let _answers = Task(tokio::spawn(ask::answer(hub.clone(), connection.clone())));
+        let _pictures = Task(tokio::spawn(pictures::take(hub, connection)));
         self.sync().await?;
         // We are leaving. The peer closes the connection when it has read
         // everything.

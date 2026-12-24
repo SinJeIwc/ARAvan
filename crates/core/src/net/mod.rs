@@ -1,7 +1,9 @@
 //! Connections to the other devices of the group.
 
+mod ask;
 mod desk;
 mod dialer;
+mod files;
 mod frame;
 mod hub;
 mod join;
@@ -9,6 +11,7 @@ mod pictures;
 mod session;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,12 +23,14 @@ use iroh::endpoint::{Connection, ConnectionError, presets};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
 
 use crate::CoreEvent;
 use crate::identity::Identity;
 use crate::journal::{Journal, JournalError};
 pub use desk::Stopped;
 pub(crate) use dialer::keep_connected;
+pub(crate) use files::Files;
 use hub::Hub;
 pub use join::{How, JoinError};
 
@@ -147,6 +152,8 @@ pub enum NodeError {
     Stopped(#[from] Stopped),
     #[error("cannot use the network: {0}")]
     Network(String),
+    #[error("cannot use the folder for files: {0}")]
+    Folder(#[from] std::io::Error),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -161,12 +168,16 @@ pub struct Node {
     hub: Arc<Hub>,
     router: Router,
     lookup: MemoryLookup,
+    /// Downloads files.
+    librarian: JoinHandle<()>,
 }
 
 impl Node {
+    /// `folder` is where files are kept.
     pub async fn start(
         journal: Journal,
         identity: Identity,
+        folder: PathBuf,
         config: NetConfig,
     ) -> Result<Node, NodeError> {
         let network = |e: &dyn fmt::Display| NodeError::Network(e.to_string());
@@ -196,12 +207,13 @@ impl Node {
             .bind()
             .await
             .map_err(|e| network(&e))?;
-        let hub = Arc::new(Hub::new(journal, identity, config));
+        let hub = Arc::new(Hub::new(journal, identity, folder, config)?);
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
             .spawn();
         Ok(Node {
+            librarian: tokio::spawn(files::tend(hub.clone())),
             hub,
             router,
             lookup,
@@ -229,6 +241,10 @@ impl Node {
     /// Devices we are talking to.
     pub fn connected(&self) -> Vec<DeviceId> {
         self.hub.connected()
+    }
+
+    pub(crate) fn files(&self) -> &Files {
+        &self.hub.files
     }
 
     /// Reads or changes the history on its own thread.
@@ -286,6 +302,22 @@ impl Node {
             tracing::warn!("the network did not stop cleanly: {e}");
         }
         self.hub.desk.stop().await;
+    }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        self.librarian.abort();
+    }
+}
+
+/// For work with the disk, which would hold up the network.
+pub(crate) async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(work).await {
+        Ok(done) => done,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // The program is about to end, and nobody needs the answer.
+        Err(_) => std::future::pending().await,
     }
 }
 

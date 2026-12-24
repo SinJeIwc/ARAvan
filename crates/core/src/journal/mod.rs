@@ -63,6 +63,8 @@ pub struct Journal {
     own: DeviceId,
     control: Vec<VerifiedEvent>,
     timeline: Timeline,
+    /// See [`Journal::files_changed`].
+    files_changed: bool,
     /// Set when `control` has grown and `timeline` does not know it yet.
     stale: bool,
     have: VersionVector,
@@ -134,6 +136,7 @@ impl Journal {
         }
         let control = store.control_events()?;
         let mut journal = Journal {
+            files_changed: false,
             timeline: Timeline::build(group, &control),
             stale: false,
             have: store.heads()?,
@@ -287,6 +290,11 @@ impl Journal {
         }
     }
 
+    /// Whether other files may be needed than the last time this was asked.
+    pub(crate) fn files_changed(&mut self) -> bool {
+        std::mem::take(&mut self.files_changed)
+    }
+
     /// Takes events from a peer, in any order and any number of times.
     pub fn receive(
         &mut self,
@@ -437,13 +445,17 @@ impl Journal {
 
     /// The last part of a step that has begun with [`Store::begin`].
     fn finish(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        // Files go away with a channel, and with those who had no right to send.
+        self.files_changed |= out.group_changed;
+        let mut kinds = out.new.iter().map(|event| event.content.kind.as_str());
+        self.files_changed |= kinds.any(|kind| matches!(kind, "channel.delete" | "file.block"));
         self.judge(&out.again, &mut out.touched)?;
         let mut erased = BTreeSet::new();
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);
             if let Some((event, _)) = self.store.event(message)? {
                 let shown = self.shown(&event)?;
-                self.store.describe(message, shown.as_ref())?;
+                self.files_changed |= self.store.describe(message, shown.as_ref())?;
             }
         }
         for event in &mut out.new {

@@ -11,8 +11,10 @@ testkit = ["aravan-protocol/testkit", "iroh/test-utils"]
 aravan-protocol = { path = "../protocol" }
 getrandom = "0.3"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem", "fast-apple-datapath"] }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 keyring = "4.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
+sha2 = "0.11"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
@@ -29,6 +31,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
 
 [[test]]
 name = "core"
+path = "tests/core/main.rs"
 required-features = ["testkit"]
 
 [[test]]
@@ -42,4 +45,8 @@ required-features = ["testkit"]
 
 [[example]]
 name = "years"
+required-features = ["testkit"]
+
+[[example]]
+name = "film"
 required-features = ["testkit"]

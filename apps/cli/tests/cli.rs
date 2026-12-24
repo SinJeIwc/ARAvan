@@ -11,6 +11,8 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     command
         .args(["--local", "--data-dir"])
         .arg(dir)
+        .arg("--save-to")
+        .arg(dir.join("saved"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -123,6 +125,56 @@ fn two_profiles_chat() {
     again.wait_for("Боря: привет");
     again.wait_for("Аня: и тебе");
     again.quit();
+}
+
+#[test]
+fn files_go_between_friends() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+
+    let (recipe, game) = (
+        at_anya.path().join("мой рецепт.txt"),
+        at_anya.path().join("игра.exe"),
+    );
+    std::fs::write(&recipe, "яйца и мука").unwrap();
+    std::fs::write(&game, b"MZ and so on").unwrap();
+    // Dragging a file into a terminal puts quotes around its name.
+    anya.enter(&format!("/file \"{}\"", recipe.display()));
+    borya.wait_for("[1] мой рецепт.txt, 20 Б");
+    borya.enter("/save 1");
+    let saved = borya.wait_for("Сохранено: ").replace("Сохранено: ", "");
+    assert_eq!(
+        std::fs::read_to_string(saved.trim()).unwrap(),
+        "яйца и мука"
+    );
+
+    anya.enter(&format!("/file {}", game.display()));
+    borya.wait_for("[2] игра.exe, 12 Б, это программа");
+    borya.enter("/check 2");
+    borya.wait_for("ещё не скачан");
+    borya.enter("/save 2");
+    borya.wait_for("Скачиваю");
+    let saved = borya.wait_for("Сохранено: ").replace("Сохранено: ", "");
+    assert_eq!(std::fs::read(saved.trim()).unwrap(), b"MZ and so on");
+    borya.enter("/check 2");
+    borya.wait_for("https://www.virustotal.com/gui/file/");
+    borya.enter("/save 3");
+    borya.wait_for("Такого файла нет");
+    anya.enter("/file нет такого.txt");
+    anya.wait_for("нет такого.txt");
+    anya.enter("/block 2");
+    anya.wait_for("Файл заблокирован");
+    borya.wait_for("Админ заблокировал «игра.exe». Если ты его сохранил");
+    borya.enter("/save 2");
+    borya.wait_for("Админ заблокировал этот файл");
+    borya.quit();
+    anya.quit();
 }
 
 #[test]

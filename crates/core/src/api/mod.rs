@@ -1,14 +1,16 @@
 //! What the window and the terminal use.
 
+mod files;
+
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    InviteId, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS, OrderKey, Role, Ticket, UserId,
-    UserKey,
+    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc,
+    InviteError, InviteId, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
+    OrderKey, Role, Ticket, UserId, UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -22,6 +24,7 @@ use crate::unread::{Unread, mentioned};
 use crate::view::{Channel, Message, OpenInvite, Person};
 
 const HISTORY: &str = "history.db";
+const FILES: &str = "files";
 const LOCK: &str = "lock";
 
 pub struct Config {
@@ -45,6 +48,14 @@ pub enum CoreError {
     Unknown,
     #[error("the picture is over the size limit")]
     PictureTooLarge,
+    #[error("a message can have at most {MAX_ATTACHMENTS} files")]
+    TooManyFiles,
+    #[error("`{0}` cannot be sent: {1}")]
+    BadFile(String, std::io::Error),
+    #[error("an admin has blocked this file")]
+    FileBlocked,
+    #[error("the file is not on this computer")]
+    NoFile,
     #[error("the link is not valid: {0}")]
     Link(#[from] InviteError),
     #[error("cannot use the data folder: {0}")]
@@ -109,7 +120,8 @@ impl Core {
             return Ok(None);
         };
         journal.forget_old_pictures()?;
-        let node = Node::start(journal, identity.clone(), config.net).await?;
+        let files = config.data_dir.join(FILES);
+        let node = Node::start(journal, identity.clone(), files, config.net).await?;
         Ok(Some(Core::run(node, identity, lock)))
     }
 
@@ -120,14 +132,15 @@ impl Core {
         if joined(&config, &identity)?.is_some() {
             return Err(CoreError::AlreadyInGroup);
         }
-        set_aside(&config.data_dir)?;
+        set_aside(&config.data_dir).await?;
         let store = Store::open(&config.data_dir.join(HISTORY))?;
         let now_ms = (config.net.now_ms)();
         let mut journal = Journal::create(store, &identity, group, now_ms)?;
         let name = name.into();
         let profile = Body::ProfileUpdate { name, avatar: None };
         journal.write(&identity, None, profile, now_ms)?;
-        let node = Node::start(journal, identity.clone(), config.net).await?;
+        let files = config.data_dir.join(FILES);
+        let node = Node::start(journal, identity.clone(), files, config.net).await?;
         Ok(Core::run(node, identity, lock))
     }
 
@@ -185,16 +198,18 @@ impl Core {
         let same_group = path.exists() && Store::open(&path)?.group()? == Some(link.group);
         let old = match same_group {
             true => None,
-            false => set_aside(folder)?,
+            false => set_aside(folder).await?,
         };
         let device = identity.device.id();
         let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
-        let node = Node::start(journal, identity.clone(), config.net.clone()).await?;
+        let files = folder.join(FILES);
+        let node = Node::start(journal, identity.clone(), files, config.net.clone()).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
             if let Some(old) = old {
-                set_aside(folder)?;
-                rename(&old, &path)?;
+                set_aside(folder).await?;
+                rename(&old.history, &path)?;
+                move_folder(&old.files, &folder.join(FILES)).await?;
             }
             return Err(e.into());
         }
@@ -402,6 +417,16 @@ impl Core {
         text: &str,
         reply_to: Option<EventId>,
     ) -> Result<EventId, CoreError> {
+        self.send_with(channel, text, reply_to, vec![]).await
+    }
+
+    async fn send_with(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        reply_to: Option<EventId>,
+        attachments: Vec<Attachment>,
+    ) -> Result<EventId, CoreError> {
         let text = text.to_string();
         let (names, me) = (text.clone(), self.user());
         let find = move |journal: &mut Journal| {
@@ -420,7 +445,7 @@ impl Core {
             text,
             reply_to,
             mentions,
-            attachments: vec![],
+            attachments,
         };
         self.write(Some(channel), body).await
     }
@@ -569,9 +594,9 @@ fn has_history(folder: &Path) -> Result<bool, CoreError> {
 }
 
 /// Makes room for another history. The old one is never deleted, it gets
-/// another name: it may be the only copy. Returns where it is now, or `None` if
-/// there was nothing in it.
-fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
+/// another name: it may be the only copy. Its files go with it. Returns where
+/// it is now, or `None` if there was nothing in it.
+async fn set_aside(folder: &Path) -> Result<Option<Old>, CoreError> {
     let path = folder.join(HISTORY);
     if !path.exists() {
         return Ok(None);
@@ -585,11 +610,36 @@ fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
         }
         return Ok(None);
     }
-    let free = (1..).map(|n| folder.join(format!("history-old-{n}.db")));
-    let mut free = free.filter(|path| !path.exists());
+    let free = (1..).map(|n| Old {
+        history: folder.join(format!("history-old-{n}.db")),
+        files: folder.join(format!("files-old-{n}")),
+    });
+    let mut free = free.filter(|old| !old.history.exists() && !old.files.exists());
     let old = free.next().expect("numbers do not end");
-    rename(&path, &old)?;
+    // If this fails, everything is still in its place.
+    move_folder(&folder.join(FILES), &old.files).await?;
+    rename(&path, &old.history)?;
     Ok(Some(old))
+}
+
+/// Where an old history is.
+struct Old {
+    history: PathBuf,
+    files: PathBuf,
+}
+
+/// Windows does not move a folder while someone is reading a file in it, an
+/// antivirus for example.
+async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if tries < 20 => tries += 1,
+            moved => return moved,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// SQLite keeps the newest changes in files next to the database.

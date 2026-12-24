@@ -477,6 +477,8 @@ impl Worker {
                 Ok(CoreEvent::Message(_)) => {}
                 Ok(CoreEvent::GroupChanged) => everything = true,
                 Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
+                // The window does not show files yet.
+                Ok(CoreEvent::File(_) | CoreEvent::Files) => {}
                 Ok(CoreEvent::Failed(e)) => {
                     let why = trouble(&CoreEvent::Failed(e), "").unwrap_or_default();
                     drop(core);

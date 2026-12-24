@@ -1,5 +1,6 @@
 //! Several devices in one process, connected over the loopback interface.
 
+mod files;
 mod hostile;
 mod joining;
 mod sync;
@@ -52,7 +53,7 @@ impl Member {
     }
 
     async fn start_with(self, config: NetConfig) -> Node {
-        Node::start(self.journal, self.identity, config)
+        Node::start(self.journal, self.identity, "no files".into(), config)
             .await
             .unwrap()
     }

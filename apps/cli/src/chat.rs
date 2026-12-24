@@ -1,10 +1,12 @@
 //! The chat itself: reads lines, prints what friends write.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
+use aravan_core::files::{Attached, Choice, FileState};
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{ChannelId, DeviceId, EventId, InviteId, Role, Ticket, UserId};
+use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, InviteId, Role, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -17,6 +19,10 @@ const HELP: &str = "\
   /cancel  отменить приглашение: /cancel 2 или /cancel и сама ссылка
   /find    найти сообщения: /find собака
   /delete  удалить своё последнее сообщение у всех
+  /file    отправить файл: /file и путь к нему, можно просто перетащить его сюда
+  /save    скачать файл и сохранить: /save 1, номера стоят перед файлами
+  /check   что о файле говорит VirusTotal: /check 1
+  /block   удалить файл у всех и больше не пускать, для админа: /block 1
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
   /people  кто в группе
@@ -54,9 +60,14 @@ struct Chat<'a> {
     core: &'a Core,
     channel: ChannelId,
     shown: HashMap<EventId, Option<String>>,
+    /// Those that are on the screen. People see numbers from one.
+    files: Vec<Attached>,
+    downloads: PathBuf,
+    /// Are saved when they come.
+    asked: HashSet<BlobHash>,
 }
 
-pub async fn run(core: &Core, input: &mut Input) -> Result<(), CoreError> {
+pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
     let mut events = core.subscribe();
     let channels = core.channels().await?;
     let channel = channels.first().ok_or(CoreError::Unknown)?;
@@ -64,6 +75,9 @@ pub async fn run(core: &Core, input: &mut Input) -> Result<(), CoreError> {
         core,
         channel: channel.id,
         shown: HashMap::new(),
+        files: vec![],
+        downloads,
+        asked: HashSet::new(),
     };
     println!("Ты в группе. Команды покажет /help.");
     chat.show_new(AT_START).await?;
@@ -173,6 +187,29 @@ impl Chat<'_> {
                     self.print(message, false).await?;
                 }
             }
+            command if command.starts_with("/file ") => {
+                let path = command.trim_start_matches("/file ").trim();
+                let path = path.trim_matches(['"', '\'']).into();
+                let files = vec![path];
+                self.core.send_files(self.channel, "", None, files).await?;
+                self.show_new(RECENT).await?;
+            }
+            command if command.starts_with("/save ") => {
+                if let Some(file) = self.find_file(command) {
+                    self.save(file).await?;
+                }
+            }
+            command if command.starts_with("/check ") => {
+                if let Some(file) = self.find_file(command) {
+                    println!("{}", self.core.virustotal_link(file.hash).await?);
+                }
+            }
+            command if command.starts_with("/block ") => {
+                if let Some(file) = self.find_file(command) {
+                    self.core.block_file(file.hash).await?;
+                    println!("Файл заблокирован, у всех он удалится.");
+                }
+            }
             command if command.starts_with('/') => println!("{HELP}"),
             text => {
                 let id = self.core.send(self.channel, text, None).await?;
@@ -192,6 +229,42 @@ impl Chat<'_> {
         Ok(found.map(|invite| invite.id))
     }
 
+    fn find_file(&self, command: &str) -> Option<Attached> {
+        let number = command.split(' ').next_back()?.parse::<usize>().ok();
+        let found = number.and_then(|number| self.files.get(number.checked_sub(1)?));
+        if found.is_none() {
+            println!("Такого файла нет. Номера стоят перед файлами в чате.");
+        }
+        found.cloned()
+    }
+
+    async fn save(&mut self, file: Attached) -> Result<(), CoreError> {
+        if self.core.file(file.hash) == FileState::Here {
+            let path = self.core.save_file(&file, &self.downloads).await?;
+            println!("Сохранено: {}", path.display());
+            if file.danger.is_some() {
+                println!("{}", aravan_words::OPEN_WITH_CARE);
+            }
+            return Ok(());
+        }
+        self.core.choose_file(file.hash, Choice::Keep).await?;
+        self.asked.insert(file.hash);
+        println!("Скачиваю. Как только придёт, сохраню.");
+        Ok(())
+    }
+
+    /// Saves it if the person has asked for that.
+    async fn file_came(&mut self, hash: BlobHash) -> Result<(), CoreError> {
+        if self.core.file(hash) != FileState::Here || !self.asked.remove(&hash) {
+            return Ok(());
+        }
+        let found = self.files.iter().find(|file| file.hash == hash).cloned();
+        match found {
+            Some(file) => self.save(file).await,
+            None => Ok(()),
+        }
+    }
+
     async fn last_own(&self) -> Result<Option<EventId>, CoreError> {
         let messages = self.core.messages(self.channel, None, RECENT).await?;
         let own = |m: &&Message| m.author == self.core.user() && m.text.is_some();
@@ -200,7 +273,9 @@ impl Chat<'_> {
 
     async fn react(&mut self, event: CoreEvent) -> Result<(), CoreError> {
         match event {
-            CoreEvent::Message(_) | CoreEvent::GroupChanged => self.show_new(RECENT).await?,
+            CoreEvent::Message(_) | CoreEvent::GroupChanged | CoreEvent::Files => {
+                self.show_new(RECENT).await?
+            }
             CoreEvent::PeerConnected(device) => {
                 if let Some(name) = self.owner(device).await? {
                     println!("* {name} на связи");
@@ -217,9 +292,16 @@ impl Chat<'_> {
                 let name = self.name(user).await?;
                 self.warn(&event, &name);
             }
+            CoreEvent::File(hash) => {
+                if let Err(e) = self.file_came(hash).await {
+                    println!("{}", text::explain(&e));
+                }
+            }
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) => {}
-            CoreEvent::NotWelcome(_) | CoreEvent::Failed(_) => self.warn(&event, ""),
+            CoreEvent::NotWelcome(_) | CoreEvent::Failed(_) | CoreEvent::FilesFailed(_) => {
+                self.warn(&event, "")
+            }
         }
         Ok(())
     }
@@ -234,6 +316,9 @@ impl Chat<'_> {
     /// that are.
     async fn show_new(&mut self, limit: usize) -> Result<(), CoreError> {
         let messages = self.core.messages(self.channel, None, RECENT).await?;
+        for file in messages.iter().flat_map(|message| &message.files) {
+            self.tell_if_blocked(file);
+        }
         let skip = messages.len().saturating_sub(limit);
         for (i, message) in messages.into_iter().enumerate() {
             let old = self.shown.insert(message.id, message.text.clone());
@@ -245,12 +330,47 @@ impl Chat<'_> {
         Ok(())
     }
 
-    async fn print(&self, message: &Message, changed: bool) -> Result<(), CoreError> {
+    fn tell_if_blocked(&mut self, file: &Attached) {
+        let same = |shown: &&mut Attached| shown.hash == file.hash && !shown.blocked;
+        let mut is_new = false;
+        for shown in self.files.iter_mut().filter(same) {
+            is_new |= file.blocked;
+            shown.blocked = file.blocked;
+        }
+        if is_new {
+            let name = &file.name;
+            println!("* Админ заблокировал «{name}». Если ты его сохранил, удали и не открывай.");
+        }
+    }
+
+    async fn print(&mut self, message: &Message, changed: bool) -> Result<(), CoreError> {
         let name = self.name(message.author).await?;
         match &message.text {
+            Some(text) if text.is_empty() => println!("{name}:"),
             Some(text) if changed => println!("{name} (исправлено): {text}"),
             Some(text) => println!("{name}: {text}"),
             None => println!("{name}: сообщение удалено"),
+        }
+        for file in &message.files {
+            let same = self
+                .files
+                .iter()
+                .position(|shown| (shown.hash, &shown.name) == (file.hash, &file.name));
+            let number = same.unwrap_or(self.files.len()) + 1;
+            if same.is_none() {
+                self.files.push(file.clone());
+            }
+            let danger = match file.blocked {
+                true => Some("его заблокировал админ"),
+                false => file.danger.map(aravan_words::danger),
+            };
+            let danger = danger.map(|danger| format!(", {danger}"));
+            let size = aravan_words::size(file.size);
+            println!(
+                "  [{number}] {}, {size}{}",
+                file.name,
+                danger.unwrap_or_default()
+            );
         }
         Ok(())
     }

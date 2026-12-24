@@ -23,7 +23,8 @@ const OLDEST_VERSION: i64 = 4;
 /// made on this computer, without their secrets.
 ///
 /// `words` is the index for search. `mentions` says who is mentioned in which
-/// message, `message` being its rowid.
+/// message, `message` being its rowid. `attachments` are the files of messages,
+/// and `files` is what this computer has to remember about them.
 ///
 /// `events_arrived` ends with the rowid, like every index, and so has the
 /// messages of a channel in the order of arrival.
@@ -58,6 +59,21 @@ const SCHEMA: &str = "
         PRIMARY KEY (user, message)
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX mentions_message ON mentions (message);
+    CREATE TABLE attachments (
+        message INTEGER NOT NULL,
+        place   INTEGER NOT NULL,
+        hash    BLOB NOT NULL,
+        preview BLOB,
+        size    INTEGER NOT NULL,
+        name    TEXT NOT NULL,
+        PRIMARY KEY (message, place)
+    ) STRICT, WITHOUT ROWID;
+    CREATE TABLE files (
+        hash   BLOB PRIMARY KEY,
+        choice INTEGER NOT NULL,
+        used   INTEGER NOT NULL,
+        danger INTEGER NOT NULL
+    ) STRICT;
     CREATE VIRTUAL TABLE words USING fts5 (
         text, columnsize = 0, tokenize = 'unicode61 remove_diacritics 0'
     );
@@ -516,7 +532,7 @@ pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
     [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
 }
 
-fn clamp(x: u64) -> i64 {
+pub(crate) fn clamp(x: u64) -> i64 {
     i64::try_from(x).unwrap_or(i64::MAX)
 }
 

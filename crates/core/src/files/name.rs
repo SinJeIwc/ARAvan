@@ -1,0 +1,229 @@
+//! Names of files. They come from other people and go to our disk.
+
+use super::Danger;
+use crate::view::clean_line;
+
+/// Room for " (2)" within what file systems allow.
+const MAX_BYTES: usize = 200;
+
+/// Windows opens a device under these names, with any ending.
+const DEVICES: [&str; 8] = [
+    "con", "prn", "aux", "nul", "conin$", "conout$", "com", "lpt",
+];
+
+/// A name that is safe to save a file with, whatever the sender has written.
+pub fn clean_name(name: &str) -> String {
+    let name = clean_line(name);
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let name = name.replace(['<', '>', ':', '"', '|', '?', '*'], "_");
+    let mut name = trim(&name).to_string();
+    if name.is_empty() {
+        return "файл".into();
+    }
+    if is_device(&name) {
+        name.insert(0, '_');
+    }
+    shorten(&name)
+}
+
+fn trim(name: &str) -> &str {
+    name.trim_matches(|c: char| c == '.' || c.is_whitespace())
+}
+
+fn is_device(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_lowercase();
+    DEVICES
+        .iter()
+        .any(|device| match stem.strip_prefix(device) {
+            Some("") => !matches!(*device, "com" | "lpt"),
+            Some(number) if matches!(*device, "com" | "lpt") => {
+                number.chars().count() == 1 && number.contains(|c: char| c.is_numeric())
+            }
+            _ => false,
+        })
+}
+
+/// Cuts the middle out: the ending says what the file is.
+fn shorten(name: &str) -> String {
+    if name.len() <= MAX_BYTES {
+        return name.into();
+    }
+    let ending = match name.rfind('.') {
+        Some(dot) if name.len() - dot <= 20 => &name[dot..],
+        _ => "",
+    };
+    let stem = name.floor_char_boundary(MAX_BYTES - ending.len());
+    format!("{}{ending}", trim(&name[..stem]))
+}
+
+const PROGRAMS: &[&str] = &[
+    // Windows
+    "exe",
+    "com",
+    "pif",
+    "scr",
+    "cpl",
+    "msi",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
+    "dll",
+    "sys",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "hta",
+    "lnk",
+    "url",
+    "reg",
+    "inf",
+    "chm",
+    "msc",
+    "gadget",
+    "application",
+    "appref-ms",
+    "settingcontent-ms",
+    // Everywhere
+    "jar",
+    "py",
+    "pyw",
+    "pl",
+    "rb",
+    "php",
+    "apk",
+    "ipa",
+    // macOS and Linux
+    "app",
+    "pkg",
+    "command",
+    "tool",
+    "scpt",
+    "workflow",
+    "terminal",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "run",
+    "appimage",
+    "deb",
+    "rpm",
+    "flatpak",
+    "snap",
+    "desktop",
+    // A page opened from the disk runs its scripts.
+    "html",
+    "htm",
+    "xhtml",
+    "shtml",
+    "mht",
+    "mhtml",
+    "svg",
+];
+
+const MACROS: &[&str] = &[
+    "docm", "dotm", "xlsm", "xltm", "xlsb", "xlam", "xll", "pptm", "potm", "ppsm", "ppam", "sldm",
+    // The old formats can have macros under the usual name.
+    "doc", "dot", "xls", "xlt", "ppt", "pps", "pot", "rtf",
+];
+
+const DISKS: &[&str] = &["iso", "img", "vhd", "vhdx", "udf", "dmg", "vmdk", "wim"];
+
+const ARCHIVES: &[&str] = &[
+    "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz", "xz", "txz", "zst", "lz", "lzma", "lzh",
+    "cab", "arj", "ace", "z",
+];
+
+/// What the ending of the name promises.
+pub fn danger_of_name(name: &str) -> Option<Danger> {
+    let (_, ending) = trim(name).rsplit_once('.')?;
+    let ending = ending.to_lowercase();
+    let kinds = [
+        (PROGRAMS, Danger::Program),
+        (MACROS, Danger::Macros),
+        (DISKS, Danger::Disk),
+        (ARCHIVES, Danger::Archive),
+    ];
+    let found = kinds
+        .iter()
+        .find(|(endings, _)| endings.contains(&ending.as_str()));
+    found.map(|(_, danger)| *danger)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn name_cannot_leave_the_folder_or_deceive() {
+        for (name, expected) in [
+            ("фото с дачи.jpg", "фото с дачи.jpg"),
+            ("../../.ssh/authorized_keys", "authorized_keys"),
+            ("C:\\Windows\\win.ini", "win.ini"),
+            ("..", "файл"),
+            ("", "файл"),
+            (" . ", "файл"),
+            ("a\u{202E}gpj.exe", "agpj.exe"),
+            ("две\nстроки\t.txt", "две строки .txt"),
+            ("отчёт.pdf. . ", "отчёт.pdf"),
+            (".bashrc", "bashrc"),
+            ("a.txt:Zone.Identifier", "a.txt_Zone.Identifier"),
+            ("что?<b>|\"*.txt", "что__b____.txt"),
+            ("CON", "_CON"),
+            ("nul.txt", "_nul.txt"),
+            ("com1.tar.gz", "_com1.tar.gz"),
+            ("console.log", "console.log"),
+        ] {
+            assert_eq!(clean_name(name), expected, "{name:?}");
+            assert_eq!(clean_name(expected), expected, "cleaning twice");
+        }
+    }
+
+    #[test]
+    fn long_name_keeps_its_ending() {
+        let name = format!("{}.tar.gz", "ю".repeat(120));
+        let clean = clean_name(&name);
+        assert!(clean.len() <= MAX_BYTES && clean.len() > MAX_BYTES - 4);
+        assert!(clean.ends_with("ю.gz"), "{clean}");
+        let endless = format!("a.{}", "я".repeat(120));
+        assert!(clean_name(&endless).len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn dangerous_endings_are_known() {
+        for (name, expected) in [
+            ("setup.exe", Some(Danger::Program)),
+            ("фото.jpg.EXE", Some(Danger::Program)),
+            ("run.ps1", Some(Danger::Program)),
+            ("page.html", Some(Danger::Program)),
+            ("ярлык.lnk", Some(Danger::Program)),
+            ("game.AppImage", Some(Danger::Program)),
+            ("смета.xlsm", Some(Danger::Macros)),
+            ("старое.doc", Some(Danger::Macros)),
+            ("диск.iso", Some(Danger::Disk)),
+            ("App.dmg", Some(Danger::Disk)),
+            ("моды.zip", Some(Danger::Archive)),
+            ("a.tar.gz", Some(Danger::Archive)),
+            ("exe", None),
+            ("фото.jpg", None),
+            ("текст.docx", None),
+            ("видео.mp4", None),
+            ("без окончания", None),
+        ] {
+            assert_eq!(danger_of_name(name), expected, "{name}");
+        }
+    }
+}

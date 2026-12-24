@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+pub mod files;
 pub mod identity;
 pub mod journal;
 pub mod local;
@@ -13,7 +14,7 @@ mod testchat;
 pub mod unread;
 pub mod view;
 
-use aravan_protocol::{DeviceId, EventId, ProtocolVersion, UserId};
+use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
 pub use api::{Config, Core, CoreError, Peer};
 
@@ -24,6 +25,12 @@ pub enum CoreEvent {
     Message(EventId),
     /// Worth telling the person about, even if they are doing something else.
     Notice(Box<unread::Notice>),
+    /// More of this file has come: see [`Core::file`].
+    File(BlobHash),
+    /// Files have been deleted here, or others are expected now.
+    Files,
+    /// Files cannot be written. Perhaps the disk is full.
+    FilesFailed(String),
     /// Channels, people or their rights have changed; messages may have
     /// appeared or disappeared with them.
     GroupChanged,

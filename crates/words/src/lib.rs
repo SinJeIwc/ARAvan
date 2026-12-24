@@ -2,12 +2,15 @@
 //! same, so there is nothing here about commands or buttons.
 #![forbid(unsafe_code)]
 
+use std::io::ErrorKind;
+
+use aravan_core::files::Danger;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
 use aravan_core::store::StoreError;
 use aravan_core::{CoreError, CoreEvent};
-use aravan_protocol::{BodyError, JoinRefusal, PROTOCOL_VERSION, Reject};
+use aravan_protocol::{BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject};
 
 pub fn explain(error: &CoreError) -> String {
     match error {
@@ -19,6 +22,18 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::NotAdmin => "Это может только админ.".into(),
         CoreError::Unknown => "Такого сообщения или человека нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
+        CoreError::TooManyFiles => {
+            format!("В одном сообщении может быть не больше {MAX_ATTACHMENTS} файлов.")
+        }
+        CoreError::BadFile(name, e) => match e.kind() {
+            ErrorKind::NotFound => format!("Файла «{name}» нет."),
+            ErrorKind::IsADirectory => {
+                format!("«{name}» — это папка. Упакуй её в архив и отправь его.")
+            }
+            _ => format!("Не получается прочитать «{name}»: {e}"),
+        },
+        CoreError::FileBlocked => "Админ заблокировал этот файл.".into(),
+        CoreError::NoFile => "Этот файл ещё не скачан.".into(),
         CoreError::Link(_) => {
             "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
         }
@@ -106,6 +121,7 @@ fn node(error: &NodeError) -> String {
         NodeError::Journal(JournalError::OtherGroup) => "Здесь лежит история другой группы.".into(),
         NodeError::Journal(e) => format!("Не получается записать историю: {e}"),
         NodeError::Stopped(_) => "ARAvan остановлен.".into(),
+        NodeError::Folder(e) => format!("Не получается работать с папкой файлов: {e}"),
         NodeError::Network(e) => format!("Нет сети: {e}"),
     }
 }
@@ -143,13 +159,48 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
             format!("{name}: история раздвоилась. Нужно войти заново по 24 словам.")
         }
         CoreEvent::Failed(e) => format!("Историю больше не получается записать: {e}"),
+        CoreEvent::FilesFailed(e) => format!("Файлы не получается сохранять: {e}"),
         CoreEvent::Message(_)
         | CoreEvent::Notice(_)
+        | CoreEvent::File(_)
+        | CoreEvent::Files
         | CoreEvent::GroupChanged
         | CoreEvent::PeerConnected(_)
         | CoreEvent::PeerDisconnected(_) => return None,
     })
 }
+
+/// "3,4 МБ"
+pub fn size(bytes: u64) -> String {
+    let (unit, name) = match bytes {
+        0..KB => return format!("{bytes} Б"),
+        KB..MB => (KB, "КБ"),
+        MB..GB => (MB, "МБ"),
+        GB.. => (GB, "ГБ"),
+    };
+    let tenths = (u128::from(bytes) * 10 + u128::from(unit) / 2) / u128::from(unit);
+    match tenths {
+        0..100 if tenths % 10 != 0 => format!("{},{} {name}", tenths / 10, tenths % 10),
+        _ => format!("{} {name}", (tenths + 5) / 10),
+    }
+}
+
+const KB: u64 = 1024;
+const MB: u64 = 1024 * KB;
+const GB: u64 = 1024 * MB;
+
+/// Continues "game.exe, 3 МБ, …"
+pub fn danger(danger: Danger) -> &'static str {
+    match danger {
+        Danger::Program => "это программа",
+        Danger::Macros => "это документ, в котором может быть программа",
+        Danger::Disk => "это образ диска, внутри может быть программа",
+        Danger::Archive => "это архив, внутри может быть что угодно",
+    }
+}
+
+/// Goes next to a file that is not what it seems.
+pub const OPEN_WITH_CARE: &str = "Открывай, только если точно знаешь, от кого это и зачем.";
 
 #[cfg(test)]
 mod tests {
@@ -160,13 +211,23 @@ mod tests {
     use aravan_core::store::StoreError;
     use aravan_protocol::{JoinRefusal, Reject};
 
-    use super::{clock, explain};
+    use super::{clock, explain, size};
 
     #[test]
     fn clock_error_in_words() {
         assert_eq!(clock(7 * 60_000 + 200), "спешат на 7 мин");
         assert_eq!(clock(-61_000), "отстают на 1 мин");
         assert_eq!(clock(-3 * 3_600_000), "отстают на 3 ч");
+    }
+
+    #[test]
+    fn size_in_words() {
+        assert_eq!(size(1023), "1023 Б");
+        assert_eq!(size(1024), "1 КБ");
+        assert_eq!(size(1536 * 1024), "1,5 МБ");
+        assert_eq!(size(25 * 1024 * 1024 - 1), "25 МБ");
+        assert_eq!(size(4_700_000_000), "4,4 ГБ");
+        assert_eq!(size(u64::MAX), "17179869184 ГБ");
     }
 
     #[test]
@@ -200,6 +261,9 @@ mod tests {
             CoreError::NotAdmin,
             CoreError::Unknown,
             CoreError::PictureTooLarge,
+            CoreError::TooManyFiles,
+            CoreError::FileBlocked,
+            CoreError::NoFile,
             IdentityError::AlreadyExists.into(),
             IdentityError::Damaged.into(),
             IdentityError::BadPhrase.into(),

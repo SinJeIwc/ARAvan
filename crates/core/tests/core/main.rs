@@ -1,5 +1,7 @@
 //! The core the way the interface uses it.
 
+mod files;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

@@ -8,6 +8,7 @@ use aravan_protocol::{
 };
 use rusqlite::params;
 
+use crate::files::Attached;
 use crate::journal::{Journal, JournalError};
 use crate::store::{RARE, Stored, pos};
 
@@ -44,6 +45,7 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply_to: Option<EventId>,
+    pub files: Vec<Attached>,
     /// In the order they have appeared.
     pub reactions: Vec<Reaction>,
     /// Whom it is for. The author of the message it answers is here too.
@@ -253,14 +255,16 @@ impl Journal {
 
     /// `None` if it is not a message at all.
     pub(crate) fn shown(&self, event: &VerifiedEvent) -> Result<Option<Message>, JournalError> {
-        let (text, reply_to, mentions) = match event.body() {
+        let (text, reply_to, mentions, files) = match event.body() {
             Ok(Body::MessageCreate {
                 text,
                 reply_to,
                 mentions,
-                ..
-            }) => (Some(text), reply_to, mentions),
-            Ok(Body::Erased) if event.content.kind == "message.create" => (None, None, vec![]),
+                attachments,
+            }) => (Some(text), reply_to, mentions, attachments),
+            Ok(Body::Erased) if event.content.kind == "message.create" => {
+                (None, None, vec![], vec![])
+            }
             _ => return Ok(None),
         };
         let mut message = Message {
@@ -271,6 +275,7 @@ impl Journal {
             edited: false,
             reply_to,
             mentions,
+            files: self.attached(files)?,
             reactions: vec![],
         };
         let changes = "WHERE target = ?1 AND status = ?2 ORDER BY pos";
@@ -296,6 +301,7 @@ impl Journal {
         }
         if deleted {
             message.text = None;
+            message.files.clear();
             message.reactions.clear();
         }
         Ok(Some(message))
@@ -318,7 +324,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// The same for names, which take one line.
-fn clean_line(text: &str) -> String {
+pub(crate) fn clean_line(text: &str) -> String {
     let words = clean(text);
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }

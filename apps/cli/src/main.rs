@@ -26,6 +26,9 @@ struct Args {
     /// Папка с историей
     #[arg(long)]
     data_dir: Option<PathBuf>,
+    /// Куда сохранять файлы. По умолчанию в «Загрузки»
+    #[arg(long, value_name = "ПАПКА")]
+    save_to: Option<PathBuf>,
     /// Свой ретранслятор вместо публичных
     #[arg(long)]
     relay: Option<RelayUrl>,
@@ -93,6 +96,7 @@ async fn start(args: Args) -> Result<(), String> {
         _ => String::new(),
     };
     let config = config(&args)?;
+    let downloads = args.save_to.clone().unwrap_or_else(downloads);
     let started = match args.command {
         Command::Create { group, name } => Core::create(config, &group, &name).await.map(Some),
         Command::Join { link, name } => {
@@ -111,9 +115,15 @@ async fn start(args: Args) -> Result<(), String> {
     if show_address {
         println!("Адрес: {}", local::address(&core));
     }
-    let result: Result<(), CoreError> = chat::run(&core, &mut input).await;
+    let result: Result<(), CoreError> = chat::run(&core, &mut input, downloads).await;
     core.stop().await;
     result.map_err(|e| text::explain(&e))
+}
+
+fn downloads() -> PathBuf {
+    let dirs = directories::UserDirs::new();
+    let folder = dirs.as_ref().and_then(|dirs| dirs.download_dir());
+    folder.map_or_else(|| PathBuf::from("."), PathBuf::from)
 }
 
 fn config(args: &Args) -> Result<Config, String> {

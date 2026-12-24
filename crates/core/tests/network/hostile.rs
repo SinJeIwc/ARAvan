@@ -303,7 +303,8 @@ async fn picture_with_a_wrong_hash_is_not_kept() {
     for answer in [&b"another"[..], b"", b"promised"] {
         assert_eq!(picture().await.unwrap(), None);
         let (mut send, mut recv) = connection.accept_bi().await.unwrap();
-        assert_eq!(recv.read_to_end(100).await.unwrap()[4..], hash.0);
+        let question = Ask::decode(&recv.read_to_end(100).await.unwrap()[4..]);
+        assert_eq!(question, Some(Ask::Picture(hash)));
         let len = (answer.len() as u32).to_le_bytes();
         send.write_all(&[&len, answer].concat()).await.unwrap();
         send.finish().unwrap();

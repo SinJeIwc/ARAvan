@@ -1,6 +1,8 @@
 //! What all sessions of this device share.
 
 use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,6 +14,7 @@ use tokio::sync::{Semaphore, broadcast, watch};
 use tokio::time::timeout;
 
 use super::desk::Desk;
+use super::files::Files;
 use super::session::FAREWELL;
 use super::{NetConfig, NodeError, PathInfo, SessionEnd};
 use crate::CoreEvent;
@@ -22,6 +25,7 @@ use crate::unread::Notice;
 
 pub(crate) struct Hub {
     pub desk: Desk,
+    pub files: Files,
     pub identity: Identity,
     pub config: NetConfig,
     pub events: broadcast::Sender<CoreEvent>,
@@ -68,8 +72,15 @@ pub(crate) struct Registered {
 }
 
 impl Hub {
-    pub fn new(journal: Journal, identity: Identity, config: NetConfig) -> Hub {
-        Hub {
+    /// `folder` is for the files.
+    pub fn new(
+        journal: Journal,
+        identity: Identity,
+        folder: PathBuf,
+        config: NetConfig,
+    ) -> io::Result<Hub> {
+        Ok(Hub {
+            files: Files::new(folder)?,
             desk: Desk::new(journal),
             identity,
             config,
@@ -83,7 +94,7 @@ impl Hub {
             open: watch::Sender::new(0),
             leaving: watch::Sender::new(false),
             next_session: AtomicU64::new(0),
-        }
+        })
     }
 
     pub fn emit(&self, event: CoreEvent) {
@@ -142,7 +153,8 @@ impl Hub {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
             let event = journal.write(&identity, channel, body, now_ms)?;
-            let news = News::of(journal, std::slice::from_ref(&event), false)?;
+            let mut news = News::of(journal, std::slice::from_ref(&event), false)?;
+            news.files = journal.files_changed();
             Ok((event, news))
         };
         let (event, news) = self.try_journal(write).await?;
@@ -155,6 +167,7 @@ impl Hub {
         let receive = move |journal: &mut Journal| {
             let received = journal.receive(events, now_ms)?;
             let mut news = News::of(journal, &received.new, received.group_changed)?;
+            news.files = journal.files_changed();
             for event in &received.new {
                 if event.content.kind == "message.create" {
                     news.notices.extend(journal.notice(&me, &event.id, now_ms)?);
@@ -181,6 +194,9 @@ impl Hub {
         }
         for notice in news.notices {
             self.emit(CoreEvent::Notice(Box::new(notice)));
+        }
+        if news.files {
+            self.files.look_again();
         }
         if news.group {
             self.people.send_modify(|count| *count += 1);
@@ -234,6 +250,18 @@ impl Hub {
 
     pub fn connected(&self) -> Vec<DeviceId> {
         self.sessions.lock().unwrap().keys().copied().collect()
+    }
+
+    pub fn connections(&self) -> Vec<Connection> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions
+            .values()
+            .map(|live| live.connection.clone())
+            .collect()
+    }
+
+    pub fn count_sessions(&self) -> watch::Receiver<usize> {
+        self.open.subscribe()
     }
 
     pub fn sessions(&self) -> usize {
@@ -358,6 +386,7 @@ struct News {
     notices: Vec<Notice>,
     group: bool,
     members: bool,
+    files: bool,
 }
 
 impl News {
@@ -371,6 +400,7 @@ impl News {
             notices: vec![],
             group: group_changed,
             members: group_changed,
+            files: false,
         };
         for event in events {
             if aravan_protocol::is_control_kind(&event.content.kind) {
@@ -415,7 +445,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let journal = Journal::create(store, &identity, "g", (config.now_ms)()).unwrap();
         let channel = Some(journal.channels().unwrap()[0].id);
-        let hub = Hub::new(journal, identity, config);
+        let hub = Hub::new(journal, identity, "no files".into(), config).unwrap();
         let mut events = hub.events.subscribe();
         let target = hub.write(channel, message("привет")).await.unwrap().id;
         let emoji = "🔥".to_string();
@@ -453,7 +483,7 @@ mod tests {
             let limit = format!("PRAGMA max_page_count = {}", pages + room);
             let _: i64 = db.query_row(&limit, [], |row| row.get(0)).unwrap();
 
-            let hub = Hub::new(journal, identity.clone(), config);
+            let hub = Hub::new(journal, identity.clone(), "no files".into(), config).unwrap();
             let big = "б".repeat(8_000);
             let (first, second) = tokio::join!(
                 hub.write(channel, message(&big)),

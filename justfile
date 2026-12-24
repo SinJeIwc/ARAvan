@@ -34,3 +34,7 @@ fuzz TARGET="content":
 # How fast the core is after years of talking; the numbers go to docs/measurements.md
 years EVENTS="100000":
     cargo run --release -p aravan-core --features testkit --example years -- {{ EVENTS }}
+
+# How fast a large file goes from one core to another; also for docs/measurements.md
+film MEGABYTES="1024":
+    cargo run --release -p aravan-core --features testkit --example film -- {{ MEGABYTES }}

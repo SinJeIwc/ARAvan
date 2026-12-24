@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Head, SignedEvent, VerifiedEvent};
-use crate::ids::{DeviceId, GroupId, UserId};
+use crate::ids::{ChannelId, DeviceId, GroupId, UserId};
 use crate::version::ProtocolVersion;
 
 pub const MAX_SYNC_MSG_BYTES: usize = 4 * 1024 * 1024;
@@ -73,6 +73,28 @@ pub enum SyncMsg {
     Want(Vec<SeqRange>),
     /// The signatures are not checked yet: see [`SignedEvent::verify`].
     Events(Vec<SignedEvent>),
+    Presence(Presence),
+}
+
+/// What the person is doing at this device right now. Every message tells all
+/// of it, and nobody keeps it: when the connection ends, it is over.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Presence {
+    /// Where they are writing a message.
+    pub typing: Option<ChannelId>,
+    pub room: Option<Seat>,
+}
+
+/// A place in a voice room.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Seat {
+    pub channel: ChannelId,
+    /// Another number every time the person comes in.
+    pub take: u32,
+    /// Cannot be heard.
+    pub muted: bool,
+    /// Does not hear the others.
+    pub deaf: bool,
 }
 
 impl VersionVector {
@@ -198,7 +220,7 @@ impl SyncMsg {
             SyncMsg::Hello { app, .. } if app.len() > MAX_APP_BYTES => {
                 return Err(SyncError::TooLarge);
             }
-            SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => false,
+            SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } | SyncMsg::Presence(_) => false,
             SyncMsg::Have(vector) => {
                 if vector.0.values().any(|head| head.seq == 0) {
                     return Err(SyncError::Malformed);

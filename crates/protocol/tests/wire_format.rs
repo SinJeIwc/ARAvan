@@ -54,6 +54,16 @@ fn lines() -> Vec<String> {
         to: 300,
     };
     let version = ProtocolVersion { major: 2, minor: 0 };
+    let seat = Seat {
+        channel: ChannelId(event.id),
+        take: 5,
+        muted: true,
+        deaf: false,
+    };
+    let presence = Presence {
+        typing: None,
+        room: Some(seat),
+    };
     for (name, msg) in [
         (
             "sync.hello",
@@ -68,6 +78,7 @@ fn lines() -> Vec<String> {
         ("sync.have", SyncMsg::Have(vector)),
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
+        ("sync.presence", SyncMsg::Presence(presence)),
     ] {
         add(name, &msg.encode().unwrap());
     }
@@ -85,6 +96,13 @@ fn lines() -> Vec<String> {
     }
     add("stock", &Stock::new(300, [0, 1, 5]).encode());
     add("hashes", &pieces.to_bytes());
+    let frame = |number, sound| VoiceFrame {
+        number,
+        at: number * 960,
+        sound,
+    };
+    let frames = vec![frame(300, vec![0xf8, 1, 2]), frame(299, vec![0xf8])];
+    add("voice", &Voice { take: 5, frames }.encode());
     let cert = user.certify(group, device);
     let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {

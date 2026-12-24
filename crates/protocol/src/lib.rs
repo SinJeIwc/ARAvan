@@ -15,6 +15,7 @@ pub mod testkit;
 pub mod timeline;
 pub mod verdict;
 pub mod version;
+pub mod voice;
 
 pub use ask::*;
 pub use body::*;
@@ -29,3 +30,4 @@ pub use sync::*;
 pub use timeline::*;
 pub use verdict::*;
 pub use version::*;
+pub use voice::*;

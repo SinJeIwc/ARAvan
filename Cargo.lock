@@ -122,6 +122,7 @@ version = "0.1.0"
 dependencies = [
  "aravan-core",
  "aravan-protocol",
+ "aravan-words",
  "clap",
  "directories",
  "iroh",
@@ -160,6 +161,14 @@ dependencies = [
  "proptest",
  "serde",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "aravan-words"
+version = "0.1.0"
+dependencies = [
+ "aravan-core",
+ "aravan-protocol",
 ]
 
 [[package]]

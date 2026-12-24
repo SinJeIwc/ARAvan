@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 aravan-core = { path = "../../crates/core" }
 aravan-protocol = { path = "../../crates/protocol" }
+aravan-words = { path = "../../crates/words" }
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 iroh = { version = "1.7", default-features = false }

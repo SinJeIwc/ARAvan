@@ -166,7 +166,7 @@ impl Chat<'_> {
             }
             CoreEvent::WrongClock { user, ahead_ms } => {
                 let name = self.name(user).await?;
-                let clock = text::clock(ahead_ms);
+                let clock = aravan_words::clock(ahead_ms);
                 println!("* {name}: часы {clock} по сравнению с твоими. Проверьте время.");
             }
             CoreEvent::LogForked { user, .. } => {

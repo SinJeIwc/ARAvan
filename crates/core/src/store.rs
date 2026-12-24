@@ -71,6 +71,9 @@ pub enum StoreError {
     Sqlite(#[from] rusqlite::Error),
 }
 
+/// The device that keeps a log and the last event in it.
+type Log = ((UserId, DeviceId), Head);
+
 /// What we think of a stored event. It can change when an older control event
 /// arrives, so events are kept whatever it is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -330,7 +333,7 @@ impl Store {
 
     /// Goes from the end of one log to the end of the one before it, without
     /// reading what is in them.
-    fn logs(&self) -> Result<Vec<((UserId, DeviceId), Head)>, StoreError> {
+    fn logs(&self) -> Result<Vec<Log>, StoreError> {
         // Two queries, because SQLite does not jump over a log if it is asked
         // for `(author, device) < (?1, ?2)`.
         let mut same_author = self.db.prepare_cached(

@@ -30,3 +30,7 @@ wasm:
 [working-directory: "crates/protocol"]
 fuzz TARGET="content":
     cargo +nightly fuzz run {{ TARGET }} -- -max_total_time=60
+
+# How fast the core is after years of talking; the numbers go to docs/measurements.md
+years EVENTS="100000":
+    cargo run --release -p aravan-core --features testkit --example years -- {{ EVENTS }}

@@ -85,6 +85,11 @@ impl VersionVector {
         self.0.get(&(*author, *device)).copied()
     }
 
+    /// Someone with several devices comes several times.
+    pub fn authors(&self) -> impl Iterator<Item = UserId> {
+        self.0.keys().map(|(author, _)| *author)
+    }
+
     /// Records an event, if it is the next one from its device.
     pub fn advance(&mut self, event: &VerifiedEvent) -> Advance {
         let key = (event.content.author, event.content.device);

@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
     Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
-    MAX_CLOCK_SKEW_MS, Reject, Rejudge, SeqRange, SignedEvent, TargetInfo, Timeline, UserId,
-    Verdict, VerifiedEvent, VersionVector, is_control_kind,
+    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SeqRange, SignedEvent, TargetInfo,
+    Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
 };
 
 use crate::identity::{Identity, IdentityError, random};
@@ -132,7 +132,7 @@ impl Journal {
             clock.observe(seen.content.hlc, now_ms);
         }
         let control = store.control_events()?;
-        Ok(Journal {
+        let mut journal = Journal {
             timeline: Timeline::build(group, &control),
             stale: false,
             have: store.heads()?,
@@ -142,7 +142,11 @@ impl Journal {
             own,
             control,
             clock,
-        })
+        };
+        if journal.store.judged_by()? != Some(PROTOCOL_VERSION) {
+            journal.judge_everything()?;
+        }
+        Ok(journal)
     }
 
     pub fn group(&self) -> GroupId {
@@ -446,6 +450,19 @@ impl Journal {
             self.store.set_statuses(&changes)?;
         }
         Ok(())
+    }
+
+    /// For an updated program: it may know kinds of events that the old one has
+    /// only kept.
+    fn judge_everything(&mut self) -> Result<(), JournalError> {
+        let everyone = Rejudge {
+            authors: self.have.authors().collect(),
+            events: BTreeSet::new(),
+        };
+        self.store.begin()?;
+        self.judge(&everyone)?;
+        self.store.set_judged_by(PROTOCOL_VERSION)?;
+        Ok(self.store.commit()?)
     }
 
     fn stored(&self, event: &VerifiedEvent) -> Result<Stored, JournalError> {

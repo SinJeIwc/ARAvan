@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange,
-    SignedEvent, UserId, VerifiedEvent, VersionVector,
+    BlobHash, Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion,
+    SeqRange, SignedEvent, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -142,6 +142,25 @@ impl Store {
         let sql = "SELECT value FROM meta WHERE key = 'group'";
         let value = self.db.query_row(sql, [], |row| row.get(0)).optional()?;
         Ok(value.map(GroupId))
+    }
+
+    /// The version of the rules that the statuses come from.
+    pub fn judged_by(&self) -> Result<Option<ProtocolVersion>, StoreError> {
+        let sql = "SELECT value FROM meta WHERE key = 'judged_by'";
+        let value: Option<[u8; 4]> = self.db.query_row(sql, [], |row| row.get(0)).optional()?;
+        Ok(value.map(|[a, b, c, d]| ProtocolVersion {
+            major: u16::from_be_bytes([a, b]),
+            minor: u16::from_be_bytes([c, d]),
+        }))
+    }
+
+    pub fn set_judged_by(&mut self, version: ProtocolVersion) -> Result<(), StoreError> {
+        let [a, b] = version.major.to_be_bytes();
+        let [c, d] = version.minor.to_be_bytes();
+        let sql = "INSERT INTO meta (key, value) VALUES ('judged_by', ?1)
+                   ON CONFLICT (key) DO UPDATE SET value = ?1";
+        self.db.execute(sql, [[a, b, c, d]])?;
+        Ok(())
     }
 
     /// Does nothing if the event is already there.

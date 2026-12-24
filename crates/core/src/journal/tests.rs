@@ -3,7 +3,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
-use aravan_protocol::{Admission, ChannelKind, EventId, Hlc, Reject, Role, Ticket, VerifiedEvent};
+use aravan_protocol::{
+    Admission, ChannelKind, EventId, Hlc, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
+    VerifiedEvent,
+};
 use proptest::prelude::*;
 
 const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
@@ -635,4 +638,25 @@ fn long_history_does_not_slow_down_who_comes_in() {
         });
         steps
     });
+}
+
+/// The old program has kept an event that it did not understand, and the new
+/// one does.
+#[test]
+fn update_of_the_program_judges_the_history_again() {
+    let (group, _, mut borya, events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("привет"), 4_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, std::slice::from_ref(&said));
+    let Journal { mut store, .. } = journal;
+    store.set_statuses(&[(said.id, Stored::Hidden)]).unwrap();
+    let old = ProtocolVersion { major: 0, minor: 9 };
+    store.set_judged_by(old).unwrap();
+
+    let own = DeviceId([0xEE; 32]);
+    let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+    assert_eq!(status(&journal, &said), Some(Stored::Accepted));
+    let judged_by = journal.store().judged_by().unwrap();
+    assert_eq!(judged_by, Some(PROTOCOL_VERSION));
 }

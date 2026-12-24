@@ -11,5 +11,6 @@ testkit = []
 bip39 = "2"
 blake3 = "1"
 ed25519-dalek = { version = "3", features = ["serde", "zeroize"] }
+postcard = { version = "1", features = ["use-std"] }
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

@@ -7,6 +7,7 @@ mod feed;
 mod messages;
 mod sidebar;
 mod text;
+mod themes;
 
 use std::collections::HashMap;
 

@@ -132,6 +132,11 @@ impl Desk<'_> {
         self.at(|window, _| window.try_find_by_label(label).is_some())
     }
 
+    /// Whether this one of several is chosen.
+    pub fn is_chosen(&mut self, id: impl Into<ElementId>) -> Option<bool> {
+        self.see(id)?.selected()
+    }
+
     /// What is written in the field for messages.
     pub fn field(&mut self) -> String {
         self.at(|window, _| {

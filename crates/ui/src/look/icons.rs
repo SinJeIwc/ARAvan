@@ -13,6 +13,7 @@ icon_assets!(
         ImagePlus,
         KeyRound,
         MonitorSmartphone,
+        Palette,
         Pencil,
         Reply,
         Trash,

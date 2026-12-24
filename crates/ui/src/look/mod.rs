@@ -1,37 +1,30 @@
-//! The look is called "Light": dark glass over a glow that every channel has
-//! of its own. The reasons and the measures are in `docs/design`.
+//! How the window looks: glass over a glow that every channel has of its own,
+//! in one of several themes. The reasons and the measures are in `docs/design`.
 
 pub mod face;
 mod icons;
 mod light;
+mod preview;
+mod scheme;
 
-use std::rc::Rc;
-
-use gpui_kit::component::{Theme, ThemeConfig, ThemeSet};
-use gpui_kit::{App, Hsla, Rems, hsla, rems};
+use gpui_kit::component::Theme;
+use gpui_kit::{App, Hsla, Rems, rems};
 
 pub use icons::Icons;
 pub use light::Light;
-
-const THEME: &str = include_str!("../../assets/light.json");
+pub use preview::preview;
+pub use scheme::{Scheme, chosen, system_is, wear, worn};
 
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     gpui_kit::component::set_locale("ru");
-    let theme = Rc::new(theme());
-    Theme::update(cx, |current| current.apply_config(&theme));
-    Light::home().shine(cx);
+    scheme::init(cx);
 }
 
-fn theme() -> ThemeConfig {
-    let mut set: ThemeSet = serde_json::from_str(THEME).expect("the theme is checked by a test");
-    set.themes.remove(0)
-}
-
-/// Colours that GPUI Kit has no place for.
+/// What the kit calls by other names.
 pub trait Look {
-    /// Dark glass that the text lies on.
+    /// The glass that the text lies on.
     fn panel(&self) -> Hsla;
     /// For what matters least, like the time of a message.
     fn faint(&self) -> Hsla;
@@ -39,7 +32,7 @@ pub trait Look {
 
 impl Look for Theme {
     fn panel(&self) -> Hsla {
-        hsla(207. / 360., 0.33, 0.053, 0.6)
+        self.sidebar
     }
 
     fn faint(&self) -> Hsla {
@@ -55,7 +48,9 @@ pub fn dp(points: f32) -> Rems {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Rgba, TestAppContext};
+    use std::collections::BTreeSet;
+
+    use gpui_kit::{Rgba, TestAppContext, WindowAppearance};
 
     use super::*;
 
@@ -82,38 +77,94 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn text_is_readable_on_every_light(cx: &mut TestAppContext) {
+    fn text_is_readable_in_every_theme_and_light(cx: &mut TestAppContext) {
         cx.update(init);
-        for light in Light::all() {
-            let brightest = light.brightest();
+        for (scheme, light) in everything() {
             cx.update(|cx| {
+                wear(scheme, cx);
+                light.shine(cx);
                 let theme = Theme::global(cx);
-                let glass = blend(theme.panel().into(), brightest);
-                for (color, least) in [
-                    (theme.foreground, 7.0),
-                    (theme.muted_foreground, 4.5),
-                    (theme.faint(), 3.0),
-                    (light.accent, 4.5),
-                ] {
-                    let text = blend(color.into(), glass);
-                    let contrast = contrast(text, glass);
-                    assert!(contrast >= least, "{} {color:?} {contrast}", light.name);
+                let bare = blend(theme.background.into(), [0.; 3]);
+                for under in light.extremes(scheme).unwrap_or([bare; 2]) {
+                    let glass = blend(theme.panel().into(), under);
+                    for (color, least) in [
+                        (theme.foreground, 7.0),
+                        (theme.muted_foreground, 4.5),
+                        (theme.faint(), 3.0),
+                        (theme.primary, 4.5),
+                    ] {
+                        let contrast = contrast(blend(color.into(), glass), glass);
+                        let where_ = (scheme, light.name);
+                        assert!(contrast >= least, "{where_:?} {color:?} {contrast}");
+                    }
                 }
-                let accent = blend(light.accent.into(), [0.; 3]);
+                let accent = blend(theme.primary.into(), [0.; 3]);
                 let on_accent = blend(theme.primary_foreground.into(), accent);
-                assert!(contrast(on_accent, accent) >= 4.5, "{}", light.name);
+                let contrast = contrast(on_accent, accent);
+                assert!(contrast >= 4.5, "{scheme:?} {} {contrast}", light.name);
             });
         }
     }
 
-    #[gpui_kit::test]
-    fn light_changes_the_accent_of_all_controls(cx: &mut TestAppContext) {
-        cx.update(init);
-        for light in Light::all() {
-            cx.update(|cx| {
-                light.shine(cx);
-                assert_eq!(Theme::global(cx).primary, light.accent);
-            });
+    fn everything() -> impl Iterator<Item = (Scheme, &'static Light)> {
+        let lights = |scheme| Light::all().iter().map(move |light| (scheme, light));
+        Scheme::REAL.into_iter().flat_map(lights)
+    }
+
+    /// The kit silently puts its own colour in place of a forgotten or a
+    /// misspelt one.
+    #[test]
+    fn themes_forget_no_colour() {
+        let colours = |scheme: Scheme| {
+            let file: serde_json::Value = serde_json::from_str(scheme.file()).unwrap();
+            let colours = file["themes"][0]["colors"].as_object().unwrap();
+            for (name, colour) in colours {
+                let code = colour.as_str().unwrap().strip_prefix('#').unwrap();
+                assert!([6, 8].contains(&code.len()), "{scheme:?} {name}");
+                assert!(u32::from_str_radix(code, 16).is_ok(), "{scheme:?} {name}");
+            }
+            colours.keys().cloned().collect::<BTreeSet<_>>()
+        };
+        for scheme in Scheme::REAL {
+            assert_eq!(colours(scheme), colours(Scheme::Glow), "{scheme:?}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn accent_follows_both_the_theme_and_the_light(cx: &mut TestAppContext) {
+        cx.update(init);
+        cx.update(|cx| {
+            let accent = |cx: &App| Theme::global(cx).primary;
+            let (lake, dusk) = (&Light::all()[0], &Light::all()[1]);
+            assert_eq!(accent(cx), lake.accent(Scheme::Glow));
+            dusk.shine(cx);
+            assert_eq!(accent(cx), dusk.accent(Scheme::Glow));
+            wear(Scheme::Day, cx);
+            assert_eq!(accent(cx), dusk.accent(Scheme::Day));
+            assert_ne!(dusk.accent(Scheme::Day), dusk.accent(Scheme::Glow));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn system_theme_follows_the_system(cx: &mut TestAppContext) {
+        cx.update(init);
+        cx.update(|cx| {
+            system_is(WindowAppearance::Light, cx);
+            assert_eq!(worn(cx), Scheme::Glow, "nobody has asked to follow it");
+            wear(Scheme::System, cx);
+            assert_eq!((chosen(cx), worn(cx)), (Scheme::System, Scheme::Day));
+            assert!(!Theme::global(cx).is_dark());
+            system_is(WindowAppearance::Dark, cx);
+            assert_eq!((chosen(cx), worn(cx)), (Scheme::System, Scheme::Glow));
+            assert!(Theme::global(cx).is_dark());
+        });
+    }
+
+    #[test]
+    fn theme_is_found_by_its_name() {
+        for scheme in Scheme::REAL.into_iter().chain([Scheme::System]) {
+            assert_eq!(Scheme::named(scheme.name()), Some(scheme));
+        }
+        assert_eq!(Scheme::named("solarized"), None);
     }
 }

@@ -6,7 +6,9 @@ use std::collections::HashMap;
 
 use aravan_protocol::EventId;
 use aravan_ui::link::{Avatar, Command, Group, Message, Question, Update};
+use aravan_ui::look::Scheme;
 use common::{BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, user};
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
@@ -456,6 +458,26 @@ fn avatar_can_be_taken_away(cx: &mut TestAppContext) {
     desk.click("myself");
     desk.click_label("Убрать аву");
     assert!(matches!(desk.orders()[..], [Command::Avatar(None)]));
+}
+
+#[gpui_kit::test]
+fn theme_is_chosen_by_its_picture(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("myself");
+    desk.click_label("Тема…");
+    assert_eq!(desk.is_chosen("theme-glow"), Some(true));
+    for (id, scheme, dark) in [
+        ("theme-day", Scheme::Day, false),
+        ("theme-midnight", Scheme::Midnight, true),
+        ("theme-hearth", Scheme::Hearth, true),
+        ("theme-system", Scheme::System, false),
+    ] {
+        desk.click(id);
+        assert!(matches!(desk.orders()[..], [Command::Theme(theme)] if theme == scheme));
+        assert_eq!(desk.at(|_, cx| cx.theme().is_dark()), dark, "{id}");
+        assert_eq!(desk.is_chosen(id), Some(true));
+        assert_eq!(desk.is_chosen("theme-glow"), Some(false));
+    }
 }
 
 #[gpui_kit::test]

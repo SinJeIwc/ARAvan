@@ -24,7 +24,7 @@ static DRAWN: LazyLock<Vec<(&str, Arc<RenderImage>)>> = LazyLock::new(|| {
         ($($name:literal)*) => {
             vec![$((
                 $name,
-                built_in(include_bytes!(concat!("../../assets/faces/", $name, ".png"))),
+                shown(drawn_by_us(include_bytes!(concat!("../../assets/faces/", $name, ".png")))),
             )),*]
         };
     }
@@ -125,13 +125,13 @@ fn square(picture: DynamicImage, side: u32) -> RgbaImage {
         .into_rgba8()
 }
 
-pub(super) fn built_in(png: &[u8]) -> Arc<RenderImage> {
+pub(super) fn drawn_by_us(png: &[u8]) -> RgbaImage {
     let picture = image::load_from_memory(png).expect("our own picture is fine");
-    shown(picture.into_rgba8())
+    picture.into_rgba8()
 }
 
 /// GPUI wants blue first.
-fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
+pub(super) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
     for Rgba([r, _, b, _]) in picture.pixels_mut() {
         std::mem::swap(r, b);
     }

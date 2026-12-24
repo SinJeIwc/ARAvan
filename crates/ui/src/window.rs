@@ -5,14 +5,14 @@ use std::time::Duration;
 use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, Entity, FontWeight, SharedString, Task,
-    Window, WindowBounds, WindowOptions, div, px, size,
+    Animation, AnimationExt, AnyElement, App, Context, Entity, FontWeight, SharedString,
+    Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::group::GroupScreen;
 use crate::link::{Command, Link, Question, Update};
-use crate::look::{Light, dp};
+use crate::look::{self, Light, dp};
 use crate::secret::Secret;
 use crate::welcome::Welcome;
 use crate::words;
@@ -36,6 +36,7 @@ pub struct AppWindow {
     /// Makes every change of the light a new animation.
     changes: usize,
     _listening: Task<()>,
+    _system: Subscription,
 }
 
 enum Screen {
@@ -48,6 +49,10 @@ enum Screen {
 impl AppWindow {
     pub fn new(link: Link, window: &mut Window, cx: &mut Context<Self>) -> AppWindow {
         window.set_window_title(words::APP);
+        look::system_is(window.appearance(), cx);
+        let system = cx.observe_window_appearance(window, |_, window, cx| {
+            look::system_is(window.appearance(), cx);
+        });
         AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,
@@ -56,6 +61,7 @@ impl AppWindow {
             before: None,
             changes: 0,
             _listening: Self::listen(link.updates, window, cx),
+            _system: system,
         }
     }
 
@@ -141,7 +147,8 @@ impl AppWindow {
     }
 
     fn glow(&self, cx: &App) -> AnyElement {
-        let glow = self.light.glow();
+        let theme = look::worn(cx);
+        let glow = self.light.glow(theme);
         let Some(before) = self.before.filter(|_| !cx.reduce_motion()) else {
             return glow.into_any_element();
         };
@@ -149,7 +156,7 @@ impl AppWindow {
         div()
             .absolute()
             .inset_0()
-            .child(before.glow())
+            .child(before.glow(theme))
             .child(
                 glow.with_animation(("light", self.changes), fading, |glow, done| {
                     glow.opacity(done)
@@ -208,7 +215,9 @@ impl Render for AppWindow {
                 (None, middle().child(card).into_any_element())
             }
         };
-        let bar = TitleBar::new().h(dp(44.)).pl(dp(20.)).child(
+        // Left to itself, the bar adds a gradient of its own.
+        let clear = cx.theme().title_bar;
+        let bar = TitleBar::new().bg(clear).h(dp(44.)).pl(dp(20.)).child(
             div()
                 .font_weight(FontWeight::SEMIBOLD)
                 .truncate()

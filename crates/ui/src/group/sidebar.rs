@@ -8,7 +8,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Anchor, Context, Div, ExternalPaths, FontWeight, SharedString, Window, div};
 
-use super::{GroupScreen, id};
+use super::{GroupScreen, id, themes};
 use crate::link::{Channel, Command, Person, Question};
 use crate::look::face::face;
 use crate::look::{Look, dp};
@@ -226,6 +226,9 @@ impl GroupScreen {
                         Self::remove_picture,
                     ))
                 })
+                .item(item(say::THEME, IconName::Palette, |this, window, cx| {
+                    themes::choose(this.commands.clone(), window, cx);
+                }))
                 .separator()
                 .item(item(
                     say::DEVICE,

@@ -18,6 +18,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
 use crate::autostart::Autostart;
+use crate::theme;
 
 /// How many events to handle at once: after a month away there are thousands,
 /// and the window needs only the outcome.
@@ -323,11 +324,21 @@ impl Worker {
     // ---------- commands ----------
 
     async fn obey(&mut self, command: Command) {
-        if let Command::Autostart(on) = command {
-            if self.autostart.set(on).is_err() {
-                self.tell(Update::Trouble(words::AUTOSTART_FAILED.into()));
+        // These two do not need a group.
+        match command {
+            Command::Autostart(on) => {
+                if self.autostart.set(on).is_err() {
+                    self.tell(Update::Trouble(words::AUTOSTART_FAILED.into()));
+                }
+                return self.tell_autostart();
             }
-            return self.tell_autostart();
+            Command::Theme(scheme) => {
+                if theme::write(&self.config.data_dir, scheme).is_err() {
+                    self.tell(Update::Trouble(words::theme::NOT_KEPT.into()));
+                }
+                return;
+            }
+            _ => {}
         }
         let draft = match &command {
             Command::Send { draft, .. } | Command::Edit { draft, .. } => Some(*draft),
@@ -355,8 +366,8 @@ impl Worker {
             Command::Create { .. } | Command::Join { .. } | Command::Recover { .. } => {
                 return Err(CoreError::AlreadyInGroup);
             }
-            // Works outside of a group too, so it has been done already.
-            Command::Autostart(_) => {}
+            // Work outside of a group too, so they have been done already.
+            Command::Autostart(_) | Command::Theme(_) => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {
@@ -612,6 +623,7 @@ mod tests {
 
     use aravan_core::identity::MemoryKeyStore;
     use aravan_core::net::{NetConfig, Network};
+    use aravan_ui::look::Scheme;
     use tokio::time::timeout;
 
     use super::*;
@@ -750,6 +762,17 @@ mod tests {
             _ => None,
         });
         assert_eq!(trouble.await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn theme_is_remembered_even_without_a_group() {
+        let home = Home::new();
+        let program = start(&home, &[]);
+        let link = program.engine.attach();
+        order(&link, Command::Theme(Scheme::Day));
+        order(&link, Command::Theme(Scheme::Midnight));
+        program.engine.stop();
+        assert_eq!(theme::read(home.dir.path()), Scheme::Midnight);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -79,6 +79,7 @@ pub mod group {
     pub const REMOVE_PICTURE: &str = "Убрать аву";
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
+    pub const THEME: &str = "Тема…";
     pub const DEVICE: &str = "Войти на другом компьютере";
     pub const PHRASE: &str = "Мои 24 слова";
 
@@ -89,6 +90,17 @@ pub mod group {
     pub const PHRASE_ABOUT: &str = "Не показывай их никому: кто знает слова, тот может писать от \
          твоего имени.";
     pub const COPIED: &str = "Скопировано";
+}
+
+pub mod theme {
+    pub const TITLE: &str = "Тема";
+    pub const GLOW: &str = "Сияние";
+    pub const DAY: &str = "День";
+    pub const MIDNIGHT: &str = "Полночь";
+    pub const HEARTH: &str = "Камин";
+    pub const SYSTEM: &str = "Как в системе";
+    pub const SYSTEM_ABOUT: &str = "Светлая или тёмная, как настроен компьютер";
+    pub const NOT_KEPT: &str = "Не получилось запомнить тему.";
 }
 
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";

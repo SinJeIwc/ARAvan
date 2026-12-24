@@ -9,6 +9,8 @@ use std::sync::Arc;
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::look::Scheme;
+
 /// The window's end. When the window is gone, the program goes on without it.
 pub struct Link {
     pub commands: UnboundedSender<Command>,
@@ -59,6 +61,8 @@ pub enum Command {
     /// Answered with [`Update::Secret`].
     Ask(Question),
     Autostart(bool),
+    /// The window wears it already, it only has to be remembered.
+    Theme(Scheme),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

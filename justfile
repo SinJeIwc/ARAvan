@@ -17,6 +17,10 @@ lint:
 fmt:
     cargo fmt --all
 
+# Install the chat in the terminal; after that run it as aravan-cli
+install:
+    cargo install --path apps/cli --locked
+
 # The protocol has to build for the browser too
 wasm:
     cargo build -p aravan-protocol --target wasm32-unknown-unknown

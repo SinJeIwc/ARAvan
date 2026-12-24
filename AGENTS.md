@@ -6,6 +6,7 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 - `crates/protocol` – the rules: keys, events, who is in the group and what they may do. No network, disk or clock, and it builds to WASM.
 - `crates/core` – key store, database, history, network. No window. Its layers, bottom to top: `identity`, `store`, `journal`, `view`, `net`, `api`. The journal knows nothing about the network, so its rules can be tested without one.
+- `apps/cli` – a chat in the terminal, to try the network before there is a window.
 - `docs/how-it-works.md` – the idea in plain words. Start here.
 - `docs/protocol.md` – the exact format and rules.
 - `docs/superpowers/specs` – what we are building and why.

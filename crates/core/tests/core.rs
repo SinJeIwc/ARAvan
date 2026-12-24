@@ -383,6 +383,22 @@ fn default_clock_is_the_real_one() {
     assert!((now.as_millis() as u64).abs_diff(ours) < 5_000);
 }
 
+/// People say good night and close the program.
+#[tokio::test(flavor = "multi_thread")]
+async fn last_words_are_delivered() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let words: Vec<_> = (0..20)
+        .map(|n| format!("{n} {}", "м".repeat(7_000)))
+        .collect();
+    for text in &words {
+        say(&borya, text).await;
+    }
+    borya.stop().await;
+    assert_eq!(texts(&anya).await, words);
+}
+
 // ---------- things that go wrong half way ----------
 
 fn real() -> u64 {

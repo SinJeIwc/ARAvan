@@ -280,7 +280,7 @@ impl Node {
     }
 
     pub async fn stop(&self) {
-        self.hub.close_all();
+        self.hub.leave().await;
         if let Err(e) = self.router.shutdown().await {
             tracing::warn!("the network did not stop cleanly: {e}");
         }

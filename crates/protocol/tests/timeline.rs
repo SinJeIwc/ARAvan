@@ -638,7 +638,7 @@ fn person_has_a_limit_on_devices() {
     let (g, mut anya, borya, mut events) = two_member_group();
     let user = borya.user.id();
     let hlc = |c| Hlc { ms: 4_000, c };
-    let mut add = |n: usize, c: u32| {
+    let add = |n: usize, c: u32| {
         let mut seed = [0xAB; 32];
         seed[..8].copy_from_slice(&n.to_be_bytes());
         let device = DeviceKey::from_seed(seed);

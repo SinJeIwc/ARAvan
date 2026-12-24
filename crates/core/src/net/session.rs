@@ -10,7 +10,7 @@ use aravan_protocol::{
     VersionVector, compat,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -101,7 +101,8 @@ pub(crate) async fn run(
 ) -> SessionEnd {
     let (to_peer, outgoing) = mpsc::channel(4);
     let (incoming, from_peer) = mpsc::channel(4);
-    let writer = Task(tokio::spawn(write_all(send, outgoing)));
+    let (count, written) = watch::channel(0);
+    let writer = Task(tokio::spawn(write_all(send, outgoing, count)));
     let _reader = Task(tokio::spawn(read_all(recv, incoming)));
     let mut session = Session {
         device: device_of(connection.remote_id()),
@@ -109,6 +110,8 @@ pub(crate) async fn run(
         guest: talk.guest,
         hub,
         to_peer,
+        sent: 0,
+        written,
         from_peer,
         agreed: talk.agreed,
         connection,
@@ -157,11 +160,16 @@ impl Drop for Task {
     }
 }
 
-async fn write_all(mut send: SendStream, mut outgoing: mpsc::Receiver<Vec<u8>>) {
+async fn write_all(
+    mut send: SendStream,
+    mut outgoing: mpsc::Receiver<Vec<u8>>,
+    written: watch::Sender<u64>,
+) {
     while let Some(bytes) = outgoing.recv().await {
         if frame::write(&mut send, &bytes).await.is_err() {
             return;
         }
+        written.send_modify(|count| *count += 1);
     }
     let _ = send.finish();
     let _ = send.stopped().await;
@@ -190,6 +198,9 @@ struct Session {
     guest: Option<Guest>,
     connection: Connection,
     to_peer: mpsc::Sender<Vec<u8>>,
+    /// Messages given to `to_peer`, and how many of them have left us.
+    sent: u64,
+    written: watch::Receiver<u64>,
     from_peer: mpsc::Receiver<Result<SyncMsg, SessionEnd>>,
     agreed: Agreed,
 }
@@ -221,13 +232,19 @@ impl Session {
         if let Some(agreed) = self.agreed.take() {
             let _ = agreed.send(Ok(()));
         }
-        self.sync().await
+        self.sync().await?;
+        // We are leaving. The peer closes the connection when it has read
+        // everything.
+        self.to_peer = mpsc::channel(1).0;
+        let _ = timeout(FAREWELL, self.connection.closed()).await;
+        Ok(())
     }
 
-    async fn say(&self, message: &SyncMsg) -> Result<(), SessionEnd> {
+    async fn say(&mut self, message: &SyncMsg) -> Result<(), SessionEnd> {
         let bytes = message
             .encode()
             .map_err(|_| SessionEnd::BadPeer("our own message is over the limit"))?;
+        self.sent += 1;
         let sent = self.to_peer.send(bytes).await;
         sent.map_err(|_| SessionEnd::Closed)
     }
@@ -281,8 +298,10 @@ impl Session {
         Ok(())
     }
 
+    /// Ends well only when the program is about to stop.
     async fn sync(&mut self) -> Result<(), SessionEnd> {
-        let patience = self.hub.config.patience;
+        let hub = self.hub.clone();
+        let patience = hub.config.patience;
         let mut news = self.hub.news.subscribe();
         // What we have told the peer about; anything after that is news.
         let mut announced = self.hub.offer().await?;
@@ -295,10 +314,13 @@ impl Session {
         let mut hungry = false;
         let mut turn: Option<OwnedSemaphorePermit> = None;
         let mut asked: Option<VersionVector> = None;
-        // Until when the peer has to answer, if it owes us an answer.
+        // Until when the peer has to answer, if it owes us an answer. It gets
+        // more time while it is still reading what we sent before the question.
         let mut deadline = Some(Instant::now() + patience);
         // A slow answer may go on, but others get their turn.
         let mut turn_ends = Instant::now();
+        // The number of our last question among the messages we have sent.
+        let mut question = 0;
         // We owe the peer an answer.
         let mut answering = false;
 
@@ -362,8 +384,7 @@ impl Session {
                         turn = got.ok();
                         turn_ends = Instant::now() + patience * 6;
                         asked = Some(ours);
-                        // Not behind a long answer of ours, or the peer would
-                        // seem silent while it is still reading.
+                        // The rest of a long answer can wait.
                         deadline = Some(Instant::now() + patience);
                         outbox.push_front(Out::Want(missing));
                     }
@@ -371,12 +392,16 @@ impl Session {
                 slot = self.to_peer.clone().reserve_owned(), if !outbox.is_empty() => {
                     let slot = slot.map_err(|_| SessionEnd::Closed)?;
                     if let Some(message) = self.next(&mut outbox).await? {
+                        self.sent += 1;
                         match &message {
                             SyncMsg::Have(have) => {
                                 announced = have.clone();
                                 answering = false;
                             }
-                            SyncMsg::Want(_) => deadline = Some(Instant::now() + patience),
+                            SyncMsg::Want(_) => {
+                                question = self.sent;
+                                deadline = Some(Instant::now() + patience);
+                            }
                             _ => {}
                         }
                         let bytes = message.encode();
@@ -400,6 +425,18 @@ impl Session {
                         let ids = self.hub.try_journal(find).await;
                         let ids = ids.map_err(|_| SessionEnd::Stopped)?;
                         outbox.push_back(Out::Events(ids.into()));
+                    }
+                }
+                changed = self.written.changed(), if deadline.is_some() => {
+                    changed.map_err(|_| SessionEnd::Closed)?;
+                    if *self.written.borrow_and_update() <= question {
+                        deadline = Some(Instant::now() + patience);
+                    }
+                }
+                () = hub.left(), if outbox.is_empty() => {
+                    // What was written a moment ago goes first.
+                    if !news.has_changed().unwrap_or(false) {
+                        return Ok(());
                     }
                 }
                 () = sleep_until(turn_ends), if turn.is_some() => turn = None,

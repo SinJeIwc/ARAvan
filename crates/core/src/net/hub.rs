@@ -1,7 +1,7 @@
 //! What all sessions of this device share.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aravan_protocol::{
@@ -9,8 +9,10 @@ use aravan_protocol::{
 };
 use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
+use tokio::time::timeout;
 
 use super::desk::Desk;
+use super::session::FAREWELL;
 use super::{NetConfig, NodeError, PathInfo, SessionEnd};
 use crate::CoreEvent;
 use crate::identity::Identity;
@@ -30,7 +32,10 @@ pub(crate) struct Hub {
     /// Changes when a peer has nothing more for us.
     pub caught_up: watch::Sender<u64>,
     sessions: Mutex<HashMap<DeviceId, Live>>,
-    open: AtomicUsize,
+    /// How many sessions are open.
+    open: watch::Sender<usize>,
+    /// Set once, when the program is about to stop.
+    leaving: watch::Sender<bool>,
     next_session: AtomicU64,
 }
 
@@ -68,7 +73,8 @@ impl Hub {
             catch_up: Arc::new(Semaphore::new(1)),
             caught_up: watch::channel(0).0,
             sessions: Mutex::default(),
-            open: AtomicUsize::new(0),
+            open: watch::Sender::new(0),
+            leaving: watch::Sender::new(false),
             next_session: AtomicU64::new(0),
         }
     }
@@ -215,7 +221,7 @@ impl Hub {
     }
 
     pub fn sessions(&self) -> usize {
-        self.open.load(Ordering::Relaxed)
+        *self.open.borrow()
     }
 
     pub fn disconnect(&self, device: DeviceId) {
@@ -238,7 +244,20 @@ impl Hub {
         found.collect()
     }
 
-    pub fn close_all(&self) {
+    /// Lets every session say what it still has to say, then ends them all.
+    pub async fn leave(&self) {
+        self.leaving.send_replace(true);
+        let mut open = self.open.subscribe();
+        let _ = timeout(FAREWELL, open.wait_for(|open| *open == 0)).await;
+        self.close_all();
+    }
+
+    /// Resolves when the program is about to stop.
+    pub async fn left(&self) {
+        let _ = self.leaving.subscribe().wait_for(|leaving| *leaving).await;
+    }
+
+    fn close_all(&self) {
         for live in self.sessions.lock().unwrap().values() {
             close(&live.connection, &SessionEnd::Closed);
         }
@@ -276,7 +295,7 @@ impl Hub {
         if is_new {
             self.emit(CoreEvent::PeerConnected(device));
         }
-        self.open.fetch_add(1, Ordering::Relaxed);
+        self.open.send_modify(|open| *open += 1);
         Ok(Registered {
             hub: self.clone(),
             device,
@@ -287,7 +306,7 @@ impl Hub {
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        self.hub.open.fetch_sub(1, Ordering::Relaxed);
+        self.hub.open.send_modify(|open| *open -= 1);
         let mut sessions = self.hub.sessions.lock().unwrap();
         // It may have been replaced by a newer connection.
         if sessions

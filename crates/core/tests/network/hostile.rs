@@ -126,7 +126,7 @@ async fn second_question_before_the_answer_ends_the_session() {
     let borya = members.pop().unwrap().identity;
     let group = members[0].journal.group();
     let Member { identity, journal } = &mut members[0];
-    for _ in 0..2_000 {
+    for _ in 0..3_000 {
         let text = "м".repeat(1_000);
         journal
             .write(identity, CHANNEL, message(&text), now_ms())
@@ -221,8 +221,8 @@ async fn impossible_numbers_do_not_stop_the_node() {
     become_equal(&anya, &vasya).await;
 }
 
-/// Our own question must not wait behind a long answer, or we would hang up on
-/// a peer that is still reading.
+/// Borya asks for everything and takes his time to read it. Our own question
+/// arrives behind that, so he cannot answer at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn slow_reader_is_not_taken_for_silent() {
     let mut members = group_of(2);
@@ -239,7 +239,7 @@ async fn slow_reader_is_not_taken_for_silent() {
     let known = journal.have().head(&log.0, &log.1).unwrap().seq;
     let everything = VersionVector::default().missing_from(journal.have());
     let impatient = NetConfig {
-        patience: Duration::from_millis(700),
+        patience: Duration::from_millis(1_500),
         ..config()
     };
     let anya = members.pop().unwrap().start_with(impatient).await;
@@ -247,6 +247,8 @@ async fn slow_reader_is_not_taken_for_silent() {
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
     say(&mut send, &hello(group, now_ms())).await;
     say(&mut send, &SyncMsg::Want(everything)).await;
+    // Long enough for the answer to fill everything on the way.
+    tokio::time::sleep(Duration::from_millis(500)).await;
     let head = Head {
         seq: known + 1,
         id: EventId([1; 32]),
@@ -256,7 +258,7 @@ async fn slow_reader_is_not_taken_for_silent() {
     let mut asked = false;
     let read = async {
         while let Some(message) = hear(&mut recv).await {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
             match message {
                 SyncMsg::Want(_) => {
                     asked = true;

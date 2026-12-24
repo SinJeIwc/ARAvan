@@ -9,6 +9,7 @@ pub mod keys;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
 pub mod timeline;
+pub mod verdict;
 pub mod version;
 
 pub use body::*;
@@ -18,4 +19,5 @@ pub use ids::*;
 pub use invite::*;
 pub use keys::*;
 pub use timeline::*;
+pub use verdict::*;
 pub use version::*;

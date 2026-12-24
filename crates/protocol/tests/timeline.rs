@@ -93,7 +93,10 @@ fn genesis_must_match_the_group_and_be_the_first_event() {
         author.sign(&EventContent::new(g, user, device, seq, hlc, None, &body).unwrap())
     };
     let good = create(&anya, [1; 16], g, 1);
-    assert_eq!(verdict(&Timeline::build(g, &[good.clone()]), &good), Ok(()));
+    assert_eq!(
+        verdict(&Timeline::build(g, std::slice::from_ref(&good)), &good),
+        Ok(())
+    );
     for bad in [
         create(&anya, [2; 16], g, 1),
         create(&Actor::new(2, 2), [1; 16], g, 1),

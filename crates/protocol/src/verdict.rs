@@ -1,0 +1,386 @@
+//! Whether an event of a member counts: messages, channels, files, profiles.
+
+use crate::body::{Body, Role};
+use crate::event::{EventContent, VerifiedEvent};
+use crate::ids::{EventId, UserId};
+use crate::timeline::{Reject, Status, Timeline};
+
+/// What the caller knows about the event an edit or a deletion points to.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TargetInfo {
+    pub author: UserId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Verdict {
+    Accept,
+    /// From a newer version: store and pass on, but do not show.
+    AcceptHidden,
+    /// Ask again once this event has arrived.
+    NeedTarget(EventId),
+    Reject(Reject),
+}
+
+impl Timeline {
+    /// Judges an event by the state of the group at its position. A control
+    /// event must be among those the timeline was built from.
+    pub fn verdict(&self, event: &VerifiedEvent, target: Option<&TargetInfo>) -> Verdict {
+        match self.control_verdict(&event.id) {
+            Some(Ok(())) => Verdict::Accept,
+            Some(Err(reason)) => Verdict::Reject(reason),
+            None => self
+                .content_verdict(event, target)
+                .unwrap_or_else(Verdict::Reject),
+        }
+    }
+
+    fn content_verdict(
+        &self,
+        event: &VerifiedEvent,
+        target: Option<&TargetInfo>,
+    ) -> Result<Verdict, Reject> {
+        let EventContent {
+            group,
+            author,
+            device,
+            seq,
+            channel,
+            ..
+        } = &event.content;
+        if *group != self.group() {
+            return Err(Reject::WrongGroup);
+        }
+        let role = match self.status_at(author, &event.order_key()) {
+            Status::Active(role) => role,
+            Status::Suspended(_) => return Err(Reject::Suspended),
+            Status::NotMember => return Err(Reject::NotMember),
+        };
+        if !self.device_ok(author, device, *seq) {
+            return Err(Reject::BadDevice);
+        }
+        let body = event.body().map_err(|_| Reject::BadBody)?;
+
+        let needs_channel = match &body {
+            Body::Unknown => return Ok(Verdict::AcceptHidden),
+            Body::ChannelCreate { .. } | Body::ProfileUpdate { .. } | Body::FileBlock { .. } => {
+                false
+            }
+            _ => true,
+        };
+        match (needs_channel, channel) {
+            (true, None) => return Err(Reject::NoChannel),
+            (false, Some(_)) => return Err(Reject::ChannelNotAllowed),
+            _ => {}
+        }
+
+        let is_admin = role == Role::Admin;
+        match body {
+            Body::ChannelDelete | Body::FileBlock { .. } if !is_admin => Err(Reject::NotAdmin),
+            Body::MessageEdit { target: id, .. } => match target {
+                None => Ok(Verdict::NeedTarget(id)),
+                Some(target) if target.author == *author => Ok(Verdict::Accept),
+                Some(_) => Err(Reject::NotAuthor),
+            },
+            Body::MessageDelete { target: id } => match target {
+                None => Ok(Verdict::NeedTarget(id)),
+                Some(target) if target.author == *author || is_admin => Ok(Verdict::Accept),
+                Some(_) => Err(Reject::NotAuthor),
+            },
+            _ => Ok(Verdict::Accept),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::{Actor, two_member_group};
+    use crate::*;
+
+    const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
+    const TARGET: EventId = EventId([8; 32]);
+
+    fn message() -> Body {
+        Body::MessageCreate {
+            text: "привет".into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        }
+    }
+
+    fn edit() -> Body {
+        Body::MessageEdit {
+            target: TARGET,
+            text: "пока".into(),
+        }
+    }
+
+    fn delete() -> Body {
+        Body::MessageDelete { target: TARGET }
+    }
+
+    fn profile() -> Body {
+        Body::ProfileUpdate {
+            name: "Боря".into(),
+            avatar: None,
+        }
+    }
+
+    /// One valid content event of every kind, with the channel it needs.
+    fn content_events() -> Vec<(Option<ChannelId>, Body)> {
+        let (hash, emoji) = (BlobHash([4; 32]), String::from("🔥"));
+        let reaction = emoji.clone();
+        vec![
+            (CHANNEL, message()),
+            (CHANNEL, edit()),
+            (CHANNEL, delete()),
+            (
+                CHANNEL,
+                Body::ReactionAdd {
+                    target: TARGET,
+                    emoji,
+                },
+            ),
+            (
+                CHANNEL,
+                Body::ReactionRemove {
+                    target: TARGET,
+                    emoji: reaction,
+                },
+            ),
+            (
+                CHANNEL,
+                Body::FileAnnounce {
+                    hash,
+                    name: "кот.png".into(),
+                    size: 1,
+                    mime: "image/png".into(),
+                    preview: None,
+                },
+            ),
+            (
+                CHANNEL,
+                Body::ChannelRename {
+                    name: "кино".into(),
+                },
+            ),
+            (CHANNEL, Body::ChannelDelete),
+            (
+                None,
+                Body::ChannelCreate {
+                    name: "игры".into(),
+                    kind: ChannelKind::Text,
+                },
+            ),
+            (None, profile()),
+            (None, Body::FileBlock { hash }),
+        ]
+    }
+
+    fn by(author: &Actor) -> TargetInfo {
+        TargetInfo {
+            author: author.user.id(),
+        }
+    }
+
+    #[test]
+    fn member_message_is_accepted() {
+        let (g, _, mut borya, events) = two_member_group();
+        let ev = borya.emit(g, CHANNEL, message(), 4_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&ev, None), Verdict::Accept);
+    }
+
+    #[test]
+    fn admin_may_send_every_kind() {
+        let (g, mut anya, _, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        for (channel, body) in content_events() {
+            let ev = anya.emit(g, channel, body, 4_000);
+            let verdict = t.verdict(&ev, Some(&by(&anya)));
+            assert_eq!(verdict, Verdict::Accept, "{}", ev.content.kind);
+        }
+    }
+
+    #[test]
+    fn message_after_removal_is_rejected_but_earlier_kept() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let before = borya.emit(g, CHANNEL, message(), 4_000);
+        let user = borya.user.id();
+        events.push(anya.emit(g, None, Body::MemberRemove { user }, 5_000));
+        let after = borya.emit(g, CHANNEL, message(), 6_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&before, None), Verdict::Accept);
+        let rejected = Verdict::Reject(Reject::NotMember);
+        assert_eq!(t.verdict(&after, None), rejected);
+    }
+
+    #[test]
+    fn suspended_member_message_is_rejected() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let body = Body::MemberSuspend {
+            user: borya.user.id(),
+            suspended: true,
+        };
+        events.push(anya.emit(g, None, body, 4_000));
+        let ev = borya.emit(g, CHANNEL, message(), 5_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&ev, None), Verdict::Reject(Reject::Suspended));
+    }
+
+    #[test]
+    fn edit_only_by_author() {
+        let (g, mut anya, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let by_borya = borya.emit(g, CHANNEL, edit(), 4_000);
+        let by_admin = anya.emit(g, CHANNEL, edit(), 4_000);
+        let rejected = Verdict::Reject(Reject::NotAuthor);
+        assert_eq!(t.verdict(&by_borya, Some(&by(&borya))), Verdict::Accept);
+        assert_eq!(t.verdict(&by_borya, Some(&by(&anya))), rejected);
+        assert_eq!(t.verdict(&by_admin, Some(&by(&borya))), rejected);
+    }
+
+    #[test]
+    fn delete_by_author_or_admin() {
+        let (g, mut anya, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let by_borya = borya.emit(g, CHANNEL, delete(), 4_000);
+        let by_admin = anya.emit(g, CHANNEL, delete(), 4_000);
+        let rejected = Verdict::Reject(Reject::NotAuthor);
+        assert_eq!(t.verdict(&by_admin, Some(&by(&borya))), Verdict::Accept);
+        assert_eq!(t.verdict(&by_borya, Some(&by(&borya))), Verdict::Accept);
+        assert_eq!(t.verdict(&by_borya, Some(&by(&anya))), rejected);
+    }
+
+    #[test]
+    fn edit_with_unknown_target_waits() {
+        let (g, _, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        for body in [edit(), delete()] {
+            let ev = borya.emit(g, CHANNEL, body, 4_000);
+            assert_eq!(t.verdict(&ev, None), Verdict::NeedTarget(TARGET));
+        }
+    }
+
+    #[test]
+    fn channel_delete_and_file_block_need_admin() {
+        let (g, _, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let hash = BlobHash([4; 32]);
+        for (channel, body) in [
+            (CHANNEL, Body::ChannelDelete),
+            (None, Body::FileBlock { hash }),
+        ] {
+            let ev = borya.emit(g, channel, body, 4_000);
+            assert_eq!(t.verdict(&ev, None), Verdict::Reject(Reject::NotAdmin));
+        }
+    }
+
+    #[test]
+    fn admin_rights_are_those_at_the_moment_of_the_event() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let early = borya.emit(g, CHANNEL, Body::ChannelDelete, 4_000);
+        let body = Body::MemberRole {
+            user: borya.user.id(),
+            role: Role::Admin,
+        };
+        events.push(anya.emit(g, None, body, 5_000));
+        let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 6_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&early, None), Verdict::Reject(Reject::NotAdmin));
+        assert_eq!(t.verdict(&late, None), Verdict::Accept);
+    }
+
+    #[test]
+    fn unknown_kind_from_member_is_hidden_not_rejected() {
+        let (g, _, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let poll = |actor: &mut Actor| {
+            let mut content = actor.emit(g, None, profile(), 4_000).content;
+            content.kind = "poll.create".into();
+            actor.sign(&content)
+        };
+        let hidden = t.verdict(&poll(&mut borya), None);
+        assert_eq!(hidden, Verdict::AcceptHidden);
+        let outsider = t.verdict(&poll(&mut Actor::new(3, 3)), None);
+        assert_eq!(outsider, Verdict::Reject(Reject::NotMember));
+    }
+
+    #[test]
+    fn control_event_of_a_newer_schema_is_hidden() {
+        let (g, _, mut borya, mut events) = two_member_group();
+        let user = borya.user.id();
+        let leave = borya.emit(g, None, Body::MemberRemove { user }, 4_000);
+        let content = EventContent {
+            v: EVENT_SCHEMA_V + 1,
+            ..leave.content
+        };
+        let newer = borya.sign(&content);
+        events.push(newer.clone());
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&newer, None), Verdict::AcceptHidden);
+        assert_eq!(t.members().len(), 2);
+    }
+
+    #[test]
+    fn undecodable_body_is_rejected() {
+        let (g, _, mut borya, events) = two_member_group();
+        let mut content = borya.emit(g, CHANNEL, message(), 4_000).content;
+        content.body.truncate(3);
+        let t = Timeline::build(g, &events);
+        let verdict = t.verdict(&borya.sign(&content), None);
+        assert_eq!(verdict, Verdict::Reject(Reject::BadBody));
+    }
+
+    #[test]
+    fn event_from_revoked_device_after_last_seq_is_rejected() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let kept = borya.emit(g, CHANNEL, message(), 4_000);
+        // Written before the revocation, but with a number past the cut.
+        let cut = borya.emit(g, CHANNEL, message(), 4_500);
+        let body = Body::DeviceRevoke {
+            device: borya.device.id(),
+            last_valid_seq: kept.content.seq,
+        };
+        events.push(anya.emit(g, None, body, 5_000));
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&kept, None), Verdict::Accept);
+        assert_eq!(t.verdict(&cut, None), Verdict::Reject(Reject::BadDevice));
+    }
+
+    #[test]
+    fn event_for_other_group_is_rejected() {
+        let (g, _, mut borya, events) = two_member_group();
+        let ev = borya.emit(GroupId([0; 32]), CHANNEL, message(), 4_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&ev, None), Verdict::Reject(Reject::WrongGroup));
+    }
+
+    #[test]
+    fn channel_rules_are_enforced() {
+        let (g, mut anya, _, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        for (channel, body) in content_events() {
+            let (wrong, reason) = match channel {
+                Some(_) => (None, Reject::NoChannel),
+                None => (CHANNEL, Reject::ChannelNotAllowed),
+            };
+            let ev = anya.emit(g, wrong, body, 4_000);
+            let verdict = t.verdict(&ev, Some(&by(&anya)));
+            assert_eq!(verdict, Verdict::Reject(reason), "{}", ev.content.kind);
+        }
+    }
+
+    #[test]
+    fn control_events_get_the_verdict_of_the_timeline() {
+        let (g, _, mut borya, mut events) = two_member_group();
+        let user = UserId([3; 32]);
+        let via = Admission::ByAdmin;
+        let bad = borya.emit(g, None, Body::MemberAdd { user, via }, 4_000);
+        events.push(bad.clone());
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&events[1], None), Verdict::Accept);
+        assert_eq!(t.verdict(&bad, None), Verdict::Reject(Reject::NotAdmin));
+    }
+}

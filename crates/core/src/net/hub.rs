@@ -362,16 +362,29 @@ impl News {
             members: group_changed,
         };
         for event in events {
-            let kind = event.content.kind.as_str();
-            if aravan_protocol::is_control_kind(kind) {
+            if aravan_protocol::is_control_kind(&event.content.kind) {
                 (news.group, news.members) = (true, true);
-            } else if !kind.starts_with("message.") {
-                news.group = true;
-            } else if let Some((_, Stored::Accepted)) = journal.store().event(&event.id)? {
-                news.messages.push(match event.body() {
-                    Ok(Body::MessageEdit { target, .. } | Body::MessageDelete { target }) => target,
-                    _ => event.id,
-                });
+                continue;
+            }
+            let message = match event.body() {
+                Ok(Body::MessageCreate { .. }) => event.id,
+                Ok(
+                    Body::MessageEdit { target, .. }
+                    | Body::MessageDelete { target }
+                    | Body::ReactionAdd { target, .. }
+                    | Body::ReactionRemove { target, .. },
+                ) => target,
+                // Nothing to show yet.
+                Ok(Body::FileAnnounce { .. } | Body::FileBlock { .. } | Body::Unknown) | Err(_) => {
+                    continue;
+                }
+                Ok(_) => {
+                    news.group = true;
+                    continue;
+                }
+            };
+            if journal.store().status(&event.id)? == Some(Stored::Accepted) {
+                news.messages.push(message);
             }
         }
         Ok(news)
@@ -391,6 +404,30 @@ mod tests {
             mentions: vec![],
             attachments: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn reaction_is_about_a_message_and_not_about_the_group() {
+        let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
+        let config = NetConfig::default();
+        let store = Store::open_in_memory().unwrap();
+        let journal = Journal::create(store, &identity, "g", (config.now_ms)()).unwrap();
+        let channel = Some(journal.channels().unwrap()[0].id);
+        let hub = Hub::new(journal, identity, config);
+        let mut events = hub.events.subscribe();
+        let target = hub.write(channel, message("привет")).await.unwrap().id;
+        let emoji = "🔥".to_string();
+        let add = Body::ReactionAdd {
+            target,
+            emoji: emoji.clone(),
+        };
+        hub.write(channel, add).await.unwrap();
+        let remove = Body::ReactionRemove { target, emoji };
+        hub.write(channel, remove).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(events.try_recv(), Ok(CoreEvent::Message(target)));
+        }
+        assert!(events.try_recv().is_err());
     }
 
     /// The disk is full. The big message does not fit, and the small one waits

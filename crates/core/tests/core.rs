@@ -591,3 +591,38 @@ async fn old_history_is_set_aside_and_not_deleted() {
         .unwrap();
     assert!(found, "the old messages are gone");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_mark_survives_a_restart() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    say(&anya, "давно").await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    assert_eq!(anya.group_name().await.unwrap(), "Друзья");
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    let channel = channel(&borya).await;
+    let unread = async |core: &Core| {
+        let unread = core.unread().await.unwrap();
+        unread.get(&channel).copied().unwrap_or(0)
+    };
+    assert_eq!(
+        unread(&borya).await,
+        0,
+        "what was here before us is not news"
+    );
+
+    say(&anya, "раз").await;
+    eventually("the message arrives", || async {
+        unread(&borya).await == 1
+    })
+    .await;
+    assert_eq!(unread(&anya).await, 0, "our own message is not news");
+    borya.mark_read(channel).await.unwrap();
+    assert_eq!(unread(&borya).await, 0);
+    borya.stop().await;
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(unread(&borya).await, 0);
+    let last = messages(&borya).await.pop().unwrap();
+    let found = borya.message(last.id).await.unwrap();
+    assert_eq!(found, Some((channel, last)));
+}

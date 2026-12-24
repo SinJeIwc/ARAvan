@@ -1,5 +1,6 @@
 //! What the window and the terminal use.
 
+use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -192,6 +193,7 @@ impl Core {
             }
             return Err(e.into());
         }
+        node.journal(|journal| journal.mark_all_read()).await??;
         Ok(node)
     }
 
@@ -238,6 +240,10 @@ impl Core {
         Ok(self.node.journal(f).await??)
     }
 
+    pub async fn group_name(&self) -> Result<String, CoreError> {
+        self.read(|journal| journal.group_name()).await
+    }
+
     pub async fn channels(&self) -> Result<Vec<Channel>, CoreError> {
         self.read(|journal| journal.channels()).await
     }
@@ -255,6 +261,22 @@ impl Core {
     ) -> Result<Vec<Message>, CoreError> {
         self.read(move |journal| journal.messages(&channel, before, limit))
             .await
+    }
+
+    /// `None` if there is no such message or it is not accepted.
+    pub async fn message(&self, id: EventId) -> Result<Option<(ChannelId, Message)>, CoreError> {
+        self.read(move |journal| journal.message(&id)).await
+    }
+
+    /// How many messages of others the person has not seen, by channel.
+    pub async fn unread(&self) -> Result<HashMap<ChannelId, usize>, CoreError> {
+        let me = self.user();
+        self.read(move |journal| journal.unread(&me)).await
+    }
+
+    /// The person is looking at the last message of this channel.
+    pub async fn mark_read(&self, channel: ChannelId) -> Result<(), CoreError> {
+        self.read(move |journal| journal.mark_read(&channel)).await
     }
 
     pub async fn peers(&self) -> Result<Vec<Peer>, CoreError> {

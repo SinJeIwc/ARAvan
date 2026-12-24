@@ -3,12 +3,12 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    Body, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange, SignedEvent, UserId,
-    VerifiedEvent, VersionVector,
+    Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange, SignedEvent,
+    UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 /// `pos` sorts like `(hlc, id)`, see [`pos`]. `target` is the message that an
 /// edit, a deletion or a reaction is about.
@@ -31,6 +31,12 @@ const SCHEMA: &str = "
     CREATE INDEX events_target ON events (target);
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 ";
+
+/// How far the person has read a channel, on this computer only. `seen` is the
+/// rowid of an event: rowids grow in the order of arrival, so a message that
+/// was written long ago but came just now is still new. (`VACUUM` would
+/// renumber them, do not run it.)
+const READS: &str = "CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -78,15 +84,17 @@ impl Store {
         db.pragma_update(None, "fullfsync", "ON")?;
         db.pragma_update(None, "checkpoint_fullfsync", "ON")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        match version {
-            0 => {
-                let tx = db.transaction()?;
+        if !(0..=SCHEMA_VERSION).contains(&version) {
+            return Err(StoreError::NewerSchema);
+        }
+        if version < SCHEMA_VERSION {
+            let tx = db.transaction()?;
+            if version < 1 {
                 tx.execute_batch(SCHEMA)?;
-                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-                tx.commit()?;
             }
-            SCHEMA_VERSION => {}
-            _ => return Err(StoreError::NewerSchema),
+            tx.execute_batch(READS)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            tx.commit()?;
         }
         Ok(Store { db })
     }
@@ -279,6 +287,43 @@ impl Store {
         Ok(VersionVector::from_heads(heads))
     }
 
+    /// Messages of others that came to a channel after it was read, or after it
+    /// was created if nobody has opened it.
+    pub fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<usize, StoreError> {
+        let mark = "SELECT COALESCE((SELECT seen FROM reads WHERE channel = ?1),
+                                    (SELECT rowid FROM events WHERE id = ?1), 0)";
+        let channel = &channel.0.0[..];
+        let mut query = self.db.prepare_cached(mark)?;
+        let seen: i64 = query.query_row([channel], |row| row.get(0))?;
+        // The plus keeps SQLite on the rowids: there are few after the mark,
+        // and many in the channel.
+        let count = "SELECT COUNT(*) FROM events AS message
+                     WHERE rowid > ?1 AND +channel = ?2 AND kind = 'message.create'
+                     AND status = ?3 AND author <> ?4 AND NOT EXISTS (
+                         SELECT 1 FROM events AS change WHERE change.target = message.id
+                         AND change.kind = 'message.delete' AND change.status = ?3
+                     )";
+        let accepted = Stored::Accepted as i64;
+        let mut query = self.db.prepare_cached(count)?;
+        let count: i64 = query.query_row(params![seen, channel, accepted, &me.0[..]], |row| {
+            row.get(0)
+        })?;
+        Ok(usize::try_from(count).unwrap_or(usize::MAX))
+    }
+
+    /// Everything that is in the channel now has been seen. `None` is for all
+    /// channels.
+    pub fn mark_read(&self, channel: Option<&ChannelId>) -> Result<(), StoreError> {
+        let sql = "INSERT INTO reads (channel, seen)
+                   SELECT channel, MAX(rowid) FROM events
+                   WHERE channel IS NOT NULL AND (?1 IS NULL OR channel = ?1)
+                   GROUP BY channel
+                   ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
+        let channel = channel.map(|channel| &channel.0.0[..]);
+        self.db.prepare_cached(sql)?.execute([channel])?;
+        Ok(())
+    }
+
     pub(crate) fn select(
         &self,
         rest: &str,
@@ -469,6 +514,28 @@ mod tests {
             let head = heads.head(&actor.user.id(), &actor.device.id());
             assert_eq!(head, actor.head);
         }
+    }
+
+    #[test]
+    fn old_database_is_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let (group, _, _, events) = two_member_group();
+        let mut store = Store::open(&path).unwrap();
+        store.set_group(group).unwrap();
+        store.insert(&events[0], Stored::Accepted).unwrap();
+        // What the first version left behind.
+        store
+            .batch("DROP TABLE reads; PRAGMA user_version = 1")
+            .unwrap();
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.group().unwrap(), Some(group));
+        assert_eq!(all(&store), [(events[0].id, Stored::Accepted)]);
+        store.batch("SELECT * FROM reads").unwrap();
+        drop(store);
+        assert!(Store::open(&path).is_ok());
     }
 
     #[test]

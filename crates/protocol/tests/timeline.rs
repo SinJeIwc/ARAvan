@@ -610,6 +610,29 @@ fn newcomer_with_a_slow_clock_joins_after_correcting_it() {
 }
 
 #[test]
+fn events_of_a_refused_device_belong_to_the_history_of_a_known_person() {
+    let (g, mut anya, _, mut events) = two_member_group();
+    let mut gena = Actor::new(4, 4);
+    let (user, device) = (gena.user.id(), gena.device.id());
+    events.push(gena.add_device(g, 4_000));
+    let t = Timeline::build(g, &events);
+    assert!(!t.belongs(&user, &device), "nobody has let them in");
+    events.push(anya.emit(g, None, add(&gena), 5_000));
+    let t = Timeline::build(g, &events);
+    assert!(!t.has_device(&user, &device) && t.belongs(&user, &device));
+    // Under the name of Gena, but without a certificate.
+    let mut liar = Actor::new(3, 9);
+    let cert = liar.user.certify(g, liar.device.id());
+    let hlc = Hlc { ms: 6_000, c: 0 };
+    let body = Body::DeviceAdd { cert };
+    let content = EventContent::new(g, user, liar.device.id(), None, hlc, None, &body);
+    events.push(liar.sign(&content.unwrap()));
+    liar.head = None;
+    let t = Timeline::build(g, &events);
+    assert!(!t.belongs(&user, &liar.device.id()));
+}
+
+#[test]
 fn control_events_do_not_name_a_channel() {
     let (g, mut anya, borya, mut events) = two_member_group();
     let odd = anya.emit(g, CHANNEL, remove(&borya), 4_000);

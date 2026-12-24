@@ -1,6 +1,6 @@
 //! What all sessions of this device share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -27,6 +27,10 @@ pub(crate) struct Hub {
     /// Old events are asked from one peer at a time, or everyone would send
     /// the same history to someone who comes back after a month.
     pub catch_up: Arc<Semaphore>,
+    /// Changes when a peer has nothing more for us.
+    pub caught_up: watch::Sender<u64>,
+    /// Devices that are being let in: nobody knows them yet.
+    guests: Mutex<HashSet<DeviceId>>,
     sessions: Mutex<HashMap<DeviceId, Live>>,
     next_session: AtomicU64,
 }
@@ -53,6 +57,8 @@ impl Hub {
             events: broadcast::channel(1024).0,
             news: watch::channel(0).0,
             catch_up: Arc::new(Semaphore::new(1)),
+            caught_up: watch::channel(0).0,
+            guests: Mutex::default(),
             sessions: Mutex::default(),
             next_session: AtomicU64::new(0),
         }
@@ -69,6 +75,10 @@ impl Hub {
 
     pub async fn have(&self) -> Result<VersionVector, SessionEnd> {
         Ok(self.desk.run(|journal| journal.have().clone()).await?)
+    }
+
+    pub async fn offer(&self) -> Result<VersionVector, SessionEnd> {
+        Ok(self.desk.run(|journal| journal.offer()).await?)
     }
 
     pub async fn is_welcome(&self, device: DeviceId) -> Result<bool, SessionEnd> {
@@ -150,14 +160,25 @@ impl Hub {
         }
     }
 
+    /// Talks to a device although it is not in the group yet.
+    pub fn expect_guest(&self, device: DeviceId) {
+        self.guests.lock().unwrap().insert(device);
+    }
+
     async fn close_unwelcome(&self) {
         let devices = self.connected();
-        let filter = move |journal: &mut Journal| -> Vec<DeviceId> {
-            let unwelcome = devices.into_iter().filter(|d| !journal.is_welcome(d));
-            unwelcome.collect()
+        let split = move |journal: &mut Journal| -> (Vec<DeviceId>, Vec<DeviceId>) {
+            devices.into_iter().partition(|d| journal.is_welcome(d))
         };
-        for device in self.desk.run(filter).await.unwrap_or_default() {
-            if let Some(live) = self.sessions.lock().unwrap().get(&device) {
+        let (welcome, unwelcome) = self.desk.run(split).await.unwrap_or_default();
+        let mut guests = self.guests.lock().unwrap();
+        for device in welcome {
+            // From now on it can be removed like anyone else.
+            guests.remove(&device);
+        }
+        let sessions = self.sessions.lock().unwrap();
+        for device in unwelcome.iter().filter(|d| !guests.contains(d)) {
+            if let Some(live) = sessions.get(device) {
                 close(&live.connection, &SessionEnd::NotWelcome);
             }
         }
@@ -221,6 +242,7 @@ impl Drop for Registered {
         {
             sessions.remove(&self.device);
             drop(sessions);
+            self.hub.guests.lock().unwrap().remove(&self.device);
             self.hub.emit(CoreEvent::PeerDisconnected(self.device));
         }
     }

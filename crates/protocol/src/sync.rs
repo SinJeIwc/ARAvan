@@ -108,6 +108,11 @@ impl VersionVector {
         Advance::Applied
     }
 
+    /// Drops the devices for which `keep` is false.
+    pub fn retain(&mut self, mut keep: impl FnMut(&UserId, &DeviceId) -> bool) {
+        self.0.retain(|(user, device), _| keep(user, device));
+    }
+
     /// Remembers that the peer has this event of a device, and so all before it.
     pub fn note(&mut self, event: &VerifiedEvent) {
         let log = (event.content.author, event.content.device);

@@ -3,6 +3,7 @@
 mod desk;
 mod frame;
 mod hub;
+mod join;
 mod session;
 
 use std::fmt;
@@ -23,10 +24,14 @@ use crate::identity::Identity;
 use crate::journal::{Journal, JournalError};
 pub use desk::Stopped;
 use hub::Hub;
+pub use join::{How, JoinError};
 
 /// The version is not a part of it: peers with different versions have to
 /// connect to find out who needs an update.
 pub const SYNC_ALPN: &[u8] = b"aravan/sync";
+
+/// For devices that are not in the group yet.
+pub const JOIN_ALPN: &[u8] = b"aravan/join";
 
 #[derive(Clone, Debug)]
 pub enum Network {
@@ -170,6 +175,7 @@ impl Node {
         let hub = Arc::new(Hub::new(journal, identity, config));
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
+            .accept(JOIN_ALPN, JoinHandler(hub.clone()))
             .spawn();
         Ok(Node {
             hub,
@@ -239,6 +245,11 @@ fn device_of(key: PublicKey) -> DeviceId {
     DeviceId(*key.as_bytes())
 }
 
+/// Fails for an id that is not a public key: it came from a damaged link.
+fn endpoint_id(device: DeviceId) -> Result<PublicKey, SessionEnd> {
+    PublicKey::from_bytes(&device.0).map_err(SessionEnd::network)
+}
+
 struct SyncHandler(Arc<Hub>);
 
 impl fmt::Debug for SyncHandler {
@@ -250,6 +261,21 @@ impl fmt::Debug for SyncHandler {
 impl ProtocolHandler for SyncHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         session::accept(self.0.clone(), connection).await;
+        Ok(())
+    }
+}
+
+struct JoinHandler(Arc<Hub>);
+
+impl fmt::Debug for JoinHandler {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("JoinHandler")
+    }
+}
+
+impl ProtocolHandler for JoinHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        join::admit(self.0.clone(), connection).await;
         Ok(())
     }
 }

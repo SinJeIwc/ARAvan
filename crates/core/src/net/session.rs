@@ -23,7 +23,7 @@ use crate::journal::Journal;
 const CHUNK: usize = 256;
 
 /// How long to wait for a peer to read our last words.
-const FAREWELL: Duration = Duration::from_secs(1);
+pub(super) const FAREWELL: Duration = Duration::from_secs(1);
 
 /// The other side has opened the connection.
 pub(crate) async fn accept(hub: Arc<Hub>, connection: Connection) {
@@ -50,18 +50,29 @@ pub(crate) async fn dial(hub: Arc<Hub>, connection: Connection) -> Result<(), Se
     let streams = connection.open_bi().await;
     let streams = streams.map_err(|e| SessionEnd::from_close(&e))?;
     let (agreed, answer) = oneshot::channel();
-    tokio::spawn(async move {
-        let device = device_of(connection.remote_id());
-        let own = hub.identity.device.id();
-        let end = run(hub, connection.clone(), streams, own, Some(agreed)).await;
-        tracing::debug!(?device, "session is over: {end}");
-        close(&connection, &end);
-        let _ = timeout(FAREWELL, connection.closed()).await;
-    });
+    spawn(hub, connection, streams, Some(agreed));
     answer.await.unwrap_or(Err(SessionEnd::Closed))
 }
 
-type Agreed = Option<oneshot::Sender<Result<(), SessionEnd>>>;
+/// Runs a session in the background, on a connection that we have opened.
+pub(crate) fn spawn(
+    hub: Arc<Hub>,
+    connection: Connection,
+    streams: (SendStream, RecvStream),
+    agreed: Agreed,
+) -> JoinHandle<SessionEnd> {
+    tokio::spawn(async move {
+        let device = device_of(connection.remote_id());
+        let own = hub.identity.device.id();
+        let end = run(hub, connection.clone(), streams, own, agreed).await;
+        tracing::debug!(?device, "session is over: {end}");
+        close(&connection, &end);
+        let _ = timeout(FAREWELL, connection.closed()).await;
+        end
+    })
+}
+
+pub(crate) type Agreed = Option<oneshot::Sender<Result<(), SessionEnd>>>;
 
 /// Runs a session on an open stream until it ends. `agreed` learns whether
 /// both sides want to talk.
@@ -248,7 +259,7 @@ impl Session {
         let patience = self.hub.config.patience;
         let mut news = self.hub.news.subscribe();
         // What we have told the peer about; anything after that is news.
-        let mut announced = self.hub.have().await?;
+        let mut announced = self.hub.offer().await?;
         self.say(&SyncMsg::Have(announced.clone())).await?;
         // What the peer has, as far as we know.
         let mut theirs = VersionVector::default();
@@ -278,6 +289,9 @@ impl Session {
                             // If the last answer brought nothing, asking again
                             // will not help.
                             hungry = missing && asked.as_ref() != Some(&ours);
+                            if !hungry {
+                                self.hub.caught_up.send_modify(|count| *count += 1);
+                            }
                         }
                         SyncMsg::Want(ranges) => {
                             let find = move |journal: &mut Journal| journal.outgoing(&ranges);
@@ -327,7 +341,7 @@ impl Session {
                 changed = news.changed() => {
                     changed.map_err(|_| SessionEnd::Stopped)?;
                     news.mark_unchanged();
-                    let ours = self.hub.have().await?;
+                    let ours = self.hub.offer().await?;
                     let mut fresh = announced.missing_from(&ours);
                     announced = ours;
                     fresh.retain_mut(|range| {
@@ -366,7 +380,7 @@ impl Session {
             None => Ok(None),
             Some(Out::Batch(message)) => Ok(Some(message)),
             Some(Out::Want(ranges)) => Ok(Some(SyncMsg::Want(ranges))),
-            Some(Out::Have) => Ok(Some(SyncMsg::Have(self.hub.have().await?))),
+            Some(Out::Have) => Ok(Some(SyncMsg::Have(self.hub.offer().await?))),
             Some(Out::Events(mut ids)) => {
                 let chunk: Vec<EventId> = ids.drain(..ids.len().min(CHUNK)).collect();
                 if !ids.is_empty() {

@@ -153,6 +153,14 @@ impl Journal {
         &self.have
     }
 
+    /// What we tell others we have. A device that turned out to be a stranger
+    /// stays on our disk, but we do not spread its events.
+    pub fn offer(&self) -> VersionVector {
+        let mut offer = self.have.clone();
+        offer.retain(|user, device| *device == self.own || self.timeline.belongs(user, device));
+        offer
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }
@@ -255,7 +263,7 @@ impl Journal {
             };
             self.clock.observe(event.content.hlc, now_ms);
             let log = (event.content.author, event.content.device);
-            if self.timeline.has_device(&log.0, &log.1) {
+            if self.timeline.belongs(&log.0, &log.1) {
                 self.append(event, &mut out)?;
             } else {
                 let control = is_control_kind(&event.content.kind);
@@ -323,7 +331,7 @@ impl Journal {
             ready.insert(*log, run);
         }
         let trial = Timeline::build(self.group, &control);
-        ready.retain(|log, run| !run.is_empty() && trial.has_device(&log.0, &log.1));
+        ready.retain(|log, run| !run.is_empty() && trial.belongs(&log.0, &log.1));
         if ready.is_empty() {
             return Ok(());
         }
@@ -646,12 +654,78 @@ mod tests {
         let device = gena.add_device(group, 6_000);
         let mut journal = watcher(group);
         give(&mut journal, std::slice::from_ref(&refused));
-        give(&mut journal, &events);
         assert_eq!(status(&journal, &refused), None);
+        // Now Gena is known, and what they wrote belongs in the history.
+        give(&mut journal, &events);
+        assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
+        assert!(!journal.is_welcome(&gena.device.id()));
         give(&mut journal, std::slice::from_ref(&device));
         assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
         assert_eq!(status(&journal, &device), Some(Stored::Accepted));
         assert!(journal.is_welcome(&gena.device.id()));
+    }
+
+    /// Anya removes Borya while he restores himself through someone who has not
+    /// heard of it. His new device is refused, but his word about the old one
+    /// has to count for everyone, whatever they hear first.
+    #[test]
+    fn revocation_from_a_refused_device_counts_for_everyone() {
+        let (group, mut anya, mut borya, mut events) = two_member_group();
+        let kept = borya.emit(group, CHANNEL, message("это я"), 4_000);
+        let thief = borya.emit(group, CHANNEL, message("а это вор"), 4_500);
+        events.extend([kept.clone(), thief.clone()]);
+        let user = borya.user.id();
+        let removed = anya.emit(group, None, Body::MemberRemove { user }, 5_000);
+        let mut new = Actor::new(2, 5);
+        let (device, last_valid_seq) = (borya.device.id(), kept.content.seq);
+        let sig = new.user.sign_revocation(group, device, last_valid_seq);
+        let revoke = Body::DeviceRevoke {
+            device,
+            last_valid_seq,
+            owner_sig: Some(sig),
+        };
+        let recovery = [
+            new.add_device(group, 5_100),
+            new.emit(group, None, revoke, 5_200),
+        ];
+
+        let (mut a, mut b) = (watcher(group), watcher(group));
+        give(&mut a, &events);
+        give(&mut a, &[removed.clone()]);
+        give(&mut a, &recovery);
+        give(&mut b, &events);
+        give(&mut b, &recovery);
+        give(&mut b, &[removed]);
+        assert_eq!(status(&a, &kept), Some(Stored::Accepted));
+        assert_eq!(status(&a, &thief), Some(Stored::Rejected));
+        assert_eq!(statuses(&a), statuses(&b));
+        assert_eq!(a.offer(), b.offer());
+    }
+
+    /// Two members let in two people with one invite. Whoever loses is a
+    /// stranger again, and nobody spreads what they wrote.
+    #[test]
+    fn events_of_the_loser_of_an_invite_race_are_not_offered() {
+        let (group, mut anya, mut borya, events) = two_member_group();
+        let issued = Hlc { ms: 3_500, c: 0 };
+        let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
+        let mut join = |admits: &mut Actor, who: &Actor, now| {
+            let (user, invite) = (who.user.id(), ticket.invite.clone());
+            let secret = ticket.secret;
+            let via = Admission::Invite { invite, secret };
+            admits.emit(group, None, Body::MemberAdd { user, via }, now)
+        };
+        let (vasya, mut gena) = (Actor::new(3, 3), Actor::new(4, 4));
+        let first = join(&mut anya, &vasya, 4_000);
+        let second = join(&mut borya, &gena, 4_001);
+        let device = gena.add_device(group, 4_100);
+        let mut journal = watcher(group);
+        give(&mut journal, &events);
+        give(&mut journal, &[second, device]);
+        let log = (gena.user.id(), gena.device.id());
+        assert!(journal.offer().head(&log.0, &log.1).is_some());
+        give(&mut journal, &[first]);
+        assert!(journal.offer().head(&log.0, &log.1).is_none());
     }
 
     #[test]

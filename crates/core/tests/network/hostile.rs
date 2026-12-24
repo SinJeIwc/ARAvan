@@ -1,0 +1,273 @@
+//! Peers that lie, hang up, drip or knock where they should not.
+
+use super::joining::join;
+use super::*;
+
+async fn say(send: &mut iroh::endpoint::SendStream, message: &SyncMsg) {
+    let bytes = message.encode().unwrap();
+    let len = (bytes.len() as u32).to_le_bytes();
+    // The other side may hang up at any moment.
+    let _ = send.write_all(&len).await;
+    let _ = send.write_all(&bytes).await;
+}
+
+async fn hear(recv: &mut iroh::endpoint::RecvStream) -> Option<SyncMsg> {
+    let mut len = [0; 4];
+    recv.read_exact(&mut len).await.ok()?;
+    let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
+    recv.read_exact(&mut bytes).await.ok()?;
+    SyncMsg::decode(&bytes).ok()
+}
+
+fn hello(group: GroupId, now_ms: u64) -> SyncMsg {
+    SyncMsg::Hello {
+        version: PROTOCOL_VERSION,
+        group,
+        app: "x".into(),
+        now_ms,
+    }
+}
+
+async fn is_cut_off(node: &Node, device: DeviceId) {
+    eventually("the device is cut off", || async {
+        !node.connected().contains(&device)
+    })
+    .await;
+}
+
+/// The owner of the device is still a member, so being a guest must not
+/// protect it.
+#[tokio::test(flavor = "multi_thread")]
+async fn revoked_device_that_came_through_the_side_door_is_cut_off() {
+    let mut members = group_of(2);
+    let borya = members.pop().unwrap();
+    let device = borya.identity.device.id();
+    let thief = borya.start().await;
+    let anya = members.pop().unwrap().start().await;
+    join(&thief, &[&anya], How::Recovery).await.unwrap();
+    assert_eq!(anya.connected(), [device]);
+    let revoke = Body::DeviceRevoke {
+        device,
+        last_valid_seq: 1,
+        owner_sig: None,
+    };
+    anya.write(None, revoke).await.unwrap();
+    is_cut_off(&anya, device).await;
+    let secret = anya.write(CHANNEL, message("не для вора")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let known = history(&thief).await;
+    assert!(known.iter().all(|(id, _)| *id != secret.id));
+}
+
+/// Borya has introduced himself to Vasya, and then Vasya is removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn member_we_introduced_ourselves_to_is_cut_off_after_removal() {
+    let mut members = group_of(3);
+    let vasya = members.pop().unwrap();
+    let (user, device) = (vasya.identity.user.id(), vasya.identity.device.id());
+    let vasya = vasya.start().await;
+    let borya = members.pop().unwrap().start().await;
+    let anya = members.pop().unwrap().start().await;
+    join(&borya, &[&vasya], How::Recovery).await.unwrap();
+    borya.dial(anya.addr()).await.unwrap();
+    anya.write(None, Body::MemberRemove { user }).await.unwrap();
+    is_cut_off(&borya, device).await;
+}
+
+/// Borya is removed while he holds back his greeting.
+#[tokio::test(flavor = "multi_thread")]
+async fn member_removed_while_greeting_gets_nothing() {
+    let mut members = group_of(2);
+    let borya = members.pop().unwrap().identity;
+    let user = borya.user.id();
+    let group = members[0].journal.group();
+    let anya = members.pop().unwrap().start().await;
+    let connection = raw_connection(&anya, &borya).await;
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    // One byte, so that the stream exists.
+    let bytes = hello(group, now_ms()).encode().unwrap();
+    let frame = [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat();
+    send.write_all(&frame[..1]).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    anya.write(None, Body::MemberRemove { user }).await.unwrap();
+    send.write_all(&frame[1..]).await.unwrap();
+    let listen = async { while hear(&mut recv).await.is_some() {} };
+    let closed = tokio::time::timeout(Duration::from_secs(5), listen);
+    closed.await.expect("still talking to a removed member");
+    assert!(anya.connected().is_empty());
+}
+
+/// One small question must not make us collect the history a thousand times.
+#[tokio::test(flavor = "multi_thread")]
+async fn repeated_ranges_are_answered_once() {
+    let mut anya = group_of(1).pop().unwrap();
+    let Member { identity, journal } = &mut anya;
+    for n in 0..20 {
+        let text = n.to_string();
+        journal
+            .write(identity, CHANNEL, message(&text), now_ms())
+            .unwrap();
+    }
+    let range = |from, to| SeqRange {
+        author: identity.user.id(),
+        device: identity.device.id(),
+        from,
+        to,
+    };
+    let mut ranges = vec![range(1, u64::MAX); MAX_WANT_RANGES - 1];
+    ranges.push(range(3, 5));
+    let ids = journal.outgoing(&ranges).unwrap();
+    assert_eq!(ids.len(), 22);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_question_before_the_answer_ends_the_session() {
+    let mut members = group_of(2);
+    let borya = members.pop().unwrap().identity;
+    let group = members[0].journal.group();
+    let Member { identity, journal } = &mut members[0];
+    for _ in 0..2_000 {
+        let text = "м".repeat(1_000);
+        journal
+            .write(identity, CHANNEL, message(&text), now_ms())
+            .unwrap();
+    }
+    let everything = VersionVector::default().missing_from(journal.have());
+    let anya = members.pop().unwrap().start().await;
+    let connection = raw_connection(&anya, &borya).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    say(&mut send, &SyncMsg::Have(VersionVector::default())).await;
+    for _ in 0..3 {
+        say(&mut send, &SyncMsg::Want(everything.clone())).await;
+    }
+    let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed());
+    closed.await.expect("still open");
+}
+
+/// Borya promises a lot and sends one event at a time. Others have to get
+/// their turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn dripping_peer_does_not_keep_us_from_catching_up() {
+    let mut members = group_of(3);
+    let group = members[0].journal.group();
+    let mut vasya = members.pop().unwrap();
+    let mut borya = members.pop().unwrap();
+    let old = message("пока вас не было");
+    let old = vasya
+        .journal
+        .write(&vasya.identity, CHANNEL, old, now_ms())
+        .unwrap();
+    let vasya = vasya.start().await;
+    let impatient = NetConfig {
+        patience: Duration::from_millis(300),
+        ..config()
+    };
+    let anya = members.pop().unwrap().start_with(impatient).await;
+
+    let connection = raw_connection(&anya, &borya.identity).await;
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    let log = (borya.identity.user.id(), borya.identity.device.id());
+    let id = EventId([1; 32]);
+    let lie = VersionVector::from_heads([(log, Head { seq: 1_000_000, id })]);
+    say(&mut send, &SyncMsg::Have(lie)).await;
+    tokio::spawn(async move { while hear(&mut recv).await.is_some() {} });
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let drop = borya
+                .journal
+                .write(&borya.identity, CHANNEL, message("кап"), now_ms())
+                .unwrap();
+            say(&mut send, &SyncMsg::Events(vec![drop.raw])).await;
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    anya.dial(vasya.addr()).await.unwrap();
+    eventually("the old message", || async {
+        history(&anya).await.iter().any(|(id, _)| *id == old.id)
+    })
+    .await;
+}
+
+/// A panic in a handler takes the whole node down.
+#[tokio::test(flavor = "multi_thread")]
+async fn impossible_numbers_do_not_stop_the_node() {
+    let mut members = group_of(3);
+    let group = members[0].journal.group();
+    let vasya = members.pop().unwrap().start().await;
+    let borya = members.pop().unwrap().identity;
+    let log = (
+        members[0].identity.user.id(),
+        members[0].identity.device.id(),
+    );
+    let anya = members.pop().unwrap().start().await;
+    for now in [1 << 63, u64::MAX, 0, now_ms()] {
+        let connection = raw_connection(&anya, &borya).await;
+        let (mut send, _recv) = connection.open_bi().await.unwrap();
+        say(&mut send, &hello(group, now)).await;
+        let head = Head {
+            seq: u64::MAX,
+            id: EventId([1; 32]),
+        };
+        let have = VersionVector::from_heads([(log, head)]);
+        say(&mut send, &SyncMsg::Have(have)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        anya.write(CHANNEL, message("м")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    vasya.dial(anya.addr()).await.unwrap();
+    become_equal(&anya, &vasya).await;
+}
+
+/// Our own question must not wait behind a long answer, or we would hang up on
+/// a peer that is still reading.
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_reader_is_not_taken_for_silent() {
+    let mut members = group_of(2);
+    let borya = members.pop().unwrap().identity;
+    let group = members[0].journal.group();
+    let Member { identity, journal } = &mut members[0];
+    for _ in 0..2_000 {
+        let text = "м".repeat(1_000);
+        journal
+            .write(identity, CHANNEL, message(&text), now_ms())
+            .unwrap();
+    }
+    let log = (borya.user.id(), borya.device.id());
+    let known = journal.have().head(&log.0, &log.1).unwrap().seq;
+    let everything = VersionVector::default().missing_from(journal.have());
+    let impatient = NetConfig {
+        patience: Duration::from_millis(700),
+        ..config()
+    };
+    let anya = members.pop().unwrap().start_with(impatient).await;
+    let connection = raw_connection(&anya, &borya).await;
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    say(&mut send, &SyncMsg::Want(everything)).await;
+    let head = Head {
+        seq: known + 1,
+        id: EventId([1; 32]),
+    };
+    let have = VersionVector::from_heads([(log, head)]);
+    say(&mut send, &SyncMsg::Have(have)).await;
+    let mut asked = false;
+    let read = async {
+        while let Some(message) = hear(&mut recv).await {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            match message {
+                SyncMsg::Want(_) => {
+                    asked = true;
+                    say(&mut send, &SyncMsg::Have(VersionVector::default())).await;
+                }
+                SyncMsg::Have(_) if asked => return true,
+                _ => {}
+            }
+        }
+        false
+    };
+    let done = tokio::time::timeout(Duration::from_secs(20), read).await;
+    assert_eq!(done, Ok(true), "{:?}", connection.close_reason());
+}

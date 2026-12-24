@@ -59,6 +59,8 @@ pub struct Journal {
     own: DeviceId,
     control: Vec<VerifiedEvent>,
     timeline: Timeline,
+    /// Set when `control` has grown and `timeline` does not know it yet.
+    stale: bool,
     have: VersionVector,
     clock: HlcClock,
     waiting: WaitingRoom,
@@ -130,6 +132,7 @@ impl Journal {
         let control = store.control_events()?;
         Ok(Journal {
             timeline: Timeline::build(group, &control),
+            stale: false,
             have: store.heads()?,
             waiting: WaitingRoom::default(),
             store,
@@ -184,9 +187,33 @@ impl Journal {
         active.map(|(device, _)| *device).collect()
     }
 
-    /// Ids of the events in these ranges, in the order to send them.
+    /// Ids of the events in these ranges, in the order to send them. Each event
+    /// comes once, however often it was asked for.
     pub fn outgoing(&self, ranges: &[SeqRange]) -> Result<Vec<EventId>, JournalError> {
-        Ok(self.store.ids_in(ranges)?)
+        let mut merged: BTreeMap<_, SeqRange> = BTreeMap::new();
+        for range in ranges {
+            merged
+                .entry((range.author, range.device))
+                .and_modify(|all| {
+                    all.from = all.from.min(range.from);
+                    all.to = all.to.max(range.to);
+                })
+                .or_insert(*range);
+        }
+        let ranges: Vec<_> = merged.into_values().collect();
+        Ok(self.store.ids_in(&ranges)?)
+    }
+
+    /// Makes sure that what we write next comes after our own admission. The
+    /// clock of whoever let us in may have been ahead of ours.
+    pub fn follow_admission(&mut self, user: &UserId) {
+        let admitted = self.control.iter().filter(|event| {
+            matches!(event.body(), Ok(Body::MemberAdd { user: added, .. }) if added == *user)
+                && self.timeline.control_verdict(&event.id) == Some(Ok(()))
+        });
+        if let Some(admission) = admitted.map(|event| event.content.hlc).max() {
+            self.clock.follow(admission);
+        }
     }
 
     pub fn load(&self, ids: &[EventId]) -> Result<Vec<SignedEvent>, JournalError> {
@@ -229,7 +256,7 @@ impl Journal {
         self.store.begin()?;
         let mut out = Received::default();
         self.append(event.clone(), &mut out)?;
-        self.settle(&mut out)?;
+        self.refresh(&mut out)?;
         self.judge(&out)?;
         self.store.commit()?;
         Ok(event)
@@ -270,17 +297,21 @@ impl Journal {
             };
             self.clock.observe(event.content.hlc, now_ms);
             let log = (event.content.author, event.content.device);
+            let is_control = is_control_kind(&event.content.kind);
+            // Finding out who is in the group is slow, so a row of control
+            // events is looked at together.
+            if !is_control && !self.timeline.belongs(&log.0, &log.1) {
+                self.refresh(&mut out)?;
+            }
             if self.timeline.belongs(&log.0, &log.1) {
                 self.append(event, &mut out)?;
             } else {
-                let control = is_control_kind(&event.content.kind);
+                self.stale |= is_control;
                 self.waiting.add(event);
                 waited.insert(log);
-                if control {
-                    self.settle(&mut out)?;
-                }
             }
         }
+        self.refresh(&mut out)?;
         self.judge(&out)?;
         self.store.commit()?;
         out.incomplete |= waited.iter().any(|log| self.waiting.logs.contains_key(log));
@@ -307,11 +338,20 @@ impl Journal {
         out.new.push(event.clone());
         if is_control_kind(&event.content.kind) {
             self.control.push(event);
-            self.timeline = Timeline::build(self.group, &self.control);
+            self.stale = true;
             out.group_changed = true;
-            self.settle(out)?;
         }
         Ok(())
+    }
+
+    /// Takes new control events into account.
+    fn refresh(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        if !self.stale {
+            return Ok(());
+        }
+        self.stale = false;
+        self.timeline = Timeline::build(self.group, &self.control);
+        self.settle(out)
     }
 
     /// Moves logs from the waiting room into the history, if their devices are

@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_core::identity::MemoryKeyStore;
+use aravan_core::identity::{KeyStore, MemoryKeyStore};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::{Config, Core};
 use aravan_protocol::Ticket;
@@ -36,9 +36,13 @@ async fn logs_hold_no_secrets_and_no_texts() {
         .init();
 
     let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let keys = [
+        Arc::new(MemoryKeyStore::default()),
+        Arc::new(MemoryKeyStore::default()),
+    ];
     let config = |i: usize, known| Config {
         data_dir: dirs[i].path().into(),
-        keys: Arc::new(MemoryKeyStore::default()),
+        keys: keys[i].clone(),
         net: NetConfig {
             network: Network::Local,
             known,
@@ -72,13 +76,20 @@ async fn logs_hold_no_secrets_and_no_texts() {
     assert!(log.contains("session is over"), "our own log is empty");
     let secret = Ticket::from_link(&link).unwrap().secret;
     let words: Vec<&str> = phrase.split(' ').collect();
+    let record = keys[1].load().unwrap().unwrap();
+    let (user_seed, device_seed) = (&record[1..33], &record[33..]);
+    let numbers = |bytes: &[u8]| format!("{:?}", &bytes[..6]).replace(['[', ']'], "");
     for private in [
+        &HEXLOWER.encode(user_seed)[..16],
+        &HEXLOWER.encode(device_seed)[..16],
+        &numbers(user_seed),
+        &numbers(device_seed),
         "fountain",
         "Leopold",
         "Zoopark",
         &link["aravan://join/".len()..][..40],
         &HEXLOWER.encode(&secret)[..16],
-        &format!("{:?}", &secret[..6]).replace(['[', ']'], ""),
+        &numbers(&secret),
         &words[..3].join(" "),
     ] {
         assert!(!log.contains(private), "found in the log: {private}");

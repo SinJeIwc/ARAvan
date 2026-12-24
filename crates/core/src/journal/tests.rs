@@ -1,4 +1,3 @@
-
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{Admission, ChannelKind, EventId, Hlc, Reject, Role, Ticket, VerifiedEvent};

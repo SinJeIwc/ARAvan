@@ -18,6 +18,11 @@ pub fn explain(error: &CoreError) -> String {
             "Этот профиль уже в группе. Открой чат командой run или возьми другой: --profile ИМЯ."
                 .into()
         }
+        CoreError::KeysLost => {
+            "История на месте, а ключей от неё нет. Вернись по своим 24 словам: \
+             попроси у друга ссылку командой /device и запусти recover."
+                .into()
+        }
         CoreError::NotAdmin => "Это может только админ.".into(),
         CoreError::Unknown => "Такого сообщения или человека нет.".into(),
         CoreError::Link(_) => {
@@ -53,7 +58,8 @@ fn join(error: &JoinError) -> String {
              ARAvan и повтори с той же ссылкой."
             .into(),
         JoinError::WrongClock { ahead_ms } => format!(
-            "Часы на этом компьютере {}. Исправь время и повтори с той же ссылкой.",
+            "Часы на этом компьютере {} по сравнению с часами друга. Проверьте время на обоих \
+             и повтори с той же ссылкой.",
             clock(*ahead_ms)
         ),
         JoinError::Refused(reason) => match reason {

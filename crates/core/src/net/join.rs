@@ -10,9 +10,11 @@ use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, SendStream};
 use tokio::time::timeout;
 
-use super::hub::{Hub, close};
-use super::session::{self, FAREWELL};
-use super::{JOIN_ALPN, Node, NodeError, SessionEnd, Stopped, device_of, endpoint_id, frame};
+use super::hub::{Guest, Hub, close};
+use super::session::{self, FAREWELL, Talk};
+use super::{
+    JOIN_ALPN, Node, NodeError, SessionEnd, Stopped, ahead, device_of, endpoint_id, frame,
+};
 use crate::journal::{Journal, JournalError};
 
 /// What gives us the right to come in.
@@ -94,10 +96,13 @@ async fn let_in(
         return Ok(SessionEnd::Closed);
     }
     answer(&mut send, &JoinReply::Welcome { now_ms }).await?;
-    // Not in the group yet: their first event is still to come.
-    hub.expect_guest(device, Some(owner));
+    let talk = Talk {
+        dialer: device,
+        guest: Some(Guest::Of(owner)),
+        agreed: None,
+    };
     let streams = (send, recv);
-    Ok(session::run(hub.clone(), connection.clone(), streams, device, None).await)
+    Ok(session::run(hub.clone(), connection.clone(), streams, talk).await)
 }
 
 async fn answer(send: &mut SendStream, reply: &JoinReply) -> Result<(), SessionEnd> {
@@ -171,13 +176,6 @@ struct Known {
 
 // ---------- the one who comes in ----------
 
-/// Whether a wrong clock is a reason to stop.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Clock {
-    Checked,
-    Ignored,
-}
-
 impl Node {
     /// Asks these devices, one after another, to let us in. When it returns,
     /// the history is here and we can write.
@@ -187,18 +185,23 @@ impl Node {
         how: How,
         name: Option<&str>,
     ) -> Result<(), JoinError> {
-        let mut refused = None;
+        // The first reason is the one to tell. A wrong clock comes before any
+        // refusal: it is what the person can do something about.
+        let (mut refused, mut wrong_clock) = (None, None);
         for &peer in peers.iter().filter(|&&peer| peer != self.device()) {
             let request = self.request(Some(&how)).await?;
-            match self.ask(peer, request, Clock::Checked).await {
+            match self.ask(peer, request, Some(Guest::Host)).await {
                 Ok(()) => return self.settle_in(&how, name).await,
                 // Another member may know more.
                 Err(JoinError::Refused(reason)) => refused = refused.or(Some(reason)),
+                // It may be their clock that is wrong.
+                Err(e @ JoinError::WrongClock { .. }) => wrong_clock = wrong_clock.or(Some(e)),
                 Err(JoinError::Unreachable) => {}
                 Err(end) => return Err(end),
             }
         }
-        Err(refused.map_or(JoinError::Unreachable, JoinError::Refused))
+        let refused = refused.map(JoinError::Refused);
+        Err(wrong_clock.or(refused).unwrap_or(JoinError::Unreachable))
     }
 
     /// Talks to a member who does not know this device yet, although its owner
@@ -206,7 +209,7 @@ impl Node {
     /// before our first event has reached anyone.
     pub(super) async fn introduce(&self, peer: DeviceId) -> Result<(), SessionEnd> {
         let request = self.request(None).await.map_err(|_| SessionEnd::Stopped)?;
-        match self.ask(peer, request, Clock::Ignored).await {
+        match self.ask(peer, request, None).await {
             Ok(()) => Ok(()),
             Err(JoinError::Refused(_)) => Err(SessionEnd::NotWelcome),
             Err(JoinError::Node(_)) => Err(SessionEnd::Stopped),
@@ -214,12 +217,13 @@ impl Node {
         }
     }
 
-    /// Gets the history from a device.
+    /// Gets the history from a device. A host is someone we do not know yet;
+    /// with a host we also compare the clocks first.
     async fn ask(
         &self,
         peer: DeviceId,
         request: JoinRequest,
-        clock: Clock,
+        host: Option<Guest>,
     ) -> Result<(), JoinError> {
         let unreachable = |end: SessionEnd| {
             tracing::debug!(?peer, "cannot join through this device: {end}");
@@ -252,16 +256,14 @@ impl Node {
         };
         // With a wrong clock our events would be ordered before our admission,
         // and everyone would reject them.
-        let ahead_ms = hub.now_ms() as i64 - now_ms as i64;
-        if clock == Clock::Checked && ahead_ms.unsigned_abs() > MAX_CLOCK_SKEW_MS {
+        let ahead_ms = ahead(hub.now_ms(), now_ms);
+        if host.is_some() && ahead_ms.unsigned_abs() > MAX_CLOCK_SKEW_MS {
             close(&connection, &SessionEnd::Closed);
             return Err(JoinError::WrongClock { ahead_ms });
         }
 
-        // We do not know yet that they are a member.
-        hub.expect_guest(peer, None);
         let mut caught_up = hub.caught_up.subscribe();
-        let mut session = session::spawn(hub.clone(), connection, (send, recv), None);
+        let mut session = session::spawn(hub.clone(), connection, (send, recv), host, None);
         tokio::select! {
             _ = caught_up.changed() => Ok(()),
             end = &mut session => {
@@ -298,6 +300,8 @@ impl Node {
         let (user, device) = (self.hub.identity.user.id(), self.device());
         let known = move |journal: &mut Journal| journal.timeline().has_device(&user, &device);
         if !self.journal(known).await? {
+            self.journal(move |journal| journal.follow_admission(&user))
+                .await?;
             let cert = self.certificate().await?;
             self.write(None, Body::DeviceAdd { cert }).await?;
         }

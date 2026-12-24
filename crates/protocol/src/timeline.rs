@@ -13,6 +13,11 @@ use crate::ids::{DeviceId, EventId, GroupId, UserId};
 use crate::invite::SignedInvite;
 use crate::keys::{DeviceCert, verify_revocation};
 
+/// Devices of one person over the whole life of the group, revoked ones
+/// included. Everyone keeps the last event of every device, so without a limit
+/// one person could fill the memory of all the others.
+pub const MAX_DEVICES: usize = 64;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Status {
     NotMember,
@@ -37,6 +42,8 @@ pub enum Reject {
     Suspended,
     #[error("the device is not registered or is revoked")]
     BadDevice,
+    #[error("the person already has {MAX_DEVICES} devices")]
+    TooManyDevices,
     #[error("this needs a signature by the key of the device owner")]
     NeedsOwnerKey,
     #[error("already a member of the group")]
@@ -164,7 +171,8 @@ impl Timeline {
     fn collect_timeless(&mut self, event: &VerifiedEvent) {
         if let Ok(Body::DeviceAdd { cert }) = event.body() {
             let EventContent { author, device, .. } = event.content;
-            if self.is_cert_for(&cert, author, device) {
+            let own = self.certified.iter().filter(|(user, _)| *user == author);
+            if own.count() < MAX_DEVICES && self.is_cert_for(&cert, author, device) {
                 self.certified.insert((author, device));
             }
         }
@@ -235,6 +243,9 @@ impl Timeline {
             let known = self.has_device(&author, &device);
             if known || !self.is_cert_for(cert, author, device) {
                 return Err(Reject::BadDevice);
+            }
+            if self.devices.get(&author).map_or(0, BTreeMap::len) >= MAX_DEVICES {
+                return Err(Reject::TooManyDevices);
             }
             self.register(author, device);
             return Ok(());
@@ -369,6 +380,12 @@ impl Timeline {
 
     fn is_cert_for(&self, cert: &DeviceCert, user: UserId, device: DeviceId) -> bool {
         (cert.group, cert.user, cert.device) == (self.group, user, device) && cert.verify()
+    }
+
+    /// Whether the device is or was registered to anyone.
+    pub fn knows_device(&self, device: &DeviceId) -> bool {
+        let mut everyone = self.devices.values();
+        everyone.any(|devices| devices.contains_key(device))
     }
 
     /// Whether events of this device are a part of the history, even if they do

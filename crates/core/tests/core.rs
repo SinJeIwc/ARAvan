@@ -3,11 +3,18 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aravan_core::identity::MemoryKeyStore;
+use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+
+use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
+use aravan_core::journal::Journal;
 use aravan_core::net::{JoinError, NetConfig, Network};
+use aravan_core::store::Store;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{ChannelId, DeviceLink, JoinRefusal, Role, Ticket};
+use aravan_protocol::{
+    Admission, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal, Role, Ticket,
+    UserKey, VersionVector,
+};
 use iroh::EndpointAddr;
 
 /// The computer of one person.
@@ -150,6 +157,8 @@ async fn simultaneous_dials_leave_one_session() {
         .await;
     }
     tokio::time::sleep(Duration::from_millis(300)).await;
+    // Connections, not devices: the loser has to be closed on both sides.
+    assert_eq!((anya.node().sessions(), borya.node().sessions()), (1, 1));
     assert_eq!(anya.node().connected(), [b]);
     assert_eq!(borya.node().connected(), [a]);
     assert_eq!(texts(&borya).await.len(), 5);
@@ -372,4 +381,197 @@ fn default_clock_is_the_real_one() {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let ours = (NetConfig::default().now_ms)();
     assert!((now.as_millis() as u64).abs_diff(ours) < 5_000);
+}
+
+// ---------- things that go wrong half way ----------
+
+fn real() -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    now.as_millis() as u64
+}
+
+impl Home {
+    fn at(&self, known: &[&Core], clock: fn() -> u64) -> Config {
+        let mut config = self.config(known);
+        config.net.now_ms = clock;
+        config
+    }
+
+    fn database(&self) -> std::path::PathBuf {
+        self.dir.path().join("history.db")
+    }
+}
+
+/// The program was closed after the history had come, but before the first
+/// event of the newcomer.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_join_can_be_repeated() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let link = anya.invite().await.unwrap();
+    let Ticket { invite, secret } = Ticket::from_link(&link).unwrap();
+    let borya = Identity::create(&*at_borya.keys).unwrap();
+    let (user, via) = (borya.user.id(), Admission::Invite { invite, secret });
+    let add = Body::MemberAdd { user, via };
+    anya.node().write(None, add).await.unwrap();
+    let everything = |j: &mut Journal| {
+        let missing = VersionVector::default().missing_from(j.have());
+        let events = j.load(&j.outgoing(&missing).unwrap()).unwrap();
+        (j.group(), events)
+    };
+    let (group, events) = anya.node().journal(everything).await.unwrap();
+    let store = Store::open(&at_borya.database()).unwrap();
+    let mut journal = Journal::empty(store, group, borya.device.id()).unwrap();
+    journal.receive(events, real()).unwrap();
+    drop(journal);
+
+    assert!(Core::open(at_borya.config(&[])).await.unwrap().is_none());
+    let borya = Core::join(at_borya.config(&[&anya]), &link, "Боря")
+        .await
+        .unwrap();
+    say(&borya, "привет").await;
+    eventually("the message", || async {
+        texts(&anya).await == ["привет"]
+    })
+    .await;
+}
+
+/// The program was closed while it was looking for someone online.
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_recovery_can_be_repeated() {
+    let (at_anya, new_home) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let (phrase, link) = (anya.phrase(), anya.device_link().await.unwrap());
+    let unfinished = Identity::recover(&*new_home.keys, &phrase).unwrap();
+    let config = new_home.config(&[&anya]);
+    let again = Core::recover(config, &phrase, &link).await.unwrap();
+    assert_eq!(again.node().device(), unfinished.device.id());
+    say(&again, "я").await;
+    again.stop().await;
+
+    // A profile that is in use stays what it is.
+    let twice = Core::recover(new_home.config(&[&anya]), &phrase, &link).await;
+    assert!(matches!(twice, Err(CoreError::AlreadyInGroup)));
+    let other = UserKey::from_seed([9; 32]).to_phrase();
+    let other = Core::recover(new_home.config(&[&anya]), &other, &link).await;
+    let exists = IdentityError::AlreadyExists;
+    assert!(
+        matches!(&other, Err(CoreError::Identity(e)) if e.to_string() == exists.to_string()),
+        "{:?}",
+        other.err()
+    );
+    assert!(Core::open(new_home.config(&[])).await.unwrap().is_some());
+}
+
+static ANYA_AHEAD_MS: AtomicU64 = AtomicU64::new(10 * 60_000);
+
+/// The clock of the admin was 10 minutes fast. Everything she wrote then is
+/// ahead of the real time, and so is the admission of the newcomer.
+#[tokio::test(flavor = "multi_thread")]
+async fn newcomer_joins_although_the_clock_of_the_admin_was_wrong() {
+    let anyas_clock = || real() + ANYA_AHEAD_MS.load(SeqCst);
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let config = at_anya.at(&[], anyas_clock);
+    let anya = Core::create(config, "Друзья", "Аня").await.unwrap();
+    let link = anya.invite().await.unwrap();
+    let first = Core::join(at_borya.config(&[&anya]), &link, "Боря").await;
+    let told = matches!(first, Err(CoreError::Join(JoinError::WrongClock { .. })));
+    assert!(told, "{:?}", first.err());
+
+    ANYA_AHEAD_MS.store(0, SeqCst);
+    let borya = Core::join(at_borya.config(&[&anya]), &link, "Боря")
+        .await
+        .unwrap();
+    say(&borya, "ура").await;
+    eventually("the message", || async { texts(&anya).await == ["ура"] }).await;
+    let vasya = at_vasya.join(&anya, "Вася").await;
+    say(&vasya, "и я").await;
+    eventually("the message", || async {
+        texts(&borya).await == ["ура", "и я"]
+    })
+    .await;
+}
+
+/// Nobody is a minute away from the one who lets the newcomer in, but the
+/// newcomer is more than a minute behind someone else.
+#[tokio::test(flavor = "multi_thread")]
+async fn newcomer_joins_when_all_clocks_differ_a_little() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let link = anya.invite().await.unwrap();
+    let fast = at_borya.at(&[&anya], || real() + 55_000);
+    let borya = Core::join(fast, &link, "Боря").await.unwrap();
+    say(&borya, "привет").await;
+    eventually("the message", || async { texts(&anya).await.len() == 1 }).await;
+    let link = anya.invite().await.unwrap();
+    let slow = at_vasya.at(&[&anya], || real() - 20_000);
+    let vasya = Core::join(slow, &link, "Вася").await.unwrap();
+    say(&vasya, "я тут").await;
+    eventually("the message", || async { texts(&anya).await.len() == 2 }).await;
+}
+
+/// The keys are gone from the key store, but the history is still there.
+#[tokio::test(flavor = "multi_thread")]
+async fn history_outlives_lost_keys() {
+    let (at_borya, mut at_anya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&anya, "единственная копия").await;
+    let phrase = anya.phrase();
+    anya.stop().await;
+    let old_keys = std::mem::take(&mut at_anya.keys);
+
+    let lost = Core::open(at_anya.config(&[])).await;
+    assert!(matches!(lost, Err(CoreError::KeysLost)));
+    // Somebody else's link, and nobody answers.
+    let (user, nobody) = (UserKey::from_seed([9; 32]), DeviceKey::from_seed([8; 32]));
+    let issued = Hlc { ms: real(), c: 0 };
+    let group = GroupId([1; 32]);
+    let link = Ticket::new(&user, group, issued, vec![nobody.id()], [5; 32]).unwrap();
+    let joined = Core::join(at_anya.config(&[]), &link.to_link(), "Аня").await;
+    assert!(joined.is_err());
+    at_anya.keys = old_keys.clone();
+    let anya = at_anya.open(&[]).await;
+    assert_eq!(texts(&anya).await, ["единственная копия"]);
+    anya.stop().await;
+
+    // The phrase brings the person back to the same history.
+    at_anya.keys = Arc::default();
+    let link = borya.device_link().await.unwrap();
+    let anya = Core::recover(at_anya.config(&[&borya]), &phrase, &link)
+        .await
+        .unwrap();
+    assert_eq!(texts(&anya).await, ["единственная копия"]);
+}
+
+/// Borya leaves the group and founds another one in the same folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_history_is_set_aside_and_not_deleted() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&borya, "на память").await;
+    borya.remove(borya.user()).await.unwrap();
+    borya.stop().await;
+    let new = Core::create(at_borya.config(&[]), "Другая", "Боря")
+        .await
+        .unwrap();
+    assert!(texts(&new).await.is_empty());
+    new.stop().await;
+    let files = std::fs::read_dir(at_borya.dir.path()).unwrap();
+    let old: Vec<_> = files
+        .map(|file| file.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "db"))
+        .filter(|path| *path != at_borya.database())
+        .collect();
+    assert_eq!(old.len(), 1);
+    let mut found = false;
+    let store = Store::open(&old[0]).unwrap();
+    store
+        .for_each(|event, _| {
+            let body = event.body();
+            found |= matches!(body, Ok(Body::MessageCreate { text, .. }) if text == "на память");
+        })
+        .unwrap();
+    assert!(found, "the old messages are gone");
 }

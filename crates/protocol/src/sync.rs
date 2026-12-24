@@ -129,7 +129,7 @@ impl VersionVector {
             (theirs.seq > have).then(|| SeqRange {
                 author,
                 device,
-                from: have + 1,
+                from: have.saturating_add(1),
                 to: theirs.seq,
             })
         });

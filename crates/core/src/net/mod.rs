@@ -269,6 +269,11 @@ impl Node {
         self.hub.paths()
     }
 
+    /// Number of open sessions. For a moment there can be two with one device.
+    pub fn sessions(&self) -> usize {
+        self.hub.sessions()
+    }
+
     /// Breaks the connection to a device. It will be dialed again.
     pub fn disconnect(&self, device: DeviceId) {
         self.hub.disconnect(device);
@@ -281,6 +286,13 @@ impl Node {
         }
         self.hub.desk.stop().await;
     }
+}
+
+/// How far one clock is ahead of another. The other one comes from the network
+/// and may be any number.
+fn ahead(clock_ms: u64, other_ms: u64) -> i64 {
+    let ahead = i128::from(clock_ms) - i128::from(other_ms);
+    ahead.clamp(i64::MIN.into(), i64::MAX.into()) as i64
 }
 
 fn device_of(key: PublicKey) -> DeviceId {

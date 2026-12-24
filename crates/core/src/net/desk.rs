@@ -7,9 +7,16 @@ use std::thread::JoinHandle;
 
 use tokio::sync::oneshot;
 
-use crate::journal::Journal;
+use crate::journal::{Journal, JournalError};
 
-type Job = Box<dyn FnOnce(&mut Journal) + Send>;
+type Job = Box<dyn FnOnce(&mut Journal) -> Flow + Send>;
+
+/// Whether the thread takes the next job.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Flow {
+    Continue,
+    Stop,
+}
 
 pub(crate) struct Desk {
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
@@ -25,7 +32,9 @@ impl Desk {
         let (jobs, queue) = mpsc::channel::<Job>();
         let work = move || {
             for job in queue {
-                job(&mut journal);
+                if job(&mut journal) == Flow::Stop {
+                    return;
+                }
             }
         };
         let thread = std::thread::Builder::new()
@@ -42,9 +51,33 @@ impl Desk {
         &self,
         f: impl FnOnce(&mut Journal) -> T + Send + 'static,
     ) -> Result<T, Stopped> {
+        self.submit(f, |_| Flow::Continue).await
+    }
+
+    /// For jobs that write. If the database fails, nothing that waits behind
+    /// this job is done: the memory of the journal may be ahead of the disk.
+    pub async fn attempt<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Journal) -> Result<T, JournalError> + Send + 'static,
+    ) -> Result<Result<T, JournalError>, Stopped> {
+        self.submit(f, |result| match result {
+            Err(JournalError::Store(_)) => Flow::Stop,
+            _ => Flow::Continue,
+        })
+        .await
+    }
+
+    async fn submit<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut Journal) -> T + Send + 'static,
+        flow: fn(&T) -> Flow,
+    ) -> Result<T, Stopped> {
         let (done, result) = oneshot::channel();
         let job = Box::new(move |journal: &mut Journal| {
-            let _ = done.send(f(journal));
+            let value = f(journal);
+            let next = flow(&value);
+            let _ = done.send(value);
+            next
         });
         match &*self.jobs.lock().unwrap() {
             Some(jobs) => jobs.send(job).map_err(|_| Stopped)?,

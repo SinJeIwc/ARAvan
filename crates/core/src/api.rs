@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use aravan_protocol::{
     Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId,
+    MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -34,6 +34,8 @@ pub enum CoreError {
     AlreadyRunning,
     #[error("this profile is already in a group")]
     AlreadyInGroup,
+    #[error("there is a history, but its keys are gone from the key store")]
+    KeysLost,
     #[error("only an admin can do this")]
     NotAdmin,
     #[error("the message or the person is not known")]
@@ -93,7 +95,10 @@ impl Core {
     pub async fn open(config: Config) -> Result<Option<Core>, CoreError> {
         let lock = lock(&config.data_dir)?;
         let Some(identity) = Identity::load(&*config.keys)? else {
-            return Ok(None);
+            return match has_history(&config.data_dir)? {
+                true => Err(CoreError::KeysLost),
+                false => Ok(None),
+            };
         };
         let Some(journal) = joined(&config, &identity)? else {
             return Ok(None);
@@ -109,7 +114,7 @@ impl Core {
         if joined(&config, &identity)?.is_some() {
             return Err(CoreError::AlreadyInGroup);
         }
-        clear_history(&config.data_dir)?;
+        set_aside(&config.data_dir)?;
         let store = Store::open(&config.data_dir.join(HISTORY))?;
         let now_ms = (config.net.now_ms)();
         let mut journal = Journal::create(store, &identity, group, now_ms)?;
@@ -139,12 +144,20 @@ impl Core {
     pub async fn recover(config: Config, phrase: &str, link: &str) -> Result<Core, CoreError> {
         let link = DeviceLink::from_link(link)?;
         let lock = lock(&config.data_dir)?;
-        let identity = Identity::recover(&*config.keys, phrase)?;
+        let user = UserKey::from_phrase(phrase).map_err(|_| IdentityError::BadPhrase)?;
+        // The keys are here already if the last attempt was cut short.
+        let unfinished = Identity::load(&*config.keys)?.filter(|old| old.user.id() == user.id());
+        let is_new = unfinished.is_none();
+        let identity = match unfinished {
+            Some(identity) => identity,
+            None => Identity::recover(&*config.keys, phrase)?,
+        };
         match Core::enter(&config, &identity, link, How::Recovery, None).await {
             Ok(node) => Ok(Core::run(node, identity, lock)),
             Err(e) => {
-                // So that the next attempt can start from the phrase again.
-                config.keys.delete()?;
+                if is_new {
+                    config.keys.delete()?;
+                }
                 Err(e)
             }
         }
@@ -160,16 +173,23 @@ impl Core {
         if joined(config, identity)?.is_some() {
             return Err(CoreError::AlreadyInGroup);
         }
-        let path = config.data_dir.join(HISTORY);
+        let folder = &config.data_dir;
+        let path = folder.join(HISTORY);
+        // Someone who comes back to a group goes on with what they have.
+        let same_group = path.exists() && Store::open(&path)?.group()? == Some(link.group);
+        let old = match same_group {
+            true => None,
+            false => set_aside(folder)?,
+        };
         let device = identity.device.id();
-        // Someone who was removed comes back to what they already have.
-        if Store::open(&path)?.last_own(&device)?.is_none() {
-            clear_history(&config.data_dir)?;
-        }
         let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
         let node = Node::start(journal, identity.clone(), config.net.clone()).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
+            if let Some(old) = old {
+                set_aside(folder)?;
+                rename(&old, &path)?;
+            }
             return Err(e.into());
         }
         Ok(node)
@@ -416,7 +436,8 @@ fn own_identity(keys: &dyn KeyStore) -> Result<Identity, IdentityError> {
     }
 }
 
-/// The history of a group that we are in.
+/// The history of a group that we are in. After an attempt to join that was
+/// cut short we may be a member already, but nobody knows this device.
 fn joined(config: &Config, identity: &Identity) -> Result<Option<Journal>, CoreError> {
     let path = config.data_dir.join(HISTORY);
     if !path.exists() {
@@ -424,14 +445,54 @@ fn joined(config: &Config, identity: &Identity) -> Result<Option<Journal>, CoreE
     }
     let now_ms = (config.net.now_ms)();
     let journal = Journal::open(Store::open(&path)?, identity.device.id(), now_ms)?;
-    let user = identity.user.id();
-    Ok(journal.filter(|journal| journal.timeline().members().contains_key(&user)))
+    let (user, device) = (identity.user.id(), identity.device.id());
+    Ok(journal.filter(|journal| {
+        let timeline = journal.timeline();
+        timeline.members().contains_key(&user) && timeline.has_device(&user, &device)
+    }))
 }
 
-/// Removes what a failed attempt to join has left behind.
-fn clear_history(folder: &Path) -> Result<(), CoreError> {
-    for suffix in ["", "-wal", "-shm"] {
-        match std::fs::remove_file(folder.join(format!("{HISTORY}{suffix}"))) {
+fn has_history(folder: &Path) -> Result<bool, CoreError> {
+    let path = folder.join(HISTORY);
+    Ok(path.exists() && !Store::open(&path)?.is_empty()?)
+}
+
+/// Makes room for another history. The old one is never deleted, it gets
+/// another name: it may be the only copy. Returns where it is now, or `None` if
+/// there was nothing in it.
+fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
+    let path = folder.join(HISTORY);
+    if !path.exists() {
+        return Ok(None);
+    }
+    if !has_history(folder)? {
+        for suffix in SIDE_FILES {
+            match std::fs::remove_file(with_suffix(&path, suffix)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        return Ok(None);
+    }
+    let free = (1..).map(|n| folder.join(format!("history-old-{n}.db")));
+    let mut free = free.filter(|path| !path.exists());
+    let old = free.next().expect("numbers do not end");
+    rename(&path, &old)?;
+    Ok(Some(old))
+}
+
+/// SQLite keeps the newest changes in files next to the database.
+const SIDE_FILES: [&str; 3] = ["", "-wal", "-shm"];
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn rename(from: &Path, to: &Path) -> Result<(), CoreError> {
+    for suffix in SIDE_FILES {
+        match std::fs::rename(with_suffix(from, suffix), with_suffix(to, suffix)) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }

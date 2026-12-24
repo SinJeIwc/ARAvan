@@ -1,5 +1,6 @@
 //! Several devices in one process, connected over the loopback interface.
 
+mod hostile;
 mod joining;
 mod sync;
 

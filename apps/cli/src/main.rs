@@ -31,7 +31,7 @@ struct Args {
     #[arg(long)]
     relay: Option<RelayUrl>,
     /// Только этот компьютер, для тестов
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, requires = "data_dir")]
     local: bool,
     /// Адрес другого устройства, для тестов
     #[arg(long, hide = true)]

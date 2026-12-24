@@ -1,7 +1,7 @@
 //! What all sessions of this device share.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use aravan_protocol::{
@@ -29,10 +29,8 @@ pub(crate) struct Hub {
     pub catch_up: Arc<Semaphore>,
     /// Changes when a peer has nothing more for us.
     pub caught_up: watch::Sender<u64>,
-    /// Devices that are being let in, with their owners if we know them. They
-    /// are not in the group yet, but we already talk.
-    guests: Mutex<HashMap<DeviceId, Option<UserId>>>,
     sessions: Mutex<HashMap<DeviceId, Live>>,
+    open: AtomicUsize,
     next_session: AtomicU64,
 }
 
@@ -40,6 +38,16 @@ struct Live {
     session: u64,
     dialer: DeviceId,
     connection: Connection,
+    guest: Option<Guest>,
+}
+
+/// Why we talk to a device that is not in the group, while it is getting in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Guest {
+    /// It belongs to this member, and its first event is still to come.
+    Of(UserId),
+    /// We are the one who is getting in, and do not know anyone yet.
+    Host,
 }
 
 /// Keeps the session in the list while it runs.
@@ -59,8 +67,8 @@ impl Hub {
             news: watch::channel(0).0,
             catch_up: Arc::new(Semaphore::new(1)),
             caught_up: watch::channel(0).0,
-            guests: Mutex::default(),
             sessions: Mutex::default(),
+            open: AtomicUsize::new(0),
             next_session: AtomicU64::new(0),
         }
     }
@@ -103,7 +111,7 @@ impl Hub {
         &self,
         f: impl FnOnce(&mut Journal) -> Result<T, JournalError> + Send + 'static,
     ) -> Result<T, NodeError> {
-        let result = self.desk.run(f).await?;
+        let result = self.desk.attempt(f).await?;
         if let Err(e @ JournalError::Store(_)) = &result {
             tracing::error!("the history cannot be written: {e}");
             self.desk.close();
@@ -161,42 +169,53 @@ impl Hub {
         }
     }
 
-    /// Talks to a device although it is not in the group yet.
-    pub fn expect_guest(&self, device: DeviceId, owner: Option<UserId>) {
-        self.guests.lock().unwrap().insert(device, owner);
-    }
-
+    /// Closes the connections to those who are not in the group any more.
     async fn close_unwelcome(&self) {
-        let devices = self.connected();
-        let guests = self.guests.lock().unwrap().clone();
-        let split = move |journal: &mut Journal| {
-            let members = journal.timeline().members();
-            let (welcome, others): (Vec<_>, Vec<_>) =
-                devices.into_iter().partition(|d| journal.is_welcome(d));
-            // A guest may stay while the owner is a member.
-            let is_guest = |device: &DeviceId| match guests.get(device) {
-                Some(Some(owner)) => members.contains_key(owner),
-                Some(None) => true,
-                None => false,
-            };
-            let unwelcome: Vec<_> = others.into_iter().filter(|d| !is_guest(d)).collect();
-            (welcome, unwelcome)
+        let live: Vec<_> = {
+            let sessions = self.sessions.lock().unwrap();
+            let live = sessions.iter().map(|(device, live)| (*device, live.guest));
+            live.collect()
         };
-        let (welcome, unwelcome) = self.desk.run(split).await.unwrap_or_default();
-        for device in welcome {
-            // From now on it can be removed like anyone else.
-            self.guests.lock().unwrap().remove(&device);
-        }
-        let sessions = self.sessions.lock().unwrap();
-        for device in &unwelcome {
-            if let Some(live) = sessions.get(device) {
+        let filter = move |journal: &mut Journal| -> Vec<DeviceId> {
+            let gone = live
+                .into_iter()
+                .filter(|(d, guest)| !may_stay(journal, d, *guest));
+            gone.map(|(device, _)| device).collect()
+        };
+        for device in self.desk.run(filter).await.unwrap_or_default() {
+            if let Some(live) = self.sessions.lock().unwrap().get(&device) {
                 close(&live.connection, &SessionEnd::NotWelcome);
             }
         }
     }
 
+    /// Whether the connection to a device may go on.
+    pub async fn may_stay(
+        &self,
+        device: DeviceId,
+        guest: Option<Guest>,
+    ) -> Result<bool, SessionEnd> {
+        let check = move |journal: &mut Journal| may_stay(journal, &device, guest);
+        Ok(self.desk.run(check).await?)
+    }
+
+    /// We have the whole history now, so our host is judged like anyone else.
+    pub async fn caught_up(&self, device: DeviceId) {
+        if let Some(live) = self.sessions.lock().unwrap().get_mut(&device)
+            && live.guest == Some(Guest::Host)
+        {
+            live.guest = None;
+        }
+        self.close_unwelcome().await;
+        self.caught_up.send_modify(|count| *count += 1);
+    }
+
     pub fn connected(&self) -> Vec<DeviceId> {
         self.sessions.lock().unwrap().keys().copied().collect()
+    }
+
+    pub fn sessions(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
     }
 
     pub fn disconnect(&self, device: DeviceId) {
@@ -232,6 +251,7 @@ impl Hub {
         device: DeviceId,
         dialer: DeviceId,
         connection: Connection,
+        guest: Option<Guest>,
     ) -> Result<Registered, SessionEnd> {
         let session = self.next_session.fetch_add(1, Ordering::Relaxed);
         let mut sessions = self.sessions.lock().unwrap();
@@ -248,6 +268,7 @@ impl Hub {
                     session,
                     dialer,
                     connection,
+                    guest,
                 },
             )
             .is_none();
@@ -255,6 +276,7 @@ impl Hub {
         if is_new {
             self.emit(CoreEvent::PeerConnected(device));
         }
+        self.open.fetch_add(1, Ordering::Relaxed);
         Ok(Registered {
             hub: self.clone(),
             device,
@@ -265,6 +287,7 @@ impl Hub {
 
 impl Drop for Registered {
     fn drop(&mut self) {
+        self.hub.open.fetch_sub(1, Ordering::Relaxed);
         let mut sessions = self.hub.sessions.lock().unwrap();
         // It may have been replaced by a newer connection.
         if sessions
@@ -273,9 +296,20 @@ impl Drop for Registered {
         {
             sessions.remove(&self.device);
             drop(sessions);
-            self.hub.guests.lock().unwrap().remove(&self.device);
             self.hub.emit(CoreEvent::PeerDisconnected(self.device));
         }
+    }
+}
+
+fn may_stay(journal: &Journal, device: &DeviceId, guest: Option<Guest>) -> bool {
+    let timeline = journal.timeline();
+    match guest {
+        Some(Guest::Host) => true,
+        // Once the device is known, being a guest protects it no more.
+        Some(Guest::Of(owner)) if !timeline.knows_device(device) => {
+            timeline.members().contains_key(&owner)
+        }
+        _ => journal.is_welcome(device),
     }
 }
 
@@ -315,5 +349,61 @@ impl News {
             }
         }
         Ok(news)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::MemoryKeyStore;
+    use crate::store::Store;
+
+    fn message(text: &str) -> Body {
+        Body::MessageCreate {
+            text: text.into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        }
+    }
+
+    /// The disk is full. The big message does not fit, and the small one waits
+    /// right behind it. If it went through, its number would leave a hole that
+    /// friends can never fill.
+    #[tokio::test]
+    async fn failed_write_stops_the_writes_behind_it() {
+        for room in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("history.db");
+            let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
+            let store = Store::open(&path).unwrap();
+            let config = NetConfig::default();
+            let now = (config.now_ms)();
+            let journal = Journal::create(store, &identity, "g", now).unwrap();
+            let channel = Some(journal.channels().unwrap()[0].id);
+            let db = &journal.store().db;
+            let pages: i64 = db
+                .query_row("PRAGMA page_count", [], |row| row.get(0))
+                .unwrap();
+            let limit = format!("PRAGMA max_page_count = {}", pages + room);
+            let _: i64 = db.query_row(&limit, [], |row| row.get(0)).unwrap();
+
+            let hub = Hub::new(journal, identity.clone(), config);
+            let big = "б".repeat(8_000);
+            let (first, second) = tokio::join!(
+                hub.write(channel, message(&big)),
+                hub.write(channel, message("привет")),
+            );
+            assert!(first.is_err(), "the disk was not full");
+            assert!(second.is_err(), "wrote after a failed write");
+            hub.desk.stop().await;
+
+            let store = Store::open(&path).unwrap();
+            let mut seqs = vec![];
+            store
+                .for_each(|event, _| seqs.push(event.content.seq))
+                .unwrap();
+            assert_eq!(seqs, [1, 2]);
+        }
     }
 }

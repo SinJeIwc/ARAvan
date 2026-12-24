@@ -28,7 +28,7 @@ async fn members_of(node: &Node) -> Vec<UserId> {
 }
 
 /// Asks to be let in by these devices, in this order.
-async fn join(node: &Node, through: &[&Node], how: How) -> Result<(), JoinError> {
+pub async fn join(node: &Node, through: &[&Node], how: How) -> Result<(), JoinError> {
     for peer in through {
         node.add_addr(peer.addr());
     }

@@ -74,6 +74,9 @@ impl Store {
         // sent, or its number would be used again.
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "FULL")?;
+        // macOS: also flush the cache of the drive itself.
+        db.pragma_update(None, "fullfsync", "ON")?;
+        db.pragma_update(None, "checkpoint_fullfsync", "ON")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         match version {
             0 => {
@@ -86,6 +89,11 @@ impl Store {
             _ => return Err(StoreError::NewerSchema),
         }
         Ok(Store { db })
+    }
+
+    pub fn is_empty(&self) -> Result<bool, StoreError> {
+        let sql = "SELECT NOT EXISTS (SELECT 1 FROM events)";
+        Ok(self.db.query_row(sql, [], |row| row.get(0))?)
     }
 
     pub fn set_group(&mut self, group: GroupId) -> Result<(), StoreError> {
@@ -493,5 +501,7 @@ mod tests {
         };
         assert_eq!(pragma("synchronous"), "2");
         assert_eq!(pragma("journal_mode"), "wal");
+        // Without it macOS leaves the data in the cache of the drive.
+        assert_eq!(pragma("fullfsync"), "1");
     }
 }

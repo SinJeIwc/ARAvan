@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aravan_protocol::{
-    Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
+    BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
+    MAX_AVATAR_BYTES, MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -41,6 +41,8 @@ pub enum CoreError {
     NotAdmin,
     #[error("the message or the person is not known")]
     Unknown,
+    #[error("the picture is over the size limit")]
+    PictureTooLarge,
     #[error("the link is not valid: {0}")]
     Link(#[from] InviteError),
     #[error("cannot use the data folder: {0}")]
@@ -104,6 +106,7 @@ impl Core {
         let Some(journal) = joined(&config, &identity)? else {
             return Ok(None);
         };
+        journal.forget_old_pictures()?;
         let node = Node::start(journal, identity.clone(), config.net).await?;
         Ok(Some(Core::run(node, identity, lock)))
     }
@@ -252,6 +255,11 @@ impl Core {
         self.read(|journal| journal.people()).await
     }
 
+    /// `None` until a friend has sent it.
+    pub async fn picture(&self, hash: BlobHash) -> Result<Option<Vec<u8>>, CoreError> {
+        self.read(move |journal| journal.picture(&hash)).await
+    }
+
     /// See [`Journal::messages`].
     pub async fn messages(
         &self,
@@ -382,6 +390,24 @@ impl Core {
         };
         let channel = self.read(find).await?.ok_or(CoreError::Unknown)?;
         self.write(Some(channel), body).await?;
+        Ok(())
+    }
+
+    /// A small picture next to our name. `None` takes it back.
+    pub async fn set_avatar(&self, picture: Option<Vec<u8>>) -> Result<(), CoreError> {
+        if picture.as_ref().is_some_and(|p| p.len() > MAX_AVATAR_BYTES) {
+            return Err(CoreError::PictureTooLarge);
+        }
+        let me = self.user();
+        let prepare = move |journal: &mut Journal| {
+            let avatar = picture.map(|p| journal.keep_picture(&p)).transpose()?;
+            let mut people = journal.people()?.into_iter();
+            let me = people.find(|person| person.user == me);
+            let name = me.map(|me| me.name).unwrap_or_default();
+            Ok(Body::ProfileUpdate { name, avatar })
+        };
+        let profile = self.read(prepare).await?;
+        self.write(None, profile).await?;
         Ok(())
     }
 

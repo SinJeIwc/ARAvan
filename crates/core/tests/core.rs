@@ -12,8 +12,8 @@ use aravan_core::store::Store;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
-    Admission, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal, Role, Ticket,
-    UserKey, VersionVector,
+    Admission, BlobHash, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal,
+    MAX_AVATAR_BYTES, Role, Ticket, UserKey, VersionVector,
 };
 use iroh::EndpointAddr;
 
@@ -625,4 +625,55 @@ async fn read_mark_survives_a_restart() {
     let last = messages(&borya).await.pop().unwrap();
     let found = borya.message(last.id).await.unwrap();
     assert_eq!(found, Some((channel, last)));
+}
+
+async fn avatar(core: &Core, name: &str) -> Option<Vec<u8>> {
+    let people = core.people().await.unwrap();
+    let person = people.into_iter().find(|person| person.name == name)?;
+    core.picture(person.avatar?).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn avatar_reaches_everyone_and_survives_its_owner_leaving() {
+    let (at_borya, at_vasya) = (Home::new(), Home::new());
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let picture = vec![7; MAX_AVATAR_BYTES];
+    borya.set_avatar(Some(picture.clone())).await.unwrap();
+    assert_eq!(avatar(&borya, "Боря").await, Some(picture.clone()));
+    eventually("the avatar", || async {
+        avatar(&anya, "Боря").await.as_ref() == Some(&picture)
+    })
+    .await;
+    borya.stop().await;
+
+    // Vasya has never met Borya and gets the picture from Anya.
+    let vasya = at_vasya.join(&anya, "Вася").await;
+    eventually("the avatar of someone offline", || async {
+        avatar(&vasya, "Боря").await.as_ref() == Some(&picture)
+    })
+    .await;
+    vasya.stop().await;
+    let vasya = at_vasya.open(&[]).await;
+    assert_eq!(avatar(&vasya, "Боря").await, Some(picture));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn avatar_can_be_replaced_and_taken_back() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let large = vec![0; MAX_AVATAR_BYTES + 1];
+    let refused = anya.set_avatar(Some(large)).await;
+    assert!(matches!(refused, Err(CoreError::PictureTooLarge)));
+    let first = BlobHash::of(b"first");
+    anya.set_avatar(Some(b"first".to_vec())).await.unwrap();
+    anya.set_avatar(Some(b"second".to_vec())).await.unwrap();
+    assert_eq!(avatar(&anya, "Аня").await, Some(b"second".to_vec()));
+    anya.stop().await;
+    let anya = home.open(&[]).await;
+    assert_eq!(anya.picture(first).await.unwrap(), None, "it is not needed");
+    assert_eq!(avatar(&anya, "Аня").await, Some(b"second".to_vec()));
+    anya.set_avatar(None).await.unwrap();
+    assert_eq!(anya.people().await.unwrap()[0].avatar, None);
+    assert_eq!(anya.people().await.unwrap()[0].name, "Аня");
 }

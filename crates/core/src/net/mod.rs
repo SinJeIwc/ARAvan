@@ -5,6 +5,7 @@ mod dialer;
 mod frame;
 mod hub;
 mod join;
+mod pictures;
 mod session;
 
 use std::fmt;

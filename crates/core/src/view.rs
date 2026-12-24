@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aravan_protocol::{
-    Body, ChannelId, ChannelKind, EventId, Hlc, OrderKey, Role, UserId, VerifiedEvent,
+    BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, OrderKey, Role, UserId, VerifiedEvent,
 };
 use rusqlite::params;
 
@@ -22,6 +22,7 @@ pub struct Person {
     pub user: UserId,
     /// Chosen by the person. Two people may have the same one.
     pub name: String,
+    pub avatar: Option<BlobHash>,
     pub role: Role,
     pub suspended: bool,
 }
@@ -88,9 +89,9 @@ impl Journal {
         let mut people = vec![];
         for (&user, member) in self.timeline().members() {
             let found = self.store().select(rest, params![&user.0[..], ACCEPTED])?;
-            let name = match found.first().map(|(event, _)| event.body()) {
-                Some(Ok(Body::ProfileUpdate { name, .. })) => clean_line(&name),
-                _ => String::new(),
+            let (name, avatar) = match found.first().map(|(event, _)| event.body()) {
+                Some(Ok(Body::ProfileUpdate { name, avatar })) => (clean_line(&name), avatar),
+                _ => (String::new(), None),
             };
             people.push(Person {
                 user,
@@ -99,11 +100,43 @@ impl Journal {
                 } else {
                     name
                 },
+                avatar,
                 role: member.role,
                 suspended: member.suspended,
             });
         }
         Ok(people)
+    }
+
+    fn avatars(&self) -> Result<Vec<BlobHash>, JournalError> {
+        let people = self.people()?.into_iter();
+        Ok(people.filter_map(|person| person.avatar).collect())
+    }
+
+    pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, JournalError> {
+        Ok(self.store().picture(hash)?)
+    }
+
+    /// Avatars that people have chosen and we have not got yet.
+    pub fn missing_pictures(&self) -> Result<Vec<BlobHash>, JournalError> {
+        let mut missing = vec![];
+        for hash in self.avatars()? {
+            if !self.store().has_picture(&hash)? && !missing.contains(&hash) {
+                missing.push(hash);
+            }
+        }
+        Ok(missing)
+    }
+
+    pub fn keep_picture(&self, data: &[u8]) -> Result<BlobHash, JournalError> {
+        let hash = BlobHash::of(data);
+        self.store().keep_picture(&hash, data)?;
+        Ok(hash)
+    }
+
+    /// Avatars that nobody has any more are only a waste of space.
+    pub fn forget_old_pictures(&self) -> Result<(), JournalError> {
+        Ok(self.store().keep_only(&self.avatars()?)?)
     }
 
     /// Up to `limit` last messages of a channel, from old to new. For the page

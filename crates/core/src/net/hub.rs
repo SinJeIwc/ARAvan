@@ -26,6 +26,10 @@ pub(crate) struct Hub {
     pub events: broadcast::Sender<CoreEvent>,
     /// Changes when there is something new to send.
     pub news: watch::Sender<u64>,
+    /// Changes when names, avatars or rights may have changed.
+    pub people: watch::Sender<u64>,
+    /// Held by whoever is fetching avatars.
+    pub pictures: tokio::sync::Mutex<()>,
     /// Old events are asked from one peer at a time, or everyone would send
     /// the same history to someone who comes back after a month.
     pub catch_up: Arc<Semaphore>,
@@ -70,6 +74,8 @@ impl Hub {
             config,
             events: broadcast::channel(1024).0,
             news: watch::channel(0).0,
+            people: watch::channel(0).0,
+            pictures: tokio::sync::Mutex::default(),
             catch_up: Arc::new(Semaphore::new(1)),
             caught_up: watch::channel(0).0,
             sessions: Mutex::default(),
@@ -168,6 +174,7 @@ impl Hub {
             self.emit(CoreEvent::Message(id));
         }
         if news.group {
+            self.people.send_modify(|count| *count += 1);
             self.emit(CoreEvent::GroupChanged);
         }
         if news.members {

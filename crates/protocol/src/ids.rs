@@ -52,6 +52,12 @@ impl fmt::Debug for ChannelId {
     }
 }
 
+impl BlobHash {
+    pub fn of(bytes: &[u8]) -> BlobHash {
+        BlobHash(*blake3::hash(bytes).as_bytes())
+    }
+}
+
 impl GroupId {
     /// Binds the group to its founding event. Otherwise whoever gets the key
     /// of the creator could found it again at an earlier time and erase it.

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange, SignedEvent,
-    UserId, VerifiedEvent, VersionVector,
+    BlobHash, Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, SeqRange,
+    SignedEvent, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -32,11 +32,14 @@ const SCHEMA: &str = "
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
 ";
 
-/// How far the person has read a channel, on this computer only. `seen` is the
+/// `reads` is how far the person has read a channel, on this computer only. `seen` is the
 /// rowid of an event: rowids grow in the order of arrival, so a message that
 /// was written long ago but came just now is still new. (`VACUUM` would
-/// renumber them, do not run it.)
-const READS: &str = "CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;";
+/// renumber them, do not run it.) `pictures` are avatars.
+const SCHEMA_2: &str = "
+    CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
+    CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
+";
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -92,7 +95,7 @@ impl Store {
             if version < 1 {
                 tx.execute_batch(SCHEMA)?;
             }
-            tx.execute_batch(READS)?;
+            tx.execute_batch(SCHEMA_2)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             tx.commit()?;
         }
@@ -285,6 +288,39 @@ impl Store {
         })?;
         let heads: Vec<_> = heads.collect::<Result<_, _>>()?;
         Ok(VersionVector::from_heads(heads))
+    }
+
+    pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, StoreError> {
+        let sql = "SELECT data FROM pictures WHERE hash = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query
+            .query_row([&hash.0[..]], |row| row.get(0))
+            .optional()?)
+    }
+
+    pub fn has_picture(&self, hash: &BlobHash) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM pictures WHERE hash = ?1)";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query.query_row([&hash.0[..]], |row| row.get(0))?)
+    }
+
+    pub fn keep_picture(&self, hash: &BlobHash, data: &[u8]) -> Result<(), StoreError> {
+        let sql = "INSERT OR IGNORE INTO pictures (hash, data) VALUES (?1, ?2)";
+        self.db.execute(sql, params![&hash.0[..], data])?;
+        Ok(())
+    }
+
+    /// Deletes all pictures except these.
+    pub fn keep_only(&self, needed: &[BlobHash]) -> Result<(), StoreError> {
+        let mut query = self.db.prepare("SELECT hash FROM pictures")?;
+        let stored = query.query_map([], |row| row.get(0))?;
+        for hash in stored.collect::<Result<Vec<[u8; 32]>, _>>()? {
+            if !needed.contains(&BlobHash(hash)) {
+                let sql = "DELETE FROM pictures WHERE hash = ?1";
+                self.db.execute(sql, [&hash[..]])?;
+            }
+        }
+        Ok(())
     }
 
     /// Messages of others that came to a channel after it was read, or after it
@@ -526,7 +562,7 @@ mod tests {
         store.insert(&events[0], Stored::Accepted).unwrap();
         // What the first version left behind.
         store
-            .batch("DROP TABLE reads; PRAGMA user_version = 1")
+            .batch("DROP TABLE reads; DROP TABLE pictures; PRAGMA user_version = 1")
             .unwrap();
         drop(store);
 

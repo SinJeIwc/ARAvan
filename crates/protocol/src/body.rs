@@ -17,6 +17,8 @@ pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Avatars are sent whole and kept by everyone, so they have to be small.
+pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
 pub const KINDS: [&str; 18] = [

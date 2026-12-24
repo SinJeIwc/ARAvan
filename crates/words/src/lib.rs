@@ -18,6 +18,7 @@ pub fn explain(error: &CoreError) -> String {
         }
         CoreError::NotAdmin => "Это может только админ.".into(),
         CoreError::Unknown => "Такого сообщения или человека нет.".into(),
+        CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
         CoreError::Link(_) => {
             "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
         }
@@ -155,6 +156,7 @@ mod tests {
             CoreError::KeysLost,
             CoreError::NotAdmin,
             CoreError::Unknown,
+            CoreError::PictureTooLarge,
             IdentityError::AlreadyExists.into(),
             IdentityError::Damaged.into(),
             IdentityError::BadPhrase.into(),

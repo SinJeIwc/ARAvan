@@ -273,3 +273,43 @@ async fn slow_reader_is_not_taken_for_silent() {
     let done = tokio::time::timeout(Duration::from_secs(20), read).await;
     assert_eq!(done, Ok(true), "{:?}", connection.close_reason());
 }
+
+/// Borya promises one picture and sends another.
+#[tokio::test(flavor = "multi_thread")]
+async fn picture_with_a_wrong_hash_is_not_kept() {
+    let mut members = group_of(2);
+    let mut borya = members.pop().unwrap();
+    let group = members[0].journal.group();
+    let hash = BlobHash::of(b"promised");
+    let profile = Body::ProfileUpdate {
+        name: "Боря".into(),
+        avatar: Some(hash),
+    };
+    let write = borya
+        .journal
+        .write(&borya.identity, None, profile, now_ms());
+    write.unwrap();
+    copy(&borya.journal, &mut members[0].journal);
+    let config = NetConfig {
+        patience: Duration::from_millis(200),
+        ..config()
+    };
+    let anya = members.pop().unwrap().start_with(config).await;
+    let connection = raw_connection(&anya, &borya.identity).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    say(&mut send, &SyncMsg::Have(borya.journal.have().clone())).await;
+    let picture = || anya.journal(move |journal| journal.picture(&hash).unwrap());
+    for answer in [&b"another"[..], b"", b"promised"] {
+        assert_eq!(picture().await.unwrap(), None);
+        let (mut send, mut recv) = connection.accept_bi().await.unwrap();
+        assert_eq!(recv.read_to_end(100).await.unwrap()[4..], hash.0);
+        let len = (answer.len() as u32).to_le_bytes();
+        send.write_all(&[&len, answer].concat()).await.unwrap();
+        send.finish().unwrap();
+    }
+    eventually("the picture", || async {
+        picture().await.unwrap() == Some(b"promised".to_vec())
+    })
+    .await;
+}

@@ -21,8 +21,8 @@ fn lines() -> Vec<String> {
     add("group", &group.0);
 
     for body in sample_bodies() {
-        let (kind, bytes) = body.encode().unwrap();
-        add(kind, &bytes);
+        let sealed = body.seal([8; SALT_BYTES]).unwrap();
+        add(sealed.kind, &sealed.bytes);
     }
 
     let mut actor = Actor::new(1, 2);
@@ -34,9 +34,15 @@ fn lines() -> Vec<String> {
     let event = actor.emit_at(group, channel, Body::ChannelDelete, hlc);
     add("event", &event.raw.to_bytes());
     add("event.id", &event.id.0);
+    let target = EventId([5; 32]);
+    let text = "пока".into();
+    let mut edit = actor.emit_at(group, channel, Body::MessageEdit { target, text }, hlc);
+    add("event.edit", &edit.raw.to_bytes());
+    edit.raw.body = None;
+    add("event.erased", &edit.raw.to_bytes());
 
     let ticket = Ticket::new(&user, group, hlc, vec![device], [5; 32]).unwrap();
-    add("invite.id", &ticket.invite.id());
+    add("invite.id", &ticket.invite.id().0);
 
     let mut vector = VersionVector::default();
     let first = Actor::new(1, 2).emit_at(group, None, Body::ChannelDelete, hlc);
@@ -47,7 +53,7 @@ fn lines() -> Vec<String> {
         from: 4,
         to: 300,
     };
-    let version = ProtocolVersion { major: 1, minor: 0 };
+    let version = ProtocolVersion { major: 2, minor: 0 };
     for (name, msg) in [
         (
             "sync.hello",
@@ -66,7 +72,7 @@ fn lines() -> Vec<String> {
         add(name, &msg.encode().unwrap());
     }
     let cert = user.certify(group, device);
-    let (version, now_ms) = (ProtocolVersion { major: 1, minor: 0 }, 1_800_000_000_000);
+    let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {
         version,
         now_ms,
@@ -79,7 +85,7 @@ fn lines() -> Vec<String> {
         cert,
     };
     let refused = JoinReply::Refused {
-        reason: JoinRefusal::NotMember,
+        reason: JoinRefusal::InviteRevoked,
         version,
         now_ms,
     };

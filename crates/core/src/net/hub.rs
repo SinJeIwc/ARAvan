@@ -366,20 +366,11 @@ impl News {
                 (news.group, news.members) = (true, true);
                 continue;
             }
-            let message = match event.body() {
-                Ok(Body::MessageCreate { .. }) => event.id,
-                Ok(
-                    Body::MessageEdit { target, .. }
-                    | Body::MessageDelete { target }
-                    | Body::ReactionAdd { target, .. }
-                    | Body::ReactionRemove { target, .. },
-                ) => target,
-                // Nothing to show yet.
-                Ok(Body::FileAnnounce { .. } | Body::FileBlock { .. } | Body::Unknown) | Err(_) => {
-                    continue;
-                }
-                Ok(_) => {
-                    news.group = true;
+            let message = match (event.content.kind.as_str(), event.content.target) {
+                (_, Some(target)) => target,
+                ("message.create", _) => event.id,
+                (kind, _) => {
+                    news.group |= kind.starts_with("channel.") || kind == "profile.update";
                     continue;
                 }
             };

@@ -3,15 +3,26 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion,
+    BlobHash, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion,
     SeqRange, SignedEvent, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
+/// The first one of protocol 2. In the older ones the text is a part of what is
+/// signed, so there is no way to turn them into new ones.
+const OLDEST_VERSION: i64 = 4;
 
-/// `pos` sorts like `(hlc, id)`, see [`pos`]. `target` is the message that an
-/// edit, a deletion or a reaction is about.
+/// `raw` is the event without its body, which can be erased. `pos` sorts like
+/// `(hlc, id)`, see [`pos`].
+///
+/// `reads` is how far the person has read a channel, on this computer only. `seen` is the
+/// rowid of an event: rowids grow in the order of arrival, so a message that
+/// was written long ago but came just now is still new. (`VACUUM` would
+/// renumber them, do not run it.) `pictures` are avatars.
+///
+/// `events_arrived` ends with the rowid, like every index, and so has the
+/// messages of a channel in the order of arrival.
 const SCHEMA: &str = "
     CREATE TABLE events (
         id      BLOB PRIMARY KEY,
@@ -24,19 +35,16 @@ const SCHEMA: &str = "
         target  BLOB,
         status  INTEGER NOT NULL,
         raw     BLOB NOT NULL,
+        body    BLOB,
         UNIQUE (author, device, seq)
     ) STRICT;
     CREATE INDEX events_pos ON events (pos);
-    CREATE INDEX events_channel ON events (channel, pos);
-    CREATE INDEX events_target ON events (target);
+    CREATE INDEX events_messages ON events (channel, pos) WHERE kind = 'message.create';
+    CREATE INDEX events_arrived ON events (channel) WHERE kind = 'message.create';
+    CREATE INDEX events_rare ON events (kind, pos)
+        WHERE kind <> 'message.create' AND target IS NULL;
+    CREATE INDEX events_target ON events (target) WHERE target IS NOT NULL;
     CREATE TABLE meta (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
-";
-
-/// `reads` is how far the person has read a channel, on this computer only. `seen` is the
-/// rowid of an event: rowids grow in the order of arrival, so a message that
-/// was written long ago but came just now is still new. (`VACUUM` would
-/// renumber them, do not run it.) `pictures` are avatars.
-const SCHEMA_2: &str = "
     CREATE TABLE reads (channel BLOB PRIMARY KEY, seen INTEGER NOT NULL) STRICT;
     CREATE TABLE pictures (hash BLOB PRIMARY KEY, data BLOB NOT NULL) STRICT;
 ";
@@ -47,22 +55,12 @@ const SCHEMA_2: &str = "
 pub(crate) const RARE: &str =
     "INDEXED BY events_rare WHERE kind <> 'message.create' AND target IS NULL";
 
-/// `events_arrived` ends with the rowid, like every index, and so has the
-/// messages of a channel in the order of arrival.
-const SCHEMA_3: &str = "
-    DROP INDEX events_channel;
-    DROP INDEX events_target;
-    CREATE INDEX events_messages ON events (channel, pos) WHERE kind = 'message.create';
-    CREATE INDEX events_arrived ON events (channel) WHERE kind = 'message.create';
-    CREATE INDEX events_rare ON events (kind, pos)
-        WHERE kind <> 'message.create' AND target IS NULL;
-    CREATE INDEX events_target ON events (target) WHERE target IS NOT NULL;
-";
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("the history was written by a newer version of ARAvan")]
     NewerSchema,
+    #[error("the history was written by a version of ARAvan before protocol 2")]
+    OlderFormat,
     #[error("another event of this device already has this number")]
     NumberTaken,
     #[error("the history file is damaged")]
@@ -107,23 +105,51 @@ impl Store {
         // macOS: also flush the cache of the drive itself.
         db.pragma_update(None, "fullfsync", "ON")?;
         db.pragma_update(None, "checkpoint_fullfsync", "ON")?;
+        // Zeros instead of a deleted text, or it would stay in the file.
+        db.pragma_update(None, "secure_delete", "ON")?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if !(0..=SCHEMA_VERSION).contains(&version) {
-            return Err(StoreError::NewerSchema);
-        }
-        if version < SCHEMA_VERSION {
-            let tx = db.transaction()?;
-            if version < 1 {
+        match version {
+            0 => {
+                let tx = db.transaction()?;
                 tx.execute_batch(SCHEMA)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
             }
-            if version < 2 {
-                tx.execute_batch(SCHEMA_2)?;
-            }
-            tx.execute_batch(SCHEMA_3)?;
-            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-            tx.commit()?;
+            1..OLDEST_VERSION => return Err(StoreError::OlderFormat),
+            SCHEMA_VERSION => {}
+            _ => return Err(StoreError::NewerSchema),
         }
-        Ok(Store { db })
+        let store = Store { db };
+        // The last run may have been cut short before it did this.
+        store.forget()?;
+        Ok(store)
+    }
+
+    /// Takes the text away from a message and its edits, if the message is
+    /// deleted. Returns the events that had it.
+    pub fn erase_deleted(&mut self, message: &EventId) -> Result<Vec<EventId>, StoreError> {
+        let is_deleted = "SELECT EXISTS (
+                              SELECT 1 FROM events
+                              WHERE target = ?1 AND kind = 'message.delete' AND status = ?2
+                          ) AND EXISTS (
+                              SELECT 1 FROM events WHERE id = ?1 AND kind = 'message.create'
+                          )";
+        let mut query = self.db.prepare_cached(is_deleted)?;
+        let accepted = Stored::Accepted as i64;
+        if !query.query_row(params![&message.0[..], accepted], |row| row.get(0))? {
+            return Ok(vec![]);
+        }
+        let erase = "UPDATE events SET body = NULL WHERE body IS NOT NULL
+                     AND (id = ?1 OR target = ?1 AND kind = 'message.edit') RETURNING id";
+        let mut query = self.db.prepare_cached(erase)?;
+        let erased = query.query_map([&message.0[..]], |row| row.get(0).map(EventId))?;
+        Ok(erased.collect::<Result<_, _>>()?)
+    }
+
+    /// What was erased is still in the journal of SQLite. This empties it.
+    pub fn forget(&self) -> Result<(), StoreError> {
+        let sql = "PRAGMA wal_checkpoint(TRUNCATE)";
+        Ok(self.db.query_row(sql, [], |_| Ok(()))?)
     }
 
     pub fn is_empty(&self) -> Result<bool, StoreError> {
@@ -167,18 +193,21 @@ impl Store {
     pub fn insert(&mut self, event: &VerifiedEvent, status: Stored) -> Result<(), StoreError> {
         let content = &event.content;
         let seq = i64::try_from(content.seq).map_err(|_| StoreError::Damaged)?;
-        let target = match event.body() {
-            Ok(
-                Body::MessageEdit { target, .. }
-                | Body::MessageDelete { target }
-                | Body::ReactionAdd { target, .. }
-                | Body::ReactionRemove { target, .. },
-            ) => Some(target.0),
-            _ => None,
+        let SignedEvent {
+            device,
+            sig,
+            content: signed,
+            body,
+        } = &event.raw;
+        let raw = SignedEvent {
+            device: *device,
+            sig: *sig,
+            content: signed.clone(),
+            body: None,
         };
         let sql = "INSERT INTO events
-                   (id, author, device, seq, pos, kind, channel, target, status, raw)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                   (id, author, device, seq, pos, kind, channel, target, status, raw, body)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                    ON CONFLICT (id) DO NOTHING";
         let inserted = self.db.prepare_cached(sql)?.execute(params![
             &event.id.0[..],
@@ -188,9 +217,10 @@ impl Store {
             pos(&event.order_key()),
             content.kind,
             content.channel.map(|c| c.0.0),
-            target,
+            content.target.map(|id| id.0),
             status as i64,
-            event.raw.to_bytes(),
+            raw.to_bytes(),
+            body,
         ]);
         match inserted {
             Ok(_) => Ok(()),
@@ -309,7 +339,8 @@ impl Store {
     /// The events that decide who is in the group, in the order of the protocol.
     pub fn control_events(&self) -> Result<Vec<VerifiedEvent>, StoreError> {
         let rest = format!(
-            "{RARE} AND (kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*')
+            "{RARE} AND (kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*'
+                  OR kind GLOB 'invite.*')
              ORDER BY pos"
         );
         let found = self.select(&rest, [])?;
@@ -320,7 +351,7 @@ impl Store {
     pub fn for_each(&self, mut f: impl FnMut(VerifiedEvent, Stored)) -> Result<(), StoreError> {
         let mut query = self
             .db
-            .prepare_cached("SELECT raw, status FROM events ORDER BY pos")?;
+            .prepare_cached("SELECT raw, body, status FROM events ORDER BY pos")?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let (event, status) = read(row)?;
@@ -335,7 +366,7 @@ impl Store {
         author: &UserId,
         mut f: impl FnMut(VerifiedEvent, Stored) -> Result<(), E>,
     ) -> Result<(), E> {
-        let sql = "SELECT raw, status FROM events WHERE author = ?1";
+        let sql = "SELECT raw, body, status FROM events WHERE author = ?1";
         let mut query = self.db.prepare_cached(sql).map_err(StoreError::from)?;
         let mut rows = query.query([&author.0[..]]).map_err(StoreError::from)?;
         while let Some(row) = rows.next().map_err(StoreError::from)? {
@@ -455,7 +486,7 @@ impl Store {
         rest: &str,
         params: impl rusqlite::Params,
     ) -> Result<Vec<(VerifiedEvent, Stored)>, StoreError> {
-        let sql = format!("SELECT raw, status FROM events {rest}");
+        let sql = format!("SELECT raw, body, status FROM events {rest}");
         let mut query = self.db.prepare_cached(&sql)?;
         let mut rows = query.query(params)?;
         let mut found = vec![];
@@ -476,12 +507,11 @@ fn clamp(x: u64) -> i64 {
 }
 
 fn read(row: &Row<'_>) -> Result<(VerifiedEvent, Stored), StoreError> {
-    let raw: Vec<u8> = row.get(0)?;
-    let event = SignedEvent::from_bytes(&raw).and_then(SignedEvent::trusted);
-    Ok((
-        event.map_err(|_| StoreError::Damaged)?,
-        stored(row.get(1)?)?,
-    ))
+    let raw = row.get_ref(0)?.as_blob().map_err(|_| StoreError::Damaged)?;
+    let mut event = SignedEvent::from_bytes(raw).map_err(|_| StoreError::Damaged)?;
+    event.body = row.get(1)?;
+    let event = event.trusted().map_err(|_| StoreError::Damaged)?;
+    Ok((event, stored(row.get(2)?)?))
 }
 
 fn stored(status: i64) -> Result<Stored, StoreError> {
@@ -648,42 +678,43 @@ mod tests {
         }
     }
 
+    /// The program may be closed between the two steps of forgetting.
     #[test]
-    fn old_database_is_upgraded() {
-        for version in 1..SCHEMA_VERSION {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("history.db");
-            let db = Connection::open(&path).unwrap();
-            db.execute_batch(SCHEMA).unwrap();
-            if version > 1 {
-                db.execute_batch(SCHEMA_2).unwrap();
-            }
-            db.pragma_update(None, "user_version", version).unwrap();
-            let (group, _, _, events) = two_member_group();
-            let mut store = Store { db };
-            store.set_group(group).unwrap();
-            store.insert(&events[0], Stored::Accepted).unwrap();
-            drop(store);
-
-            let store = Store::open(&path).unwrap();
-            assert_eq!(store.group().unwrap(), Some(group));
-            assert_eq!(all(&store), [(events[0].id, Stored::Accepted)]);
-            assert_eq!(store.control_events().unwrap(), events[..1]);
-            store.batch("SELECT * FROM reads").unwrap();
-            drop(store);
-            assert!(Store::open(&path).is_ok());
-        }
+    fn erased_text_leaves_the_journal_at_the_next_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let (group, _, mut borya, _) = two_member_group();
+        let said = borya.emit(group, CHANNEL, message("пароль"), 4_000);
+        let body = Body::MessageDelete { target: said.id };
+        let deleted = borya.emit(group, CHANNEL, body, 5_000);
+        let mut store = Store::open(&path).unwrap();
+        store.insert(&said, Stored::Accepted).unwrap();
+        assert_eq!(store.erase_deleted(&said.id).unwrap(), []);
+        store.insert(&deleted, Stored::Accepted).unwrap();
+        assert_eq!(store.erase_deleted(&said.id).unwrap(), [said.id]);
+        let journal = || std::fs::read(dir.path().join("history.db-wal")).unwrap();
+        assert!(!journal().is_empty());
+        let _next = Store::open(&path).unwrap();
+        assert!(journal().is_empty());
     }
 
     #[test]
-    fn newer_schema_is_refused() {
+    fn database_of_another_version_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("history.db");
         drop(Store::open(&path).unwrap());
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.pragma_update(None, "user_version", 99).unwrap();
-        drop(db);
-        assert!(matches!(Store::open(&path), Err(StoreError::NewerSchema)));
+        let refusal = |version: i64| {
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "user_version", version).unwrap();
+            drop(db);
+            Store::open(&path).err()
+        };
+        assert!(refusal(SCHEMA_VERSION).is_none());
+        assert!(matches!(refusal(99), Some(StoreError::NewerSchema)));
+        assert!(matches!(refusal(-1), Some(StoreError::NewerSchema)));
+        for old in 1..OLDEST_VERSION {
+            assert!(matches!(refusal(old), Some(StoreError::OlderFormat)));
+        }
     }
 
     #[test]

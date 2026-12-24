@@ -154,9 +154,9 @@ async fn split_log_is_reported() {
             .head(&identity.user.id(), &identity.device.id());
         let hlc = Hlc { ms: now_ms(), c: 0 };
         let (user, device) = (identity.user.id(), identity.device.id());
-        let body = message("потеряно");
+        let body = message("потеряно").seal([9; SALT_BYTES]).unwrap();
         let content = EventContent::new(journal.group(), user, device, head, hlc, CHANNEL, &body);
-        SignedEvent::sign(&content.unwrap(), &identity.device).unwrap()
+        SignedEvent::sign(&content, body.bytes, &identity.device).unwrap()
     };
     members[0].journal.receive(vec![lost], now_ms()).unwrap();
     let Member { identity, journal } = &mut members[1];

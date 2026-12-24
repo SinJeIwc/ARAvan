@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
     Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
-    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SeqRange, SignedEvent, TargetInfo,
-    Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
+    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SALT_BYTES, SeqRange, SignedEvent,
+    TargetInfo, Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
 };
 
 use crate::identity::{Identity, IdentityError, random};
@@ -53,6 +53,8 @@ pub struct Received {
     pub invalid: bool,
     /// What was judged before the group has changed.
     again: Rejudge,
+    /// Messages about which there is something new.
+    touched: BTreeSet<EventId>,
 }
 
 pub struct Journal {
@@ -87,7 +89,6 @@ impl Journal {
             name: name.into(),
             cert: identity.user.certify(group, device),
         };
-        create.encode()?;
         // One step, so that a power loss does not leave a group half founded.
         store.begin()?;
         let mut journal = Journal::empty(store, group, device)?;
@@ -253,19 +254,21 @@ impl Journal {
         let (user, device) = (identity.user.id(), identity.device.id());
         debug_assert_eq!(device, self.own);
         let last = self.have.head(&user, &device);
-        let content = EventContent::new(self.group, user, device, last, hlc, channel, &body)?;
-        let event = SignedEvent::sign(&content, &identity.device)
+        let mut salt = [0; SALT_BYTES];
+        salt.copy_from_slice(&random()?[..SALT_BYTES]);
+        let body = body.seal(salt)?;
+        let content = EventContent::new(self.group, user, device, last, hlc, channel, &body);
+        let event = SignedEvent::sign(&content, body.bytes, &identity.device)
             .and_then(SignedEvent::trusted)
             .map_err(|_| JournalError::TooLarge)?;
         self.check_own(&event)?;
 
         self.store.begin()?;
         let mut out = Received::default();
-        self.append(event.clone(), &mut out)?;
+        self.append(event, &mut out)?;
         self.refresh(&mut out)?;
-        self.judge(&out.again)?;
-        self.store.commit()?;
-        Ok(event)
+        self.finish(&mut out)?;
+        Ok(out.new.swap_remove(0))
     }
 
     /// Refuses an event that the other members would reject.
@@ -318,8 +321,7 @@ impl Journal {
             }
         }
         self.refresh(&mut out)?;
-        self.judge(&out.again)?;
-        self.store.commit()?;
+        self.finish(&mut out)?;
         out.incomplete |= waited.iter().any(|log| self.waiting.logs.contains_key(log));
         out.new.sort_by_key(VerifiedEvent::order_key);
         Ok(out)
@@ -340,7 +342,7 @@ impl Journal {
                 return Ok(());
             }
         }
-        self.keep(&event)?;
+        self.keep(&event, out)?;
         out.new.push(event.clone());
         if is_control_kind(&event.content.kind) {
             self.control.push(event);
@@ -352,8 +354,13 @@ impl Journal {
 
     /// Saves an event with what it is worth in the group as we know it now, and
     /// looks again at those that have been waiting for it.
-    fn keep(&mut self, event: &VerifiedEvent) -> Result<(), JournalError> {
+    fn keep(&mut self, event: &VerifiedEvent, out: &mut Received) -> Result<(), JournalError> {
         self.store.insert(event, self.stored(event)?)?;
+        match event.content.kind.as_str() {
+            "message.create" => out.touched.extend([event.id]),
+            "message.edit" | "message.delete" => out.touched.extend(event.content.target),
+            _ => {}
+        }
         let mut changes = vec![];
         for waiting in self.store.waiting_for(&event.id)? {
             changes.push((waiting.id, self.stored(&waiting)?));
@@ -415,7 +422,7 @@ impl Journal {
             self.waiting.remove(&log);
             for event in run {
                 self.have.advance(&event);
-                self.keep(&event)?;
+                self.keep(&event, out)?;
                 if is_control_kind(&event.content.kind) {
                     self.control.push(event.clone());
                     out.group_changed = true;
@@ -428,13 +435,39 @@ impl Journal {
         self.settle(out)
     }
 
+    /// The last part of a step that has begun with [`Store::begin`].
+    fn finish(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        self.judge(&out.again, &mut out.touched)?;
+        let mut erased = BTreeSet::new();
+        for message in &out.touched {
+            erased.extend(self.store.erase_deleted(message)?);
+        }
+        for event in &mut out.new {
+            if erased.contains(&event.id) {
+                event.raw.body = None;
+            }
+        }
+        self.store.commit()?;
+        if !erased.is_empty() {
+            self.store.forget()?;
+        }
+        Ok(())
+    }
+
     /// A change in the group may change what older events are worth.
-    fn judge(&mut self, again: &Rejudge) -> Result<(), JournalError> {
+    fn judge(
+        &mut self,
+        again: &Rejudge,
+        touched: &mut BTreeSet<EventId>,
+    ) -> Result<(), JournalError> {
         let mut changes = vec![];
         let mut look = |event: VerifiedEvent, old| {
             let new = self.stored(&event)?;
             if new != old {
                 changes.push((event.id, new));
+                if event.content.kind == "message.delete" {
+                    touched.extend(event.content.target);
+                }
             }
             Ok::<_, JournalError>(())
         };
@@ -459,10 +492,13 @@ impl Journal {
             authors: self.have.authors().collect(),
             events: BTreeSet::new(),
         };
+        let mut out = Received {
+            again: everyone,
+            ..Received::default()
+        };
         self.store.begin()?;
-        self.judge(&everyone)?;
         self.store.set_judged_by(PROTOCOL_VERSION)?;
-        Ok(self.store.commit()?)
+        self.finish(&mut out)
     }
 
     fn stored(&self, event: &VerifiedEvent) -> Result<Stored, JournalError> {

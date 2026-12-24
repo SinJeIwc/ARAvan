@@ -69,6 +69,9 @@ fn join(error: &JoinError) -> String {
             JoinRefusal::InviteUsed => {
                 "По этой ссылке уже кто-то вошёл. Попроси для себя отдельную.".into()
             }
+            JoinRefusal::InviteRevoked => {
+                "Это приглашение отменили. Если тебя ждут, попроси новое.".into()
+            }
             JoinRefusal::NotMember => {
                 "В этой группе такого человека нет. Проверь фразу и ссылку.".into()
             }
@@ -92,6 +95,11 @@ fn node(error: &NodeError) -> String {
         }
         NodeError::Journal(JournalError::Store(StoreError::NewerSchema)) => {
             "Историю записала более новая версия ARAvan. Обнови программу.".into()
+        }
+        NodeError::Journal(JournalError::Store(StoreError::OlderFormat)) => {
+            "Эту историю записала пробная версия ARAvan, новая её прочитать не может. \
+             Убери её из папки данных и создай группу заново."
+                .into()
         }
         NodeError::Journal(JournalError::OtherGroup) => "Здесь лежит история другой группы.".into(),
         NodeError::Journal(e) => format!("Не получается записать историю: {e}"),
@@ -146,6 +154,7 @@ mod tests {
     use aravan_core::identity::IdentityError;
     use aravan_core::journal::JournalError;
     use aravan_core::net::{JoinError, NodeError};
+    use aravan_core::store::StoreError;
     use aravan_protocol::{JoinRefusal, Reject};
 
     use super::{clock, explain};
@@ -166,12 +175,15 @@ mod tests {
             JoinRefusal::BadInvite,
             JoinRefusal::InviteExpired,
             JoinRefusal::InviteUsed,
+            JoinRefusal::InviteRevoked,
             JoinRefusal::NotMember,
         ];
         let refusals = refusals.map(|reason| JoinError::Refused(reason).into());
         let journal = [
             JournalError::OtherGroup,
             JournalError::TooLarge,
+            JournalError::Store(StoreError::OlderFormat),
+            JournalError::Store(StoreError::NewerSchema),
             JournalError::Rejected(Reject::Suspended),
             JournalError::Rejected(Reject::LastAdmin),
         ];

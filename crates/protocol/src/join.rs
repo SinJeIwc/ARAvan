@@ -70,6 +70,8 @@ pub enum JoinRefusal {
     InviteUsed,
     #[error("not a member of the group")]
     NotMember,
+    #[error("the invite was revoked")]
+    InviteRevoked,
 }
 
 impl DeviceLink {

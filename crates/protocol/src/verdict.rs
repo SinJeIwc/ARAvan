@@ -78,15 +78,16 @@ impl Timeline {
         let is_admin = role == Role::Admin;
         match body {
             Body::ChannelDelete | Body::FileBlock { .. } if !is_admin => Err(Reject::NotAdmin),
-            Body::MessageEdit { target: id, .. } => match target {
-                None => Ok(Verdict::NeedTarget(id)),
-                Some(target) if target.author == *author => Ok(Verdict::Accept),
-                Some(_) => Err(Reject::NotAuthor),
-            },
             Body::MessageDelete { target: id } => match target {
                 None => Ok(Verdict::NeedTarget(id)),
                 Some(target) if target.author == *author || is_admin => Ok(Verdict::Accept),
                 Some(_) => Err(Reject::NotAuthor),
+            },
+            // The text of an edit may be gone. Whom it is about is still known.
+            Body::MessageEdit { .. } | Body::Erased => match (event.content.target, target) {
+                (Some(id), None) => Ok(Verdict::NeedTarget(id)),
+                (Some(_), Some(target)) if target.author != *author => Err(Reject::NotAuthor),
+                _ => Ok(Verdict::Accept),
             },
             _ => Ok(Verdict::Accept),
         }
@@ -149,16 +150,6 @@ mod tests {
                 Body::ReactionRemove {
                     target: TARGET,
                     emoji: reaction,
-                },
-            ),
-            (
-                CHANNEL,
-                Body::FileAnnounce {
-                    hash,
-                    name: "кот.png".into(),
-                    size: 1,
-                    mime: "image/png".into(),
-                    preview: None,
                 },
             ),
             (
@@ -299,9 +290,8 @@ mod tests {
         let (g, _, mut borya, events) = two_member_group();
         let t = Timeline::build(g, &events);
         let poll = |actor: &mut Actor| {
-            let mut content = actor.emit(g, None, profile(), 4_000).content;
-            content.kind = "poll.create".into();
-            actor.sign(&content)
+            let event = actor.emit(g, None, profile(), 4_000);
+            actor.alter(&event, |content, _| content.kind = "poll.create".into())
         };
         let hidden = t.verdict(&poll(&mut borya), None);
         assert_eq!(hidden, Verdict::AcceptHidden);
@@ -314,11 +304,7 @@ mod tests {
         let (g, _, mut borya, mut events) = two_member_group();
         let user = borya.user.id();
         let leave = borya.emit(g, None, Body::MemberRemove { user }, 4_000);
-        let content = EventContent {
-            v: EVENT_SCHEMA_V + 1,
-            ..leave.content
-        };
-        let newer = borya.sign(&content);
+        let newer = borya.alter(&leave, |content, _| content.v += 1);
         events.push(newer.clone());
         let t = Timeline::build(g, &events);
         assert_eq!(t.verdict(&newer, None), Verdict::AcceptHidden);
@@ -328,11 +314,44 @@ mod tests {
     #[test]
     fn undecodable_body_is_rejected() {
         let (g, _, mut borya, events) = two_member_group();
-        let mut content = borya.emit(g, CHANNEL, message(), 4_000).content;
-        content.body.truncate(3);
+        let event = borya.emit(g, CHANNEL, message(), 4_000);
+        let broken = borya.alter(&event, |_, body| body.truncate(3));
         let t = Timeline::build(g, &events);
-        let verdict = t.verdict(&borya.sign(&content), None);
+        let verdict = t.verdict(&broken, None);
         assert_eq!(verdict, Verdict::Reject(Reject::BadBody));
+    }
+
+    /// Whoever has erased a text has to come to the same conclusion as those
+    /// who have not.
+    #[test]
+    fn erased_event_is_judged_like_the_whole_one() {
+        let (g, mut anya, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let mut vasya = Actor::new(3, 3);
+        let (said, edited) = (message(), edit());
+        let all = [
+            borya.emit(g, CHANNEL, said.clone(), 4_000),
+            borya.emit(g, None, said.clone(), 4_000),
+            borya.emit(g, CHANNEL, edited.clone(), 4_000),
+            anya.emit(g, CHANNEL, edited, 4_000),
+            vasya.emit(g, CHANNEL, said, 4_000),
+        ];
+        let mut verdicts = vec![];
+        for event in all {
+            let raw = SignedEvent {
+                body: None,
+                ..event.raw.clone()
+            };
+            let erased = raw.verify().unwrap();
+            for target in [None, Some(&by(&borya))] {
+                let verdict = t.verdict(&event, target);
+                assert_eq!(t.verdict(&erased, target), verdict);
+                verdicts.push(verdict);
+            }
+        }
+        assert!(verdicts.contains(&Verdict::Accept));
+        assert!(verdicts.contains(&Verdict::NeedTarget(TARGET)));
+        assert!(verdicts.contains(&Verdict::Reject(Reject::NotAuthor)));
     }
 
     #[test]

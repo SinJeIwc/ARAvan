@@ -185,21 +185,24 @@ impl Journal {
 
     /// `None` if it is not a message at all.
     fn shown(&self, event: &VerifiedEvent) -> Result<Option<Message>, JournalError> {
-        let Ok(Body::MessageCreate { text, reply_to, .. }) = event.body() else {
-            return Ok(None);
+        let (text, reply_to) = match event.body() {
+            Ok(Body::MessageCreate { text, reply_to, .. }) => (Some(text), reply_to),
+            Ok(Body::Erased) if event.content.kind == "message.create" => (None, None),
+            _ => return Ok(None),
         };
         let edit = self.change_of(&event.id, "message.edit")?;
         let deleted = self.change_of(&event.id, "message.delete")?.is_some();
         let edited = edit.is_some();
         let text = match edit {
-            Some(Body::MessageEdit { text, .. }) => text,
-            _ => text,
+            Some(Body::MessageEdit { text, .. }) => Some(text),
+            Some(_) => None,
+            None => text,
         };
         Ok(Some(Message {
             id: event.id,
             author: event.content.author,
             at: event.content.hlc,
-            text: (!deleted).then(|| clean(&text)),
+            text: text.filter(|_| !deleted).map(|text| clean(&text)),
             edited,
             reply_to,
         }))
@@ -373,6 +376,27 @@ mod tests {
         assert_eq!(chat.texts(), some(&["привет!"]));
         let messages = chat.journal.messages(&CHANNEL, None, 100).unwrap();
         assert!(messages[0].edited);
+    }
+
+    /// Someone may have the message without its text and without the reason.
+    #[test]
+    fn message_without_its_text_looks_deleted() {
+        let mut chat = Chat::new();
+        let body = Body::MessageCreate {
+            text: "раз".into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        };
+        let said = chat.borya.emit(chat.group, Some(CHANNEL), body, 20_000);
+        let raw = aravan_protocol::SignedEvent {
+            body: None,
+            ..said.raw.clone()
+        };
+        chat.give(&[raw.verify().unwrap()]);
+        let messages = chat.journal.messages(&CHANNEL, None, 10).unwrap();
+        let shown: Vec<_> = messages.into_iter().map(|m| (m.id, m.text)).collect();
+        assert_eq!(shown, [(said.id, None)]);
     }
 
     #[test]

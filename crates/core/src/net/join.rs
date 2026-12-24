@@ -158,6 +158,7 @@ async fn decide(
             Reject::BadInvite => Ok(Err(JoinRefusal::BadInvite)),
             Reject::InviteExpired => Ok(Err(JoinRefusal::InviteExpired)),
             Reject::InviteUsed => Ok(Err(JoinRefusal::InviteUsed)),
+            Reject::InviteRevoked => Ok(Err(JoinRefusal::InviteRevoked)),
             // Let in by someone else a moment ago.
             Reject::AlreadyMember => Ok(Ok(())),
             // We may not let anyone in. Others may.

@@ -660,3 +660,164 @@ fn update_of_the_program_judges_the_history_again() {
     let judged_by = journal.store().judged_by().unwrap();
     assert_eq!(judged_by, Some(PROTOCOL_VERSION));
 }
+
+fn edit(target: &VerifiedEvent, text: &str) -> Body {
+    Body::MessageEdit {
+        target: target.id,
+        text: text.into(),
+    }
+}
+
+fn delete(target: &VerifiedEvent) -> Body {
+    Body::MessageDelete { target: target.id }
+}
+
+fn has_text(journal: &Journal, event: &VerifiedEvent) -> bool {
+    let (event, _) = journal.store().event(&event.id).unwrap().unwrap();
+    event.raw.body.is_some()
+}
+
+/// Looks for the text in the files themselves, as a curious person would.
+#[test]
+fn deleted_text_is_not_in_the_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let anya = identity(&Actor::new(1, 1));
+    let store = Store::open(&dir.path().join("history.db")).unwrap();
+    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
+    let is_in_files = |text: &str| {
+        let files = std::fs::read_dir(dir.path()).unwrap();
+        let mut paths = files.map(|file| file.unwrap().path());
+        paths.any(|path| {
+            // There are only page numbers in it, and SQLite keeps it locked.
+            if path.extension().is_some_and(|name| name == "db-shm") {
+                return false;
+            }
+            let bytes = std::fs::read(path).unwrap();
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        })
+    };
+    // One is short and lies among others, one takes many pages.
+    let long = "длинная тайна ".repeat(300);
+    let secrets = ["пароль от сейфа", &long, "другой пароль"];
+    let mut said = vec![];
+    for (i, secret) in (0..).zip(secrets) {
+        for n in 0..50 {
+            write(message(&format!("сосед {}", i * 50 + n)));
+        }
+        said.push(write(match i {
+            2 => edit(&said[0], secret),
+            _ => message(secret),
+        }));
+    }
+    // A long text lies in pieces, so look only for its beginning.
+    let secrets = ["пароль от сейфа", "длинная тайна", "другой пароль"];
+    for secret in secrets {
+        assert!(is_in_files(secret));
+    }
+    write(delete(&said[0]));
+    write(delete(&said[1]));
+    for secret in secrets {
+        assert!(!is_in_files(secret), "{secret}");
+    }
+    assert!(is_in_files("сосед 49"));
+}
+
+#[test]
+fn text_is_erased_whatever_comes_first() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    let edited = borya.emit(group, CHANNEL, edit(&said, "два"), 5_000);
+    let deleted = anya.emit(group, CHANNEL, delete(&said), 6_000);
+    let kept = anya.emit(group, CHANNEL, message("три"), 7_000);
+    let logs = [
+        vec![said.clone(), edited.clone()],
+        vec![deleted, kept.clone()],
+    ];
+    let mut two = logs.clone();
+    two.reverse();
+    for order in [logs, two] {
+        for at_once in [true, false] {
+            let mut journal = watcher(group);
+            give(&mut journal, &events);
+            let received: Vec<_> = if at_once {
+                vec![give(&mut journal, &order.concat())]
+            } else {
+                order
+                    .concat()
+                    .iter()
+                    .map(|e| give(&mut journal, std::slice::from_ref(e)))
+                    .collect()
+            };
+            assert!(!has_text(&journal, &said) && !has_text(&journal, &edited));
+            assert!(has_text(&journal, &kept));
+            assert_eq!(status(&journal, &edited), Some(Stored::Accepted));
+            // The text must not go further from here.
+            let last = received.last().unwrap();
+            let passed_on = last
+                .new
+                .iter()
+                .filter(|e| e.id == said.id || e.id == edited.id);
+            assert!(passed_on.into_iter().all(|e| e.raw.body.is_none()));
+            assert_judged(&journal);
+        }
+    }
+}
+
+#[test]
+fn only_a_deletion_that_counts_erases() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let said = anya.emit(group, CHANNEL, message("привет"), 4_000);
+    let deleted = borya.emit(group, CHANNEL, delete(&said), 6_000);
+    give(&mut journal, &[said.clone(), deleted.clone()]);
+    assert_eq!(status(&journal, &deleted), Some(Stored::Rejected));
+    assert!(has_text(&journal, &said));
+    // Borya was an admin at that time, but the news came late.
+    let user = borya.user.id();
+    let promoted = anya.emit(
+        group,
+        None,
+        Body::MemberRole {
+            user,
+            role: Role::Admin,
+        },
+        5_000,
+    );
+    give(&mut journal, &[promoted]);
+    assert_eq!(status(&journal, &deleted), Some(Stored::Accepted));
+    assert!(!has_text(&journal, &said));
+}
+
+#[test]
+fn edit_of_a_deleted_message_is_erased_before_it_is_sent() {
+    let anya = identity(&Actor::new(1, 1));
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
+    let said = write(message("раз"));
+    write(delete(&said));
+    let edited = write(edit(&said, "два"));
+    assert_eq!(edited.raw.body, None);
+}
+
+/// Whoever comes later gets the log without a hole, but not the text.
+#[test]
+fn newcomer_does_not_get_a_deleted_text() {
+    let (group, _, mut borya, mut events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    events.extend([
+        said.clone(),
+        borya.emit(group, CHANNEL, delete(&said), 5_000),
+    ]);
+    events.push(borya.emit(group, CHANNEL, message("два"), 6_000));
+    let (mut old, mut new) = (watcher(group), watcher(group));
+    give(&mut old, &events);
+    sync(&old, &mut new);
+    assert_eq!(statuses(&new), statuses(&old));
+    assert_eq!(new.have(), old.have());
+    assert!(!has_text(&new, &said));
+}

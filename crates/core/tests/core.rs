@@ -821,6 +821,15 @@ async fn notices_tell_who_is_called() {
     let unread = borya.unread().await.unwrap()[&channel];
     assert_eq!((unread.messages, unread.mentions), (4, 2));
 
+    let id = called.message.id;
+    borya.react(id, "👀", true).await.unwrap();
+    eventually("the reaction", async || {
+        let (_, message) = anya.message(id).await.unwrap().unwrap();
+        message.reactions.iter().any(|r| r.by == [borya.user()])
+    })
+    .await;
+    borya.react(id, "👀", false).await.unwrap();
+
     let found = borya.search("ау бор", None, None, 10).await.unwrap();
     assert_eq!(found, [(channel, called.message)]);
 }

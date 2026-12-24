@@ -431,6 +431,16 @@ impl Core {
             .await
     }
 
+    /// Puts a reaction on a message or takes ours back.
+    pub async fn react(&self, target: EventId, emoji: &str, put: bool) -> Result<(), CoreError> {
+        let emoji = emoji.into();
+        let body = match put {
+            true => Body::ReactionAdd { target, emoji },
+            false => Body::ReactionRemove { target, emoji },
+        };
+        self.change(target, body).await
+    }
+
     /// Our own message, or any if we are an admin.
     pub async fn delete(&self, target: EventId) -> Result<(), CoreError> {
         self.change(target, Body::MessageDelete { target }).await

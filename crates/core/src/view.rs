@@ -30,6 +30,12 @@ pub struct Person {
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<UserId>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Message {
     pub id: EventId,
     pub author: UserId,
@@ -38,8 +44,35 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply_to: Option<EventId>,
+    /// In the order they have appeared.
+    pub reactions: Vec<Reaction>,
     /// Whom it is for. The author of the message it answers is here too.
     pub mentions: Vec<UserId>,
+}
+
+impl Message {
+    fn react(&mut self, user: UserId, emoji: &str) {
+        let emoji = clean_line(emoji);
+        match self.reactions.iter_mut().find(|r| r.emoji == emoji) {
+            Some(same) if same.by.contains(&user) => {}
+            Some(same) => same.by.push(user),
+            None if emoji.is_empty() => {}
+            None => self.reactions.push(Reaction {
+                emoji,
+                by: vec![user],
+            }),
+        }
+    }
+
+    fn unreact(&mut self, user: UserId, emoji: &str) {
+        let emoji = clean_line(emoji);
+        for reaction in &mut self.reactions {
+            if reaction.emoji == emoji {
+                reaction.by.retain(|other| *other != user);
+            }
+        }
+        self.reactions.retain(|reaction| !reaction.by.is_empty());
+    }
 }
 
 /// An invite made on this computer that somebody can still come in with.
@@ -230,32 +263,42 @@ impl Journal {
             Ok(Body::Erased) if event.content.kind == "message.create" => (None, None, vec![]),
             _ => return Ok(None),
         };
-        let edit = self.change_of(&event.id, "message.edit")?;
-        let deleted = self.change_of(&event.id, "message.delete")?.is_some();
-        let edited = edit.is_some();
-        let text = match edit {
-            Some(Body::MessageEdit { text, .. }) => Some(text),
-            Some(_) => None,
-            None => text,
-        };
-        Ok(Some(Message {
+        let mut message = Message {
             id: event.id,
             author: event.content.author,
             at: event.content.hlc,
-            text: text.filter(|_| !deleted).map(|text| clean(&text)),
-            edited,
+            text: text.map(|text| clean(&text)),
+            edited: false,
             reply_to,
             mentions,
-        }))
-    }
-
-    /// The last accepted edit or deletion of a message.
-    fn change_of(&self, message: &EventId, kind: &str) -> Result<Option<Body>, JournalError> {
-        let rest = "WHERE target = ?1 AND kind = ?2 AND status = ?3 ORDER BY pos DESC LIMIT 1";
-        let found = self
+            reactions: vec![],
+        };
+        let changes = "WHERE target = ?1 AND status = ?2 ORDER BY pos";
+        let changes = self
             .store()
-            .select(rest, params![&message.0[..], kind, ACCEPTED])?;
-        Ok(found.first().and_then(|(event, _)| event.body().ok()))
+            .select(changes, params![&event.id.0[..], ACCEPTED])?;
+        let mut deleted = false;
+        for (change, _) in changes {
+            let author = change.content.author;
+            match (change.content.kind.as_str(), change.body()) {
+                ("message.delete", _) => deleted = true,
+                ("message.edit", body) => {
+                    message.edited = true;
+                    message.text = match body {
+                        Ok(Body::MessageEdit { text, .. }) => Some(clean(&text)),
+                        _ => None,
+                    };
+                }
+                (_, Ok(Body::ReactionAdd { emoji, .. })) => message.react(author, &emoji),
+                (_, Ok(Body::ReactionRemove { emoji, .. })) => message.unreact(author, &emoji),
+                _ => {}
+            }
+        }
+        if deleted {
+            message.text = None;
+            message.reactions.clear();
+        }
+        Ok(Some(message))
     }
 }
 
@@ -429,6 +472,48 @@ mod tests {
             vec!["0", "1"],
         ];
         assert_eq!(pages, expected);
+    }
+
+    #[test]
+    fn reactions_are_counted_by_people() {
+        let mut chat = Chat::new();
+        let target = chat.say(true, "смотрите");
+        let add = |emoji: &str| Body::ReactionAdd {
+            target,
+            emoji: emoji.into(),
+        };
+        let remove = |emoji: &str| Body::ReactionRemove {
+            target,
+            emoji: emoji.into(),
+        };
+        let shown = |chat: &Chat| {
+            let (_, message) = chat.journal.message(&target).unwrap().unwrap();
+            let reactions = message.reactions.into_iter();
+            reactions.map(|r| (r.emoji, r.by)).collect::<Vec<_>>()
+        };
+        let (anya, borya) = (chat.anya.user.id(), chat.borya.user.id());
+        for (by_anya, body) in [
+            (false, add("🔥")),
+            (false, add("🔥")),
+            (true, add("👍")),
+            (true, add("🔥")),
+            (true, remove("👀")),
+            (true, add("\u{202E}\n")),
+        ] {
+            chat.emit(by_anya, Some(CHANNEL), body);
+        }
+        let expected = [
+            ("🔥".to_string(), vec![borya, anya]),
+            ("👍".to_string(), vec![anya]),
+        ];
+        assert_eq!(shown(&chat), expected);
+        chat.emit(false, Some(CHANNEL), remove("🔥"));
+        chat.emit(true, Some(CHANNEL), remove("👍"));
+        assert_eq!(shown(&chat), [("🔥".to_string(), vec![anya])]);
+        chat.emit(false, Some(CHANNEL), add("🔥"));
+        assert_eq!(shown(&chat), [("🔥".to_string(), vec![anya, borya])]);
+        chat.emit(true, Some(CHANNEL), Body::MessageDelete { target });
+        assert_eq!(shown(&chat), []);
     }
 
     #[test]

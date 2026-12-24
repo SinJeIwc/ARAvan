@@ -1,0 +1,19 @@
+[package]
+name = "aravan-media"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+# Real microphones and speakers. A computer that only keeps the history does
+# without them.
+devices = ["dep:cpal"]
+
+[dependencies]
+cpal = { version = "0.18", optional = true }
+neteq = { version = "1.0", default-features = false, features = ["ropus"] }
+ropus = "0.12"
+sonora = "0.3"
+
+[dev-dependencies]
+proptest = "1"

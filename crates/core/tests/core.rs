@@ -15,7 +15,9 @@ use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal,
     MAX_AVATAR_BYTES, Role, Ticket, UserKey, VersionVector,
 };
-use iroh::EndpointAddr;
+use iroh::{EndpointAddr, RelayMap, RelayUrl};
+use iroh_relay::server::testing::self_signed_tls_certs_and_config;
+use iroh_relay::server::{CertConfig, RelayConfig, RelayUrls, Server, ServerConfig, TlsConfig};
 
 /// The computer of one person.
 struct Home {
@@ -374,6 +376,68 @@ async fn peers_meet_through_a_relay_only() {
     })
     .await;
     assert!(!anya.peers().await.unwrap()[0].direct);
+}
+
+/// A relay that starts at this address again after it was stopped.
+async fn relay_at(address: std::net::SocketAddr) -> (Server, RelayMap, RelayUrl) {
+    let (_, server_config) = self_signed_tls_certs_and_config();
+    let listener = std::net::TcpListener::bind(address).unwrap();
+    let cert = CertConfig::Manual { server_config };
+    let tls = TlsConfig::from_https_listener(listener, cert).unwrap();
+    let url: RelayUrl = format!("https://{}", tls.https_bind_addr).parse().unwrap();
+    let mut relay = RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0));
+    relay.tls = Some(tls);
+    relay.relay_urls = Some(RelayUrls::new([url.clone()]).unwrap());
+    let mut config = ServerConfig::default();
+    config.relay = Some(relay);
+    let server = Server::spawn(config).await.unwrap();
+    (server, RelayMap::from(url.clone()), url)
+}
+
+/// The router was off for so long that the next attempt is an hour away.
+#[tokio::test(flavor = "multi_thread")]
+async fn friends_meet_as_soon_as_the_internet_is_back() {
+    let (server, map, url) = relay_at(([127, 0, 0, 1], 0).into()).await;
+    let address = server.https_addr().unwrap();
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let config = |home: &Home, known: Vec<EndpointAddr>| {
+        let mut config = home.config(&[]);
+        config.net.network = Network::OnlyRelay(map.clone());
+        config.net.known = known;
+        config.net.patience = Duration::from_millis(500);
+        config.net.backoff = [Duration::from_secs(3_600); 5];
+        config
+    };
+    let at_relay = |id| vec![EndpointAddr::new(id).with_relay_url(url.clone())];
+    let anya = Core::create(config(&at_anya, vec![]), "Друзья", "Аня");
+    let anya = anya.await.unwrap();
+    let to_anya = at_relay(anya.node().addr().id);
+    let mut patient = config(&at_borya, to_anya.clone());
+    patient.net.patience = Duration::from_secs(10);
+    let link = anya.invite().await.unwrap();
+    let borya = Core::join(patient, &link, "Боря").await.unwrap();
+    let to_borya = at_relay(borya.node().addr().id);
+    borya.stop().await;
+    anya.stop().await;
+
+    server.shutdown().await.unwrap();
+    let anya = Core::open(config(&at_anya, to_borya))
+        .await
+        .unwrap()
+        .unwrap();
+    let borya = Core::open(config(&at_borya, to_anya))
+        .await
+        .unwrap()
+        .unwrap();
+    // Longer than an attempt takes.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(anya.peers().await.unwrap().is_empty());
+
+    let _server = relay_at(address).await;
+    eventually("the meeting", || async {
+        !anya.peers().await.unwrap().is_empty() && !borya.peers().await.unwrap().is_empty()
+    })
+    .await;
 }
 
 #[test]

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::DeviceId;
-use iroh::EndpointAddr;
+use iroh::endpoint::RelayStatus;
+use iroh::{EndpointAddr, Watcher};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
@@ -21,10 +22,13 @@ struct Attempt {
 }
 
 /// Dials every device of the group that we are not talking to. The longer it
-/// does not answer, the longer the pauses.
+/// does not answer, the longer the pauses. When the internet comes back
+/// after a break, all of them are dialed at once: it was not their fault.
 pub(crate) async fn keep_connected(node: Arc<Node>) {
     let own = node.device();
     let mut events = node.events();
+    let mut relay = node.router.endpoint().home_relay_status();
+    let mut online = is_online(&relay.get());
     let mut attempts: HashMap<DeviceId, Attempt> = HashMap::new();
     let mut dials: JoinSet<(DeviceId, Result<(), SessionEnd>)> = JoinSet::new();
     loop {
@@ -87,10 +91,24 @@ pub(crate) async fn keep_connected(node: Arc<Node>) {
                     Ok(_) => {}
                     Err(RecvError::Closed) => return,
                 },
+                Ok(status) = relay.updated() => {
+                    let was_online = std::mem::replace(&mut online, is_online(&status));
+                    if online && !was_online {
+                        for attempt in attempts.values_mut() {
+                            attempt.failed = 0;
+                            attempt.next = Instant::now();
+                        }
+                        break;
+                    }
+                }
                 () = sleep_until(wake) => break,
             }
         }
     }
+}
+
+fn is_online(relays: &[RelayStatus]) -> bool {
+    relays.iter().any(RelayStatus::is_connected)
 }
 
 async fn dial(node: &Node, device: DeviceId) -> Result<(), SessionEnd> {

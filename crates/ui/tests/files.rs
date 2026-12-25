@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aravan_protocol::BlobHash;
 use aravan_ui::link::{Command, Delivery, File, Message, Shape, Then, Update};
 use aravan_ui::look::{self, Talk};
-use common::{BORYA, Desk, ME, group, id, open_group, said};
+use common::{BORYA, Desk, ME, channel_id, group, id, open_group, said};
 use gpui_kit::{ElementId, TestAppContext};
 
 fn file(name: &str, size: u64) -> File {
@@ -391,6 +391,109 @@ fn viewer_opens_and_closes(cx: &mut TestAppContext) {
             ..
         }]
     ));
+}
+
+/// A picture over the whole window.
+fn looking_at_the_sea(desk: &mut Desk) {
+    let (sea, small) = picture("море.jpg", (3000, 2000));
+    show(desk, &sea, Delivery::Here);
+    seen(desk, small, Some(photo(300, 200)));
+    desk.click(frame(&sea));
+    desk.settle();
+    desk.orders();
+    assert!(desk.see("viewer").is_some());
+}
+
+#[gpui_kit::test]
+fn notice_puts_the_picture_away(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    for channel in [1, 2] {
+        looking_at_the_sea(&mut desk);
+        desk.hear(Update::Show(channel_id(channel)));
+        assert!(desk.see("viewer").is_none(), "{channel}");
+        desk.write("иду");
+        assert_eq!(desk.field(), "иду", "{channel}");
+        for _ in 0..3 {
+            desk.press("backspace");
+        }
+    }
+}
+
+/// Otherwise the person would write and send without seeing it.
+#[gpui_kit::test]
+fn picture_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    desk.write("не вышло");
+    desk.press("enter");
+    let draft = desk.orders().into_iter().find_map(|order| match order {
+        Command::Send { draft, .. } => Some(draft),
+        _ => None,
+    });
+    for backwards in [false, true] {
+        looking_at_the_sea(&mut desk);
+        for _ in 0..9 {
+            desk.press(if backwards { "shift-tab" } else { "tab" });
+            desk.write("ой");
+        }
+        assert_eq!(desk.field(), "");
+        desk.press("escape");
+        assert!(desk.see("viewer").is_none(), "backwards: {backwards}");
+    }
+    // The words come back, and the picture stays before the eyes.
+    looking_at_the_sea(&mut desk);
+    desk.hear(Update::Failed {
+        draft,
+        text: "Диск заполнен".into(),
+    });
+    desk.press("enter");
+    let orders = desk.orders();
+    let is_sent = |order: &Command| matches!(order, Command::Send { .. });
+    assert!(!orders.iter().any(is_sent), "sent unseen");
+    desk.press("escape");
+    assert!(desk.see("viewer").is_none());
+    assert_eq!(desk.field(), "не вышло");
+}
+
+#[gpui_kit::test]
+fn search_puts_the_picture_away(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    looking_at_the_sea(&mut desk);
+    desk.press("ctrl-f");
+    assert!(desk.see("viewer").is_none());
+    desk.write("море");
+    let is_search = |order: &Command| matches!(order, Command::Search { .. });
+    desk.wait(1000);
+    assert!(desk.orders().iter().any(is_search));
+}
+
+#[gpui_kit::test]
+fn double_click_opens_once(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let map = file("карта.pdf", 100);
+    show(&mut desk, &map, Delivery::Here);
+    desk.double_click(card(&map));
+    let orders = desk.orders();
+    assert!(matches!(
+        orders[..],
+        [Command::Save {
+            then: Then::Open,
+            ..
+        }]
+    ));
+}
+
+/// The second click falls on what has just opened.
+#[gpui_kit::test]
+fn double_click_does_not_close_the_picture(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (tower, small) = picture("башня.jpg", (100, 100));
+    show(&mut desk, &tower, Delivery::Here);
+    seen(&mut desk, small, Some(photo(100, 100)));
+    let place = desk.see(frame(&tower)).unwrap().bounds().center();
+    desk.double_click(frame(&tower));
+    let viewed = desk.see("viewed").expect("closed at once").bounds();
+    assert!(!viewed.contains(&place), "this checks nothing");
 }
 
 #[gpui_kit::test]

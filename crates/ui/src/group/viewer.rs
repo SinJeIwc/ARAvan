@@ -10,8 +10,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, Context, Corners, FocusHandle, FontWeight, KeyDownEvent, RenderImage, Task,
-    Window, canvas, div, px,
+    AnyElement, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight, KeyDownEvent,
+    RenderImage, Subscription, Task, Window, canvas, div, px,
 };
 
 use super::GroupScreen;
@@ -31,6 +31,8 @@ pub struct Viewer {
     focus: FocusHandle,
     /// Reads the file and then shows one frame after another.
     playing: Option<Task<()>>,
+    /// Nobody should type into what the picture hides.
+    _keeping: Subscription,
 }
 
 /// Around the picture, in points.
@@ -44,6 +46,13 @@ impl GroupScreen {
         };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let keeping = cx.on_focus_out(&focus, window, |this, _, window, cx| {
+            if let Some(viewer) = &this.viewer
+                && !viewer.focus.contains_focused(window, cx)
+            {
+                window.focus(&viewer.focus, cx);
+            }
+        });
         self.viewer = Some(Viewer {
             file: file.clone(),
             image,
@@ -51,16 +60,18 @@ impl GroupScreen {
             frame: 0,
             focus,
             playing: None,
+            _keeping: keeping,
         });
         // The answer comes when the file is here, even if that is much later.
         self.send(Command::See(file.hash));
         cx.notify();
     }
 
-    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(viewer) = self.viewer.take()
-            && viewer.is_whole
-        {
+    pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = self.viewer.take() else {
+            return;
+        };
+        if viewer.is_whole {
             // Otherwise it would stay in the memory of the video card.
             let _ = window.drop_image(viewer.image);
         }
@@ -227,7 +238,12 @@ impl GroupScreen {
             .absolute()
             .inset_0()
             .bg(look::curtain())
-            .on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx)))
+            .on_click(cx.listener(|this, click: &ClickEvent, window, cx| {
+                // The second one of those that have opened the picture.
+                if click.click_count() < 2 {
+                    this.close_viewer(window, cx);
+                }
+            }))
             .child(line)
             .child(
                 div()

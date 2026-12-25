@@ -9,8 +9,9 @@ use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -155,6 +156,29 @@ impl Desk<'_> {
 
     pub fn click(&mut self, id: impl Into<ElementId>) {
         self.at(|window, cx| window.click(id, cx));
+    }
+
+    /// As somebody does who is used to opening files this way.
+    pub fn double_click(&mut self, id: impl Into<ElementId>) {
+        let position = self.see(id).expect("not drawn").bounds().center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        for click_count in 1..=2 {
+            let mut window = VisualTestContext::from_window(self.window, self.cx);
+            window.simulate_event(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            window.simulate_event(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            });
+            self.at(|_, _| ());
+        }
     }
 
     pub fn hover(&mut self, id: impl Into<ElementId>) {
@@ -302,4 +326,12 @@ pub fn unread(messages: usize) -> Unread {
         messages,
         mentions: 0,
     }
+}
+
+/// How many there are in the corner.
+pub fn notices(desk: &mut Desk) -> usize {
+    desk.at(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.notifications(cx).len()
+    })
 }

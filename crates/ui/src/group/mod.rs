@@ -196,6 +196,7 @@ impl GroupScreen {
     }
 
     fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_viewer(window, cx);
         if self.panel.is_none() {
             self.moments.begin(Moment::PanelOpened, cx);
         }
@@ -387,7 +388,10 @@ impl GroupScreen {
             }
             Update::Typing(who) => self.hear_typing(who, cx),
             Update::Autostart(on) => self.autostart = Some(on),
-            Update::Show(channel) if Some(channel) == self.channel => self.go_to_the_news(cx),
+            Update::Show(channel) if Some(channel) == self.channel => {
+                self.close_viewer(window, cx);
+                self.go_to_the_news(cx);
+            }
             Update::Show(channel) => self.open(channel, window, cx),
             // Pages and messages of other channels, and what the window
             // itself takes care of.
@@ -471,6 +475,7 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) {
         self.stop_going();
+        self.close_viewer(window, cx);
         self.keep_draft(cx);
         let old = self.open_channel();
         self.channel = Some(channel);

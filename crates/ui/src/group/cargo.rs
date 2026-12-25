@@ -11,7 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, FontWeight, SharedString, WeakEntity, Window, div};
+use gpui_kit::{App, ClickEvent, Context, FontWeight, SharedString, WeakEntity, Window, div};
 
 use super::moments::Moment;
 use super::{GroupScreen, id};
@@ -236,8 +236,14 @@ impl GroupScreen {
                 false => cx.theme().muted,
             })
             .when(opens, |card| {
-                card.cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, _| this.save(&opened, Then::Open)))
+                card.cursor_pointer().on_click(cx.listener(
+                    move |this, click: &ClickEvent, _, _| {
+                        // Many are used to clicking twice.
+                        if click.click_count() < 2 {
+                            this.save(&opened, Then::Open);
+                        }
+                    },
+                ))
             })
             .children(trail)
             .child(line)

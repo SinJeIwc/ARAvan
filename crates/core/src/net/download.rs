@@ -1,6 +1,6 @@
 //! The download of one file, from everyone who has something of it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -32,7 +32,8 @@ pub(super) enum End {
     Whole,
     /// Someone is still downloading it as well and will have more soon.
     More,
-    Nobody,
+    /// None of these has it. Friends by their sessions.
+    Nobody(HashSet<u64>),
 }
 
 /// What a friend had for us.
@@ -60,8 +61,8 @@ struct Download {
 struct Asked {
     /// When someone was asked for it the last time.
     at: Instant,
-    /// Connections by their ids.
-    friends: Vec<usize>,
+    /// By their sessions.
+    friends: Vec<u64>,
 }
 
 enum Next {
@@ -92,12 +93,12 @@ pub(super) async fn download(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
     let mut sessions = hub.count_sessions();
     let mut visits = JoinSet::new();
     // What the friends had the last time, and when to ask them again.
-    let mut before: HashMap<usize, Option<(Visit, Instant)>> = HashMap::new();
+    let mut before: HashMap<u64, Option<(Visit, Instant)>> = HashMap::new();
     loop {
         sessions.mark_unchanged();
         let now = Instant::now();
         for friend in hub.friends() {
-            let id = friend.connection.stable_id();
+            let id = friend.session;
             if match before.get(&id) {
                 None => true,
                 Some(None) => false,
@@ -135,7 +136,7 @@ pub(super) async fn download(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
     let mut visits = before.values().flatten();
     Ok(match visits.any(|(visit, _)| *visit == Visit::Soon) {
         true => End::More,
-        false => End::Nobody,
+        false => End::Nobody(before.into_keys().collect()),
     })
 }
 
@@ -252,7 +253,7 @@ impl Download {
         part: Arc<Part>,
         until: Option<Instant>,
     ) -> io::Result<(usize, bool)> {
-        let id = friend.connection.stable_id();
+        let id = friend.session;
         let mut have_come = 0;
         while until.is_none_or(|until| Instant::now() < until) {
             let room = friend.pieces.acquire().await;
@@ -275,7 +276,7 @@ impl Download {
         Ok((have_come, true))
     }
 
-    fn choose(&self, stock: &Stock, part: &Part, id: usize) -> Next {
+    fn choose(&self, stock: &Stock, part: &Part, id: u64) -> Next {
         let mut asked = self.asked.lock().unwrap();
         let useful = |number: &u64| stock.has(*number) && !asked.contains_key(number);
         let next = part.next(CHOICE, useful);
@@ -306,7 +307,7 @@ impl Download {
         Next::Piece(number)
     }
 
-    fn forget(&self, number: u64, id: usize) {
+    fn forget(&self, number: u64, id: u64) {
         let mut asked = self.asked.lock().unwrap();
         if let Some(piece) = asked.get_mut(&number) {
             piece.friends.retain(|friend| *friend != id);

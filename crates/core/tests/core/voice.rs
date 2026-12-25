@@ -457,7 +457,7 @@ pub struct Stranger {
     pub connection: iroh::endpoint::Connection,
     send: iroh::endpoint::SendStream,
     recv: iroh::endpoint::RecvStream,
-    _endpoint: iroh::Endpoint,
+    endpoint: iroh::Endpoint,
 }
 
 impl Stranger {
@@ -472,13 +472,22 @@ impl Stranger {
             .unwrap()
             .secret_key(iroh::SecretKey::from_bytes(&identity.device.seed()));
         let endpoint = endpoint.bind().await.unwrap();
+        Stranger::call(endpoint, to).await
+    }
+
+    /// Over a new connection. She takes it instead of the old one.
+    pub async fn calls_again(&self, to: &Core) -> Stranger {
+        Stranger::call(self.endpoint.clone(), to).await
+    }
+
+    async fn call(endpoint: iroh::Endpoint, to: &Core) -> Stranger {
         let connection = endpoint.connect(to.node().addr(), SYNC_ALPN).await.unwrap();
         let (send, recv) = connection.open_bi().await.unwrap();
         let mut stranger = Stranger {
             connection,
             send,
             recv,
-            _endpoint: endpoint,
+            endpoint,
         };
         let group = to.node().journal(|journal| journal.group()).await.unwrap();
         let hello = SyncMsg::Hello {

@@ -1,17 +1,19 @@
 //! The window with made-up friends, for working on how it looks: `just look`.
-//! Everything that is typed is really shown, but goes nowhere. With `--first`
-//! it is the first screen, as someone without a group sees it, and with
-//! `--look FILE` it wears what is written there. `--picture FILE` is what the
-//! person has chosen to be behind the window.
+//! Everything that is typed is really shown and even answered, but goes
+//! nowhere. With `--first` it is the first screen, as someone without a group
+//! sees it, and with `--look FILE` it wears what is written there.
+//! `--picture FILE` is what the person has chosen to be behind the window.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Reply, Update};
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 const ME: u8 = 3;
 const PEOPLE: [(&str, bool); 8] = [
@@ -99,6 +101,10 @@ fn channel(n: usize) -> ChannelId {
     ChannelId(EventId([n as u8; 32]))
 }
 
+fn number(channel: ChannelId) -> usize {
+    channel.0.0[0].into()
+}
+
 fn now() -> u64 {
     std::time::UNIX_EPOCH
         .elapsed()
@@ -160,6 +166,114 @@ fn after(word: &str) -> Option<String> {
     std::env::args().skip_while(|arg| arg != word).nth(1)
 }
 
+/// What the real program keeps on the disk.
+struct History {
+    updates: UnboundedSender<Update>,
+    talks: Vec<Vec<Message>>,
+    /// The channel of the last message that was typed, and how many there were.
+    last: (usize, u8),
+}
+
+impl History {
+    fn new(updates: UnboundedSender<Update>) -> History {
+        History {
+            updates,
+            talks: (0..TALKS.len()).map(talk).collect(),
+            last: (0, 0),
+        }
+    }
+
+    fn obey(&mut self, order: Command) {
+        match order {
+            Command::Load { channel, .. } => {
+                let page = Update::Page {
+                    channel,
+                    messages: self.talks[number(channel)].clone(),
+                    whole: true,
+                    older: false,
+                };
+                self.tell(page);
+            }
+            Command::Send {
+                draft,
+                channel,
+                text,
+                reply_to,
+            } => {
+                self.last = (number(channel), self.last.1 + 1);
+                self.tell(Update::Sent { draft });
+                self.say(user(ME), text, reply_to);
+            }
+            Command::Edit { draft, id, text } => {
+                self.tell(Update::Sent { draft });
+                self.change(id, |message| {
+                    (message.text, message.edited) = (Some(text), true);
+                });
+            }
+            Command::Delete(id) => self.change(id, |message| message.text = None),
+            Command::Picture(picture) => self.tell(Update::Picture(picture.into())),
+            _ => {}
+        }
+    }
+
+    /// Somebody is always glad to answer.
+    fn answer(&mut self) {
+        const ANSWERS: [&str; 5] = ["Ага", "Ну ты даёшь", "Я за", "Ха-ха", "Потом расскажешь"];
+        let turn = usize::from(self.last.1);
+        let friends = [1, 6, 5, 2, 7];
+        let friend = user(friends[turn % friends.len()]);
+        self.say(friend, ANSWERS[turn % ANSWERS.len()].into(), None);
+    }
+
+    fn say(&mut self, author: UserId, text: String, to: Option<EventId>) {
+        let (channel, _) = self.last;
+        let talk = &mut self.talks[channel];
+        let mut id = [200 + channel as u8; 32];
+        id[0] = talk.len() as u8;
+        let reply = to.map(|to| {
+            let answered = talk.iter().find(|message| message.id == to);
+            Reply {
+                to,
+                author: answered.map(|message| message.author),
+                text: answered.and_then(|message| message.text.clone()),
+            }
+        });
+        let message = Message {
+            id: EventId(id),
+            author,
+            at: Hlc { ms: now(), c: 0 },
+            text: Some(text),
+            edited: false,
+            reply,
+        };
+        talk.push(message.clone());
+        self.tell(Update::Message {
+            channel: self::channel(channel),
+            message,
+        });
+    }
+
+    fn change(&mut self, id: EventId, change: impl FnOnce(&mut Message)) {
+        for n in 0..self.talks.len() {
+            let message = self.talks[n].iter_mut().find(|message| message.id == id);
+            if let Some(message) = message {
+                change(message);
+                let message = message.clone();
+                self.tell(Update::Message {
+                    channel: self::channel(n),
+                    message,
+                });
+                return;
+            }
+        }
+    }
+
+    fn tell(&self, update: Update) {
+        // The window may be gone already.
+        let _ = self.updates.send(update);
+    }
+}
+
 fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
@@ -175,38 +289,15 @@ fn main() {
         let _ = updates.send(Update::Picture(picture.into()));
     }
     std::thread::spawn(move || {
-        let mut sent = 0;
+        let history = Arc::new(Mutex::new(History::new(updates)));
         while let Some(order) = orders.blocking_recv() {
-            let answer = match order {
-                Command::Load { channel: at, .. } => Update::Page {
-                    channel: at,
-                    messages: talk(usize::from(at.0.0[0])),
-                    whole: true,
-                    older: false,
-                },
-                Command::Send {
-                    draft,
-                    channel,
-                    text,
-                    ..
-                } => {
-                    sent += 1;
-                    let _ = updates.send(Update::Sent { draft });
-                    let message = Message {
-                        id: EventId([100 + sent; 32]),
-                        author: user(ME),
-                        at: Hlc { ms: now(), c: 0 },
-                        text: Some(text),
-                        edited: false,
-                        reply: None,
-                    };
-                    Update::Message { channel, message }
-                }
-                Command::Picture(picture) => Update::Picture(picture.into()),
-                _ => continue,
-            };
-            if updates.send(answer).is_err() {
-                return;
+            let sent = matches!(order, Command::Send { .. }).then(|| history.clone());
+            history.lock().unwrap().obey(order);
+            if let Some(history) = sent {
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1600));
+                    history.lock().unwrap().answer();
+                });
             }
         }
     });

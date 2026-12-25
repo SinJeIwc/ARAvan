@@ -11,6 +11,8 @@ const MARGIN: f32 = 4.;
 /// How fast a camel starts to hop and what pulls it back.
 const LEAP: f32 = 150.;
 const GRAVITY: f32 = 700.;
+/// How long it takes to chew once.
+const BITE: f32 = 0.3;
 
 pub struct Walker {
     pub id: UserId,
@@ -43,6 +45,8 @@ pub(crate) struct Camel {
     speed: f32,
     /// Seconds left to chew.
     chewing: f32,
+    /// The friend is typing, so it goes on chewing.
+    busy: bool,
     /// The friend has left, so the camel falls behind.
     leaving: bool,
 }
@@ -56,9 +60,9 @@ impl Camel {
         self.height > 0. || self.speed != 0.
     }
 
-    pub(super) fn chew(&self) -> f32 {
+    pub(crate) fn chew(&self) -> f32 {
         match self.chewing > 0. {
-            true => 0.5 + 0.5 * (self.chewing * 20.).sin(),
+            true => 0.5 - 0.5 * (self.chewing * TAU / BITE).cos(),
             false => 0.,
         }
     }
@@ -114,6 +118,7 @@ impl Caravan {
                 height: 0.,
                 speed: 0.,
                 chewing: 0.,
+                busy: false,
                 leaving: false,
             });
         }
@@ -125,7 +130,14 @@ impl Caravan {
     pub fn hop(&mut self, id: UserId) {
         if let Some(camel) = self.camels.iter_mut().find(|camel| camel.id == id) {
             camel.speed = LEAP;
-            camel.chewing = 1.2;
+            camel.chewing = 4. * BITE;
+        }
+    }
+
+    /// Whose camels chew until they are told otherwise.
+    pub fn chew(&mut self, friends: &[UserId]) {
+        for camel in &mut self.camels {
+            camel.busy = friends.contains(&camel.id);
         }
     }
 
@@ -168,9 +180,18 @@ impl Caravan {
         self.camels.retain(|camel| !camel.leaving);
     }
 
+    /// The same, and nobody hops or chews any more.
+    pub fn stand(&mut self) {
+        self.arrive();
+        for camel in &mut self.camels {
+            (camel.height, camel.speed) = (0., 0.);
+            (camel.chewing, camel.busy) = (0., false);
+        }
+    }
+
     pub fn is_changing(&self) -> bool {
         let there = |(camel, place): (&Camel, f32)| (camel.x - place).abs() < 0.5;
-        let quiet = |camel: &Camel| !camel.is_hopping() && camel.chewing <= 0.;
+        let quiet = |camel: &Camel| !camel.is_hopping() && (camel.busy || camel.chewing <= 0.);
         !self.camels.iter().zip(self.places()).all(there) || !self.camels.iter().all(quiet)
     }
 
@@ -185,6 +206,9 @@ impl Caravan {
             // Whoever catches up has to hurry, whoever falls behind slows down.
             let hurry = (way / seconds.max(0.001) / 60.).clamp(-0.6, 1.5);
             camel.step = (camel.step + seconds * 5.2 * (pace + hurry).max(0.)) % TAU;
+            if camel.busy && camel.chewing <= seconds {
+                camel.chewing += BITE;
+            }
             camel.chewing = (camel.chewing - seconds).max(0.);
             camel.fly(seconds);
         }
@@ -279,6 +303,43 @@ mod tests {
         assert!((8. ..30.).contains(&highest[1]), "{highest:?}");
         assert_eq!(caravan.camels[1].height(), 0., "it has landed");
         assert!(!caravan.is_changing());
+    }
+
+    #[test]
+    fn friend_who_types_chews() {
+        let mut caravan = on_a_road(240., &[1, 2]);
+        wait(&mut caravan, 5.);
+        caravan.chew(&[UserId([2; 32])]);
+        assert!(!caravan.is_changing(), "it is not worth waking the window");
+        for _ in 0..3 {
+            let mut widest = [0_f32; 2];
+            for _ in 0..30 {
+                caravan.advance(FRAME, 1.);
+                for (widest, camel) in widest.iter_mut().zip(&caravan.camels) {
+                    *widest = widest.max(camel.chew());
+                }
+            }
+            assert!(widest[0] == 0. && widest[1] > 0.9, "{widest:?}");
+        }
+        caravan.chew(&[]);
+        wait(&mut caravan, 0.5);
+        assert!(caravan.camels.iter().all(|camel| camel.chew() == 0.));
+        assert!(!caravan.is_changing());
+    }
+
+    #[test]
+    fn whoever_is_told_to_stand_stands_at_once() {
+        let mut caravan = on_a_road(240., &[1, 2, 3]);
+        caravan.walk(walkers(&[1, 2]));
+        caravan.hop(UserId([1; 32]));
+        caravan.chew(&[UserId([2; 32])]);
+        wait(&mut caravan, 0.1);
+        assert!(caravan.is_changing());
+        caravan.stand();
+        assert!(!caravan.is_changing());
+        assert_eq!(who(&caravan), [1, 2]);
+        let moves = |camel: &Camel| camel.is_hopping() || camel.chew() > 0.;
+        assert!(!caravan.camels.iter().any(moves));
     }
 
     #[test]

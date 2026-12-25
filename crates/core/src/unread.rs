@@ -1,6 +1,7 @@
 //! What deserves attention: unread messages, mentions, muted channels.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use aravan_protocol::{ChannelId, EventId, MAX_MENTIONS, UserId};
 use rusqlite::params;
@@ -178,25 +179,43 @@ impl Journal {
 /// name, it is both of them.
 pub fn mentioned(text: &str, people: &[Person]) -> Vec<UserId> {
     let mut found = vec![];
+    for (_, user) in names(text, people) {
+        if !found.contains(&user) && found.len() < MAX_MENTIONS {
+            found.push(user);
+        }
+    }
+    found
+}
+
+/// Where in the text those names are, together with the sign. They only
+/// overlap if they are the same.
+pub fn names(text: &str, people: &[Person]) -> Vec<(Range<usize>, UserId)> {
+    let mut found: Vec<(Range<usize>, UserId)> = vec![];
     for (at, _) in text.match_indices('@') {
+        // Somebody may have the sign in their name.
+        let is_inside = found.last().is_some_and(|(last, _)| at < last.end);
         // Otherwise it is an address of a mailbox.
-        if text[..at].ends_with(char::is_alphanumeric) {
+        if is_inside || text[..at].ends_with(char::is_alphanumeric) {
             continue;
         }
         let rest = &text[at + 1..];
         let called = people
             .iter()
             .filter(|person| starts_with_name(rest, &person.name));
+        let length = |person: &Person| person.name.chars().count();
         // Of "Аня" and "Аня Б" the longer one is meant.
-        let longest = called
-            .clone()
-            .map(|person| person.name.chars().count())
-            .max();
-        for person in called.filter(|p| Some(p.name.chars().count()) == longest) {
-            if !found.contains(&person.user) && found.len() < MAX_MENTIONS {
-                found.push(person.user);
-            }
-        }
+        let Some(longest) = called.clone().map(length).max() else {
+            continue;
+        };
+        let end = at
+            + 1
+            + rest
+                .chars()
+                .take(longest)
+                .map(char::len_utf8)
+                .sum::<usize>();
+        let called = called.filter(|person| length(person) == longest);
+        found.extend(called.map(|person| (at..end, person.user)));
     }
     found
 }
@@ -345,6 +364,48 @@ mod tests {
             let expected: Vec<_> = expected.iter().map(|n| UserId([*n; 32])).collect();
             assert_eq!(mentioned(text, &people), expected, "{text}");
         }
+    }
+
+    #[test]
+    fn names_are_found_where_they_stand() {
+        let person = |n: u8, name: &str| Person {
+            user: UserId([n; 32]),
+            name: name.into(),
+            avatar: None,
+            role: Role::Member,
+            suspended: false,
+        };
+        let people = [person(1, "Аня"), person(2, "Аня Б")];
+        let found = |text: &str| -> Vec<_> {
+            let found = names(text, &people).into_iter();
+            found.map(|(at, _)| text[at].to_string()).collect()
+        };
+        assert_eq!(found("ну @АНЯ, и @Аня Б!"), ["@АНЯ", "@Аня Б"]);
+        assert!(found("почта@Аня").is_empty());
+    }
+
+    /// Runs of text that overlap bring the window down on Windows.
+    #[test]
+    fn name_inside_another_name_is_not_called() {
+        let person = |n: u8, name: &str| Person {
+            user: UserId([n; 32]),
+            name: name.into(),
+            avatar: None,
+            role: Role::Member,
+            suspended: false,
+        };
+        let people = [person(1, "Аня"), person(2, "Боря @Аня"), person(3, "Боря")];
+        let found = |text: &str| -> Vec<_> {
+            let found = names(text, &people).into_iter();
+            found
+                .map(|(at, user)| (text[at].to_string(), user.0[0]))
+                .collect()
+        };
+        assert_eq!(found("@Боря @Аня, привет"), [("@Боря @Аня".into(), 2)]);
+        assert_eq!(
+            found("@Боря, @Аня"),
+            [("@Боря".into(), 3), ("@Аня".into(), 1)]
+        );
     }
 
     #[test]

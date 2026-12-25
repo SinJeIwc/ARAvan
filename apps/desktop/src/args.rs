@@ -38,6 +38,13 @@ impl Args {
         }
     }
 
+    /// Where files go when a person opens or saves them.
+    pub fn downloads(&self) -> PathBuf {
+        let dirs = directories::UserDirs::new();
+        let folder = dirs.as_ref().and_then(|dirs| dirs.download_dir());
+        folder.map_or_else(std::env::temp_dir, PathBuf::from)
+    }
+
     pub fn config(self) -> Result<Config, String> {
         let data_dir = match self.data_dir {
             Some(dir) => dir,

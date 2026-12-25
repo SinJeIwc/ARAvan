@@ -37,6 +37,12 @@ pub fn mark() -> Hsla {
     black().opacity(0.28)
 }
 
+/// Between the window and a picture that lies over all of it. White words are
+/// read on it whatever is behind.
+pub fn curtain() -> Hsla {
+    black().opacity(0.95)
+}
+
 impl Air {
     pub fn button(&self, cx: &App) -> ButtonCustomVariant {
         ButtonCustomVariant::new(cx)
@@ -68,6 +74,8 @@ struct Wardrobe {
     system: WindowAppearance,
     air: Air,
     mine: Hsla,
+    called: Hsla,
+    lit: Hsla,
     still: bool,
 }
 
@@ -80,6 +88,8 @@ pub(super) fn init(cx: &mut App) {
         system: cx.window_appearance(),
         air: Air::new(white()),
         mine: transparent_black(),
+        called: transparent_black(),
+        lit: transparent_black(),
         still: false,
     });
     dress(cx);
@@ -149,6 +159,16 @@ pub fn mine(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().mine
 }
 
+/// Behind a message that calls the person.
+pub fn called(cx: &App) -> Hsla {
+    cx.global::<Wardrobe>().called
+}
+
+/// Behind the message that the person was looking for.
+pub fn lit(cx: &App) -> Hsla {
+    cx.global::<Wardrobe>().lit
+}
+
 fn is_light(cx: &App) -> bool {
     use WindowAppearance::{Light, VibrantLight};
     match taste(cx).sheet {
@@ -163,6 +183,8 @@ pub(super) fn dress(cx: &mut App) {
     let clothes = with_backdrop(cx, |behind| sewn(taste(cx), is_light(cx), behind));
     let wardrobe = cx.global_mut::<Wardrobe>();
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
+    wardrobe.called = clothes.called;
+    wardrobe.lit = clothes.lit;
     let still = taste(cx).motion == Motion::Still;
     let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
     if before != still {
@@ -186,6 +208,8 @@ struct Clothes {
     theme: Rc<ThemeConfig>,
     air: Air,
     mine: Hsla,
+    called: Hsla,
+    lit: Hsla,
 }
 
 fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
@@ -206,7 +230,10 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
     Clothes {
         theme: Rc::new(serde_json::from_value(theme).expect("checked by a test")),
         air: Air::new(on_dark),
-        mine: cloth.mine(),
+        mine: cloth.tint(0.26, &[]),
+        // Friends' bubbles lie on it.
+        called: cloth.tint(0.09, &[cloth.ink.opacity(BUBBLE)]),
+        lit: cloth.tint(0.2, &[cloth.ink.opacity(BUBBLE)]),
     }
 }
 
@@ -297,16 +324,21 @@ impl Cloth {
         faint(!self.light)
     }
 
-    fn mine(&self) -> Hsla {
-        let mut mine = self.accent.opacity(0.26);
-        let is_read = |mine| {
-            let bubble = over(mine, self.worst);
-            self.is_read_on(bubble) && contrast(self.accent, bubble) >= MUTED + MARGIN
+    /// The accent, as dense as this or less, so that everything can be read on
+    /// it and on what may lie on it.
+    fn tint(&self, most: f32, on_it: &[Hsla]) -> Hsla {
+        let mut tint = self.accent.opacity(most);
+        let is_read = |tint| {
+            let paper = over(tint, self.worst);
+            let papers = on_it.iter().map(|other| over(*other, paper));
+            papers.chain([paper]).all(|paper| {
+                self.is_read_on(paper) && contrast(self.accent, paper) >= MUTED + MARGIN
+            })
         };
-        while !is_read(mine) && mine.a > 0. {
-            mine.a = (mine.a - 0.01).max(0.);
+        while !is_read(tint) && tint.a > 0. {
+            tint.a = (tint.a - 0.01).max(0.);
         }
-        mine
+        tint
     }
 
     /// What tells about trouble, and the words to write on it.
@@ -446,10 +478,34 @@ mod tests {
             is_read(cx, sheet, whose);
             is_read(cx, over(theme.muted, sheet), &format!("{whose}, bubble"));
             is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
+            for (light, what) in [(called(cx), "to me"), (lit(cx), "lit")] {
+                let paper = over(light, sheet);
+                is_read(cx, paper, &format!("{whose}, {what}"));
+                let bubble = over(theme.muted, paper);
+                is_read(cx, bubble, &format!("{whose}, bubble {what}"));
+            }
             let trouble = contrast(theme.danger, sheet);
             assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
+            let ours = over(theme.primary.opacity(0.22), sheet);
+            let words = contrast(theme.foreground, ours);
+            assert!(words >= 4.5, "{whose}: our reaction {words}");
+            // The card of a file, with a sign that it is dangerous.
+            for card in [theme.muted, mine(cx)].map(|card| over(card, sheet)) {
+                let sign = contrast(theme.danger, card);
+                assert!(sign >= 3., "{whose}: sign {sign}");
+                let button = over(theme.secondary, card);
+                let words = contrast(theme.secondary_foreground, button);
+                assert!(words >= 4.5, "{whose}: button {words}");
+            }
         }
         is_read(cx, theme.popover, whose);
+        // What has been found, with the words marked.
+        for paper in [theme.background, over(theme.muted, theme.background)] {
+            is_read(cx, paper, &format!("{whose}, found"));
+            let mark = over(theme.primary.opacity(0.32), paper);
+            let words = contrast(theme.foreground, mark);
+            assert!(words >= 4.5, "{whose}: marked {words}");
+        }
         // The kit writes on a button that deletes with its own colour.
         let button = over(theme.danger.opacity(0.2), theme.popover);
         let delete = contrast(theme.danger, button);
@@ -460,6 +516,7 @@ mod tests {
             (theme.button_primary, theme.button_primary_foreground),
             (theme.danger, theme.danger_foreground),
             (air.accent, air.on_accent),
+            (over(curtain(), white()), over(air.muted, black())),
         ] {
             let contrast = contrast(on_it, accent);
             assert!(contrast >= 4.5, "{whose}: on the accent {contrast}");

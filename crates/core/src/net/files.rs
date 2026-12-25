@@ -55,21 +55,26 @@ impl Files {
     }
 
     pub fn state(&self, file: &BlobHash) -> FileState {
-        if self.shelf.size(file).is_some() {
-            return FileState::Here;
-        }
-        match self.expected.lock().unwrap().get(file) {
-            None => FileState::Absent,
-            Some(Expected { is_loading, .. }) if !is_loading => FileState::Waiting,
-            Some(Expected { size, .. }) => match self.shelf.part(file) {
-                None => FileState::Loading {
-                    come: 0,
-                    size: *size,
-                },
-                Some(part) => FileState::Loading {
-                    come: part.come(),
-                    size: part.pieces.size(),
-                },
+        let expected = self.expected.lock().unwrap();
+        let expected = expected.get(file);
+        let size = match expected {
+            // Even with the last byte here, nobody knows yet what is inside.
+            Some(Expected {
+                size,
+                is_loading: true,
+            }) => *size,
+            _ if self.shelf.size(file).is_some() => return FileState::Here,
+            Some(_) => return FileState::Waiting,
+            None => return FileState::Absent,
+        };
+        match self.shelf.part(file) {
+            Some(part) => FileState::Loading {
+                come: part.come(),
+                size: part.pieces.size(),
+            },
+            None => FileState::Loading {
+                come: self.shelf.size(file).unwrap_or(0),
+                size,
             },
         }
     }
@@ -104,6 +109,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
     loop {
         changed.mark_unchanged();
         let calm = Instant::now() + CALM;
+        hub.files.shelf.before_the_list();
         let Ok(wanted) = hub.try_journal(|journal| journal.wanted_files()).await else {
             return;
         };
@@ -119,7 +125,8 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         let shelf = hub.files.shelf.clone();
         let (deleted, here) = blocking(move || (shelf.keep_only(&all), shelf.here())).await;
         let mut queue = wanted;
-        queue.retain(|file| !here.contains(&file.hash));
+        // One that has just come is still being looked into.
+        queue.retain(|file| running.contains_key(&file.hash) || !here.contains(&file.hash));
         let expected = queue.iter().map(|file| {
             let expected = Expected {
                 size: file.size,
@@ -227,5 +234,27 @@ async fn look_inside(hub: &Hub, hash: BlobHash) {
     {
         let keep = hub.try_journal(move |journal| journal.file_is(&hash, danger));
         let _ = keep.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Its last byte is here, but nobody has looked inside yet.
+    #[test]
+    fn file_is_here_when_it_is_known_what_it_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let files = Files::new(folder.path().into()).unwrap();
+        let held = files.shelf.add(&mut &b"MZ"[..]).unwrap();
+        let expected = |is_loading| Expected {
+            size: 2,
+            is_loading,
+        };
+        files.expect(HashMap::from([(held.hash, expected(true))]));
+        let coming = FileState::Loading { come: 2, size: 2 };
+        assert_eq!(files.state(&held.hash), coming);
+        files.set_loading(&held.hash, false);
+        assert_eq!(files.state(&held.hash), FileState::Here);
     }
 }

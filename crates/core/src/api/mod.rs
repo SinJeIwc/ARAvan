@@ -339,6 +339,17 @@ impl Core {
             .await
     }
 
+    /// The messages after this one, from old to new.
+    pub async fn messages_after(
+        &self,
+        channel: ChannelId,
+        after: OrderKey,
+        limit: usize,
+    ) -> Result<Vec<Message>, CoreError> {
+        self.read(move |journal| journal.messages_after(&channel, after, limit))
+            .await
+    }
+
     /// `None` if there is no such message or it is not accepted.
     pub async fn message(&self, id: EventId) -> Result<Option<(ChannelId, Message)>, CoreError> {
         self.read(move |journal| journal.message(&id)).await

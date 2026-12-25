@@ -215,7 +215,7 @@ pub(super) fn hash(seed: f64, i: f64) -> f64 {
     x - x.floor()
 }
 
-fn noise(table: usize, x: f64) -> f64 {
+pub(super) fn noise(table: usize, x: f64) -> f64 {
     static TABLES: LazyLock<[[f64; 256]; 3]> = LazyLock::new(|| [3, 8, 21].map(accidental));
     let (i, part) = split(x);
     let at = |i: f64| TABLES[table][i.rem_euclid(256.) as usize];

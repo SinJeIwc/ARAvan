@@ -33,6 +33,8 @@ struct State {
     begun: HashMap<BlobHash, Option<Arc<Part>>>,
     /// How many [`Held`] there are.
     held: HashMap<BlobHash, usize>,
+    /// Those that were let go since the list of wanted files was asked for.
+    released: HashSet<BlobHash>,
     copies: u64,
     /// The file that was given to someone last. Its pieces are asked for one
     /// after another.
@@ -386,11 +388,19 @@ impl Shelf {
         Ok(())
     }
 
-    /// Deletes everything else, except what is held. Returns what it was.
+    /// To be called before the list for [`Shelf::keep_only`] is made. A
+    /// message may be sent after that, and the list does not have its files.
+    pub fn before_the_list(&self) {
+        self.state.lock().unwrap().released.clear();
+    }
+
+    /// Deletes everything else, except what is held or was held a moment ago.
+    /// Returns what it was.
     pub fn keep_only(&self, wanted: &HashSet<BlobHash>) -> Vec<BlobHash> {
         let mut state = self.state.lock().unwrap();
         let mut unwanted: Vec<_> = state.here.keys().chain(state.begun.keys()).collect();
-        unwanted.retain(|file| !wanted.contains(file) && !state.held.contains_key(file));
+        let is_held = |file| state.held.contains_key(file) || state.released.contains(file);
+        unwanted.retain(|file| !wanted.contains(file) && !is_held(file));
         let unwanted: Vec<BlobHash> = unwanted.into_iter().copied().collect();
         for file in &unwanted {
             state.here.remove(file);
@@ -434,6 +444,7 @@ impl Drop for Held {
             *count -= 1;
             if *count == 0 {
                 state.held.remove(&self.hash);
+                state.released.insert(self.hash);
             }
         }
     }
@@ -633,6 +644,7 @@ mod tests {
         let wanted = shelf.add(&mut &b"wanted"[..]).unwrap().hash;
         let old = shelf.add(&mut &bytes(2)[..]).unwrap().hash;
         let part = shelf.begin(pieces_of(b"part")).unwrap();
+        shelf.before_the_list();
         shelf.keep_only(&HashSet::from([wanted]));
         assert_eq!(shelf.here(), HashSet::from([wanted, held.hash]));
         assert_eq!(shelf.size(&old), None);
@@ -642,11 +654,27 @@ mod tests {
         assert_eq!(shelf.size(&BlobHash::of(b"part")), None);
         assert_eq!(lying(&dir), ["", ""]);
         drop(again);
+        shelf.before_the_list();
         shelf.keep_only(&HashSet::new());
         assert_eq!(shelf.here(), HashSet::from([held.hash]));
         drop(held);
+        shelf.before_the_list();
         shelf.keep_only(&HashSet::new());
         assert_eq!(lying(&dir), [""; 0]);
+    }
+
+    /// The message with it was written after the list had been made.
+    #[test]
+    fn file_that_is_being_sent_is_not_tidied_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let shelf = shelf(&dir);
+        let before = shelf.add(&mut &b"before"[..]).unwrap();
+        shelf.before_the_list();
+        let after = shelf.add(&mut &b"after"[..]).unwrap();
+        let both = HashSet::from([before.hash, after.hash]);
+        drop((before, after));
+        shelf.keep_only(&HashSet::new());
+        assert_eq!(shelf.here(), both);
     }
 
     #[test]

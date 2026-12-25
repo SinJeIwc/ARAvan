@@ -51,6 +51,11 @@ pub mod paper {
 }
 
 pub mod group {
+    pub const MUTE: &str = "Заглушить канал";
+    pub const UNMUTE: &str = "Включить уведомления";
+    pub const IS_MUTED: &str = "Канал заглушён";
+    pub const CALLS: &str = "Тебя упомянули";
+
     pub const FRIENDS: &str = "Друзья";
     pub const NEW_CHANNEL: &str = "Новый канал";
     pub const CHANNEL_NAME: &str = "Название канала";
@@ -98,6 +103,144 @@ pub mod group {
     pub const DEVICE_ABOUT: &str = "Открой ARAvan на том компьютере, выбери «Вернуться по 24 \
          словам» и вставь туда эту ссылку.";
     pub const COPIED: &str = "Скопировано";
+}
+
+pub mod search {
+    pub const TITLE: &str = "Поиск";
+    pub const FIND: &str = match cfg!(target_os = "macos") {
+        true => "Найти сообщение (⌘F)",
+        false => "Найти сообщение (Ctrl+F)",
+    };
+    pub const EXAMPLE: &str = "Слово из сообщения";
+    pub const WHERE: &str = "Где искать";
+    pub const HERE: &str = "Здесь";
+    pub const EVERYWHERE: &str = "Везде";
+    pub const MORE: &str = "Показать ещё";
+    pub const CLOSE: &str = "Закрыть";
+
+    pub const EMPTY: &str = "Что найти?";
+    pub const EMPTY_ABOUT: &str = "Хватит и начала слова: «собак» найдёт и собаку, и собаки.";
+    pub const NOTHING: &str = "Ничего не нашлось";
+    pub const NOTHING_HERE: &str = "Попробуй другое слово или поищи везде.";
+    pub const NOTHING_ANYWHERE: &str = "Попробуй другое слово, а лучше только его начало.";
+}
+
+pub mod files {
+    pub const PICTURE: &str = "Картинка";
+
+    pub const FETCH: &str = "Скачать";
+    pub const OPEN: &str = "Открыть";
+    pub const SHOW: &str = "Показать в папке";
+    pub const SAVE: &str = "Сохранить в…";
+    pub const CHECK: &str = "Проверить на VirusTotal";
+    pub const MORE: &str = "Что сделать с файлом";
+    pub const CLOSE: &str = "Закрыть";
+
+    pub const ATTACH: &str = "Файл";
+    pub const DETACH: &str = "Не прикреплять";
+    pub const DROP: &str = "Отпускай, файлы прикрепятся к сообщению";
+    pub const PREPARING: &str = "Готовлю файлы";
+    pub const TOO_MANY: &str = "В одном сообщении поместится не больше десяти файлов.";
+    pub const FINISH_FIRST: &str = "Сначала закончи исправлять сообщение.";
+
+    pub const OPEN_ASK: &str = "Точно открыть?";
+    pub const OPEN_ANYWAY: &str = "Всё равно открыть";
+
+    pub const BLOCK: &str = "Запретить файл";
+    pub const BLOCK_ASK: &str = "Запретить этот файл?";
+    pub const BLOCK_ABOUT: &str =
+        "Он сотрётся у всех в группе, и прислать его снова никто не сможет.";
+    pub const DO_BLOCK: &str = "Запретить";
+    pub const BLOCKED: &str = "админ запретил этот файл";
+    pub const WAITS: &str = "ждёт, когда друг будет в сети";
+
+    /// `danger` is what the file is, in a few words.
+    pub fn careful(danger: &str) -> String {
+        format!("Осторожно, {danger}. Открывай, только если точно знаешь, от кого это и зачем.")
+    }
+
+    pub fn saved(folder: &str) -> String {
+        format!("Файл теперь в папке «{folder}».")
+    }
+
+    const UNITS: [&str; 5] = ["байт", "КБ", "МБ", "ГБ", "ТБ"];
+
+    /// Which unit is best for so many bytes, and how many are in it.
+    fn unit(bytes: u64) -> (&'static str, f64) {
+        let (mut unit, mut one) = (0, 1.);
+        // What is rounded to 1024 is one of the next ones.
+        while bytes as f64 / one >= 1023.5 && unit + 1 < UNITS.len() {
+            (unit, one) = (unit + 1, one * 1024.);
+        }
+        (UNITS[unit], one)
+    }
+
+    fn amount(bytes: u64, one: f64) -> String {
+        let amount = bytes as f64 / one;
+        let short = format!("{amount:.1}");
+        match short.strip_suffix(".0") {
+            Some(whole) => whole.into(),
+            None if amount >= 10. => format!("{amount:.0}"),
+            None => short.replace('.', ","),
+        }
+    }
+
+    pub fn size(bytes: u64) -> String {
+        let (unit, one) = unit(bytes);
+        format!("{} {unit}", amount(bytes, one))
+    }
+
+    /// In the units of the whole file.
+    pub fn come(come: u64, all: u64) -> String {
+        let (unit, one) = unit(all);
+        format!(
+            "{} из {} {unit}",
+            amount(come.min(all), one),
+            amount(all, one)
+        )
+    }
+
+    pub fn named(name: &str) -> String {
+        format!("Файл «{name}»")
+    }
+
+    /// Colons are not allowed in the names of files.
+    pub fn snapshot(at: &jiff::ZonedDateTime) -> String {
+        at.strftime("Снимок %Y-%m-%d %H.%M.%S.png").to_string()
+    }
+
+    pub fn picture(name: &str) -> String {
+        format!("{PICTURE} «{name}»")
+    }
+
+    pub fn several(count: usize) -> String {
+        format!("Файлы: {count}")
+    }
+}
+
+/// `None` if nobody types.
+pub fn typing(names: &[impl AsRef<str>]) -> Option<String> {
+    let names: Vec<_> = names.iter().map(AsRef::as_ref).collect();
+    let text = match names[..] {
+        [] => return None,
+        [one] => format!("{one} печатает"),
+        [one, two] => format!("{one} и {two} печатают"),
+        [one, two, three] => format!("{one}, {two} и {three} печатают"),
+        [one, two, ..] => format!("{one}, {two} и ещё {} печатают", names.len() - 2),
+    };
+    Some(text)
+}
+
+pub mod reactions {
+    pub const REACT: &str = "Реакция";
+
+    pub fn react_with(emoji: &str) -> String {
+        format!("{REACT} {emoji}")
+    }
+
+    pub fn count(emoji: &str, count: usize, who: &str) -> String {
+        format!("{emoji} {count}: {who}")
+    }
 }
 
 /// The panel where a person makes the window their own.
@@ -226,6 +369,16 @@ pub fn write_to(channel: &str) -> String {
     format!("Написать в «{channel}»")
 }
 
+/// `why` is a sentence.
+pub fn waits_in(channel: &str, why: &str) -> String {
+    format!("Сообщение не ушло и ждёт тебя в канале «{channel}». {why}")
+}
+
+/// The same while another one is being corrected.
+pub fn waits_for_the_end(why: &str) -> String {
+    format!("Сообщение не ушло. Оно вернётся, когда закончишь исправлять это. {why}")
+}
+
 pub fn replying_to(name: &str) -> String {
     format!("Отвечаешь: {name}")
 }
@@ -243,6 +396,10 @@ pub fn news(author: &str, channel: &str, count: usize) -> String {
         0 | 1 => format!("{author} в «{channel}»"),
         n => format!("«{channel}»: {n} {}", new_messages(n)),
     }
+}
+
+pub fn calls(author: &str, channel: &str) -> String {
+    format!("{author} зовёт тебя в «{channel}»")
 }
 
 fn new_messages(n: usize) -> &'static str {
@@ -264,6 +421,14 @@ fn people(n: usize) -> &'static str {
 
 pub fn time(at: &ZonedDateTime) -> String {
     at.strftime("%H:%M").to_string()
+}
+
+pub fn moment(at: &ZonedDateTime, today: Date) -> String {
+    format!("{}, {}", day(at.date(), today), time(at))
+}
+
+pub fn in_channel(name: &str) -> String {
+    format!("в «{name}»")
 }
 
 pub fn day(day: Date, today: Date) -> String {
@@ -297,6 +462,30 @@ pub fn day(day: Date, today: Date) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_are_short() {
+        use files::{come, size};
+        const KB: u64 = 1024;
+        const MB: u64 = KB * KB;
+        for (bytes, words) in [
+            (0, "0 байт"),
+            (1023, "1023 байт"),
+            (KB, "1 КБ"),
+            (1536, "1,5 КБ"),
+            (12 * KB + 700, "13 КБ"),
+            (MB - 1, "1 МБ"),
+            (412 * MB, "412 МБ"),
+            (1434 * MB, "1,4 ГБ"),
+            (u64::MAX, "16777216 ТБ"),
+        ] {
+            assert_eq!(size(bytes), words);
+        }
+        assert_eq!(come(216 * MB, 412 * MB), "216 из 412 МБ");
+        assert_eq!(come(0, 3 * MB), "0 из 3 МБ");
+        assert_eq!(come(10 * MB, 3 * MB), "3 из 3 МБ");
+        assert_eq!(come(0, 0), "0 из 0 байт");
+    }
 
     #[test]
     fn days_and_people_are_counted_in_russian() {

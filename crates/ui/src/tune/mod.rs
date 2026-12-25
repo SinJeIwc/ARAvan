@@ -1,7 +1,7 @@
 //! The panel where a person makes the window their own. To add a setting, add
 //! a field to [`look::Taste`] and a line to one of the tabs here.
 
-mod controls;
+pub mod controls;
 mod share;
 
 use std::ops::RangeInclusive;

@@ -4,6 +4,8 @@
 //! and the recovery phrase, and those must not end up in a log.
 
 use std::collections::HashMap;
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
@@ -42,12 +44,23 @@ pub enum Command {
         channel: ChannelId,
         before: OrderKey,
     },
+    /// The page after this message.
+    Newer {
+        channel: ChannelId,
+        after: OrderKey,
+    },
+    /// This message among its neighbours.
+    Around {
+        channel: ChannelId,
+        message: EventId,
+    },
     /// `draft` comes back in [`Update::Sent`] or [`Update::Failed`].
     Send {
         draft: u64,
         channel: ChannelId,
         text: String,
         reply_to: Option<EventId>,
+        files: Vec<Enclosure>,
     },
     Edit {
         draft: u64,
@@ -55,6 +68,40 @@ pub enum Command {
         text: String,
     },
     Delete(EventId),
+    React {
+        message: EventId,
+        emoji: String,
+        put: bool,
+    },
+    /// Get this file from friends, however large or strange it is.
+    Fetch(BlobHash),
+    /// Answered with [`Update::Seen`] as soon as the picture is here.
+    See(BlobHash),
+    /// Makes a copy with a name, in the downloads if there is no folder.
+    Save {
+        file: BlobHash,
+        name: String,
+        folder: Option<PathBuf>,
+        then: Then,
+    },
+    /// Opens a page that tells what antiviruses think of this file.
+    Check(BlobHash),
+    /// Nobody in the group will keep this file. Only for admins.
+    Block(BlobHash),
+    /// Messages with all these words, answered with [`Update::Found`]. `None`
+    /// is every channel, and `before` is the last one that is known already.
+    Search {
+        words: String,
+        channel: Option<ChannelId>,
+        before: Option<OrderKey>,
+    },
+    /// The person is writing something here right now.
+    Typing(ChannelId),
+    /// Only calls are told about in a muted channel.
+    Mute {
+        channel: ChannelId,
+        muted: bool,
+    },
     AddChannel(String),
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
@@ -74,12 +121,34 @@ pub enum Command {
     Picture(Vec<u8>),
 }
 
+/// What to send with a message.
+#[derive(Clone)]
+pub enum Enclosure {
+    File(PathBuf),
+    /// A picture that has never been a file.
+    Snapshot {
+        name: String,
+        png: Arc<[u8]>,
+    },
+}
+
+/// What to do with the copy that was made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// Answered with [`Update::Saved`].
+    Stay,
+    Show,
+    Open,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Question {
     Invite,
     DeviceLink,
 }
 
+// They are told one by one, so their size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Update {
     /// Not in a group yet, perhaps because something went wrong.
     Outside {
@@ -91,21 +160,45 @@ pub enum Update {
     Broken(String),
     Group(Group),
     /// By channel. Channels without news are not here.
-    Unread(HashMap<ChannelId, usize>),
+    Unread(HashMap<ChannelId, Unread>),
     /// Messages may have appeared or disappeared, load them again.
     Stale,
-    /// Replaces what is known about the channel, or goes before it.
     Page {
         channel: ChannelId,
         messages: Vec<Message>,
         /// There is nothing before these.
         whole: bool,
-        older: bool,
+        part: Part,
     },
-    /// New or changed.
+    /// From new to old.
+    Found {
+        words: String,
+        channel: Option<ChannelId>,
+        messages: Vec<(ChannelId, Message)>,
+        /// There are others before these.
+        more: bool,
+        /// Not the continuation of what was found before.
+        first: bool,
+    },
+    /// Who is writing and where, without the person themselves.
+    Typing(Vec<(ChannelId, UserId)>),
     Message {
         channel: ChannelId,
         message: Message,
+        /// Otherwise something in it has changed.
+        new: bool,
+    },
+    /// What has become of these files. Comes before the messages they are in.
+    Files(Vec<(BlobHash, Delivery)>),
+    /// The bytes of a picture, or nothing if it is not one. Friends have sent
+    /// it, so it may be anything.
+    Seen {
+        picture: BlobHash,
+        bytes: Option<Arc<[u8]>>,
+    },
+    /// The name of the folder where the copy is now.
+    Saved {
+        folder: String,
     },
     Sent {
         draft: u64,
@@ -127,6 +220,27 @@ pub enum Update {
     Picture(Arc<[u8]>),
 }
 
+/// Which messages of a channel these are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Part {
+    /// The end of the channel.
+    Last,
+    /// They go right before this one.
+    Older { before: OrderKey },
+    /// They go right after this one. `last` if nothing is newer.
+    Newer { after: OrderKey, last: bool },
+    /// They are instead of those that are here.
+    Around { message: EventId, last: bool },
+}
+
+/// What has come to a channel since it was read.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Unread {
+    pub messages: usize,
+    /// How many of them call the person or answer them.
+    pub mentions: usize,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Group {
     pub name: String,
@@ -139,6 +253,7 @@ pub struct Group {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    pub muted: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -167,6 +282,54 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply: Option<Reply>,
+    pub files: Vec<File>,
+    /// In the order they have appeared.
+    pub reactions: Vec<Reaction>,
+    /// Where in the text friends are called by name, with the `@`.
+    pub names: Vec<Range<usize>>,
+    /// It calls the person or answers them.
+    pub to_me: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct File {
+    pub hash: BlobHash,
+    /// Safe to save it with.
+    pub name: String,
+    pub size: u64,
+    /// Only for what can be shown in the chat.
+    pub picture: Option<Shape>,
+    /// Why it has to be opened with care.
+    pub danger: Option<&'static str>,
+    /// By an admin: nobody keeps it any more.
+    pub blocked: bool,
+}
+
+/// A picture that is not here yet.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shape {
+    /// The smaller one, which comes by itself.
+    pub preview: BlobHash,
+    /// By the word of the sender.
+    pub pixels: (u32, u32),
+}
+
+/// Where a file is right now.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Delivery {
+    /// Only comes if the person asks for it.
+    Absent,
+    /// Comes as soon as someone who has it is online.
+    Waiting,
+    /// So many bytes are here already.
+    Coming(u64),
+    Here,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<UserId>,
 }
 
 #[derive(Clone, PartialEq)]

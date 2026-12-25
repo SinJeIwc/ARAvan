@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use crate::engine::{Engine, Notice};
+use crate::engine::{Engine, Errand, Notice};
 use crate::notices::{Gather, say};
 use crate::tray::{Tray, Wish};
 
@@ -23,6 +23,7 @@ pub struct Start {
     pub taste: Taste,
     pub engine: Engine,
     pub notices: UnboundedReceiver<Notice>,
+    pub errands: UnboundedReceiver<Errand>,
     /// Somebody has started the program once more.
     pub calls: Option<UnboundedReceiver<()>>,
     pub background: bool,
@@ -88,6 +89,7 @@ pub fn run(start: Start) {
             answer(calls, cx);
         }
         tell(start.notices, cx);
+        run_errands(start.errands, cx);
         if !hidden {
             open(cx);
         }
@@ -128,6 +130,20 @@ fn tell(mut notices: UnboundedReceiver<Notice>, cx: &App) {
                 for notice in gather.take() {
                     show(&notice, cx);
                 }
+            });
+        }
+    })
+    .detach();
+}
+
+/// Only what the person has just asked for in the window comes here.
+fn run_errands(mut errands: UnboundedReceiver<Errand>, cx: &App) {
+    cx.spawn(async move |cx| {
+        while let Some(errand) = errands.recv().await {
+            cx.update(|cx| match errand {
+                Errand::Show(path) => cx.reveal_path(&path),
+                Errand::Open(path) => cx.open_with_system(&path),
+                Errand::Browse(page) => cx.open_url(&page),
             });
         }
     })

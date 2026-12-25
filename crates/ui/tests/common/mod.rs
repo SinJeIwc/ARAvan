@@ -4,13 +4,14 @@
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Update};
+use aravan_ui::link::{Channel, Command, Group, Link, Message, Part, Person, Unread, Update};
 use aravan_ui::{AppWindow, look};
-use gpui_kit::base::Root;
+use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext,
-    Window, px, size,
+    AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -103,7 +104,13 @@ impl Desk<'_> {
     /// the window has asked for the next frame.
     pub fn wait(&mut self, ms: u64) -> usize {
         const FRAME: u64 = 20;
-        self.at(|_, _| ());
+        // It goes away by the real clock, so on a slow computer its frames
+        // would be taken for ours.
+        self.at(|_, cx| {
+            let bar = &mut Theme::global_mut(cx).scrollbar;
+            let at_once = ScrollbarMotion::default().with_idle(Duration::ZERO);
+            *bar = bar.clone().with_motion(at_once.with_exit(Duration::ZERO));
+        });
         let mut asked = 0;
         for _ in 0..ms / FRAME {
             self.cx
@@ -120,23 +127,62 @@ impl Desk<'_> {
             channel: channel_id(channel),
             messages,
             whole,
-            older: false,
+            part: Part::Last,
         });
     }
 
     pub fn message(&mut self, message: Message) {
         let channel = channel_id(1);
-        self.hear(Update::Message { channel, message });
+        self.hear(Update::Message {
+            channel,
+            message,
+            new: true,
+        });
     }
 
     /// Everything the window has asked for since the last time.
+    /// Without telling the friends that the person types: that comes with
+    /// almost every key.
     pub fn orders(&mut self) -> Vec<Command> {
+        let mut orders = self.all_orders();
+        orders.retain(|order| !matches!(order, Command::Typing(_)));
+        orders
+    }
+
+    pub fn all_orders(&mut self) -> Vec<Command> {
         self.cx.run_until_parked();
         std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
     }
 
     pub fn click(&mut self, id: impl Into<ElementId>) {
         self.at(|window, cx| window.click(id, cx));
+    }
+
+    /// As somebody does who is used to opening files this way.
+    pub fn double_click(&mut self, id: impl Into<ElementId>) {
+        let position = self.see(id).expect("not drawn").bounds().center();
+        let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+        for click_count in 1..=2 {
+            let mut window = VisualTestContext::from_window(self.window, self.cx);
+            window.simulate_event(MouseDownEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+                first_mouse: false,
+            });
+            window.simulate_event(MouseUpEvent {
+                button,
+                position,
+                modifiers,
+                click_count,
+            });
+            self.at(|_, _| ());
+        }
+    }
+
+    pub fn hover(&mut self, id: impl Into<ElementId>) {
+        self.at(|window, cx| window.hover(id, cx));
     }
 
     /// Clicks a menu item or a field by what is written on it.
@@ -213,6 +259,7 @@ pub fn group() -> Group {
     let channel = |n, name: &str| Channel {
         id: channel_id(n),
         name: name.into(),
+        muted: false,
     };
     Group {
         name: "Наши".into(),
@@ -220,6 +267,37 @@ pub fn group() -> Group {
         channels: vec![channel(1, "общий"), channel(2, "игры")],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
     }
+}
+
+pub fn row(message: &Message) -> ElementId {
+    id("message", message.id.0)
+}
+
+pub fn top(desk: &mut Desk, message: &Message) -> f32 {
+    f32::from(desk.see(row(message)).expect("not drawn").bounds().top())
+}
+
+/// More than fits on the screen.
+pub fn many(count: u64) -> Vec<Message> {
+    (0..count)
+        .map(|n| said(BORYA, n * 10, &format!("сообщение {n}")))
+        .collect()
+}
+
+pub fn scroll(desk: &mut Desk, points: f32) {
+    let delta = ScrollDelta::Pixels(point(px(0.), px(points)));
+    desk.at(|window, cx| {
+        let place = window.find("channel-name").bounds().center() + point(px(0.), px(300.));
+        window.dispatch_event(
+            ScrollEvent {
+                position: place,
+                delta,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
 }
 
 /// `minute` is counted from noon.
@@ -236,5 +314,24 @@ pub fn said(author: u8, minute: u64, text: &str) -> Message {
         text: Some(text.into()),
         edited: false,
         reply: None,
+        files: vec![],
+        reactions: vec![],
+        names: vec![],
+        to_me: false,
     }
+}
+
+pub fn unread(messages: usize) -> Unread {
+    Unread {
+        messages,
+        mentions: 0,
+    }
+}
+
+/// How many there are in the corner.
+pub fn notices(desk: &mut Desk) -> usize {
+    desk.at(|window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        window.notifications(cx).len()
+    })
 }

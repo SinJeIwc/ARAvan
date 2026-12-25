@@ -1,6 +1,6 @@
 //! What happens in the chat and how it looks while it happens.
 
-use aravan_protocol::{ChannelId, EventId};
+use aravan_protocol::{BlobHash, ChannelId, EventId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{MotionReveal, TestSupportExt as _};
 use gpui_kit::component::Icon;
@@ -21,6 +21,15 @@ pub enum Moment {
     Deleted(EventId),
     /// There is more to read in that channel.
     Counted(ChannelId),
+    /// The camel is at the end of its way.
+    Carried(BlobHash),
+    /// Somebody has put or taken this reaction.
+    Reacted(EventId, u64),
+    /// It was the person themselves, and the emojis fly.
+    Burst(EventId, u64),
+    /// The person has come to this message, and its light goes on.
+    Lit(EventId),
+    Dimmed(EventId),
     Sent,
     /// Another channel is open.
     Turned,
@@ -35,7 +44,7 @@ const PANEL: SpringConfig = SpringConfig::new(300., 35., 1.);
 const ARROW: SpringConfig = SpringConfig::new(300., 26., 1.);
 
 impl GroupScreen {
-    fn along(&self, moment: Moment, spring: SpringConfig, cx: &App) -> Option<f32> {
+    pub fn along(&self, moment: Moment, spring: SpringConfig, cx: &App) -> Option<f32> {
         let seconds = self.moments.since(&moment, cx)?;
         Some(sprung(spring, seconds))
     }

@@ -3,7 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -11,8 +11,8 @@ use gpui_kit::{
     canvas, div,
 };
 
-use super::{GroupScreen, id};
-use crate::link::{Channel, Command, Person, Question};
+use super::{GroupScreen, Panel, id};
+use crate::link::{Channel, Command, Person, Question, Unread};
 use crate::look::face::face;
 use crate::look::{self, dp, gives_way};
 use crate::motion::slide;
@@ -141,9 +141,33 @@ impl GroupScreen {
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.channel == Some(channel.id);
         let unread = self.unread.as_ref();
-        let unread = unread.and_then(|unread| unread.get(&channel.id).copied());
-        let unread = unread.unwrap_or(0);
+        let unread = unread.and_then(|unread| unread.get(&channel.id));
+        let Unread { messages, mentions } = unread.copied().unwrap_or_default();
+        let unread = messages;
+        let muted = channel.muted;
         let (air, theme) = (look::air(cx), cx.theme());
+        let calls = (mentions > 0).then(|| {
+            Icon::from(IconName::AtSign)
+                .size(dp(16.))
+                .text_color(air.accent)
+        });
+        let calls = calls.map(|sign| {
+            div()
+                .id(id("calls", &channel.id.0.0))
+                .test_support()
+                .aria_label(say::CALLS)
+                .flex_none()
+                .child(sign)
+        });
+        let quiet = muted.then(|| {
+            div()
+                .id(id("muted", &channel.id.0.0))
+                .test_support()
+                .aria_label(say::IS_MUTED)
+                .flex_none()
+                .text_color(air.faint)
+                .child(Icon::from(IconName::BellOff).size(dp(14.)))
+        });
         let count = (unread > 0).then(|| {
             let count = if unread > 99 {
                 "99+".into()
@@ -161,8 +185,10 @@ impl GroupScreen {
                 .min_w(dp(20. * size))
                 .px(dp(6. * size))
                 .rounded_full()
-                .bg(air.accent)
-                .text_color(air.on_accent)
+                .map(|count| match muted {
+                    true => count.bg(air.hover).text_color(air.text),
+                    false => count.bg(air.accent).text_color(air.on_accent),
+                })
                 .text_size(dp(13. * size))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(count);
@@ -173,8 +199,9 @@ impl GroupScreen {
                 .size(dp(20.))
                 .child(count)
         });
-        let bright = open || unread > 0;
+        let bright = open || mentions > 0 || unread > 0 && !muted;
         let channel_id = channel.id;
+        let screen = cx.weak_entity();
         h_flex()
             .id(id("channel", &channel.id.0.0))
             .test_support()
@@ -200,7 +227,28 @@ impl GroupScreen {
                     .truncate()
                     .child(channel.name.clone()),
             )
+            .children(quiet)
+            .children(calls)
             .children(count)
+            .context_menu(move |menu, _, _| {
+                let screen = screen.clone();
+                let (what, icon) = match muted {
+                    true => (say::UNMUTE, IconName::Bell),
+                    false => (say::MUTE, IconName::BellOff),
+                };
+                menu.item(
+                    PopupMenuItem::new(what)
+                        .icon(icon)
+                        .on_click(move |_, _, cx| {
+                            let _ = screen.update(cx, |screen, _| {
+                                screen.send(Command::Mute {
+                                    channel: channel_id,
+                                    muted: !muted,
+                                });
+                            });
+                        }),
+                )
+            })
     }
 
     fn friend(&self, person: &Person, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -257,9 +305,9 @@ impl GroupScreen {
             .custom(air.button(cx))
             .icon(IconName::Settings)
             .tooltip(words::look::TITLE)
-            .selected(self.tuning)
+            .selected(self.panel == Some(Panel::Tune))
             .size(dp(38.))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_tune(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Tune, window, cx)));
         let button = Button::new("myself")
             .active(gives_way)
             .custom(air.button(cx).foreground(air.text))

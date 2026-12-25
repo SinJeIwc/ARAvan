@@ -7,11 +7,15 @@ pub mod face;
 mod icons;
 mod taste;
 
+use gpui_kit::component::input::Search;
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, BoxShadow, Hsla, Rems, StyleRefinement, Styled as _, black, point, px, rems};
+use gpui_kit::{
+    App, BoxShadow, Hsla, KeyBinding, Rems, StyleRefinement, Styled as _, black, point, px, rems,
+};
 
 pub use dress::{
-    Air, air, hang, mark, mine, outside, overlook, painted, picture, system_is, worn_picture,
+    Air, air, called, curtain, hang, lit, mark, mine, outside, overlook, painted, picture,
+    system_is, worn_picture,
 };
 pub use icons::Icons;
 pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
@@ -19,6 +23,13 @@ pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_chan
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
+    // The kit itself does it only for fields.
+    cx.bind_keys([KeyBinding::new(find, Search, None)]);
     gpui_kit::component::set_locale("ru");
     taste::init(cx);
     dress::init(cx);

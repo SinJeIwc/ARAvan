@@ -313,7 +313,7 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
-    use crate::link::{Channel, Group, Message, Person};
+    use crate::link::{Channel, Group, Message, Part, Person};
     use crate::motion::Motion;
     use crate::scene::Weather;
 
@@ -321,6 +321,7 @@ mod tests {
         Channel {
             id: ChannelId(EventId([n; 32])),
             name: format!("{n}"),
+            muted: false,
         }
     }
 
@@ -441,6 +442,97 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn camel_of_a_typing_friend_chews(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let group = group(1, vec![person(1, true), person(2, true)]);
+        updates.send(Update::Group(group)).unwrap();
+        let (friend, here) = (UserId([2; 32]), channel(1).id);
+        let page = Update::Page {
+            channel: here,
+            messages: vec![],
+            whole: true,
+            part: Part::Last,
+        };
+        updates.send(page).unwrap();
+        // How wide the friend's camel has opened its mouth, whether anybody
+        // has left the ground, and how many times the talk was drawn.
+        let watch = |cx: &mut TestAppContext| {
+            let drawn = |cx: &mut TestAppContext| {
+                root.read_with(cx, |root, cx| match &root.screen {
+                    Screen::Group(group) => group.read(cx).drawn,
+                    _ => panic!("no group on the screen"),
+                })
+            };
+            cx.run_until_parked();
+            let before = drawn(cx);
+            let (mut widest, mut hops) = (0_f32, false);
+            for _ in 0..100 {
+                cx.executor().advance_clock(Duration::from_millis(10));
+                cx.run_until_parked();
+                root.read_with(cx, |root, cx| {
+                    let caravan = root.landscape.read(cx).caravan();
+                    let mut camels = caravan.camels.iter();
+                    let camel = camels.find(|camel| camel.id == friend).unwrap();
+                    widest = widest.max(camel.chew());
+                    hops |= camel.is_hopping();
+                });
+            }
+            (widest, hops, drawn(cx) - before)
+        };
+        watch(cx);
+        let message = Message {
+            id: EventId([9; 32]),
+            author: friend,
+            at: Hlc { ms: 0, c: 0 },
+            text: Some("а".into()),
+            edited: false,
+            reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
+        };
+        let comes = |new| Update::Message {
+            channel: here,
+            message: message.clone(),
+            new,
+        };
+        updates.send(comes(true)).unwrap();
+        assert!(watch(cx).1, "the friend has said something");
+        watch(cx);
+        updates.send(comes(false)).unwrap();
+        assert!(!watch(cx).1, "a reaction is not worth a hop");
+
+        updates.send(Update::Typing(vec![(here, friend)])).unwrap();
+        let (chews, hops, drawn) = watch(cx);
+        assert!(chews > 0.9 && !hops && drawn > 20, "{chews} {drawn}");
+        // The cursor in the field blinks twice.
+        updates.send(Update::Typing(vec![])).unwrap();
+        watch(cx);
+        let (chews, _, drawn) = watch(cx);
+        assert!(chews == 0. && drawn <= 2, "{chews} {drawn}");
+
+        updates.send(Update::Typing(vec![(here, friend)])).unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
+        watch(cx);
+        let (chews, _, drawn) = watch(cx);
+        assert!(chews == 0. && drawn <= 2, "{chews} {drawn}");
+    }
+
+    #[gpui_kit::test]
     fn landscape_lives_apart_from_the_messages(cx: &mut TestAppContext) {
         cx.update(look::init);
         let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
@@ -515,9 +607,19 @@ mod tests {
             text: Some("привет".into()),
             edited: false,
             reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
         };
         let channel = channel(1).id;
-        updates.send(Update::Message { channel, message }).unwrap();
+        updates
+            .send(Update::Message {
+                channel,
+                message,
+                new: true,
+            })
+            .unwrap();
         cx.run_until_parked();
         assert_eq!(caravan(cx), [(1, false), (3, true)]);
 

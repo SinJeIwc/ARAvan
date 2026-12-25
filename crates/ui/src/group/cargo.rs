@@ -1,0 +1,638 @@
+//! Files in the chat. While one is on its way, a camel carries it across its
+//! card, and what can be done with it appears when it is here.
+
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+
+use aravan_protocol::BlobHash;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{App, ClickEvent, Context, FontWeight, SharedString, WeakEntity, Window, div};
+
+use super::moments::Moment;
+use super::{GroupScreen, id};
+use crate::files;
+use crate::link::{Command, Delivery, File, Then};
+use crate::look::{self, Look, dp, gives_way};
+use crate::scene::Trail;
+use crate::words::files as say;
+use crate::words::group::CANCEL;
+
+#[derive(Default)]
+pub struct Cargo {
+    deliveries: HashMap<BlobHash, Delivery>,
+    /// Those that are before the eyes and on their way.
+    roads: HashMap<BlobHash, Road>,
+}
+
+struct Road {
+    /// How much of the way the person has seen it go.
+    done: f32,
+    /// In the time of the landscape.
+    at: f64,
+    /// In the last frame.
+    drawn: bool,
+}
+
+impl Cargo {
+    /// Whoever is not drawn in this frame is forgotten in the next one.
+    pub fn begin_frame(&mut self) {
+        self.roads.retain(|_, road| std::mem::take(&mut road.drawn));
+    }
+}
+
+/// How a camel looks at this moment.
+#[derive(Default)]
+struct Way {
+    done: f32,
+    step: f32,
+    hop: f32,
+}
+
+/// Steps in a second, in radians.
+const PACE: f64 = 9.;
+/// Seconds for what is left of the way when the file is here already.
+const LAST_STEPS: f32 = 0.35;
+
+fn share(come: u64, size: u64) -> f32 {
+    match size {
+        0 => 0.,
+        size => (come as f64 / size as f64).min(1.) as f32,
+    }
+}
+
+/// Up and down and once more, a little lower.
+fn hop(seconds: f32) -> f32 {
+    const GRAVITY: f32 = 700.;
+    let (mut left, mut height) = (seconds, 0.);
+    for leap in [112., 56.] {
+        if left >= 0. {
+            height = leap * left - GRAVITY / 2. * left * left;
+        }
+        left -= 2. * leap / GRAVITY;
+    }
+    height.max(0.)
+}
+
+impl GroupScreen {
+    pub fn delivery(&self, file: &File) -> Delivery {
+        let delivery = self.cargo.deliveries.get(&file.hash);
+        delivery.copied().unwrap_or(Delivery::Waiting)
+    }
+
+    /// What has become of the files.
+    pub fn deliver(&mut self, files: Vec<(BlobHash, Delivery)>, cx: &App) {
+        for (file, delivery) in files {
+            let is_seen = self.cargo.roads.get(&file).is_some_and(|road| road.drawn);
+            if delivery == Delivery::Here && is_seen {
+                self.moments.begin(Moment::Carried(file), cx);
+            }
+            self.cargo.deliveries.insert(file, delivery);
+        }
+    }
+
+    fn way(&mut self, file: &File, cx: &App) -> Way {
+        let landscape = self.landscape.read(cx);
+        let (time, moves) = (landscape.time(), landscape.is_moving());
+        let pace = f64::from(landscape.motion(cx).pace());
+        let coming = match self.delivery(file) {
+            Delivery::Absent | Delivery::Waiting => return Way::default(),
+            Delivery::Coming(come) => Some(share(come, file.size)),
+            Delivery::Here => None,
+        };
+        if let Some(there) = coming {
+            let road = self.cargo.roads.entry(file.hash).or_insert(Road {
+                done: there,
+                at: time,
+                drawn: true,
+            });
+            // The news come three times a second, and the camel goes on.
+            let passed = (time - road.at) as f32;
+            let behind = (road.done - there) * (-4. * passed).exp();
+            road.done = if moves { there + behind } else { there };
+            (road.at, road.drawn) = (time, true);
+            self.lively |= moves;
+            return Way {
+                done: road.done,
+                step: match moves {
+                    true => (time * PACE * pace).rem_euclid(f64::from(TAU)) as f32,
+                    false => 0.,
+                },
+                hop: 0.,
+            };
+        }
+        let seconds = self.moments.since(&Moment::Carried(file.hash), cx);
+        let (Some(seconds), Some(road)) = (seconds, self.cargo.roads.get_mut(&file.hash)) else {
+            return Way {
+                done: 1.,
+                ..Way::default()
+            };
+        };
+        road.drawn = true;
+        let left = (1. - seconds / LAST_STEPS).max(0.);
+        Way {
+            done: 1. - (1. - road.done) * left * left,
+            step: if left > 0. { 20. * seconds } else { 0. },
+            hop: hop(seconds - LAST_STEPS),
+        }
+    }
+
+    pub fn card(
+        &mut self,
+        file: &File,
+        mine: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let delivery = self.delivery(file);
+        let is_here = delivery == Delivery::Here && !file.blocked;
+        let size = match delivery {
+            Delivery::Coming(come) => say::come(come, file.size),
+            _ => say::size(file.size),
+        };
+        let about = match delivery {
+            _ if file.blocked => Some(say::BLOCKED),
+            Delivery::Waiting => Some(say::WAITS),
+            _ => None,
+        };
+        let size = (!file.blocked).then_some(size);
+        let label = [Some(file.name.clone()), size.clone(), about.map(Into::into)];
+        let label: Vec<_> = label.into_iter().flatten().collect();
+        let round = cx.theme().radius;
+        let trail = (!file.blocked).then(|| {
+            let ((place, hour), way) = (look::outside(cx), self.way(file, cx));
+            Trail {
+                place,
+                hour,
+                done: way.done,
+                step: way.step,
+                hop: way.hop,
+                rug: look::air(cx).accent,
+                round,
+            }
+        });
+        let name = div()
+            .id(id("file-name", &file.hash.0))
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .font_weight(FontWeight::SEMIBOLD)
+            // It is never cut: the end says what the file is.
+            .child(SharedString::from(file.name.clone()));
+        let size = size.map(|size| {
+            div()
+                .flex_none()
+                .text_size(dp(13.))
+                .text_color(cx.theme().faint())
+                .child(size)
+        });
+        let fetch = (delivery == Delivery::Absent && !file.blocked).then(|| {
+            let hash = file.hash;
+            Button::new(id("file-fetch", &hash.0))
+                .active(gives_way)
+                .h(dp(26.))
+                .px(dp(12.))
+                .label(say::FETCH)
+                .on_click(cx.listener(move |this, _, _, _| this.send(Command::Fetch(hash))))
+        });
+        let more = is_here.then(|| self.file_menu(file, cx));
+        let line = h_flex()
+            .items_start()
+            .gap(dp(10.))
+            .pl(dp(14.))
+            .pr(dp(if more.is_some() { 8. } else { 14. }))
+            .pt(dp(8.))
+            .pb(dp(10.))
+            .line_height(dp(24.))
+            .child(name)
+            .children(size)
+            .children(fetch)
+            .children(more);
+        let about = about.map(|about| {
+            div()
+                .px(dp(14.))
+                .pb(dp(10.))
+                .mt(dp(-8.))
+                .text_size(dp(13.))
+                .text_color(cx.theme().faint())
+                .child(about)
+        });
+        let warning = file.danger.filter(|_| !file.blocked);
+        let warning = warning.map(|danger| self.warning(file, danger, is_here, cx));
+        let opens = is_here && file.danger.is_none();
+        let opened = file.clone();
+        v_flex()
+            .id(id("file", &file.hash.0))
+            .test_support()
+            .aria_label(label.join(", "))
+            .w_full()
+            .max_w(dp(380.))
+            .rounded(round)
+            .bg(match mine {
+                true => look::mine(cx),
+                false => cx.theme().muted,
+            })
+            .when(opens, |card| {
+                card.cursor_pointer().on_click(cx.listener(
+                    move |this, click: &ClickEvent, _, _| {
+                        // Many are used to clicking twice.
+                        if click.click_count() < 2 {
+                            this.save(&opened, Then::Open);
+                        }
+                    },
+                ))
+            })
+            .children(trail)
+            .child(line)
+            .children(about)
+            .children(warning)
+    }
+
+    fn warning(
+        &self,
+        file: &File,
+        danger: &str,
+        is_here: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let words = say::careful(danger);
+        let words = h_flex()
+            .id(id("danger", &file.hash.0))
+            .test_support()
+            .aria_label(words.clone())
+            .items_start()
+            .gap(dp(8.))
+            .text_size(dp(13.))
+            .line_height(dp(19.))
+            .text_color(cx.theme().muted_foreground)
+            .child(
+                Icon::from(IconName::ShieldAlert)
+                    .size(dp(17.))
+                    .mt(dp(1.))
+                    .flex_none()
+                    .text_color(cx.theme().danger),
+            )
+            .child(div().flex_1().min_w_0().child(words));
+        let button = |kind, label: &'static str| {
+            Button::new(id(kind, &file.hash.0))
+                .active(gives_way)
+                .h(dp(32.))
+                .px(dp(12.))
+                .label(label)
+        };
+        let buttons = is_here.then(|| {
+            let (shown, opened) = (file.clone(), file.clone());
+            h_flex()
+                .flex_wrap()
+                .gap(dp(8.))
+                .child(
+                    button("file-show", say::SHOW)
+                        .icon(IconName::FolderOpen)
+                        .on_click(cx.listener(move |this, _, _, _| this.save(&shown, Then::Show))),
+                )
+                .child(button("file-open", say::OPEN).ghost().on_click(
+                    cx.listener(move |this, _, window, cx| this.ask_to_open(&opened, window, cx)),
+                ))
+        });
+        v_flex()
+            .gap(dp(10.))
+            .px(dp(14.))
+            .pb(dp(12.))
+            .child(words)
+            .children(buttons)
+    }
+
+    fn file_menu(&self, file: &File, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (screen, is_admin, file) = (cx.weak_entity(), self.am_admin(), file.clone());
+        Button::new(id("file-more", &file.hash.0))
+            .active(gives_way)
+            .ghost()
+            .size(dp(24.))
+            .icon(IconName::Ellipsis)
+            .accessibility_label(say::MORE)
+            .dropdown_menu(move |menu, _, _| menu_of(menu, &file, is_admin, &screen))
+    }
+
+    pub fn save(&mut self, file: &File, then: Then) {
+        self.send(Command::Save {
+            file: file.hash,
+            name: file.name.clone(),
+            folder: None,
+            then,
+        });
+    }
+
+    pub fn save_somewhere(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let (file, name) = (file.hash, file.name.clone());
+        files::choose_folder(window, cx, move |screen, folder, _, _| {
+            screen.send(Command::Save {
+                file,
+                name,
+                folder: Some(folder),
+                then: Then::Stay,
+            });
+        });
+    }
+
+    fn ask_to_open(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let (screen, file) = (cx.weak_entity(), file.clone());
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let (screen, file) = (screen.clone(), file.clone());
+            dialog
+                .confirm()
+                .title(say::OPEN_ASK)
+                .description(say::careful(file.danger.unwrap_or_default()))
+                .ok_text(say::OPEN_ANYWAY)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(CANCEL)
+                .on_ok(move |_, _, cx| {
+                    let _ = screen.update(cx, |screen, _| screen.save(&file, Then::Open));
+                    true
+                })
+        });
+    }
+
+    fn ask_to_block(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let (commands, file) = (self.commands.clone(), file.hash);
+        window.open_alert_dialog(cx, move |dialog, _, _| {
+            let commands = commands.clone();
+            dialog
+                .confirm()
+                .title(say::BLOCK_ASK)
+                .description(say::BLOCK_ABOUT)
+                .ok_text(say::DO_BLOCK)
+                .ok_variant(ButtonVariant::Danger)
+                .cancel_text(CANCEL)
+                .on_ok(move |_, _, _| {
+                    let _ = commands.send(Command::Block(file));
+                    true
+                })
+        });
+    }
+}
+
+fn menu_of(
+    menu: PopupMenu,
+    file: &File,
+    is_admin: bool,
+    screen: &WeakEntity<GroupScreen>,
+) -> PopupMenu {
+    let item =
+        |label: &'static str,
+         icon: IconName,
+         act: fn(&mut GroupScreen, &File, &mut Window, &mut Context<GroupScreen>)| {
+            let (screen, file) = (screen.clone(), file.clone());
+            PopupMenuItem::new(label)
+                .icon(icon)
+                .on_click(move |_, window, cx| {
+                    let _ = screen.update(cx, |screen, cx| act(screen, &file, window, cx));
+                })
+        };
+    let show = item(say::SHOW, IconName::FolderOpen, |screen, file, _, _| {
+        screen.save(file, Then::Show);
+    });
+    let check = item(say::CHECK, IconName::ShieldCheck, |screen, file, _, _| {
+        screen.send(Command::Check(file.hash));
+    });
+    menu.item(show)
+        .item(item(
+            say::SAVE,
+            IconName::FolderDown,
+            GroupScreen::save_somewhere,
+        ))
+        .item(check)
+        .when(is_admin, |menu| {
+            menu.separator()
+                .item(item(say::BLOCK, IconName::Ban, GroupScreen::ask_to_block).danger())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+    use gpui_kit::base::{Root, ScrollbarMotion, Theme};
+    use gpui_kit::{
+        AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
+    };
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::*;
+    use crate::link::{Channel, Group, Message, Part, Update};
+    use crate::motion::Motion;
+    use crate::scene::{Hour, Landscape, Place};
+
+    const CHANNEL: ChannelId = ChannelId(EventId([1; 32]));
+    const FILE: BlobHash = BlobHash([7; 32]);
+
+    struct Desk<'a> {
+        cx: &'a mut TestAppContext,
+        window: AnyWindowHandle,
+        screen: Entity<GroupScreen>,
+    }
+
+    /// As in the window: the messages need not be drawn anew with whatever is
+    /// around them.
+    struct Stage(Entity<GroupScreen>);
+
+    impl Render for Stage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let whole = StyleRefinement::default().size_full();
+            div().size_full().child(self.0.clone().cached(whole))
+        }
+    }
+
+    /// A channel with many messages, the last of which carries a file.
+    fn desk(cx: &mut TestAppContext) -> Desk<'_> {
+        cx.update(look::init);
+        let mut made = None;
+        let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+            let (commands, _) = unbounded_channel();
+            let landscape = cx.new(|cx| Landscape::new(Place::Sea, Hour::Day, window, cx));
+            let channel = Channel {
+                id: CHANNEL,
+                name: "общий".into(),
+                muted: false,
+            };
+            let group = Group {
+                name: "Наши".into(),
+                me: UserId([1; 32]),
+                channels: vec![channel],
+                people: vec![],
+            };
+            let screen = cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));
+            made = Some(screen.clone());
+            let stage = cx.new(|_| Stage(screen));
+            Root::new(stage, window, cx)
+        });
+        let mut desk = Desk {
+            cx,
+            window: window.into(),
+            screen: made.unwrap(),
+        };
+        VisualTestContext::from_window(desk.window, desk.cx)
+            .update(|window, _| window.activate_window());
+        let messages = (0..60).map(|n| message(n, n == 59)).collect();
+        desk.hear(Update::Files(vec![(FILE, Delivery::Coming(0))]));
+        desk.hear(Update::Page {
+            channel: CHANNEL,
+            messages,
+            whole: true,
+            part: Part::Last,
+        });
+        desk.wait(1000);
+        desk
+    }
+
+    fn message(n: u8, with_file: bool) -> Message {
+        let file = File {
+            hash: FILE,
+            name: "карта.pdf".into(),
+            size: 1000,
+            picture: None,
+            danger: None,
+            blocked: false,
+        };
+        Message {
+            id: EventId([n; 32]),
+            author: UserId([2; 32]),
+            at: Hlc {
+                ms: 1_000_000 * u64::from(n),
+                c: 0,
+            },
+            text: Some("привет".into()),
+            edited: false,
+            reply: None,
+            files: if with_file { vec![file] } else { vec![] },
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
+        }
+    }
+
+    impl Desk<'_> {
+        fn hear(&mut self, update: Update) {
+            let screen = self.screen.clone();
+            VisualTestContext::from_window(self.window, self.cx).update(|window, cx| {
+                screen.update(cx, |screen, cx| screen.hear(update, window, cx));
+            });
+            self.cx.run_until_parked();
+        }
+
+        /// How many times the messages were drawn meanwhile, whoever has asked
+        /// for it.
+        fn wait(&mut self, ms: u64) -> usize {
+            // It goes away by the real clock, so on a slow computer its frames
+            // would be taken for ours.
+            self.cx.update(|cx| {
+                let bar = &mut Theme::global_mut(cx).scrollbar;
+                let at_once = ScrollbarMotion::default().with_idle(Duration::ZERO);
+                *bar = bar.clone().with_motion(at_once.with_exit(Duration::ZERO));
+            });
+            let drawn = |desk: &Self| desk.screen.read_with(desk.cx, |screen, _| screen.drawn);
+            let before = drawn(self);
+            for _ in 0..ms / 10 {
+                self.cx.executor().advance_clock(Duration::from_millis(10));
+                self.cx.run_until_parked();
+                VisualTestContext::from_window(self.window, self.cx)
+                    .update(|window, cx| window.simulate_next_frame(cx));
+                self.cx.run_until_parked();
+            }
+            drawn(self) - before
+        }
+
+        fn way(&mut self) -> Way {
+            let screen = self.screen.clone();
+            self.cx.update(|cx| {
+                screen.update(cx, |screen, cx| {
+                    let file = message(0, true).files.remove(0);
+                    screen.way(&file, cx)
+                })
+            })
+        }
+
+        /// Messages alone, without the cursor that blinks in the field.
+        fn rests(&mut self) -> bool {
+            self.wait(1000) <= 3
+        }
+    }
+
+    #[gpui_kit::test]
+    fn file_is_carried_and_comes_to_rest(cx: &mut TestAppContext) {
+        let mut desk = desk(cx);
+        assert_eq!(desk.way().done, 0.);
+        desk.hear(Update::Files(vec![(FILE, Delivery::Coming(500))]));
+        let mut before = 0.;
+        for _ in 0..20 {
+            assert!(desk.wait(100) >= 2, "it stands");
+            let way = desk.way();
+            assert!(way.done >= before && way.done - before < 0.2, "it jumps");
+            assert!(way.hop == 0.);
+            before = way.done;
+        }
+        assert!((before - 0.5).abs() < 0.01, "{before}");
+
+        desk.hear(Update::Files(vec![(FILE, Delivery::Here)]));
+        let mut highest: f32 = 0.;
+        for _ in 0..100 {
+            desk.wait(10);
+            let way = desk.way();
+            assert!(way.done >= before && way.done - before < 0.2, "it jumps");
+            before = way.done;
+            highest = highest.max(way.hop);
+        }
+        assert!((8. ..=10.).contains(&highest), "{highest}");
+        let way = desk.way();
+        assert_eq!((way.done, way.step, way.hop), (1., 0., 0.));
+        assert!(desk.rests());
+    }
+
+    #[gpui_kit::test]
+    fn file_out_of_sight_costs_nothing(cx: &mut TestAppContext) {
+        let mut desk = desk(cx);
+        assert!(!desk.rests());
+        let screen = desk.screen.clone();
+        desk.cx.update(|cx| {
+            let rows = screen.read(cx).rows.clone();
+            rows.update(cx, |rows, cx| rows.scroll_to_item(0, cx));
+        });
+        desk.wait(1000);
+        assert!(desk.rests());
+        desk.hear(Update::Files(vec![(FILE, Delivery::Here)]));
+        assert!(desk.rests(), "nobody sees it hop");
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_carried_when_asked_not_to(cx: &mut TestAppContext) {
+        let mut desk = desk(cx);
+        desk.cx
+            .update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
+        // The window does it in the whole program.
+        let landscape = desk
+            .screen
+            .read_with(desk.cx, |screen, _| screen.landscape.clone());
+        desk.cx.update(|cx| {
+            landscape.update(cx, |landscape, cx| landscape.pace(Motion::Still, cx));
+        });
+        desk.wait(100);
+        assert!(desk.rests());
+        desk.hear(Update::Files(vec![(FILE, Delivery::Coming(700))]));
+        assert!(desk.rests());
+        let way = desk.way();
+        assert_eq!((way.done, way.step), (0.7, 0.));
+        desk.hear(Update::Files(vec![(FILE, Delivery::Here)]));
+        assert!(desk.rests());
+        assert_eq!(desk.way().done, 1.);
+    }
+
+    #[test]
+    fn empty_file_has_a_share_too() {
+        assert_eq!(share(0, 0), 0.);
+        assert_eq!(share(5, 3), 1.);
+        assert_eq!(share(u64::MAX, u64::MAX), 1.);
+    }
+}

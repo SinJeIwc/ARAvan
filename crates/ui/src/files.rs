@@ -12,23 +12,63 @@ use crate::words::group as say;
 /// Photos are smaller, and a film chosen by mistake would fill the memory.
 const LARGEST_PICTURE: u64 = 64 << 20;
 
+enum Wanted {
+    File,
+    Files,
+    Folder,
+}
+
 /// Asks for one file. Nothing happens if the person changes their mind.
 pub fn choose<V: 'static>(
     window: &Window,
     cx: &mut Context<V>,
     then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
 ) {
+    ask(Wanted::File, window, cx, one(then));
+}
+
+pub fn choose_many<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
+) {
+    ask(Wanted::Files, window, cx, then);
+}
+
+pub fn choose_folder<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
+) {
+    ask(Wanted::Folder, window, cx, one(then));
+}
+
+fn one<V>(
+    then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>),
+) -> impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) {
+    |view, files, window, cx| {
+        if let Some(file) = files.into_iter().next() {
+            then(view, file, window, cx);
+        }
+    }
+}
+
+fn ask<V: 'static>(
+    wanted: Wanted,
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, Vec<PathBuf>, &mut Window, &mut Context<V>) + 'static,
+) {
+    let directories = matches!(wanted, Wanted::Folder);
     let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
-        multiple: false,
+        files: !directories,
+        directories,
+        multiple: matches!(wanted, Wanted::Files),
         prompt: None,
     });
     cx.spawn_in(window, async move |view, cx| {
-        if let Ok(Ok(Some(files))) = chosen.await
-            && let Some(file) = files.into_iter().next()
-        {
-            let _ = view.update_in(cx, |view, window, cx| then(view, file, window, cx));
+        if let Ok(Ok(Some(files))) = chosen.await {
+            let _ = view.update_in(cx, |view, window, cx| then(view, files, window, cx));
         }
     })
     .detach();
@@ -57,17 +97,18 @@ pub fn picture<V: 'static>(
     })
 }
 
-fn read(
-    file: &Path,
-    prepare: fn(&[u8]) -> Result<Vec<u8>, Unfit>,
-) -> Result<Vec<u8>, &'static str> {
+pub fn read<T>(file: &Path, prepare: fn(&[u8]) -> Result<T, Unfit>) -> Result<T, &'static str> {
     let size = std::fs::metadata(file).map_err(|_| say::NOT_READ)?.len();
     if size > LARGEST_PICTURE {
         return Err(say::TOO_LARGE);
     }
     let bytes = std::fs::read(file).map_err(|_| say::NOT_READ)?;
-    prepare(&bytes).map_err(|why| match why {
+    prepare(&bytes).map_err(sorry)
+}
+
+pub fn sorry(why: Unfit) -> &'static str {
+    match why {
         Unfit::NotAPicture => say::NOT_A_PICTURE,
         Unfit::TooLarge => say::TOO_LARGE,
-    })
+    }
 }

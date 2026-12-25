@@ -1,5 +1,6 @@
 //! The group: channels and friends on the left, messages on the right.
 
+mod calling;
 mod cargo;
 mod composer;
 mod dialogs;
@@ -222,6 +223,11 @@ impl GroupScreen {
         self.group.channels.iter().find(|channel| channel.id == id)
     }
 
+    fn is_muted(&self, id: ChannelId) -> bool {
+        let mut channels = self.group.channels.iter();
+        channels.any(|channel| channel.id == id && channel.muted)
+    }
+
     /// Everybody who is online, and the person themselves in front.
     fn gather_the_caravan(&self, cx: &mut Context<Self>) {
         let me = self.group.me;
@@ -340,7 +346,12 @@ impl GroupScreen {
         // What was there before the window is no news.
         if let Some(old) = &self.unread {
             for (channel, count) in &unread {
-                if count.messages > old.get(channel).map_or(0, |old| old.messages) {
+                let old = old.get(channel).copied().unwrap_or_default();
+                let is_more = match self.is_muted(*channel) {
+                    true => count.mentions > old.mentions,
+                    false => count.messages > old.messages,
+                };
+                if is_more {
                     self.moments.begin(Moment::Counted(*channel), cx);
                 }
             }

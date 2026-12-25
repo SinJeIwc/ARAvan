@@ -9,7 +9,10 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     Extra,
     [
+        AtSign,
         Ban,
+        Bell,
+        BellOff,
         Download,
         FaceSlightlySmiling,
         FaceSlightlySmilingPlus,

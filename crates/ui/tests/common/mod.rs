@@ -6,7 +6,7 @@ use std::time::Duration;
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{Channel, Command, Group, Link, Message, Part, Person, Unread, Update};
 use aravan_ui::{AppWindow, look};
-use gpui_kit::base::Root;
+use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext,
@@ -103,7 +103,13 @@ impl Desk<'_> {
     /// the window has asked for the next frame.
     pub fn wait(&mut self, ms: u64) -> usize {
         const FRAME: u64 = 20;
-        self.at(|_, _| ());
+        // It goes away by the real clock, so on a slow computer its frames
+        // would be taken for ours.
+        self.at(|_, cx| {
+            let bar = &mut Theme::global_mut(cx).scrollbar;
+            let at_once = ScrollbarMotion::default().with_idle(Duration::ZERO);
+            *bar = bar.clone().with_motion(at_once.with_exit(Duration::ZERO));
+        });
         let mut asked = 0;
         for _ in 0..ms / FRAME {
             self.cx

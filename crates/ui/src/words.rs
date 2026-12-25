@@ -51,6 +51,11 @@ pub mod paper {
 }
 
 pub mod group {
+    pub const MUTE: &str = "Заглушить канал";
+    pub const UNMUTE: &str = "Включить уведомления";
+    pub const IS_MUTED: &str = "Канал заглушён";
+    pub const CALLS: &str = "Тебя упомянули";
+
     pub const FRIENDS: &str = "Друзья";
     pub const NEW_CHANNEL: &str = "Новый канал";
     pub const CHANNEL_NAME: &str = "Название канала";

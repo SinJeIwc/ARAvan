@@ -17,9 +17,9 @@ use jiff::ZonedDateTime;
 
 use super::feed::local;
 use super::reactions::Choosing;
-use super::text::links;
+use super::text::{free, links};
 use super::{GroupScreen, id};
-use crate::link::{Command, File, Message, Reply};
+use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::face::face;
 use crate::look::{self, Look, Talk, dp, gives_way};
 use crate::scene::rug;
@@ -42,12 +42,10 @@ impl GroupScreen {
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = self.current().map(|channel| channel.name.clone());
         let online = self.group.people.iter().filter(|person| person.online);
-        h_flex()
+        let about = h_flex()
             .items_baseline()
-            .flex_none()
-            .pt(dp(18.))
-            .pb(dp(10.))
-            .px(dp(24.))
+            .flex_1()
+            .min_w_0()
             .gap(dp(12.))
             .child(
                 div()
@@ -68,7 +66,37 @@ impl GroupScreen {
                     .text_size(dp(14.))
                     .text_color(cx.theme().faint())
                     .child(words::online(online.count())),
-            )
+            );
+        h_flex()
+            .flex_none()
+            .h(dp(56.))
+            .pt(dp(10.))
+            .pl(dp(24.))
+            .pr(dp(16.))
+            .gap(dp(4.))
+            .child(about)
+            .children(self.current().map(|channel| self.bell(channel, cx)))
+    }
+
+    /// Whether the channel may disturb.
+    fn bell(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (id, muted) = (channel.id, channel.muted);
+        let (icon, what) = match muted {
+            true => (IconName::BellOff, say::UNMUTE),
+            false => (IconName::Bell, say::MUTE),
+        };
+        Button::new("mute")
+            .active(gives_way)
+            .ghost()
+            .icon(icon)
+            .size(dp(34.))
+            .tooltip(what)
+            .on_click(cx.listener(move |this, _, _, _| {
+                this.send(Command::Mute {
+                    channel: id,
+                    muted: !muted,
+                });
+            }))
     }
 
     pub fn messages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -217,6 +245,21 @@ impl GroupScreen {
         };
         let can = self.can(&message);
         let screen = cx.weak_entity();
+        let hovered = match message.to_me {
+            true => look::called(cx),
+            false => cx.theme().faint().opacity(0.04),
+        };
+        let to_me = message.to_me.then(|| {
+            div()
+                .id(id("to-me", &message.id.0))
+                .test_support()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(dp(3.))
+                .bg(cx.theme().primary)
+        });
         let line = h_flex()
             .id(id("message", &message.id.0))
             .test_support()
@@ -232,7 +275,9 @@ impl GroupScreen {
             .when(place.named && talk != Talk::Dense, |line| {
                 line.mt(dp(14.)).pt(dp(4.))
             })
-            .hover(|line| line.bg(cx.theme().faint().opacity(0.04)))
+            .when(message.to_me, |line| line.bg(look::called(cx)))
+            .hover(|line| line.bg(hovered))
+            .children(to_me)
             .child(face)
             .child(body)
             .children(can.clone().map(|can| self.actions(can, mine, group, cx)));
@@ -382,9 +427,19 @@ impl GroupScreen {
             },
             false => HighlightStyle::color(cx.theme().primary),
         };
-        let highlights = links.iter().map(|link| (link.clone(), accent));
-        let shown = SelectableText::new(id("text", &message.id.0), text.clone())
-            .highlights(highlights.collect::<Vec<_>>());
+        let mut highlights: Vec<_> = links.iter().map(|link| (link.clone(), accent)).collect();
+        let name = HighlightStyle {
+            font_weight: Some(FontWeight::SEMIBOLD),
+            ..match mine {
+                true => HighlightStyle::default(),
+                false => accent,
+            }
+        };
+        let names = free(&text, &message.names, &links);
+        highlights.extend(names.map(|place| (place.clone(), name)));
+        highlights.sort_by_key(|(place, _)| place.start);
+        let shown =
+            SelectableText::new(id("text", &message.id.0), text.clone()).highlights(highlights);
         // The text that can be selected knows nothing about clicks, so the
         // same text lies over it unseen and catches those on links.
         let clicks = (!links.is_empty()).then(|| {

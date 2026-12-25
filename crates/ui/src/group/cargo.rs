@@ -409,7 +409,7 @@ mod tests {
     use std::time::Duration;
 
     use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-    use gpui_kit::base::Root;
+    use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
     };
@@ -520,6 +520,13 @@ mod tests {
         /// How many times the messages were drawn meanwhile, whoever has asked
         /// for it.
         fn wait(&mut self, ms: u64) -> usize {
+            // It goes away by the real clock, so on a slow computer its frames
+            // would be taken for ours.
+            self.cx.update(|cx| {
+                let bar = &mut Theme::global_mut(cx).scrollbar;
+                let at_once = ScrollbarMotion::default().with_idle(Duration::ZERO);
+                *bar = bar.clone().with_motion(at_once.with_exit(Duration::ZERO));
+            });
             let drawn = |desk: &Self| desk.screen.read_with(desk.cx, |screen, _| screen.drawn);
             let before = drawn(self);
             for _ in 0..ms / 10 {

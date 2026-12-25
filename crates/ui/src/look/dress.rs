@@ -74,6 +74,7 @@ struct Wardrobe {
     system: WindowAppearance,
     air: Air,
     mine: Hsla,
+    called: Hsla,
     still: bool,
 }
 
@@ -86,6 +87,7 @@ pub(super) fn init(cx: &mut App) {
         system: cx.window_appearance(),
         air: Air::new(white()),
         mine: transparent_black(),
+        called: transparent_black(),
         still: false,
     });
     dress(cx);
@@ -155,6 +157,11 @@ pub fn mine(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().mine
 }
 
+/// Behind a message that calls the person.
+pub fn called(cx: &App) -> Hsla {
+    cx.global::<Wardrobe>().called
+}
+
 fn is_light(cx: &App) -> bool {
     use WindowAppearance::{Light, VibrantLight};
     match taste(cx).sheet {
@@ -169,6 +176,7 @@ pub(super) fn dress(cx: &mut App) {
     let clothes = with_backdrop(cx, |behind| sewn(taste(cx), is_light(cx), behind));
     let wardrobe = cx.global_mut::<Wardrobe>();
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
+    wardrobe.called = clothes.called;
     let still = taste(cx).motion == Motion::Still;
     let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
     if before != still {
@@ -192,6 +200,7 @@ struct Clothes {
     theme: Rc<ThemeConfig>,
     air: Air,
     mine: Hsla,
+    called: Hsla,
 }
 
 fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
@@ -212,7 +221,9 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
     Clothes {
         theme: Rc::new(serde_json::from_value(theme).expect("checked by a test")),
         air: Air::new(on_dark),
-        mine: cloth.mine(),
+        mine: cloth.tint(0.26, &[]),
+        // Friends' bubbles lie on it.
+        called: cloth.tint(0.09, &[cloth.ink.opacity(BUBBLE)]),
     }
 }
 
@@ -303,16 +314,21 @@ impl Cloth {
         faint(!self.light)
     }
 
-    fn mine(&self) -> Hsla {
-        let mut mine = self.accent.opacity(0.26);
-        let is_read = |mine| {
-            let bubble = over(mine, self.worst);
-            self.is_read_on(bubble) && contrast(self.accent, bubble) >= MUTED + MARGIN
+    /// The accent, as dense as this or less, so that everything can be read on
+    /// it and on what may lie on it.
+    fn tint(&self, most: f32, on_it: &[Hsla]) -> Hsla {
+        let mut tint = self.accent.opacity(most);
+        let is_read = |tint| {
+            let paper = over(tint, self.worst);
+            let papers = on_it.iter().map(|other| over(*other, paper));
+            papers.chain([paper]).all(|paper| {
+                self.is_read_on(paper) && contrast(self.accent, paper) >= MUTED + MARGIN
+            })
         };
-        while !is_read(mine) && mine.a > 0. {
-            mine.a = (mine.a - 0.01).max(0.);
+        while !is_read(tint) && tint.a > 0. {
+            tint.a = (tint.a - 0.01).max(0.);
         }
-        mine
+        tint
     }
 
     /// What tells about trouble, and the words to write on it.
@@ -452,6 +468,13 @@ mod tests {
             is_read(cx, sheet, whose);
             is_read(cx, over(theme.muted, sheet), &format!("{whose}, bubble"));
             is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
+            let to_me = over(called(cx), sheet);
+            is_read(cx, to_me, &format!("{whose}, to me"));
+            is_read(
+                cx,
+                over(theme.muted, to_me),
+                &format!("{whose}, bubble to me"),
+            );
             let trouble = contrast(theme.danger, sheet);
             assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
             let ours = over(theme.primary.opacity(0.22), sheet);

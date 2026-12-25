@@ -3,9 +3,11 @@
 //! nowhere. With `--first` it is the first screen, as someone without a group
 //! sees it, with `--words` there are 24 words to write down, and with
 //! `--look FILE` it wears what is written there.
-//! `--picture FILE` is what the person has chosen to be behind the window.
+//! `--picture FILE` is what the person has chosen to be behind the window, and
+//! with `--long` the first channel has a long history.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -72,7 +74,12 @@ const TALKS: [&[Line]; 5] = [
         (8, 66, "Скинь сюда, у меня с сайта не качается", None),
         (2, 64, "", None),
         (3, 59, "Качаю. Собираемся в восемь?", None),
-        (8, 58, "В восемь. Кто опоздает, тот играет за медика", None),
+        (
+            8,
+            58,
+            "В восемь. @Вася, кто опоздает, тот играет за медика",
+            None,
+        ),
     ],
     &[
         (
@@ -264,6 +271,53 @@ fn now() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
+/// Where friends are called by name.
+fn names(text: &str) -> Vec<Range<usize>> {
+    let called = PEOPLE.iter().flat_map(|(name, _)| {
+        let sign = format!("@{name}");
+        let found: Vec<_> = text.match_indices(&sign).map(|(at, _)| at).collect();
+        found.into_iter().map(move |at| at..at + sign.len())
+    });
+    called.collect()
+}
+
+fn calls_me(text: &str) -> bool {
+    text.contains(&format!("@{}", PEOPLE[usize::from(ME) - 1].0))
+}
+
+/// Something to scroll through and to look for.
+fn long_talk() -> Vec<Message> {
+    let lines = TALKS.iter().flat_map(|talk| talk.iter()).cycle().take(900);
+    let lines = lines.filter(|(_, _, text, _)| !text.is_empty()).enumerate();
+    lines
+        .map(|(i, (author, _, text, _))| {
+            let mut id = [99; 32];
+            id[..2].copy_from_slice(&(i as u16).to_be_bytes());
+            let ms = now() - (2000 - i as u64) * 47 * 60_000;
+            Message {
+                names: names(text),
+                to_me: calls_me(text),
+                ..message(EventId(id), user(*author), ms, (*text).into())
+            }
+        })
+        .collect()
+}
+
+fn message(id: EventId, author: UserId, ms: u64, text: String) -> Message {
+    Message {
+        id,
+        author,
+        at: Hlc { ms, c: 0 },
+        names: names(&text),
+        to_me: author != user(ME) && calls_me(&text),
+        text: Some(text),
+        edited: false,
+        reply: None,
+        files: vec![],
+        reactions: vec![],
+    }
+}
+
 fn talk(n: usize) -> Vec<Message> {
     let id = |i: usize| {
         let mut id = [n as u8 + 1; 32];
@@ -273,14 +327,6 @@ fn talk(n: usize) -> Vec<Message> {
     let lines = TALKS[n].iter().enumerate();
     lines
         .map(|(i, (author, ago, text, reply))| Message {
-            id: id(i),
-            author: user(*author),
-            at: Hlc {
-                ms: now() - ago * 60_000,
-                c: 0,
-            },
-            text: Some((*text).into()),
-            edited: false,
             reply: reply.map(|to| Reply {
                 to: id(to),
                 author: Some(user(TALKS[n][to].0)),
@@ -288,8 +334,7 @@ fn talk(n: usize) -> Vec<Message> {
             }),
             files: files_of(n, i),
             reactions: reactions_of(n, i),
-            names: vec![],
-            to_me: false,
+            ..message(id(i), user(*author), now() - ago * 60_000, (*text).into())
         })
         .collect()
 }
@@ -302,7 +347,7 @@ fn group() -> Group {
             .map(|n| Channel {
                 id: channel(n),
                 name: CHANNELS[n].into(),
-                muted: false,
+                muted: n == 2,
             })
             .collect(),
         people: (1..)
@@ -327,6 +372,7 @@ fn after(word: &str) -> Option<String> {
 /// What the real program keeps on the disk.
 struct History {
     updates: UnboundedSender<Update>,
+    group: Group,
     talks: Vec<Vec<Message>>,
     /// The channel of the last message that was typed, and how many there were.
     last: (usize, u8),
@@ -338,10 +384,14 @@ impl History {
     fn new(updates: UnboundedSender<Update>) -> History {
         let mut history = History {
             updates,
+            group: group(),
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
             coming: HashMap::new(),
         };
+        if std::env::args().any(|arg| arg == "--long") {
+            history.talks[0].splice(..0, long_talk());
+        }
         let files: Vec<_> = history.files().cloned().collect();
         for file in files {
             let state = match &*file.name {
@@ -380,16 +430,82 @@ impl History {
         }
     }
 
+    /// These messages of the channel.
+    fn page(&self, channel: ChannelId, shown: Range<usize>, part: impl FnOnce(bool) -> Part) {
+        let talk = &self.talks[number(channel)];
+        self.tell(Update::Page {
+            channel,
+            messages: talk[shown.clone()].to_vec(),
+            whole: shown.start == 0,
+            part: part(shown.end == talk.len()),
+        });
+    }
+
+    fn place_of(&self, channel: ChannelId, id: EventId) -> usize {
+        let mut talk = self.talks[number(channel)].iter();
+        let place = talk.position(|message| message.id == id);
+        place.expect("the window knows it from here")
+    }
+
+    fn search(&self, words: String, channel: Option<ChannelId>, before: Option<(Hlc, EventId)>) {
+        let lower = |text: &str| text.to_lowercase().replace('ё', "е");
+        let asked = lower(&words);
+        let is_here = |n: usize| channel.is_none_or(|channel| number(channel) == n);
+        let talks = self.talks.iter().enumerate().filter(|(n, _)| is_here(*n));
+        let all = talks.flat_map(|(n, talk)| talk.iter().map(move |message| (n, message)));
+        let mut messages: Vec<_> = all
+            .filter(|(_, message)| {
+                let text = lower(message.text.as_deref().unwrap_or_default());
+                let mut asked = asked.split_whitespace();
+                asked.all(|word| text.split(' ').any(|begun| begun.starts_with(word)))
+            })
+            .filter(|(_, message)| before.is_none_or(|before| (message.at, message.id) < before))
+            .map(|(n, message)| (self::channel(n), message.clone()))
+            .collect();
+        messages.sort_by_key(|(_, message)| std::cmp::Reverse((message.at, message.id)));
+        let more = messages.len() > 30;
+        messages.truncate(30);
+        self.tell(Update::Found {
+            words,
+            channel,
+            messages,
+            more,
+            first: before.is_none(),
+        });
+    }
+
     fn obey(&mut self, order: Command) {
         match order {
-            Command::Load { channel, .. } => {
-                let page = Update::Page {
-                    channel,
-                    messages: self.talks[number(channel)].clone(),
-                    whole: true,
-                    part: Part::Last,
-                };
-                self.tell(page);
+            Command::Load { channel, count } => {
+                let end = self.talks[number(channel)].len();
+                self.page(channel, end.saturating_sub(count.max(50))..end, |_| {
+                    Part::Last
+                });
+            }
+            Command::Older { channel, before } => {
+                let end = self.place_of(channel, before.1);
+                self.page(channel, end.saturating_sub(50)..end, |_| Part::Older);
+            }
+            Command::Newer { channel, after } => {
+                let start = self.place_of(channel, after.1) + 1;
+                let end = self.talks[number(channel)].len().min(start + 50);
+                self.page(channel, start..end, |last| Part::Newer { last });
+            }
+            Command::Around { channel, message } => {
+                let place = self.place_of(channel, message);
+                let end = self.talks[number(channel)].len().min(place + 25);
+                self.page(channel, place.saturating_sub(25)..end, |last| {
+                    Part::Around { message, last }
+                });
+            }
+            Command::Search {
+                words,
+                channel,
+                before,
+            } => self.search(words, channel, before),
+            Command::Mute { channel, muted } => {
+                self.group.channels[number(channel)].muted = muted;
+                self.tell(Update::Group(self.group.clone()));
             }
             Command::Send {
                 draft,
@@ -413,15 +529,20 @@ impl History {
                 }
             }
             Command::See(hash) => {
-                let asked = PHOTOS.iter().find_map(|(_, _, name, pixels, hour)| {
-                    let small = hash == BlobHash::of(format!("small {name}").as_bytes());
-                    let size = if small { 600 } else { 1500 };
-                    let size = (size * pixels.0 / pixels.1, size);
-                    let is_this = small || hash == BlobHash::of(name.as_bytes());
-                    is_this.then(|| photo(*hour, size))
+                let updates = self.updates.clone();
+                std::thread::spawn(move || {
+                    let asked = PHOTOS.iter().find_map(|(_, _, name, pixels, hour)| {
+                        let small = hash == BlobHash::of(format!("small {name}").as_bytes());
+                        let size = if small { 600 } else { 1500 };
+                        let size = (size * pixels.0 / pixels.1, size);
+                        let is_this = small || hash == BlobHash::of(name.as_bytes());
+                        is_this.then(|| photo(*hour, size))
+                    });
+                    let _ = updates.send(Update::Seen {
+                        picture: hash,
+                        bytes: asked,
+                    });
                 });
-                let (picture, bytes) = (hash, asked);
-                self.tell(Update::Seen { picture, bytes });
             }
             Command::Edit { draft, id, text } => {
                 self.tell(Update::Sent { draft });
@@ -454,13 +575,32 @@ impl History {
         }
     }
 
-    /// Somebody is always glad to answer.
-    fn answer(&mut self) {
-        const ANSWERS: [&str; 5] = ["Ага", "Ну ты даёшь", "Я за", "Ха-ха", "Потом расскажешь"];
-        let turn = usize::from(self.last.1);
+    /// Somebody is always glad to answer, and types for a while.
+    fn answering(&self) -> UserId {
         let friends = [1, 6, 5, 2, 7];
-        let friend = user(friends[turn % friends.len()]);
-        self.say(friend, ANSWERS[turn % ANSWERS.len()].into(), None, vec![]);
+        user(friends[usize::from(self.last.1) % friends.len()])
+    }
+
+    fn type_answer(&self) {
+        let (channel, _) = self.last;
+        self.tell(Update::Typing(vec![(
+            self::channel(channel),
+            self.answering(),
+        )]));
+    }
+
+    fn answer(&mut self) {
+        const ANSWERS: [&str; 5] = [
+            "Ага",
+            "Ну ты даёшь",
+            "@Вася, я за",
+            "Ха-ха",
+            "Потом расскажешь",
+        ];
+        let turn = usize::from(self.last.1);
+        self.tell(Update::Typing(vec![]));
+        let answer = ANSWERS[turn % ANSWERS.len()].into();
+        self.say(self.answering(), answer, None, vec![]);
     }
 
     fn say(&mut self, author: UserId, text: String, to: Option<EventId>, files: Vec<File>) {
@@ -477,16 +617,9 @@ impl History {
             }
         });
         let message = Message {
-            id: EventId(id),
-            author,
-            at: Hlc { ms: now(), c: 0 },
-            text: Some(text),
-            edited: false,
             reply,
             files,
-            reactions: vec![],
-            names: vec![],
-            to_me: false,
+            ..message(EventId(id), author, now(), text)
         };
         talk.push(message.clone());
         self.tell(Update::Message {
@@ -543,7 +676,7 @@ fn main() {
             channel(1),
             Unread {
                 messages: 3,
-                mentions: 0,
+                mentions: 1,
             },
         )])));
     }
@@ -566,7 +699,9 @@ fn main() {
             history.lock().unwrap().obey(order);
             if let Some(history) = sent {
                 std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_millis(1600));
+                    std::thread::sleep(Duration::from_millis(600));
+                    history.lock().unwrap().type_answer();
+                    std::thread::sleep(Duration::from_millis(3000));
                     history.lock().unwrap().answer();
                 });
             }

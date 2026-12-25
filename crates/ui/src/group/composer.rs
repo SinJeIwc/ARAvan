@@ -6,12 +6,15 @@ use aravan_protocol::{ChannelId, EventId, MAX_ATTACHMENTS};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Escape, InputEvent, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::input::{
+    Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea, TextareaState,
+};
 use gpui_kit::component::{ActiveTheme as _, Disableable, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 
 use super::GroupScreen;
+use super::calling::Calling;
 use super::enclose::Attachment;
 use super::moments::Moment;
 use super::reactions::Choosing;
@@ -31,6 +34,7 @@ pub struct Composer {
     sending: HashMap<u64, (ChannelId, Draft)>,
     next: u64,
     trouble: Option<SharedString>,
+    pub calling: Calling,
 }
 
 #[derive(Default)]
@@ -81,6 +85,7 @@ impl Composer {
             sending: HashMap::new(),
             next: 0,
             trouble: None,
+            calling: Calling::default(),
         }
     }
 
@@ -118,7 +123,8 @@ impl Composer {
         self.field.read(cx).value().to_string()
     }
 
-    fn set(&self, text: &str, window: &mut Window, cx: &mut App) {
+    fn set(&mut self, text: &str, window: &mut Window, cx: &mut App) {
+        self.calling = Calling::default();
         self.field.update(cx, |field, cx| {
             field.set_value(text.to_string(), window, cx);
             field.set_selected_range(text.len()..text.len(), cx);
@@ -130,9 +136,14 @@ impl Composer {
 impl GroupScreen {
     pub fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            InputEvent::PressEnter { shift: false, .. } => self.submit(window, cx),
+            InputEvent::PressEnter { shift: false, .. } => {
+                if !self.call_the_chosen(window, cx) {
+                    self.submit(window, cx);
+                }
+            }
             InputEvent::Change => {
                 self.composer.trouble = None;
+                self.look_for_names(cx);
                 cx.notify();
             }
             _ => {}
@@ -388,16 +399,28 @@ impl GroupScreen {
             .mb(dp(16.))
             .rounded(cx.theme().radius)
             .bg(cx.theme().faint().opacity(0.07))
+            .relative()
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.edit_last(window, cx) {
+                if this.choose_next(false, cx) || this.edit_last(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.choose_next(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
+                if this.call_the_chosen(window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                if !this.stop(window, cx) {
+                if !this.call_nobody(cx) && !this.stop(window, cx) {
                     cx.propagate();
                 }
             }))
+            .children(self.names(cx))
             .children(about)
             .children(self.attached(cx))
             .child(line)

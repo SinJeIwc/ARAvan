@@ -1,7 +1,7 @@
 <!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8"><title>Картинки для программы</title></head><body><script src="art.js"></script><script>
+<html lang="ru"><head><meta charset="utf-8"><title>Картинки для программы</title></head><body><script src="art.js"></script><script src="../logo/logos.js"></script><script>
 // Draws the pictures the program carries: `light` are landscapes blurred down
-// to 64x40 dots, `faces` are avatars, `icon` is the van in all
+// to 64x40 dots, `faces` are avatars, `icon` is the logo in all
 // its sizes. See README.md next door.
 const blob = (name, canvas) => {
   const p = document.createElement('p');
@@ -28,7 +28,7 @@ const icons = [16, 20, 24, 32, 40, 48, 64, 256].map(side => new Promise(done => 
   const image = new Image(), c = document.createElement('canvas');
   c.width = c.height = side;
   image.onload = () => { c.getContext('2d').drawImage(image, 0, 0, side, side); blob(`icon/${side}`, c); done(); };
-  image.src = 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${side}" height="${side}" viewBox="0 0 64 64">${ICON}</svg>`);
+  image.src = 'data:image/svg+xml,' + encodeURIComponent(badge(side < 32 ? 'tiny' : 'face', PAL.face, side));
 }));
 Promise.all([...faces, ...icons]).then(() => document.body.append('@@done'));
 </script></body></html>

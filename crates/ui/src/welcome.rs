@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::link::Command;
 use crate::look::face::{drawn, face};
 use crate::look::{Look, dp};
+use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ enum Way {
 
 pub struct Welcome {
     commands: UnboundedSender<Command>,
+    badge: Entity<Badge>,
     way: Option<Way>,
     group: Entity<InputState>,
     name: Entity<InputState>,
@@ -40,6 +42,7 @@ pub struct Welcome {
 impl Welcome {
     pub fn new(
         commands: UnboundedSender<Command>,
+        landscape: Entity<Landscape>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Welcome {
@@ -59,6 +62,7 @@ impl Welcome {
         typing.push(cx.subscribe_in(&phrase, window, |this, _, e, w, cx| this.typed(e, w, cx)));
         Welcome {
             commands,
+            badge: cx.new(|cx| Badge::large(landscape, cx)),
             way: None,
             group,
             name,
@@ -293,7 +297,11 @@ impl Render for Welcome {
             Some(way) => self.form(way, cx),
             None => self.ways(cx),
         };
-        card(cx).child(inside.w_full()).children(self.trouble(cx))
+        v_flex()
+            .items_center()
+            .gap(dp(28.))
+            .child(self.badge.clone())
+            .child(card(cx).child(inside.w_full()).children(self.trouble(cx)))
     }
 }
 

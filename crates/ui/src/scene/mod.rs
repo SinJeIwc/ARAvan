@@ -2,10 +2,13 @@
 //! follows the clock. Here is only where things are and what colour they have;
 //! nothing is painted.
 
+mod badge;
 mod camel;
 mod caravan;
 mod easel;
 mod hour;
+mod logo;
+mod outline;
 mod paint;
 mod place;
 mod scenery;
@@ -16,6 +19,7 @@ use gpui_kit::{Hsla, Rgba, rgb};
 
 use place::Tones;
 
+pub use badge::Badge;
 pub use caravan::{Walker, rug};
 pub use hour::Hour;
 pub use place::{Place, Weather};

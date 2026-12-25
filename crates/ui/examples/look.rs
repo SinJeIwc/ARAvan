@@ -1,5 +1,6 @@
 //! The window with made-up friends, for working on how it looks: `just look`.
-//! Everything that is typed is really shown, but goes nowhere.
+//! Everything that is typed is really shown, but goes nowhere. With `--first`
+//! it is the first screen, as someone without a group sees it.
 
 use std::collections::HashMap;
 
@@ -154,8 +155,12 @@ fn group() -> Group {
 fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
-    let _ = updates.send(Update::Group(group()));
-    let _ = updates.send(Update::Unread(HashMap::from([(channel(1), 3)])));
+    if std::env::args().any(|arg| arg == "--first") {
+        let _ = updates.send(Update::Outside { trouble: None });
+    } else {
+        let _ = updates.send(Update::Group(group()));
+        let _ = updates.send(Update::Unread(HashMap::from([(channel(1), 3)])));
+    }
     std::thread::spawn(move || {
         let mut sent = 0;
         while let Some(order) = orders.blocking_recv() {

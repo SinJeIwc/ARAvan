@@ -2,18 +2,18 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, FontWeight, SharedString, StyleRefinement, Subscription,
-    Task, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyElement, App, Context, Entity, SharedString, StyleRefinement, Subscription, Task, Window,
+    WindowBounds, WindowOptions, div, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::group::GroupScreen;
 use crate::link::{Command, Link, Question, Update};
 use crate::look::{self, Light, dp};
-use crate::scene::{Hour, Landscape, Place};
+use crate::scene::{Badge, Hour, Landscape, Place};
 use crate::secret::Secret;
 use crate::welcome::Welcome;
 use crate::words;
@@ -36,6 +36,7 @@ pub struct AppWindow {
     words: Option<Entity<Secret>>,
     light: &'static Light,
     landscape: Entity<Landscape>,
+    badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
     stop: usize,
     _listening: Task<()>,
@@ -63,6 +64,7 @@ impl AppWindow {
             screen: Screen::Waiting,
             words: None,
             light: Light::home(),
+            badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             stop: 0,
             _listening: Self::listen(link.updates, window, cx),
@@ -147,8 +149,8 @@ impl AppWindow {
         if let Screen::Welcome(welcome) = &self.screen {
             return welcome.clone();
         }
-        let commands = self.commands.clone();
-        let welcome = cx.new(|cx| Welcome::new(commands, window, cx));
+        let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
+        let welcome = cx.new(|cx| Welcome::new(commands, landscape, window, cx));
         self.screen = Screen::Welcome(welcome.clone());
         welcome
     }
@@ -234,13 +236,16 @@ impl Render for AppWindow {
                 (None, middle().child(card).into_any_element())
             }
         };
+        let first = matches!(self.screen, Screen::Welcome(_)) && self.words.is_none();
         // Left to itself, the bar adds a gradient of its own.
         let clear = cx.theme().title_bar;
-        let bar = TitleBar::new().bg(clear).h(dp(44.)).pl(dp(20.)).child(
-            div()
-                .font_weight(FontWeight::SEMIBOLD)
-                .truncate()
-                .child(name.unwrap_or(words::APP.into())),
+        let bar = TitleBar::new().bg(clear).h(dp(44.)).pl(dp(12.)).child(
+            h_flex()
+                .min_w_0()
+                .gap(dp(16.))
+                // The first screen has a large one.
+                .children((!first).then(|| self.badge.clone()))
+                .children(name.map(|name| div().truncate().child(name))),
         );
         v_flex()
             .relative()
@@ -314,7 +319,8 @@ mod tests {
                 let Screen::Group(group) = &root.screen else {
                     panic!("no group on the screen");
                 };
-                (root.landscape.read(cx).drawn, group.read(cx).drawn)
+                let badge = root.badge.read(cx).drawn;
+                (root.landscape.read(cx).drawn, group.read(cx).drawn, badge)
             })
         };
         let wait = |cx: &mut TestAppContext| {
@@ -331,6 +337,12 @@ mod tests {
         assert!(after.0 > before.0 + 25, "{before:?} {after:?}");
         // The cursor in the field blinks twice a second.
         assert!(after.1 <= before.1 + 2, "{before:?} {after:?}");
+        // The logo moves too, in the same frames as the landscape.
+        let (landscape, badge) = (after.0 - before.0, after.2 - before.2);
+        assert!(
+            (landscape..=landscape + 2).contains(&badge),
+            "{landscape} {badge}"
+        );
 
         let place = |cx: &mut TestAppContext| {
             root.read_with(cx, |root, cx| root.landscape.read(cx).place())
@@ -363,5 +375,14 @@ mod tests {
         updates.send(Update::Message { channel, message }).unwrap();
         cx.run_until_parked();
         assert_eq!(caravan(cx), [(1, false), (3, true)]);
+
+        // And it rests together with it.
+        VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        for _ in 0..8 {
+            wait(cx);
+        }
+        let before = drawn(cx);
+        wait(cx);
+        assert!(drawn(cx).2 <= before.2 + 2, "{before:?} {:?}", drawn(cx));
     }
 }

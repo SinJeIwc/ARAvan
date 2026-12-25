@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Subscription, Task, Window, canvas};
+use gpui_kit::{App, Context, Hsla, Subscription, Task, Window, canvas};
 
 use super::camel::{Pose, camel};
 use super::caravan::{Caravan, Walker};
@@ -113,6 +113,20 @@ impl Landscape {
     #[cfg(test)]
     pub(crate) fn caravan(&self) -> &Caravan {
         &self.caravan
+    }
+
+    /// Seconds it has been moving.
+    pub(super) fn time(&self) -> f64 {
+        self.time
+    }
+
+    pub(super) fn motion(&self, cx: &App) -> Motion {
+        self.motion.allowed(cx)
+    }
+
+    /// For what should stand out.
+    pub fn accent(&self) -> Hsla {
+        self.scene.accent()
     }
 
     pub fn place(&self) -> Place {

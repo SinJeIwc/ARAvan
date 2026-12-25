@@ -211,3 +211,31 @@ async fn silent_peer_is_dropped() {
     let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed());
     closed.await.expect("still open");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn friend_who_crashed_is_talked_to_again() {
+    let patience = Duration::from_millis(500);
+    let quick = || NetConfig {
+        patience,
+        ..config()
+    };
+    let mut members = group_of(2);
+    // When two call each other, the connection of the smaller one stays.
+    members.sort_by_key(|member| member.identity.device.id());
+    let [anya, borya] = members.try_into().ok().unwrap();
+    let identity = borya.identity.clone();
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, borya.journal.group(), identity.device.id()).unwrap();
+    copy(&borya.journal, &mut journal);
+    let after_the_crash = Member { identity, journal };
+
+    let anya = anya.start_with(quick()).await;
+    let borya = borya.start_with(quick()).await;
+    anya.dial(borya.addr()).await.unwrap();
+    tokio::time::sleep(patience * 2).await;
+    // Nobody has told her that the first program is gone.
+    let borya = after_the_crash.start_with(quick()).await;
+    borya.dial(anya.addr()).await.unwrap();
+    borya.write(CHANNEL, message("я снова тут")).await.unwrap();
+    become_equal(&anya, &borya).await;
+}

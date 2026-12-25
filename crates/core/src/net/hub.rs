@@ -14,7 +14,7 @@ use aravan_protocol::{
 };
 use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 use super::desk::Desk;
 use super::files::Files;
@@ -67,6 +67,7 @@ pub(crate) const LANES: usize = 4;
 
 struct Live {
     session: u64,
+    since: Instant,
     dialer: DeviceId,
     connection: Connection,
     pieces: Arc<Semaphore>,
@@ -489,7 +490,11 @@ impl Hub {
         // Goes on until the friend tells more over the new connection.
         let mut presence = None;
         if let Some(live) = sessions.get(&device) {
-            if live.dialer < dialer {
+            // Two calls at once: both sides keep the same one. But if we have been
+            // connected for a while and they call again, their program has
+            // crashed, and the old connection only seems to be alive.
+            let is_race = live.since.elapsed() < self.config.patience;
+            if is_race && live.dialer < dialer {
                 return Err(SessionEnd::Duplicate);
             }
             close(&live.connection, &SessionEnd::Duplicate);
@@ -500,6 +505,7 @@ impl Hub {
                 device,
                 Live {
                     session,
+                    since: Instant::now(),
                     dialer,
                     connection,
                     pieces: Arc::new(Semaphore::new(LANES)),

@@ -320,6 +320,28 @@ impl Journal {
         Ok(messages)
     }
 
+    /// Up to `limit` messages of a channel that come after this one, from old
+    /// to new.
+    pub fn messages_after(
+        &self,
+        channel: &ChannelId,
+        after: OrderKey,
+        limit: usize,
+    ) -> Result<Vec<Message>, JournalError> {
+        let rest = "WHERE channel = ?1 AND kind = 'message.create' AND status = ?2 AND pos > ?3
+                    ORDER BY pos LIMIT ?4";
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let found = self.store().select(
+            rest,
+            params![&channel.0.0[..], ACCEPTED, pos(&after), limit],
+        )?;
+        let mut messages = vec![];
+        for (event, _) in found {
+            messages.extend(self.shown(&event)?);
+        }
+        Ok(messages)
+    }
+
     /// One message and the channel it is in.
     pub fn message(&self, id: &EventId) -> Result<Option<(ChannelId, Message)>, JournalError> {
         let Some((event, Stored::Accepted)) = self.store().event(id)? else {
@@ -559,6 +581,23 @@ mod tests {
             vec!["0", "1"],
         ];
         assert_eq!(pages, expected);
+    }
+
+    #[test]
+    fn messages_after_a_message() {
+        let mut chat = Chat::new();
+        for i in 0..5 {
+            chat.say(i % 2 == 0, &i.to_string());
+        }
+        let page = chat.journal.messages(&CHANNEL, None, 5).unwrap();
+        let after = |n: usize, limit| -> Vec<_> {
+            let key = (page[n].at, page[n].id);
+            let after = chat.journal.messages_after(&CHANNEL, key, limit).unwrap();
+            after.into_iter().filter_map(|m| m.text).collect()
+        };
+        assert_eq!(after(1, 2), ["2", "3"]);
+        assert_eq!(after(1, 9), ["2", "3", "4"]);
+        assert!(after(4, 9).is_empty());
     }
 
     #[test]

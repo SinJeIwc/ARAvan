@@ -198,6 +198,19 @@ pub mod files {
     }
 }
 
+/// `None` if nobody types.
+pub fn typing(names: &[impl AsRef<str>]) -> Option<String> {
+    let names: Vec<_> = names.iter().map(AsRef::as_ref).collect();
+    let text = match names[..] {
+        [] => return None,
+        [one] => format!("{one} печатает"),
+        [one, two] => format!("{one} и {two} печатают"),
+        [one, two, three] => format!("{one}, {two} и {three} печатают"),
+        [one, two, ..] => format!("{one}, {two} и ещё {} печатают", names.len() - 2),
+    };
+    Some(text)
+}
+
 pub mod reactions {
     pub const REACT: &str = "Реакция";
 

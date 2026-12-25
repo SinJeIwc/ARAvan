@@ -13,6 +13,7 @@ mod moments;
 mod reactions;
 mod sidebar;
 mod text;
+mod typing;
 mod viewer;
 
 use std::collections::HashMap;
@@ -38,6 +39,7 @@ use self::feed::{Change, Feed};
 use self::gallery::Gallery;
 use self::moments::Moment;
 use self::reactions::Choosing;
+use self::typing::Typing;
 use self::viewer::Viewer;
 use crate::link::{Channel, Command, Group, Part, Person, Unread, Update};
 use crate::look::{self, GAP, Look, dp};
@@ -66,6 +68,7 @@ pub struct GroupScreen {
     gallery: Gallery,
     viewer: Option<Viewer>,
     choosing: Option<Choosing>,
+    typing: Typing,
     /// Something is drawn that moves together with the landscape.
     lively: bool,
     /// Where the open channel is from the one before it: 1 is below, and -1 is
@@ -132,6 +135,7 @@ impl GroupScreen {
             gallery: Gallery::default(),
             viewer: None,
             choosing: None,
+            typing: Typing::default(),
             lively: false,
             side: 0.,
             seen: None,
@@ -333,6 +337,7 @@ impl GroupScreen {
                     secret.update(cx, |secret, cx| secret.answer(answer, cx));
                 }
             }
+            Update::Typing(who) => self.hear_typing(who, cx),
             Update::Autostart(on) => self.autostart = Some(on),
             Update::Show(channel) => self.open(channel, window, cx),
             // Pages and messages of other channels, and what the window

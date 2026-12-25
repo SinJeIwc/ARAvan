@@ -140,7 +140,15 @@ impl Desk<'_> {
     }
 
     /// Everything the window has asked for since the last time.
+    /// Without telling the friends that the person types: that comes with
+    /// almost every key.
     pub fn orders(&mut self) -> Vec<Command> {
+        let mut orders = self.all_orders();
+        orders.retain(|order| !matches!(order, Command::Typing(_)));
+        orders
+    }
+
+    pub fn all_orders(&mut self) -> Vec<Command> {
         self.cx.run_until_parked();
         std::iter::from_fn(|| self.commands.try_recv().ok()).collect()
     }

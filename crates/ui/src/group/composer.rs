@@ -119,6 +119,11 @@ impl Composer {
         sending.any(|(to, draft)| Some(*to) == channel && !draft.files.is_empty())
     }
 
+    /// Something new, and not a correction.
+    pub fn says_something(&self, cx: &App) -> bool {
+        !self.is_editing() && !self.text(cx).trim().is_empty()
+    }
+
     fn text(&self, cx: &App) -> String {
         self.field.read(cx).value().to_string()
     }
@@ -144,6 +149,7 @@ impl GroupScreen {
             InputEvent::Change => {
                 self.composer.trouble = None;
                 self.look_for_names(cx);
+                self.tell_that_we_type(cx);
                 cx.notify();
             }
             _ => {}
@@ -183,6 +189,7 @@ impl GroupScreen {
             }
             purpose => {
                 self.composer.set("", window, cx);
+                self.stop_typing();
                 self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
                 self.moments.begin(Moment::Sent, cx);
                 self.send(Command::Send {
@@ -429,7 +436,8 @@ impl GroupScreen {
 
     /// A line between the talk and the field. Its place is always there, so
     /// that nothing jumps when there is something to say.
-    pub fn aside(&self, cx: &App) -> impl IntoElement + use<> {
+    pub fn aside(&mut self, cx: &App) -> impl IntoElement + use<> {
+        let typing = self.who_types(cx);
         let preparing = self.composer.is_preparing(self.channel).then(|| {
             div()
                 .id("preparing")
@@ -441,8 +449,10 @@ impl GroupScreen {
             .flex_none()
             .h(dp(26.))
             .px(dp(24.))
+            .gap(dp(16.))
             .text_size(dp(13.))
             .text_color(cx.theme().muted_foreground)
             .children(preparing)
+            .children(typing)
     }
 }

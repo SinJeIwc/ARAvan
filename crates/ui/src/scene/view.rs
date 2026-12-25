@@ -127,6 +127,12 @@ impl Landscape {
         }
     }
 
+    /// These friends are typing.
+    pub fn chew(&mut self, friends: Vec<UserId>, cx: &mut Context<Self>) {
+        self.caravan.chew(&friends);
+        self.changed(cx);
+    }
+
     /// Where the caravan has room in a window of this height. Above and below it
     /// there are words.
     pub fn road(&mut self, road: Bounds<Pixels>, height: Pixels, cx: &mut Context<Self>) {
@@ -204,12 +210,17 @@ impl Landscape {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.change_the_weather();
-        if self.is_changing() && self.motion.allowed(cx) == Motion::Still {
-            self.scene.advance(LONG, 0.);
-            self.falls.iter_mut().for_each(Fall::settle);
-            self.falls.retain(|fall| !fall.is_over());
-            self.caravan.arrive();
-            cx.notify();
+        if self.motion.allowed(cx) == Motion::Still {
+            self.caravan.chew(&[]);
+            // Whatever is still changing after that would be drawn for ever:
+            // the window looks here whenever it is drawn itself.
+            if self.is_changing() {
+                self.scene.advance(LONG, 0.);
+                self.falls.iter_mut().for_each(Fall::settle);
+                self.falls.retain(|fall| !fall.is_over());
+                self.caravan.stand();
+                cx.notify();
+            }
         }
         self.wake(cx);
     }

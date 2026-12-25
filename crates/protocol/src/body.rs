@@ -1,13 +1,12 @@
 //! What events say: the typed bodies, their names and size limits.
 
-use std::fmt;
-
 use serde::{Deserialize, Serialize};
 
 use crate::event::EVENT_SCHEMA_V;
 use crate::ids::{BlobHash, DeviceId, EventId, InviteId, UserId};
-use crate::invite::SignedInvite;
+use crate::invite::Pass;
 use crate::keys::{DeviceCert, Signature};
+use crate::timeline::MAX_DEVICES;
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Names of groups, channels and people.
@@ -83,26 +82,10 @@ pub enum ChannelKind {
     clippy::large_enum_variant,
     reason = "bodies are decoded one at a time, never kept in bulk"
 )]
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Admission {
     ByAdmin,
-    Invite {
-        invite: SignedInvite,
-        secret: [u8; 32],
-    },
-}
-
-/// Without the secret: logs can be exported from the application.
-impl fmt::Debug for Admission {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Admission::ByAdmin => f.write_str("ByAdmin"),
-            Admission::Invite { invite, .. } => f
-                .debug_struct("Invite")
-                .field("invite", invite)
-                .finish_non_exhaustive(),
-        }
-    }
+    Invite(Pass),
 }
 
 /// A file that comes with a message.
@@ -118,6 +101,11 @@ pub struct Attachment {
     /// it do not jump when it loads.
     pub pixels: Option<(u32, u32)>,
 }
+
+/// The last event of every device of a person that an admin had seen when they
+/// decided about this person. Whatever is not here comes after the decision,
+/// even if its time says otherwise.
+pub type Seen = Vec<(DeviceId, u64)>;
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -144,14 +132,17 @@ pub enum Body {
     },
     MemberRemove {
         user: UserId,
+        seen: Seen,
     },
     MemberRole {
         user: UserId,
         role: Role,
+        seen: Seen,
     },
     MemberSuspend {
         user: UserId,
         suspended: bool,
+        seen: Seen,
     },
     /// Nobody can come in with this invite any more.
     InviteRevoke {
@@ -293,12 +284,12 @@ impl Body {
             Body::ReactionAdd { emoji, .. } | Body::ReactionRemove { emoji, .. } => {
                 limit("emoji", emoji.len(), MAX_EMOJI_BYTES)
             }
+            Body::MemberRemove { seen, .. }
+            | Body::MemberRole { seen, .. }
+            | Body::MemberSuspend { seen, .. } => limit("devices", seen.len(), MAX_DEVICES),
             Body::DeviceAdd { .. }
             | Body::DeviceRevoke { .. }
             | Body::MemberAdd { .. }
-            | Body::MemberRemove { .. }
-            | Body::MemberRole { .. }
-            | Body::MemberSuspend { .. }
             | Body::InviteRevoke { .. }
             | Body::ChannelDelete
             | Body::MessageDelete { .. }

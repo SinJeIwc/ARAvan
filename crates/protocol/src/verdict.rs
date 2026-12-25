@@ -22,7 +22,7 @@ pub enum Verdict {
 }
 
 impl Timeline {
-    /// Judges an event by the state of the group at its position. A control
+    /// Judges an event by the state of the group at its place. A control
     /// event must be among those the timeline was built from.
     pub fn verdict(&self, event: &VerifiedEvent, target: Option<&TargetInfo>) -> Verdict {
         match self.control_verdict(&event.id) {
@@ -42,20 +42,19 @@ impl Timeline {
         let EventContent {
             group,
             author,
-            device,
-            seq,
             channel,
             ..
         } = &event.content;
         if *group != self.group() {
             return Err(Reject::WrongGroup);
         }
-        let role = match self.status_at(author, &event.order_key()) {
+        let place = self.place(event);
+        let role = match self.status_at(author, &place) {
             Status::Active(role) => role,
             Status::Suspended(_) => return Err(Reject::Suspended),
             Status::NotMember => return Err(Reject::NotMember),
         };
-        if !self.device_ok(author, device, *seq) {
+        if !self.is_from_good_device(&event.content, &place) {
             return Err(Reject::BadDevice);
         }
         let body = event.body().map_err(|_| Reject::BadBody)?;
@@ -201,12 +200,51 @@ mod tests {
         let (g, mut anya, mut borya, mut events) = two_member_group();
         let before = borya.emit(g, CHANNEL, message(), 4_000);
         let user = borya.user.id();
-        events.push(anya.emit(g, None, Body::MemberRemove { user }, 5_000));
+        let seen = borya.seen();
+        events.push(anya.emit(g, None, Body::MemberRemove { user, seen }, 5_000));
         let after = borya.emit(g, CHANNEL, message(), 6_000);
         let t = Timeline::build(g, &events);
         assert_eq!(t.verdict(&before, None), Verdict::Accept);
         let rejected = Verdict::Reject(Reject::NotMember);
         assert_eq!(t.verdict(&after, None), rejected);
+    }
+
+    /// Time says that it was written before, but the admin had not seen it: the
+    /// removed person may have made it up later.
+    #[test]
+    fn what_the_admin_had_not_seen_comes_after_the_decision() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let user = borya.user.id();
+        let known = borya.emit(g, CHANNEL, message(), 4_000);
+        let seen = borya.seen();
+        events.push(anya.emit(g, None, Body::MemberRemove { user, seen }, 60_000));
+        let late = borya.emit(g, CHANNEL, message(), 4_001);
+        let back = Body::MemberAdd {
+            user,
+            via: Admission::ByAdmin,
+        };
+        events.push(anya.emit(g, None, back, 100_000));
+        let again = borya.emit(g, CHANNEL, message(), 101_000);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&known, None), Verdict::Accept);
+        assert_eq!(t.verdict(&late, None), Verdict::Reject(Reject::NotMember));
+        assert_eq!(t.verdict(&again, None), Verdict::Accept);
+    }
+
+    #[test]
+    fn unseen_events_of_a_demoted_admin_are_those_of_a_member() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let user = borya.user.id();
+        let role = |role, seen| Body::MemberRole { user, role, seen };
+        events.push(anya.emit(g, None, role(Role::Admin, vec![]), 4_000));
+        let known = borya.emit(g, CHANNEL, Body::ChannelDelete, 5_000);
+        events.push(anya.emit(g, None, role(Role::Member, borya.seen()), 60_000));
+        let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 5_001);
+        let said = borya.emit(g, CHANNEL, message(), 5_002);
+        let t = Timeline::build(g, &events);
+        assert_eq!(t.verdict(&known, None), Verdict::Accept);
+        assert_eq!(t.verdict(&late, None), Verdict::Reject(Reject::NotAdmin));
+        assert_eq!(t.verdict(&said, None), Verdict::Accept);
     }
 
     #[test]
@@ -215,6 +253,7 @@ mod tests {
         let body = Body::MemberSuspend {
             user: borya.user.id(),
             suspended: true,
+            seen: borya.seen(),
         };
         events.push(anya.emit(g, None, body, 4_000));
         let ev = borya.emit(g, CHANNEL, message(), 5_000);
@@ -277,6 +316,7 @@ mod tests {
         let body = Body::MemberRole {
             user: borya.user.id(),
             role: Role::Admin,
+            seen: vec![],
         };
         events.push(anya.emit(g, None, body, 5_000));
         let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 6_000);
@@ -303,7 +343,7 @@ mod tests {
     fn control_event_of_a_newer_schema_is_hidden() {
         let (g, _, mut borya, mut events) = two_member_group();
         let user = borya.user.id();
-        let leave = borya.emit(g, None, Body::MemberRemove { user }, 4_000);
+        let leave = borya.emit(g, None, Body::MemberRemove { user, seen: vec![] }, 4_000);
         let newer = borya.alter(&leave, |content, _| content.v += 1);
         events.push(newer.clone());
         let t = Timeline::build(g, &events);
@@ -402,7 +442,7 @@ mod tests {
     fn control_event_outside_the_timeline_is_not_accepted() {
         let (g, mut anya, borya, events) = two_member_group();
         let user = borya.user.id();
-        let missing = anya.emit(g, None, Body::MemberRemove { user }, 4_000);
+        let missing = anya.emit(g, None, Body::MemberRemove { user, seen: vec![] }, 4_000);
         let t = Timeline::build(g, &events);
         let verdict = t.verdict(&missing, None);
         assert_eq!(verdict, Verdict::Reject(Reject::NoGroup));

@@ -33,6 +33,9 @@ pub enum Advance {
     /// The device has used a number twice, and this event continues another
     /// log than ours. The vector has not changed.
     Fork,
+    /// The event says that it is not later than the one before it. No honest
+    /// device writes that. The vector has not changed.
+    BackInTime,
 }
 
 /// Events of one device, both ends included.
@@ -141,6 +144,9 @@ impl VersionVector {
         }
         if event.content.prev != ours.map(|head| head.id) {
             return Advance::Fork;
+        }
+        if ours.is_some_and(|head| event.content.hlc <= head.hlc) {
+            return Advance::BackInTime;
         }
         self.0.insert(key, event.head());
         Advance::Applied
@@ -257,12 +263,13 @@ impl SyncMsg {
 mod tests {
     use super::*;
     use crate::testkit::Actor;
-    use crate::{Body, EventId, PROTOCOL_VERSION, VerifiedEvent};
+    use crate::{Body, EventId, Hlc, PROTOCOL_VERSION, VerifiedEvent};
 
     fn head(seq: u64) -> Head {
         Head {
             seq,
             id: EventId([seq as u8; 32]),
+            hlc: Hlc { ms: seq, c: 0 },
         }
     }
 
@@ -343,6 +350,25 @@ mod tests {
             vv.note(&log[event]);
             assert_eq!(vv.head(&who.0, &who.1), Some(log[expected].head()));
         }
+    }
+
+    /// A thief wants an event to look older than it is.
+    #[test]
+    fn device_cannot_go_back_in_time() {
+        let g = GroupId([9; 32]);
+        let mut actor = Actor::new(1, 1);
+        let at = |ms, c| Hlc { ms, c };
+        let first = actor.emit_at(g, None, Body::ChannelDelete, at(50_000, 3));
+        let mut vv = VersionVector::default();
+        assert_eq!(vv.advance(&first), Advance::Applied);
+        for (ms, c) in [(4_500, 0), (50_000, 2), (50_000, 3)] {
+            let mut thief = Actor::new(1, 1);
+            thief.head = actor.head;
+            let early = thief.emit_at(g, None, Body::ChannelDelete, at(ms, c));
+            assert_eq!(vv.advance(&early), Advance::BackInTime);
+        }
+        let next = actor.emit_at(g, None, Body::ChannelDelete, at(50_000, 4));
+        assert_eq!(vv.advance(&next), Advance::Applied);
     }
 
     /// The power went out before the database was written, and the device used
@@ -426,13 +452,13 @@ mod tests {
     #[test]
     fn hello_starts_the_same_in_every_version() {
         let mut bytes = hello("0.1.0").encode().unwrap();
-        assert_eq!(bytes[..3], [0, 2, 0]);
-        bytes[1] = 3;
+        assert_eq!(bytes[..3], [0, 3, 0]);
+        bytes[1] = 4;
         bytes.extend([1, 2, 3]);
         let SyncMsg::Hello { version, .. } = SyncMsg::decode(&bytes).unwrap() else {
             panic!("not a Hello");
         };
-        assert_eq!(version.major, 3);
+        assert_eq!(version.major, 4);
     }
 
     /// Every pair: a message exactly at a limit, the same message one over it.

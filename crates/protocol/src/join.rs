@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::ids::{DeviceId, GroupId};
-use crate::invite::{InviteError, MAX_INVITE_PEERS, Ticket, from_link, to_link};
+use crate::invite::{InviteError, MAX_INVITE_PEERS, Pass, from_link, to_link};
 use crate::keys::DeviceCert;
 use crate::sync::SyncError;
 use crate::version::ProtocolVersion;
@@ -32,7 +32,7 @@ pub enum JoinRequest {
     Invite {
         version: ProtocolVersion,
         now_ms: u64,
-        ticket: Ticket,
+        pass: Pass,
         cert: DeviceCert,
     },
     /// A new device of a member.
@@ -122,7 +122,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, SyncError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceKey, Hlc, PROTOCOL_VERSION, Ticket, UserKey};
+    use crate::{DeviceKey, Hlc, PROTOCOL_VERSION, Ticket, UserId, UserKey};
 
     fn cert() -> DeviceCert {
         let device = DeviceKey::from_seed([2; 32]).id();
@@ -130,9 +130,17 @@ mod tests {
     }
 
     fn ticket() -> Ticket {
-        let admin = UserKey::from_seed([3; 32]);
+        let (admin, device) = (UserId([3; 32]), DeviceKey::from_seed([4; 32]));
         let peers = (0..8).map(|i| DeviceKey::from_seed([i; 32]).id()).collect();
-        Ticket::new(&admin, GroupId([9; 32]), Hlc::default(), peers, [5; 32]).unwrap()
+        Ticket::new(
+            admin,
+            &device,
+            GroupId([9; 32]),
+            Hlc::default(),
+            peers,
+            [5; 32],
+        )
+        .unwrap()
     }
 
     fn requests() -> [JoinRequest; 2] {
@@ -141,7 +149,7 @@ mod tests {
             JoinRequest::Invite {
                 version,
                 now_ms,
-                ticket: ticket(),
+                pass: ticket().pass(cert().user),
                 cert: cert(),
             },
             JoinRequest::Device {

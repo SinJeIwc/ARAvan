@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::hlc::Hlc;
 use crate::ids::{DeviceId, GroupId, InviteId, UserId};
-use crate::keys::{self, DOMAIN_INVITE, Signature, UserKey};
+use crate::keys::{self, DOMAIN_INVITE, DOMAIN_PASS, DeviceKey, InviteKey, Signature};
 
 /// 7 days.
 pub const INVITE_TTL_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -29,11 +29,13 @@ pub enum InviteError {
 pub struct Invite {
     pub group: GroupId,
     pub admin: UserId,
+    /// The device of the admin that signs the invite.
+    pub device: DeviceId,
     pub issued: Hlc,
     pub expires_ms: u64,
-    /// The secret itself is only in the link, so peers cannot use up an
-    /// invite they merely know about.
-    pub secret_hash: [u8; 32],
+    /// The other half of the secret in the link. Everyone sees the invite once
+    /// it is used, but only those who have the link can use it.
+    pub key: [u8; 32],
     /// Devices to connect to. Of several members: the admin may be offline.
     pub peers: Vec<DeviceId>,
 }
@@ -44,6 +46,14 @@ pub struct SignedInvite {
     pub sig: Signature,
 }
 
+/// Lets one person in. Made from the link by the one who comes in, so whoever
+/// opens the door does not learn the secret and cannot let in someone else.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Pass {
+    pub invite: SignedInvite,
+    pub proof: Signature,
+}
+
 /// What the link holds.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ticket {
@@ -52,19 +62,15 @@ pub struct Ticket {
 }
 
 impl SignedInvite {
-    /// Whether the admin named in the invite signed it. Whether they are an
-    /// admin is decided against the state of the group.
+    /// Whether the device named in the invite signed it. Whether it belongs to
+    /// an admin is decided against the state of the group.
     pub fn verify_sig(&self) -> bool {
         keys::verify_sig(
-            &self.invite.admin.0,
+            &self.invite.device.0,
             DOMAIN_INVITE,
             &encode(&self.invite),
             &self.sig,
         )
-    }
-
-    pub fn secret_matches(&self, secret: &[u8; 32]) -> bool {
-        blake3::hash(secret) == self.invite.secret_hash
     }
 
     /// Names the invite when it is used or revoked.
@@ -73,10 +79,20 @@ impl SignedInvite {
     }
 }
 
+impl Pass {
+    /// Whether the invite is signed and was meant to be used for this person.
+    pub fn is_for(&self, user: UserId) -> bool {
+        let msg = pass_message(self.invite.id(), user);
+        self.invite.verify_sig()
+            && keys::verify_sig(&self.invite.invite.key, DOMAIN_PASS, &msg, &self.proof)
+    }
+}
+
 impl Ticket {
     /// `secret` must be random: whoever knows it can join.
     pub fn new(
-        admin: &UserKey,
+        admin: UserId,
+        device: &DeviceKey,
         group: GroupId,
         issued: Hlc,
         peers: Vec<DeviceId>,
@@ -87,17 +103,28 @@ impl Ticket {
         }
         let invite = Invite {
             group,
-            admin: admin.id(),
+            admin,
+            device: device.id(),
             issued,
             expires_ms: issued.ms.saturating_add(INVITE_TTL_MS),
-            secret_hash: *blake3::hash(&secret).as_bytes(),
+            key: InviteKey::from_seed(&secret).public(),
             peers,
         };
-        let sig = admin.sign(DOMAIN_INVITE, &encode(&invite));
+        let sig = device.sign(DOMAIN_INVITE, &encode(&invite));
         Ok(Ticket {
             invite: SignedInvite { invite, sig },
             secret,
         })
+    }
+
+    /// Uses the invite for this person.
+    pub fn pass(&self, user: UserId) -> Pass {
+        let invite = self.invite.clone();
+        let msg = pass_message(invite.id(), user);
+        Pass {
+            invite,
+            proof: InviteKey::from_seed(&self.secret).sign(DOMAIN_PASS, &msg),
+        }
     }
 
     pub fn to_link(&self) -> String {
@@ -134,6 +161,10 @@ pub(crate) fn from_link<T: DeserializeOwned>(prefix: &str, link: &str) -> Result
         .ok_or(InviteError::Malformed)
 }
 
+fn pass_message(invite: InviteId, user: UserId) -> Vec<u8> {
+    [invite.0, user.0].concat()
+}
+
 fn encode(invite: &Invite) -> Vec<u8> {
     postcard::to_stdvec(invite).expect("an invite always encodes")
 }
@@ -145,7 +176,8 @@ mod tests {
 
     fn ticket() -> Ticket {
         Ticket::new(
-            &UserKey::from_seed([1; 32]),
+            UserId([1; 32]),
+            &DeviceKey::from_seed([1; 32]),
             GroupId([9; 32]),
             Hlc { ms: 1_000, c: 0 },
             vec![DeviceKey::from_seed([2; 32]).id()],
@@ -193,7 +225,8 @@ mod tests {
     #[test]
     fn invite_id_depends_on_the_secret() {
         let other = Ticket::new(
-            &UserKey::from_seed([1; 32]),
+            UserId([1; 32]),
+            &DeviceKey::from_seed([1; 32]),
             GroupId([9; 32]),
             Hlc { ms: 1_000, c: 0 },
             peers(1),
@@ -204,10 +237,17 @@ mod tests {
     }
 
     #[test]
-    fn secret_must_match_hash() {
-        let t = ticket();
-        assert!(t.invite.secret_matches(&[5; 32]));
-        assert!(!t.invite.secret_matches(&[6; 32]));
+    fn pass_is_only_for_the_one_who_has_the_link() {
+        let (guest, friend) = (UserId([3; 32]), UserId([4; 32]));
+        let mut t = ticket();
+        let pass = t.pass(guest);
+        assert!(pass.is_for(guest));
+        assert!(!pass.is_for(friend));
+        let mut forged = pass.clone();
+        forged.invite.invite.expires_ms += 1;
+        assert!(!forged.is_for(guest));
+        t.secret = [6; 32];
+        assert!(!t.pass(guest).is_for(guest));
     }
 
     #[test]
@@ -229,7 +269,8 @@ mod tests {
     fn too_many_peers_is_rejected() {
         let new = |count| {
             Ticket::new(
-                &UserKey::from_seed([1; 32]),
+                UserId([1; 32]),
+                &DeviceKey::from_seed([1; 32]),
                 GroupId([9; 32]),
                 Hlc::default(),
                 peers(count),

@@ -14,7 +14,8 @@ pub use ed25519_dalek::Signature;
 pub const DOMAIN_DEVICE_CERT: &[u8] = b"aravan/device-cert/v1";
 pub const DOMAIN_DEVICE_REVOKE: &[u8] = b"aravan/device-revoke/v1";
 pub const DOMAIN_EVENT: &[u8] = b"aravan/event/v1";
-pub const DOMAIN_INVITE: &[u8] = b"aravan/invite/v1";
+pub const DOMAIN_INVITE: &[u8] = b"aravan/invite/v2";
+pub const DOMAIN_PASS: &[u8] = b"aravan/pass/v1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum KeyError {
@@ -22,12 +23,13 @@ pub enum KeyError {
     BadPhrase,
 }
 
-/// The key that is the person. Lives in the OS keychain and in the recovery
-/// phrase, and certifies device keys.
+/// The key that is the person. Certifies the devices and revokes them. It is
+/// the recovery phrase, and once the person has written that down, it is
+/// nowhere else.
 #[derive(Clone)]
 pub struct UserKey(SigningKey);
 
-/// The key of one device. Signs events.
+/// The key of one device. Signs events and invites.
 #[derive(Clone)]
 pub struct DeviceKey(SigningKey);
 
@@ -134,6 +136,23 @@ impl DeviceCert {
     pub fn verify(&self) -> bool {
         let msg = cert_message(self.group, self.user, self.device);
         verify_sig(&self.user.0, DOMAIN_DEVICE_CERT, &msg, &self.sig)
+    }
+}
+
+/// The key of an invite. Whoever has the link has the seed.
+pub(crate) struct InviteKey(SigningKey);
+
+impl InviteKey {
+    pub fn from_seed(seed: &[u8; 32]) -> InviteKey {
+        InviteKey(SigningKey::from_bytes(seed))
+    }
+
+    pub fn public(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    pub fn sign(&self, domain: &[u8], msg: &[u8]) -> Signature {
+        self.0.sign(&signed_bytes(domain, msg))
     }
 }
 

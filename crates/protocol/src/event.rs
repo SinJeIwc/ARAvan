@@ -59,6 +59,7 @@ pub struct EventContent {
 pub struct Head {
     pub seq: u64,
     pub id: EventId,
+    pub hlc: Hlc,
 }
 
 /// What goes over the network and into storage. Untrusted until [`verify`].
@@ -211,6 +212,7 @@ impl VerifiedEvent {
         Head {
             seq: self.content.seq,
             id: self.id,
+            hlc: self.content.hlc,
         }
     }
 

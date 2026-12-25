@@ -1,6 +1,6 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES};
+use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES, Seen};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
 use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
@@ -29,6 +29,29 @@ impl Actor {
     /// Number of the last emitted event.
     pub fn seq(&self) -> u64 {
         self.head.map_or(0, |head| head.seq)
+    }
+
+    /// What an admin puts into a decision about this person after seeing
+    /// everything they have written.
+    pub fn seen(&self) -> Seen {
+        vec![(self.device.id(), self.seq())]
+    }
+
+    /// An invite that this person has made on this device.
+    pub fn invite(&self, group: GroupId, issued_ms: u64, secret: u8) -> Ticket {
+        let issued = Hlc {
+            ms: issued_ms,
+            c: 0,
+        };
+        Ticket::new(
+            self.user.id(),
+            &self.device,
+            group,
+            issued,
+            vec![],
+            [secret; 32],
+        )
+        .expect("no peers")
     }
 
     pub fn emit(
@@ -114,11 +137,14 @@ pub fn two_member_group() -> (GroupId, Actor, Actor, Vec<VerifiedEvent>) {
 /// One filled body of every kind, in the order of [`KINDS`](crate::KINDS).
 pub fn sample_bodies() -> Vec<Body> {
     let user = UserKey::from_seed([1; 32]);
-    let device = DeviceKey::from_seed([2; 32]).id();
+    let key = DeviceKey::from_seed([2; 32]);
+    let device = key.id();
     let group = GroupId([9; 32]);
+    let seen = vec![(device, 300)];
     let cert = user.certify(group, device);
     let issued = Hlc { ms: 1, c: 2 };
-    let ticket = Ticket::new(&user, group, issued, vec![device], [5; 32]).expect("one peer");
+    let ticket =
+        Ticket::new(user.id(), &key, group, issued, vec![device], [5; 32]).expect("one peer");
     let invite_id = ticket.invite.id();
     let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
     let emoji = String::from("🔥");
@@ -136,19 +162,21 @@ pub fn sample_bodies() -> Vec<Body> {
         },
         Body::MemberAdd {
             user: user.id(),
-            via: Admission::Invite {
-                invite: ticket.invite,
-                secret: ticket.secret,
-            },
+            via: Admission::Invite(ticket.pass(user.id())),
         },
-        Body::MemberRemove { user: user.id() },
+        Body::MemberRemove {
+            user: user.id(),
+            seen: seen.clone(),
+        },
         Body::MemberRole {
             user: user.id(),
-            role: Role::Admin,
+            role: Role::Member,
+            seen: seen.clone(),
         },
         Body::MemberSuspend {
             user: user.id(),
             suspended: true,
+            seen,
         },
         Body::InviteRevoke { invite: invite_id },
         Body::ChannelCreate {

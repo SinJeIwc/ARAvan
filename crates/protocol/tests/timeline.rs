@@ -20,6 +20,7 @@ fn add(user: &Actor) -> Body {
 fn remove(user: &Actor) -> Body {
     Body::MemberRemove {
         user: user.user.id(),
+        seen: user.seen(),
     }
 }
 
@@ -27,6 +28,7 @@ fn role(user: &Actor, role: Role) -> Body {
     Body::MemberRole {
         user: user.user.id(),
         role,
+        seen: user.seen(),
     }
 }
 
@@ -34,6 +36,7 @@ fn suspend(user: &Actor, suspended: bool) -> Body {
     Body::MemberSuspend {
         user: user.user.id(),
         suspended,
+        seen: user.seen(),
     }
 }
 
@@ -70,20 +73,13 @@ const SALT: [u8; SALT_BYTES] = [9; SALT_BYTES];
 const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
 
 fn ticket(admin: &Actor, group: GroupId, issued_ms: u64) -> Ticket {
-    let issued = Hlc {
-        ms: issued_ms,
-        c: 0,
-    };
-    Ticket::new(&admin.user, group, issued, vec![], [5; 32]).unwrap()
+    admin.invite(group, issued_ms, 5)
 }
 
 fn join(user: &Actor, ticket: &Ticket) -> Body {
     Body::MemberAdd {
         user: user.user.id(),
-        via: Admission::Invite {
-            invite: ticket.invite.clone(),
-            secret: ticket.secret,
-        },
+        via: Admission::Invite(ticket.pass(user.user.id())),
     }
 }
 
@@ -125,6 +121,7 @@ fn genesis_must_match_the_group_and_be_the_first_event() {
     let head = Head {
         seq: 1,
         id: EventId([0; 32]),
+        hlc: Hlc::default(),
     };
     let earlier = Hlc { ms: 0, c: 0 };
     for bad in [
@@ -146,7 +143,7 @@ fn genesis_must_match_the_group_and_be_the_first_event() {
 fn stolen_creator_key_cannot_found_the_group_again() {
     let (g, mut anya, mut borya, mut events) = two_member_group();
     events.push(anya.emit(g, None, role(&borya, Role::Admin), 4_000));
-    events.push(borya.emit(g, None, remove(&anya), 5_000));
+    events.push(anya.emit(g, None, remove(&anya), 5_000));
     let mut thief = Actor::new(1, 77);
     let body = Body::GroupCreate {
         nonce: [1; 16],
@@ -200,7 +197,7 @@ fn admin_adds_member_and_member_adds_device() {
     let (g, _, borya, events) = two_member_group();
     let t = Timeline::build(g, &events);
     let (user, device) = (borya.user.id(), borya.device.id());
-    let at = |ms| t.status_at(&user, &(Hlc { ms, c: 0 }, EventId([0; 32])));
+    let at = |ms| t.status_at(&user, &(Hlc { ms, c: 0 }, EventId([0; 32])).into());
     assert_eq!(at(1_500), Status::NotMember);
     assert_eq!(at(9_000), Status::Active(Role::Member));
     assert!(t.device_ok(&user, &device, 1));
@@ -212,9 +209,12 @@ fn status_changes_only_after_the_event_itself() {
     let (g, _, borya, events) = two_member_group();
     let t = Timeline::build(g, &events);
     let added = events[1].order_key();
-    assert_eq!(t.status_at(&borya.user.id(), &added), Status::NotMember);
+    assert_eq!(
+        t.status_at(&borya.user.id(), &added.into()),
+        Status::NotMember
+    );
     let next = (Hlc { c: 1, ..added.0 }, added.1);
-    let status = t.status_at(&borya.user.id(), &next);
+    let status = t.status_at(&borya.user.id(), &next.into());
     assert_eq!(status, Status::Active(Role::Member));
 }
 
@@ -353,7 +353,7 @@ fn last_admin_cannot_be_removed_or_demoted() {
 }
 
 #[test]
-fn concurrent_mutual_removal_keeps_exactly_one_admin() {
+fn of_two_admins_who_remove_each_other_the_senior_one_stays() {
     let (g, mut anya, mut borya, mut events) = two_member_group();
     events.push(anya.emit(g, None, role(&borya, Role::Admin), 4_000));
     let hlc = Hlc { ms: 5_000, c: 0 };
@@ -364,11 +364,176 @@ fn concurrent_mutual_removal_keeps_exactly_one_admin() {
     events.extend(removals.clone());
     let t = Timeline::build(g, &events);
 
-    let first = removals.iter().min_by_key(|e| e.order_key()).unwrap();
-    let second = removals.iter().max_by_key(|e| e.order_key()).unwrap();
-    assert_eq!(admins(&t), [first.content.author]);
-    assert_eq!(verdict(&t, first), Ok(()));
-    assert_eq!(verdict(&t, second), Err(Reject::NotMember));
+    assert_eq!(admins(&t), [anya.user.id()]);
+    assert_eq!(verdict(&t, &removals[0]), Ok(()));
+    assert!(verdict(&t, &removals[1]).is_err());
+}
+
+/// Anya founds the group, Borya is an admin since 4000 ms and Vasya since 5000.
+fn three_admins() -> (GroupId, [Actor; 3], Vec<VerifiedEvent>) {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    let mut vasya = Actor::new(3, 3);
+    events.extend([
+        anya.emit(g, None, add(&vasya), 3_100),
+        vasya.add_device(g, 3_200),
+        anya.emit(g, None, role(&borya, Role::Admin), 4_000),
+        anya.emit(g, None, role(&vasya, Role::Admin), 5_000),
+    ]);
+    (g, [anya, borya, vasya], events)
+}
+
+#[test]
+fn admin_decides_only_about_those_who_became_admins_later() {
+    let (g, [mut anya, mut borya, mut vasya], events) = three_admins();
+    let judge = |decision: VerifiedEvent| {
+        let events = [&events[..], std::slice::from_ref(&decision)].concat();
+        verdict(&Timeline::build(g, &events), &decision)
+    };
+    for about in [
+        |who: &Actor| remove(who),
+        |who: &Actor| role(who, Role::Member),
+        |who: &Actor| revoke(who, 1),
+    ] {
+        let (senior, junior) = (about(&borya), about(&vasya));
+        let up = vasya.emit(g, None, senior.clone(), 6_000);
+        assert_eq!(judge(up), Err(Reject::NotSenior));
+        assert_eq!(judge(borya.emit(g, None, junior, 6_000)), Ok(()));
+        assert_eq!(judge(anya.emit(g, None, senior, 6_000)), Ok(()));
+        let up = borya.emit(g, None, about(&anya), 6_000);
+        assert_eq!(judge(up), Err(Reject::NotSenior));
+    }
+}
+
+#[test]
+fn an_admin_made_admin_again_does_not_become_junior() {
+    let (g, [anya, mut borya, _], mut events) = three_admins();
+    let again = borya.emit(g, None, role(&anya, Role::Admin), 6_000);
+    let strike = borya.emit(g, None, remove(&anya), 7_000);
+    events.extend([again.clone(), strike.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &again), Ok(()));
+    assert_eq!(verdict(&t, &strike), Err(Reject::NotSenior));
+}
+
+/// Someone who was an admin once and is one again starts from the end.
+#[test]
+fn returned_admin_is_the_most_junior() {
+    let (g, [mut anya, mut borya, mut vasya], mut events) = three_admins();
+    events.extend([
+        anya.emit(g, None, role(&borya, Role::Member), 6_000),
+        anya.emit(g, None, role(&borya, Role::Admin), 7_000),
+    ]);
+    let up = borya.emit(g, None, remove(&vasya), 8_000);
+    let down = vasya.emit(g, None, remove(&borya), 9_000);
+    events.extend([up.clone(), down.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &up), Err(Reject::NotSenior));
+    assert_eq!(verdict(&t, &down), Ok(()));
+}
+
+/// Borya was removed at 60 s and writes as if it were 50 s, when he was still
+/// an admin. Anya had not seen any of that when she removed him.
+#[test]
+fn removed_admin_cannot_strike_back_from_the_past() {
+    let (g, [mut anya, mut borya, vasya], mut events) = three_admins();
+    events.push(anya.emit(g, None, remove(&borya), 60_000));
+    let strikes = [
+        remove(&anya),
+        remove(&vasya),
+        role(&vasya, Role::Member),
+        revoke(&vasya, 0),
+        add(&Actor::new(4, 4)),
+        // There would be nobody to remove any more.
+        role(&borya, Role::Member),
+        remove(&borya),
+    ];
+    let hlc = |c| Hlc { ms: 50_000, c };
+    let strikes = (0..).zip(strikes);
+    let strikes: Vec<_> = strikes
+        .map(|(c, body)| borya.emit_at(g, None, body, hlc(c)))
+        .collect();
+    events.extend(strikes.clone());
+    let t = Timeline::build(g, &events);
+    for strike in &strikes {
+        assert_eq!(verdict(&t, strike), Err(Reject::NotMember));
+    }
+    let mut left = [anya.user.id(), vasya.user.id()];
+    left.sort();
+    assert_eq!(admins(&t), left);
+    assert_eq!(t.members().len(), 2);
+}
+
+#[test]
+fn demoted_admin_cannot_strike_back_from_the_past() {
+    let (g, [mut anya, mut borya, vasya], mut events) = three_admins();
+    events.push(anya.emit(g, None, role(&borya, Role::Member), 60_000));
+    let hlc = |c| Hlc { ms: 50_000, c };
+    let strike = borya.emit_at(g, None, remove(&vasya), hlc(0));
+    let alibi = borya.emit_at(g, None, role(&borya, Role::Member), hlc(1));
+    events.extend([strike.clone(), alibi.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &strike), Err(Reject::NotAdmin));
+    assert_eq!(verdict(&t, &alibi), Err(Reject::NotAdmin));
+    assert_eq!(t.members().len(), 3);
+}
+
+#[test]
+fn device_revoked_by_an_admin_is_cut_whatever_its_time_says() {
+    let (g, [mut anya, mut borya, vasya], mut events) = three_admins();
+    let last = borya.seq();
+    events.push(anya.emit(g, None, revoke(&borya, last), 60_000));
+    let hlc = Hlc { ms: 50_000, c: 0 };
+    let strike = borya.emit_at(g, None, remove(&vasya), hlc);
+    events.push(strike.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &strike), Err(Reject::BadDevice));
+    assert_eq!(t.members().len(), 3);
+}
+
+/// Borya removes Vasya, and only that keeps Anya from removing Vasya too. When
+/// the removal by Borya falls, the one by Anya counts again, with all it cuts.
+#[test]
+fn a_decision_counts_again_when_another_one_falls() {
+    let (g, [mut anya, mut borya, mut vasya], mut events) = three_admins();
+    let gena = Actor::new(4, 4);
+    let (about_borya, about_vasya) = (remove(&borya), remove(&vasya));
+    let fallen = borya.emit(g, None, remove(&vasya), 50_000);
+    let strike = vasya.emit(g, None, remove(&gena), 49_000);
+    let decided = anya.emit(g, None, about_vasya, 61_000);
+    events.extend([
+        anya.emit(g, None, add(&gena), 40_000),
+        fallen.clone(),
+        strike.clone(),
+        decided.clone(),
+    ]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &fallen), Ok(()));
+    assert_eq!(verdict(&t, &decided), Err(Reject::NotMember));
+
+    events.push(anya.emit_at(g, None, about_borya, Hlc { ms: 62_000, c: 0 }));
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &fallen), Err(Reject::NotMember));
+    assert_eq!(verdict(&t, &decided), Ok(()));
+    assert_eq!(verdict(&t, &strike), Err(Reject::NotMember));
+    let mut left = [anya.user.id(), gena.user.id()];
+    left.sort();
+    assert!(t.members().keys().eq(&left));
+}
+
+/// A modified program may claim that it has seen nothing at all.
+#[test]
+fn group_does_not_vanish_with_its_founder() {
+    let (g, [mut anya, mut borya, _], mut events) = three_admins();
+    let nothing = Body::MemberRemove {
+        user: anya.user.id(),
+        seen: vec![],
+    };
+    events.extend([
+        anya.emit(g, None, role(&anya, Role::Member), 6_000),
+        borya.emit(g, None, nothing, 7_000),
+    ]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &events[0]), Ok(()));
 }
 
 #[test]
@@ -431,7 +596,27 @@ fn bad_invites_are_rejected() {
     wrong_secret.secret = [6; 32];
     let from_member = ticket(&borya, g, 3_500);
     let other_group = ticket(&anya, GroupId([0; 32]), 3_500);
-    let tickets = [forged, wrong_secret, from_member, other_group];
+    let mut under_her_name = from_member.clone();
+    under_her_name.invite.invite.admin = anya.user.id();
+    let mut signed_by_borya = from_member.clone();
+    signed_by_borya.invite.invite = good.invite.invite.clone();
+    let device_of_borya = Ticket::new(
+        anya.user.id(),
+        &borya.device,
+        g,
+        Hlc::default(),
+        vec![],
+        [5; 32],
+    );
+    let tickets = [
+        forged,
+        wrong_secret,
+        from_member,
+        other_group,
+        under_her_name,
+        signed_by_borya,
+        device_of_borya.unwrap(),
+    ];
     let joins = tickets.map(|t| anya.emit(g, None, join(&vasya, &t), 4_000));
     events.extend(joins.clone());
     let t = Timeline::build(g, &events);
@@ -444,13 +629,123 @@ fn bad_invites_are_rejected() {
 #[test]
 fn invite_from_demoted_admin_is_rejected() {
     let (g, mut anya, mut borya, mut events) = two_member_group();
-    let ticket = ticket(&anya, g, 3_500);
+    let ticket = ticket(&borya, g, 4_500);
     let promote = anya.emit(g, None, role(&borya, Role::Admin), 4_000);
-    let demote = borya.emit(g, None, role(&anya, Role::Member), 5_000);
+    let demote = anya.emit(g, None, role(&borya, Role::Member), 5_000);
     let late = borya.emit(g, None, join(&Actor::new(3, 3), &ticket), 6_000);
     events.extend([promote, demote, late.clone()]);
     let t = Timeline::build(g, &events);
     assert_eq!(verdict(&t, &late), Err(Reject::BadInvite));
+}
+
+/// Anya has lost her old computer and is back on a new one. Whoever has come in
+/// with an invite made on the old one stays, but nobody else comes in with it,
+/// least of all with the help of the thief.
+#[test]
+fn invites_of_a_revoked_device_die_with_it() {
+    let (g, mut old, mut borya, mut events) = two_member_group();
+    let guests = [3, 4, 5, 6].map(|seed| Actor::new(seed, seed));
+    let used = old.invite(g, 3_500, 1);
+    let unused = old.invite(g, 3_500, 2);
+    let before = borya.emit(g, None, join(&guests[0], &used), 4_000);
+    let last = old.seq();
+    let mut anya = Actor::new(1, 5);
+    events.extend([before.clone(), anya.add_device(g, 100_000)]);
+    events.push(anya.emit(g, None, revoke_own(g, &anya, &old, last), 100_001));
+
+    let after = borya.emit(g, None, join(&guests[1], &unused), 200_000);
+    let stolen = old.invite(g, 3_500, 3);
+    let hlc = Hlc { ms: 50_000, c: 0 };
+    let by_thief = old.emit_at(g, None, join(&guests[2], &stolen), hlc);
+    let fresh = anya.invite(g, 200_000, 4);
+    let welcome = borya.emit(g, None, join(&guests[3], &fresh), 200_001);
+    events.extend([after.clone(), by_thief.clone(), welcome.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &before), Ok(()));
+    assert_eq!(verdict(&t, &after), Err(Reject::BadInvite));
+    assert_eq!(verdict(&t, &by_thief), Err(Reject::BadInvite));
+    assert_eq!(verdict(&t, &welcome), Ok(()));
+}
+
+#[test]
+fn removed_admin_does_not_let_friends_in_from_the_past() {
+    let (g, [mut anya, mut borya, _], mut events) = three_admins();
+    let cancelled = anya.invite(g, 6_000, 1);
+    let good = anya.invite(g, 6_000, 2);
+    let own = borya.invite(g, 6_000, 3);
+    events.extend([
+        anya.emit(g, None, cancel(&cancelled), 55_000),
+        anya.emit(g, None, remove(&borya), 60_000),
+    ]);
+    let friends = [4, 5, 6].map(|seed| Actor::new(seed, seed));
+    let hlc = |c| Hlc { ms: 50_000, c };
+    let by_own = borya.emit_at(g, None, join(&friends[0], &own), hlc(0));
+    let by_cancelled = borya.emit_at(g, None, join(&friends[1], &cancelled), hlc(1));
+    // An invite is a right of its own, whoever opens the door.
+    let by_good = borya.emit_at(g, None, join(&friends[2], &good), hlc(2));
+    events.extend([by_own.clone(), by_cancelled.clone(), by_good.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &by_own), Err(Reject::BadInvite));
+    assert_eq!(verdict(&t, &by_cancelled), Err(Reject::InviteRevoked));
+    assert_eq!(verdict(&t, &by_good), Ok(()));
+}
+
+/// Everyone sees in the history how a guest has come in. A member who writes
+/// that a friend came in the same way a moment earlier would throw the guest out.
+#[test]
+fn used_invite_lets_in_nobody_else() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    let (guest, friend) = (Actor::new(3, 3), Actor::new(4, 4));
+    let ticket = anya.invite(g, 3_500, 1);
+    let welcome = anya.emit(g, None, join(&guest, &ticket), 5_000);
+    let Ok(Body::MemberAdd { via, .. }) = welcome.body() else {
+        panic!("not an admission");
+    };
+    let user = friend.user.id();
+    let trick = borya.emit(g, None, Body::MemberAdd { user, via }, 4_000);
+    events.extend([welcome.clone(), trick.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &trick), Err(Reject::BadInvite));
+    assert_eq!(verdict(&t, &welcome), Ok(()));
+}
+
+/// Dima let Gena in, Gena let in Borya, who is an admin now. Vasya, a junior
+/// admin with a modified program, casts doubt on everything Dima and Gena did
+/// and cancels the invites, as if none of them had ever come in.
+#[test]
+fn junior_admin_does_not_undo_the_way_a_senior_one_has_come_in() {
+    let (g, mut anya, mut dima, mut events) = two_member_group();
+    let (mut borya, mut vasya) = (Actor::new(3, 3), Actor::new(4, 4));
+    let mut gena = Actor::new(5, 5);
+    let (first, second) = (anya.invite(g, 3_500, 1), anya.invite(g, 3_500, 2));
+    events.extend([
+        dima.emit(g, None, join(&gena, &first), 3_600),
+        gena.add_device(g, 3_700),
+        gena.emit(g, None, join(&borya, &second), 4_000),
+        borya.add_device(g, 4_100),
+        anya.emit(g, None, add(&vasya), 4_200),
+        vasya.add_device(g, 4_300),
+        anya.emit(g, None, role(&borya, Role::Admin), 5_000),
+        anya.emit(g, None, role(&vasya, Role::Admin), 6_000),
+    ]);
+    // The device that has made the invites was lost and revoked since then.
+    let last = anya.seq();
+    let mut new = Actor::new(1, 6);
+    events.push(new.add_device(g, 6_500));
+    events.push(new.emit(g, None, revoke_own(g, &new, &anya, last), 6_501));
+    for (who, ms) in [(&dima, 7_000), (&gena, 7_100)] {
+        let doubt = Body::MemberRemove {
+            user: who.user.id(),
+            seen: vec![],
+        };
+        events.push(vasya.emit(g, None, revoke(who, 0), ms));
+        events.push(vasya.emit(g, None, doubt, ms + 1));
+    }
+    events.push(vasya.emit(g, None, cancel(&first), 8_000));
+    events.push(vasya.emit(g, None, cancel(&second), 8_001));
+    let t = Timeline::build(g, &events);
+    assert!(admins(&t).contains(&borya.user.id()));
+    assert_eq!(t.members().len(), 3);
 }
 
 fn cancel(ticket: &Ticket) -> Body {
@@ -552,8 +847,8 @@ fn recovery_adds_new_device_and_revokes_old() {
     assert!(!t.device_ok(&user, &old.device.id(), 2));
 }
 
-/// The thief of an admin device removes the other admin a moment before the
-/// revocation. Another admin alone cannot undo that, the owner can.
+/// The thief of the founder removes the other admin a moment before the
+/// revocation. Nobody is senior to the founder, so only the owner can undo it.
 #[test]
 fn owner_undoes_what_the_thief_of_an_admin_device_backdated() {
     let (g, mut anya, mut borya, mut events) = two_member_group();
@@ -650,8 +945,7 @@ fn loser_of_an_invite_race_joins_with_the_next_invite() {
         borya.emit(g, None, join(&gena, &shared), 4_001),
     ]);
     let refused = gena.add_device(g, 4_101);
-    let issued = Hlc { ms: 10_000, c: 0 };
-    let next = Ticket::new(&anya.user, g, issued, vec![], [6; 32]).unwrap();
+    let next = anya.invite(g, 10_000, 6);
     events.extend([
         refused.clone(),
         anya.emit(g, None, join(&gena, &next), 11_000),
@@ -786,10 +1080,15 @@ fn device_needs_a_valid_certificate() {
 fn returning_member_keeps_devices_and_revocations() {
     let (g, mut anya, borya, mut events) = two_member_group();
     let mut second = Actor::new(2, 5);
+    let new_device = second.add_device(g, 4_000);
+    let removed = Body::MemberRemove {
+        user: borya.user.id(),
+        seen: [borya.seen(), second.seen()].concat(),
+    };
     events.extend([
-        second.add_device(g, 4_000),
+        new_device,
         anya.emit(g, None, revoke(&borya, 1), 5_000),
-        anya.emit(g, None, remove(&borya), 6_000),
+        anya.emit(g, None, removed, 6_000),
         anya.emit(g, None, add(&borya), 7_000),
     ]);
     // A thief with the revoked device tries to register it as if it were new.
@@ -876,7 +1175,7 @@ fn future_hlc_orders_the_same_everywhere() {
     assert_eq!(forward.members(), backward.members());
     assert_eq!(forward.members().len(), 2);
     let now = (Hlc { ms: 5_000, c: 0 }, EventId([0; 32]));
-    let status = forward.status_at(&borya.user.id(), &now);
+    let status = forward.status_at(&borya.user.id(), &now.into());
     assert_eq!(status, Status::Active(Role::Member));
 }
 
@@ -911,6 +1210,169 @@ fn scenario() -> (GroupId, Vec<VerifiedEvent>) {
 
 static SCENARIO: LazyLock<(GroupId, Vec<VerifiedEvent>)> = LazyLock::new(scenario);
 
+/// Who, what, about whom, at what time and how much of it they have seen.
+type Move = (usize, u8, usize, u64, u64);
+
+fn moves(people: std::ops::Range<usize>) -> impl Strategy<Value = Vec<Move>> {
+    let step = (people, 0u8..9, 0usize..5, 1u64..90, 0u64..12);
+    proptest::collection::vec(step, 1..40)
+}
+
+/// Does all that with a modified program: it writes at any time it likes and
+/// does not ask whether the others will accept it.
+fn act(g: GroupId, people: &mut [Actor; 5], moves: &[Move]) -> Vec<VerifiedEvent> {
+    let mut events = vec![];
+    for &(who, what, whom, second, number) in moves {
+        let target = &people[whom];
+        let (user, device) = (target.user.id(), target.device.id());
+        let seen = match number % 3 {
+            0 => vec![],
+            _ => vec![(device, number)],
+        };
+        let role = |role, seen| Body::MemberRole { user, role, seen };
+        let via = |maker: usize, secret| {
+            let ticket = people[maker].invite(g, 1_000, secret);
+            Admission::Invite(ticket.pass(user))
+        };
+        let body = match what {
+            0 => Body::MemberRemove { user, seen },
+            1 => role(Role::Admin, seen),
+            2 => role(Role::Member, seen),
+            3 => revoke(target, number),
+            4 => add(target),
+            5 => Body::DeviceAdd {
+                cert: people[who].user.certify(g, people[who].device.id()),
+            },
+            6 => Body::MemberSuspend {
+                user,
+                suspended: number % 2 == 0,
+                seen,
+            },
+            7 => Body::MemberAdd {
+                user,
+                via: via(who, number as u8 % 3),
+            },
+            _ => Body::InviteRevoke {
+                invite: people[0].invite(g, 1_000, 1).invite.id(),
+            },
+        };
+        let hlc = Hlc {
+            ms: second * 1_000,
+            c: 0,
+        };
+        events.push(people[who].emit_at(g, None, body, hlc));
+    }
+    events
+}
+
+proptest! {
+    /// Whatever admins with modified programs do, everyone sees the same group,
+    /// and the founder is still an admin in it.
+    #[test]
+    fn nobody_takes_the_group_from_its_founder(moves in moves(1..5)) {
+        let (g, [anya, borya, vasya], mut events) = three_admins();
+        let (founder, device) = (anya.user.id(), anya.device.id());
+        let mut people = [anya, borya, vasya, Actor::new(4, 4), Actor::new(5, 5)];
+        events.extend(act(g, &mut people, &moves));
+        let forward = Timeline::build(g, &events);
+        events.reverse();
+        let backward = Timeline::build(g, &events);
+        prop_assert_eq!(forward.members(), backward.members());
+        for event in &events {
+            let (there, back) = (forward.control_verdict(&event.id), backward.control_verdict(&event.id));
+            prop_assert_eq!(there, back);
+        }
+        prop_assert_eq!(forward.members().get(&founder).map(|m| m.role), Some(Role::Admin));
+        prop_assert!(forward.device_ok(&founder, &device, u64::MAX));
+    }
+
+    /// Someone is removed, or the owner of a stolen device revokes it. Whatever
+    /// they write after that, with any device and at any time, changes nothing.
+    #[test]
+    fn nobody_strikes_back_from_the_past(
+        before in moves(1..5),
+        (who, is_theft, has_new_device) in (0usize..5, any::<bool>(), any::<bool>()),
+        after in moves(1..5),
+    ) {
+        let (g, [anya, borya, vasya], mut events) = three_admins();
+        let mut people = [anya, borya, vasya, Actor::new(4, 4), Actor::new(5, 5)];
+        // Not members yet, but the certificates of their devices are known.
+        events.extend(people[3..].iter_mut().map(|who| who.add_device(g, 1_500)));
+        events.extend(act(g, &mut people, &before));
+        let seeds = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)];
+        let is_theft = is_theft || who == 0;
+        if is_theft {
+            let mut owner = Actor::new(seeds[who].0, 90);
+            events.push(owner.add_device(g, 100_000));
+            let last = people[who].seq();
+            events.push(owner.emit(g, None, revoke_own(g, &owner, &people[who], last), 100_001));
+        } else {
+            let decision = remove(&people[who]);
+            events.push(people[0].emit(g, None, decision, 100_000));
+        }
+        let decided = Timeline::build(g, &events);
+        let known = events.len();
+
+        // A thief does not have the key that certifies devices.
+        if has_new_device && !is_theft {
+            people[who] = Actor::new(seeds[who].0, 80);
+            events.push(people[who].add_device(g, 500));
+        }
+        let after: Vec<_> = after.into_iter().map(|step| (who, step.1, step.2, step.3, step.4)).collect();
+        let after = act(g, &mut people, &after);
+        // Only the owner of the key can write such an event.
+        let after = after.into_iter().filter(|e| !is_theft || e.content.kind != "device.add");
+        events.extend(after);
+        let t = Timeline::build(g, &events);
+        prop_assert_eq!(t.members(), decided.members());
+        for event in &events[..known] {
+            prop_assert_eq!(t.control_verdict(&event.id), decided.control_verdict(&event.id));
+        }
+        for event in &events[known..] {
+            prop_assert!(t.control_verdict(&event.id).unwrap().is_err(), "{}", event.content.kind);
+        }
+    }
+
+    /// Anya has left, and Vasya is an admin since she has made him one on her
+    /// second computer. That does not help him against Borya, who was first,
+    /// even though he may say anything about the devices of Anya.
+    #[test]
+    fn a_junior_admin_does_not_overthrow_a_senior_one(moves in moves(2..5)) {
+        let (g, mut anya, mut borya, _) = two_member_group();
+        let (mut vasya, mut second) = (Actor::new(3, 3), Actor::new(1, 6));
+        let founded = Actor::new(1, 1).create_group(1_000).1;
+        anya.head = Some(founded.head());
+        borya.head = None;
+        let door = anya.invite(g, 1_500, 77);
+        let mut events = vec![
+            founded,
+            second.add_device(g, 1_600),
+            second.emit(g, None, join(&borya, &door), 2_000),
+            borya.add_device(g, 3_000),
+            anya.emit(g, None, role(&borya, Role::Admin), 4_000),
+            second.emit(g, None, add(&vasya), 4_500),
+            vasya.add_device(g, 4_600),
+            second.emit(g, None, role(&vasya, Role::Admin), 5_000),
+        ];
+        let leave = Body::MemberRemove {
+            user: anya.user.id(),
+            seen: [anya.seen(), second.seen()].concat(),
+        };
+        events.push(anya.emit(g, None, leave, 6_000));
+        let (senior, device) = (borya.user.id(), borya.device.id());
+        let before = Timeline::build(g, &events);
+        prop_assert_eq!(before.members().get(&senior).map(|m| m.role), Some(Role::Admin));
+
+        let mut people = [anya, borya, vasya, second, Actor::new(4, 4)];
+        // The second computer of Anya is in a drawer.
+        let moves: Vec<_> = moves.into_iter().filter(|step| step.0 != 3).collect();
+        events.extend(act(g, &mut people, &moves));
+        let t = Timeline::build(g, &events);
+        prop_assert_eq!(t.members().get(&senior).map(|m| m.role), Some(Role::Admin));
+        prop_assert!(t.device_ok(&senior, &device, u64::MAX));
+    }
+}
+
 proptest! {
     #[test]
     fn any_delivery_order_gives_same_timeline(
@@ -928,7 +1390,7 @@ proptest! {
                 prop_assert_eq!(a.device_ok(&user, &device, seq), b.device_ok(&user, &device, seq));
             }
             for other in events {
-                let at = other.order_key();
+                let at = other.order_key().into();
                 prop_assert_eq!(a.status_at(&user, &at), b.status_at(&user, &at));
             }
             prop_assert!(a.control_verdict(&e.id).is_some());

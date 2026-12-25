@@ -62,9 +62,10 @@ impl Worker {
             if let Some(known) = self.cargo.known.get_mut(&hash) {
                 known.told = now;
                 news.push((hash, now));
-                if now == Delivery::Here {
+                if matches!(now, Delivery::Here | Delivery::Absent) {
                     // Only now it is known what is inside, and the window has
-                    // to hear that before it offers to open the file.
+                    // to hear that before it offers to open the file. Or it is
+                    // gone because it was blocked.
                     for id in known.messages.clone() {
                         self.tell_again(core, id).await?;
                     }
@@ -113,6 +114,20 @@ impl Worker {
 
     pub(super) async fn fetch(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
         core.choose_file(file, Choice::Keep).await
+    }
+}
+
+/// Enough to save it.
+pub(super) fn named(hash: BlobHash, name: String) -> Attached {
+    Attached {
+        hash,
+        name,
+        size: 0,
+        mime: String::new(),
+        preview: None,
+        pixels: None,
+        danger: None,
+        blocked: false,
     }
 }
 

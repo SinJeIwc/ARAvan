@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
@@ -59,6 +60,7 @@ pub enum Command {
         channel: ChannelId,
         text: String,
         reply_to: Option<EventId>,
+        files: Vec<Enclosure>,
     },
     Edit {
         draft: u64,
@@ -75,6 +77,17 @@ pub enum Command {
     Fetch(BlobHash),
     /// Answered with [`Update::Seen`] as soon as the picture is here.
     See(BlobHash),
+    /// Makes a copy with a name, in the downloads if there is no folder.
+    Save {
+        file: BlobHash,
+        name: String,
+        folder: Option<PathBuf>,
+        then: Then,
+    },
+    /// Opens a page that tells what antiviruses think of this file.
+    Check(BlobHash),
+    /// Nobody in the group will keep this file. Only for admins.
+    Block(BlobHash),
     /// Messages with all these words, answered with [`Update::Found`]. `None`
     /// is every channel, and `before` is the last one that is known already.
     Search {
@@ -106,6 +119,26 @@ pub enum Command {
     /// [`crate::scene::Picture::prepare`], and answered with
     /// [`Update::Picture`].
     Picture(Vec<u8>),
+}
+
+/// What to send with a message.
+#[derive(Clone)]
+pub enum Enclosure {
+    File(PathBuf),
+    /// A picture that has never been a file.
+    Snapshot {
+        name: String,
+        png: Arc<[u8]>,
+    },
+}
+
+/// What to do with the copy that was made.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Then {
+    /// Answered with [`Update::Saved`].
+    Stay,
+    Show,
+    Open,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -162,6 +195,10 @@ pub enum Update {
     Seen {
         picture: BlobHash,
         bytes: Option<Arc<[u8]>>,
+    },
+    /// The name of the folder where the copy is now.
+    Saved {
+        folder: String,
     },
     Sent {
         draft: u64,

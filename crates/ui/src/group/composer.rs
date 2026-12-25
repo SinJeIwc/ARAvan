@@ -134,6 +134,7 @@ impl GroupScreen {
                 self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
                 self.moments.begin(Moment::Sent, cx);
                 self.send(Command::Send {
+                    files: vec![],
                     draft,
                     channel,
                     text,

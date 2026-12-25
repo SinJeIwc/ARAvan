@@ -211,6 +211,7 @@ impl History {
                 channel,
                 text,
                 reply_to,
+                ..
             } => {
                 self.last = (number(channel), self.last.1 + 1);
                 self.tell(Update::Sent { draft });

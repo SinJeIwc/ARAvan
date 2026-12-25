@@ -5,6 +5,7 @@ use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_protocol::OrderKey;
+use aravan_ui::link::File;
 use aravan_ui::look::{Sheet, Taste};
 use tokio::time::timeout;
 
@@ -28,6 +29,10 @@ impl Home {
         }
     }
 
+    fn downloads(&self) -> std::path::PathBuf {
+        self.dir.path().join("загрузки")
+    }
+
     fn config(&self, known: &[&Core]) -> Config {
         Config {
             data_dir: self.dir.path().into(),
@@ -47,12 +52,23 @@ impl Home {
 struct Program {
     engine: Engine,
     notices: UnboundedReceiver<Notice>,
+    errands: UnboundedReceiver<Errand>,
 }
 
 fn start(home: &Home, known: &[&Core]) -> Program {
-    let (send, notices) = mpsc::unbounded_channel();
-    let engine = Engine::start(home.config(known), Autostart::none(), send).unwrap();
-    Program { engine, notices }
+    let (notice, notices) = mpsc::unbounded_channel();
+    let (errand, errands) = mpsc::unbounded_channel();
+    let reports = Reports {
+        notices: notice,
+        errands: errand,
+    };
+    let (config, downloads) = (home.config(known), home.downloads());
+    let engine = Engine::start(config, Autostart::none(), downloads, reports).unwrap();
+    Program {
+        engine,
+        notices,
+        errands,
+    }
 }
 
 async fn notice(program: &mut Program) -> Notice {
@@ -120,6 +136,7 @@ fn send(link: &Link, channel: ChannelId, text: &str) {
             channel,
             text: text.into(),
             reply_to: None,
+            files: vec![],
         },
     );
 }

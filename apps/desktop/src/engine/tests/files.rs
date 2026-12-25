@@ -1,7 +1,9 @@
 //! Files and pictures on their way to the window.
 
+use std::path::{Path, PathBuf};
+
 use aravan_core::files::{Attached, Danger};
-use aravan_ui::link::Delivery;
+use aravan_ui::link::{Delivery, Enclosure, Then};
 
 use super::*;
 
@@ -109,7 +111,16 @@ async fn picture_is_told_when_it_is_here() {
         write(&table, "б.png", &large),
     ];
     borya.send_files(channel, "", None, files).await.unwrap();
-    let message = message(&mut link).await;
+    let mut early = None;
+    let message = hear(&mut link, |update| match update {
+        Update::Message { message, .. } => Some(message),
+        update => {
+            early = early.take().or(seen(update));
+            None
+        }
+    });
+    let message = message.await;
+    assert!(early.is_none(), "seen before the message");
     let shapes: Vec<_> = message
         .files
         .iter()
@@ -158,4 +169,201 @@ async fn only_what_can_be_seen_is_a_picture() {
     );
     let large = |file: &mut Attached| (file.size, file.preview) = (26 << 20, Some(small));
     assert_eq!(picture(&large), Some(small));
+}
+
+fn enclose(link: &Link, draft: u64, channel: ChannelId, files: Vec<Enclosure>) {
+    let command = Command::Send {
+        draft,
+        channel,
+        text: String::new(),
+        reply_to: None,
+        files,
+    };
+    order(link, command);
+}
+
+/// `Ok` if the message with this draft has been sent.
+async fn answer(link: &mut Link) -> (u64, Result<(), String>) {
+    hear(link, |update| match update {
+        Update::Sent { draft } => Some((draft, Ok(()))),
+        Update::Failed { draft, text } => Some((draft?, Err(text))),
+        _ => None,
+    })
+    .await
+}
+
+async fn errand(program: &mut Program) -> Errand {
+    let next = timeout(Duration::from_secs(10), program.errands.recv());
+    next.await.expect("nobody was asked").unwrap()
+}
+
+async fn alone(home: &Home) -> (Program, Link, ChannelId) {
+    let program = start(home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    let channel = group(&mut link).await.channels[0].id;
+    (program, link, channel)
+}
+
+/// Copying a film takes a while, and the person goes on writing, or closes the
+/// window.
+#[tokio::test(flavor = "multi_thread")]
+async fn large_file_does_not_hold_up_the_talk() {
+    let (home, table) = (Home::new(), Home::new());
+    let (program, mut link, channel) = alone(&home).await;
+    let film = write(&table, "кино.mkv", &noise(60 << 20));
+    enclose(&link, 7, channel, vec![Enclosure::File(film)]);
+    send(&link, channel, "сейчас пришлю");
+    assert!(answer(&mut link).await == (1, Ok(())));
+    drop(link);
+    program.engine.stop();
+
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    order(&link, Command::Load { channel, count: 0 });
+    let (messages, _) = page(&mut link).await;
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[1].files[0].name, "кино.mkv");
+}
+
+fn everything_in(folder: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten();
+    entries.map(|entry| entry.unwrap().path()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn snapshot_leaves_nothing_behind() {
+    let home = Home::new();
+    let (_program, mut link, channel) = alone(&home).await;
+    let snapshot = |side| Enclosure::Snapshot {
+        name: "Снимок.png".into(),
+        png: png(side).into(),
+    };
+    enclose(&link, 7, channel, vec![snapshot(20), snapshot(30)]);
+    // The answer and the message itself come in any order.
+    let (mut sent, mut files) = (false, vec![]);
+    while !sent || files.is_empty() {
+        let update = hear(&mut link, Some).await;
+        match update {
+            Update::Sent { draft } => sent = draft == 7,
+            Update::Message { message, .. } => files = message.files,
+            _ => {}
+        }
+    }
+    let names: Vec<_> = files.iter().map(|file| &*file.name).collect();
+    assert_eq!(names, ["Снимок.png", "Снимок.png"]);
+    assert!(files.iter().all(|file| file.picture.is_some()));
+    let outbox = home.dir.path().join("outbox");
+    assert!(everything_in(&outbox).is_empty());
+
+    let nowhere = Enclosure::File(home.dir.path().join("нет такого"));
+    enclose(&link, 8, channel, vec![snapshot(20), nowhere]);
+    let (draft, sent) = answer(&mut link).await;
+    assert!(draft == 8 && sent.unwrap_err().contains("нет такого"));
+    assert!(everything_in(&outbox).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_is_not_sent() {
+    let home = Home::new();
+    let (_program, mut link, channel) = alone(&home).await;
+    let folder = home.dir.path().join("дача");
+    std::fs::create_dir(&folder).unwrap();
+    enclose(&link, 7, channel, vec![Enclosure::File(folder)]);
+    let (draft, sent) = answer(&mut link).await;
+    assert!(draft == 7 && sent.unwrap_err().contains("архив"));
+}
+
+/// The window that has asked is gone, and the next one must not think that
+/// this is about a message of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn failure_finds_the_next_window() {
+    let (home, table) = (Home::new(), Home::new());
+    let (program, link, channel) = alone(&home).await;
+    let film = Enclosure::File(write(&table, "кино.mkv", &noise(20 << 20)));
+    let nowhere = Enclosure::File(table.dir.path().join("нет такого"));
+    enclose(&link, 7, channel, vec![film, nowhere]);
+    drop(link);
+    let mut link = program.engine.attach();
+    let failed = hear(&mut link, |update| match update {
+        Update::Failed { draft, text } => Some((draft, text)),
+        _ => None,
+    });
+    let (draft, text) = failed.await;
+    assert!(draft.is_none() && text.contains("нет такого"), "{text}");
+}
+
+/// One file in the history of a group of one.
+async fn kept(home: &Home, name: &str, bytes: &[u8]) -> (Program, Link, File) {
+    let table = Home::new();
+    let (program, mut link, channel) = alone(home).await;
+    let file = Enclosure::File(write(&table, name, bytes));
+    enclose(&link, 7, channel, vec![file]);
+    let file = message(&mut link).await.files.remove(0);
+    (program, link, file)
+}
+
+fn save(link: &Link, file: &File, folder: Option<PathBuf>, then: Then) {
+    let command = Command::Save {
+        file: file.hash,
+        name: file.name.clone(),
+        folder,
+        then,
+    };
+    order(link, command);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_is_saved_once() {
+    let home = Home::new();
+    let (mut program, mut link, file) = kept(&home, "песня.mp3", b"la la la").await;
+    let song = home.downloads().join("песня.mp3");
+    // Twice in a row, as with a double click.
+    save(&link, &file, None, Then::Show);
+    save(&link, &file, None, Then::Open);
+    for _ in 0..2 {
+        match errand(&mut program).await {
+            Errand::Show(path) | Errand::Open(path) => assert_eq!(path, song),
+            Errand::Browse(_) => panic!("not a page"),
+        }
+    }
+    let copies = everything_in(&home.downloads());
+    assert!(copies.len() == 1 && copies[0] == song);
+    assert_eq!(std::fs::read(&song).unwrap(), b"la la la");
+    std::fs::remove_file(&song).unwrap();
+    save(&link, &file, None, Then::Open);
+    assert!(matches!(errand(&mut program).await, Errand::Open(path) if path == song));
+    assert!(song.exists());
+
+    // Where the person has told to put it, it is put.
+    let folder = home.dir.path().join("музыка");
+    save(&link, &file, Some(folder.clone()), Then::Stay);
+    let saved = hear(&mut link, |update| match update {
+        Update::Saved { folder } => Some(folder),
+        _ => None,
+    });
+    assert_eq!(saved.await, "музыка");
+    assert!(folder.join("песня.mp3").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_opens_the_page_by_sha256() {
+    let home = Home::new();
+    let (mut program, link, file) = kept(&home, "программа.txt", b"abc").await;
+    order(&link, Command::Check(file.hash));
+    let Errand::Browse(page) = errand(&mut program).await else {
+        panic!("not a page");
+    };
+    let sum = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let expected = format!("https://www.virustotal.com/gui/file/{sum}");
+    assert_eq!(page, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn blocked_file_is_told_as_blocked() {
+    let home = Home::new();
+    let (_program, mut link, file) = kept(&home, "песня.mp3", b"la la la").await;
+    assert!(!file.blocked);
+    order(&link, Command::Block(file.hash));
+    while !message(&mut link).await.files[0].blocked {}
 }

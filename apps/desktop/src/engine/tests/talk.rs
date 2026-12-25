@@ -73,8 +73,8 @@ async fn muted_channel_is_silent_unless_called() {
     let news = notice(&mut program).await;
     assert_eq!((&*news.text, news.count), ("@Аня, ты где?", 1));
     assert!(news.called);
-    // It is only quiet, the numbers are the same.
-    while counted(&mut link, channel).await.messages < 3 {}
+    // The numbers may be ahead of what the window is told.
+    while message(&mut link).await.text.as_deref() != Some("ладно") {}
     quiet(&link, channel, false);
     assert!(!group(&mut link).await.channels[0].muted);
     borya.send(channel, "ау", None).await.unwrap();

@@ -18,7 +18,7 @@ use clap::Parser as _;
 use tokio::sync::mpsc::unbounded_channel;
 
 use crate::args::Args;
-use crate::engine::Engine;
+use crate::engine::{Engine, Reports};
 use crate::program::Start;
 use crate::single::Claim;
 
@@ -36,6 +36,7 @@ fn run() -> Result<(), String> {
     let args = Args::parse();
     let background = args.background;
     let autostart = args.autostart();
+    let downloads = args.downloads();
     let config = args.config()?;
     let calls = match single::claim(&config.data_dir, !background) {
         Ok(Claim::Second) => return Ok(()),
@@ -44,12 +45,18 @@ fn run() -> Result<(), String> {
         Err(_) => None,
     };
     let taste = taste::read(&config.data_dir);
-    let (send, notices) = unbounded_channel();
-    let engine = Engine::start(config, autostart, send).map_err(|e| e.to_string())?;
+    let (notice, notices) = unbounded_channel();
+    let (errand, errands) = unbounded_channel();
+    let reports = Reports {
+        notices: notice,
+        errands: errand,
+    };
+    let engine = Engine::start(config, autostart, downloads, reports);
     program::run(Start {
         taste,
-        engine,
+        engine: engine.map_err(|e| e.to_string())?,
         notices,
+        errands,
         calls,
         background,
     });

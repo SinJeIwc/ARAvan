@@ -3,8 +3,10 @@
 
 mod files;
 mod pages;
+mod porter;
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
@@ -23,6 +25,8 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
 use self::files::Cargo;
+pub use self::porter::Errand;
+use self::porter::{Asker, Parcel, Porter};
 use crate::autostart::Autostart;
 use crate::taste::Keeper;
 
@@ -41,6 +45,12 @@ pub struct Notice {
     pub count: usize,
     /// It calls the person by name or answers them.
     pub called: bool,
+}
+
+/// Where the engine tells what has to be done outside of the window.
+pub struct Reports {
+    pub notices: UnboundedSender<Notice>,
+    pub errands: UnboundedSender<Errand>,
 }
 
 pub struct Engine {
@@ -64,7 +74,8 @@ impl Engine {
     pub fn start(
         config: Config,
         autostart: Autostart,
-        notices: UnboundedSender<Notice>,
+        downloads: PathBuf,
+        reports: Reports,
     ) -> std::io::Result<Engine> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -73,9 +84,11 @@ impl Engine {
         let (requests, inbox) = mpsc::unbounded_channel();
         let worker = Worker {
             taste: Keeper::new(&config.data_dir),
+            porter: Porter::new(&config.data_dir, downloads, reports.errands),
             config,
             autostart,
-            notices,
+            notices: reports.notices,
+            owed: vec![],
             window: None,
             state: State::Outside(None),
             events: None,
@@ -132,6 +145,9 @@ struct Worker {
     taste: Keeper,
     autostart: Autostart,
     notices: UnboundedSender<Notice>,
+    porter: Porter,
+    /// Troubles that happened without a window.
+    owed: Vec<String>,
     window: Option<Window>,
     state: State,
     events: Option<broadcast::Receiver<CoreEvent>>,
@@ -156,6 +172,8 @@ enum Next {
     Command(Option<Command>),
     Event(Result<CoreEvent, RecvError>),
     Entered(Box<Result<Core, CoreError>>),
+    /// See [`Porter::done`].
+    Carried(Option<String>),
     /// It is time to write down how the person likes the window.
     Taste,
 }
@@ -192,6 +210,7 @@ impl Worker {
                     Ok(result) => Next::Entered(Box::new(result)),
                     Err(_) => continue,
                 },
+                Some(trouble) = self.porter.done() => Next::Carried(trouble),
                 event = events => Next::Event(event),
             };
             match next {
@@ -219,6 +238,10 @@ impl Worker {
                 }
                 Next::Event(event) => self.react(event).await,
                 Next::Taste => self.keep_the_taste(),
+                Next::Carried(trouble) => {
+                    self.owed.extend(trouble);
+                    self.tell_what_is_owed();
+                }
                 Next::Entered(result) => {
                     match *result {
                         Ok(core) => self.enter(core).await,
@@ -252,11 +275,14 @@ impl Worker {
     async fn enter(&mut self, core: Core) {
         self.events = Some(core.subscribe());
         self.unread = unread(&core).await.unwrap_or_default();
+        // The history is ours, so there is no other program that needs it.
+        self.porter.clean();
         self.state = State::Inside(Arc::new(core));
     }
 
     async fn leave(&mut self) {
         self.events = None;
+        self.porter.finish().await;
         if let State::Inside(core) = std::mem::replace(&mut self.state, State::Outside(None))
             && let Some(core) = Arc::into_inner(core)
         {
@@ -289,6 +315,7 @@ impl Worker {
                 self.tell(Update::Unread(self.unread.clone()));
                 self.tell_autostart();
                 self.tell_what_to_show();
+                self.tell_what_is_owed();
                 self.tell_who_types(&core).await;
             }
             State::Outside(trouble) => self.tell(Update::Outside {
@@ -296,6 +323,14 @@ impl Worker {
             }),
             State::Entering => self.tell(Update::Busy),
             State::Broken(why) => self.tell(Update::Broken(why.clone())),
+        }
+    }
+
+    fn tell_what_is_owed(&mut self) {
+        if self.window.is_some() {
+            for text in std::mem::take(&mut self.owed) {
+                self.tell(Update::Failed { draft: None, text });
+            }
         }
     }
 
@@ -406,7 +441,9 @@ impl Worker {
             _ => {}
         }
         let draft = match &command {
-            Command::Send { draft, .. } | Command::Edit { draft, .. } => Some(*draft),
+            // Those with files are answered when the files have been copied.
+            Command::Send { draft, files, .. } if files.is_empty() => Some(*draft),
+            Command::Edit { draft, .. } => Some(*draft),
             _ => None,
         };
         match self.carry_out(command).await {
@@ -457,12 +494,24 @@ impl Worker {
                 self.tell_group().await;
             }
             Command::Send {
+                draft,
                 channel,
                 text,
                 reply_to,
-                ..
+                files,
             } => {
-                core.send(channel, &text, reply_to).await?;
+                if files.is_empty() {
+                    core.send(channel, &text, reply_to).await?;
+                    return Ok(());
+                }
+                let parcel = Parcel {
+                    draft,
+                    channel,
+                    text,
+                    reply_to,
+                    files,
+                };
+                self.porter.send(core, parcel, self.asker());
             }
             Command::Edit { id, text, .. } => core.edit(id, &text).await?,
             Command::Delete(id) => core.delete(id).await?,
@@ -473,6 +522,17 @@ impl Worker {
             } => core.react(message, &emoji, put).await?,
             Command::Fetch(file) => self.fetch(&core, file).await?,
             Command::See(picture) => self.see(&core, picture).await?,
+            Command::Save {
+                file,
+                name,
+                folder,
+                then,
+            } => {
+                let file = files::named(file, name);
+                self.porter.save(core, file, folder, then, self.asker());
+            }
+            Command::Check(file) => self.porter.check(core, file, self.asker()),
+            Command::Block(file) => core.block_file(file).await?,
             Command::AddChannel(name) => {
                 let channel = core.add_channel(&name, ChannelKind::Text).await?;
                 self.tell_group().await;
@@ -490,6 +550,10 @@ impl Worker {
             Command::WordsSeen { written: false } => self.words_wait = true,
         }
         Ok(())
+    }
+
+    fn asker(&self) -> Asker {
+        self.window.as_ref().map(|window| window.updates.clone())
     }
 
     /// Looking for friends takes a while, so it goes on by itself.

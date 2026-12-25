@@ -1,0 +1,64 @@
+//! The sky and the light at different times of the day.
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hour {
+    Morning,
+    Day,
+    Evening,
+    Night,
+}
+
+impl Hour {
+    pub const ALL: [Hour; 4] = [Hour::Morning, Hour::Day, Hour::Evening, Hour::Night];
+
+    /// By the hour on the clock, from 0 to 23.
+    pub fn at(hour: i8) -> Hour {
+        match hour {
+            5..11 => Hour::Morning,
+            11..17 => Hour::Day,
+            17..22 => Hour::Evening,
+            _ => Hour::Night,
+        }
+    }
+
+    pub(super) fn light(self) -> &'static Light {
+        &LIGHT[self as usize]
+    }
+}
+
+pub(super) struct Light {
+    /// From the top to the horizon.
+    pub sky: [u32; 4],
+    /// What is far away fades into it.
+    pub haze: u32,
+    /// What the light leaves of red, green and blue.
+    pub tint: [f32; 3],
+    pub accent: u32,
+}
+
+static LIGHT: [Light; 4] = [
+    Light {
+        sky: [0x33406f, 0x8d6a9d, 0xf0a08c, 0xffdfb0],
+        haze: 0xf6bd9f,
+        tint: [0.98, 0.80, 0.80],
+        accent: 0xffc09a,
+    },
+    Light {
+        sky: [0x2b76be, 0x4f9ddb, 0x9ccdec, 0xe3f2ee],
+        haze: 0xbcdeea,
+        tint: [1., 1., 1.],
+        accent: 0xffd873,
+    },
+    Light {
+        sky: [0x271a49, 0x6d2b66, 0xe2553f, 0xffb95e],
+        haze: 0xf07f4c,
+        tint: [1., 0.60, 0.56],
+        accent: 0xffb765,
+    },
+    Light {
+        sky: [0x060a1c, 0x0d1735, 0x1a2c58, 0x345189],
+        haze: 0x2b467a,
+        tint: [0.30, 0.36, 0.60],
+        accent: 0xa9c1ff,
+    },
+];

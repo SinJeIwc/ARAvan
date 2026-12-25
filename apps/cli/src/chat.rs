@@ -214,7 +214,7 @@ impl Chat<'_> {
                     .trim_start_matches("/stolen ")
                     .trim()
                     .parse::<usize>();
-                let mut decisions = self.core.decisions_elsewhere().await?.into_iter();
+                let mut decisions = self.core.decisions_of(self.core.user()).await?.into_iter();
                 let index = number.ok().and_then(|number| number.checked_sub(1));
                 self.disowned = index.and_then(|index| decisions.nth(index));
                 match &self.disowned {
@@ -312,7 +312,7 @@ impl Chat<'_> {
     }
 
     async fn disown(&mut self, decision: Decision, words: &str) -> Result<(), CoreError> {
-        let disowned = self.core.disown(&decision, words).await;
+        let disowned = self.core.disown(&decision, Some(words)).await;
         if let Err(CoreError::Identity(IdentityError::BadPhrase)) = &disowned {
             self.disowned = Some(decision);
         }
@@ -322,7 +322,7 @@ impl Chat<'_> {
     }
 
     async fn show_decisions(&self) -> Result<(), CoreError> {
-        let decisions = self.core.decisions_elsewhere().await?;
+        let decisions = self.core.decisions_of(self.core.user()).await?;
         if decisions.is_empty() {
             println!("С других твоих компьютеров группу никто не менял.");
             return Ok(());

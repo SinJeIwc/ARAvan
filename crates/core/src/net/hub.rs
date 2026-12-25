@@ -189,8 +189,9 @@ impl Hub {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
             let event = journal.write(&identity, channel, body, now_ms)?;
-            let news = News::of_own(journal, std::slice::from_ref(&event))?;
-            Ok((event, news))
+            let mut events = vec![event.clone()];
+            events.extend(journal.confirm_guests(&identity, now_ms)?);
+            Ok((event, News::of_own(journal, &events)?))
         };
         let (event, news) = self.try_journal(write).await?;
         self.announce(news).await;
@@ -207,11 +208,29 @@ impl Hub {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
             let bodies = decisions(journal);
-            let events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            let mut events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            events.extend(journal.confirm_guests(&identity, now_ms)?);
             News::of_own(journal, &events)
         };
         let news = self.try_journal(write).await?;
         self.announce(news).await;
+        Ok(())
+    }
+
+    /// If we are an admin: from now on whoever has a link that was used cannot
+    /// let in someone else with it. Called when we know as much as our friends,
+    /// because they may have said it already.
+    pub async fn confirm_guests(&self) -> Result<(), SessionEnd> {
+        let (identity, now_ms) = (self.identity.clone(), self.now_ms());
+        let confirm = move |journal: &mut Journal| {
+            let events = journal.confirm_guests(&identity, now_ms)?;
+            let news = News::of_own(journal, &events)?;
+            Ok((!events.is_empty()).then_some(news))
+        };
+        let news = self.try_journal(confirm).await;
+        if let Some(news) = news.map_err(|_| SessionEnd::Stopped)? {
+            self.announce(news).await;
+        }
         Ok(())
     }
 
@@ -319,7 +338,7 @@ impl Hub {
     }
 
     /// We have the whole history now, so our host is judged like anyone else.
-    pub async fn caught_up(&self, device: DeviceId) {
+    pub async fn caught_up(&self, device: DeviceId) -> Result<(), SessionEnd> {
         if let Some(live) = self.sessions.lock().unwrap().get_mut(&device)
             && live.guest == Some(Guest::Host)
         {
@@ -327,6 +346,7 @@ impl Hub {
         }
         self.close_unwelcome().await;
         self.caught_up.send_modify(|count| *count += 1);
+        self.confirm_guests().await
     }
 
     pub fn connected(&self) -> Vec<DeviceId> {

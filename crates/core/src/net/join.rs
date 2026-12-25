@@ -209,7 +209,7 @@ impl Node {
         // refusal: it is what the person can do something about.
         let (mut refused, mut wrong_clock) = (None, None);
         for &peer in peers.iter().filter(|&&peer| peer != self.device()) {
-            let request = self.request(Some(how));
+            let request = self.request(peer, Some(how));
             match self.ask(peer, request, Some(Guest::Host)).await {
                 Ok(()) => return Ok(()),
                 // Another member may know more.
@@ -231,7 +231,7 @@ impl Node {
     /// is a member. That happens if the connection was lost right after joining,
     /// before our first event has reached anyone.
     pub(super) async fn introduce(&self, peer: DeviceId) -> Result<(), SessionEnd> {
-        match self.ask(peer, self.request(None), None).await {
+        match self.ask(peer, self.request(peer, None), None).await {
             Ok(()) => Ok(()),
             Err(JoinError::Refused(_)) => Err(SessionEnd::NotWelcome),
             Err(JoinError::Node(_)) => Err(SessionEnd::Stopped),
@@ -294,14 +294,14 @@ impl Node {
         }
     }
 
-    fn request(&self, how: Option<&How>) -> JoinRequest {
+    fn request(&self, peer: DeviceId, how: Option<&How>) -> JoinRequest {
         let (version, now_ms) = (self.hub.config.version, self.hub.now_ms());
         let cert = self.hub.identity.cert.clone();
         match how {
             Some(How::Invite(ticket)) => JoinRequest::Invite {
                 version,
                 now_ms,
-                pass: ticket.pass(cert.user),
+                pass: ticket.pass(cert.user, peer),
                 cert,
             },
             Some(How::Recovery(_)) | None => JoinRequest::Device {
@@ -353,6 +353,11 @@ fn revoke_others(journal: &Journal, user: &UserId, own: &DeviceId) -> Vec<Body> 
     let member = journal.timeline().members().get(user);
     let devices = member.map(|member| &member.devices).into_iter().flatten();
     let active = devices.filter(|(device, cut)| *device != own && cut.is_none());
-    let revoke = |device| journal.revocation(user, device, journal.last_seq(user, &device));
-    active.map(|(device, _)| revoke(*device)).collect()
+    let revoke = |(device, _): (&DeviceId, _)| Body::DeviceRevoke {
+        user: *user,
+        device: *device,
+        last_valid_seq: journal.last_seq(user, device),
+        owner_sig: None,
+    };
+    active.map(revoke).collect()
 }

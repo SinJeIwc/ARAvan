@@ -218,6 +218,8 @@ impl Node {
             .await
             .map_err(|e| network(&e))?;
         let hub = Arc::new(Hub::new(journal, identity, folder, sound, screens, config)?);
+        // The program may have been closed before it had the time.
+        hub.confirm_guests().await.map_err(|_| Stopped)?;
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))

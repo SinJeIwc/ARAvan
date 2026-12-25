@@ -173,10 +173,10 @@ impl Journal {
     }
 
     /// What a decision about this person rests on: the last event of each of
-    /// their devices that counts for us, and who has come in with their invites.
+    /// their devices that counts for us.
     pub fn seen(&self, user: &UserId) -> Seen {
         let mut devices: Vec<_> = self.have.devices_of(user).collect();
-        devices.sort_by_key(|(device, _)| !self.timeline.has_device(user, device));
+        devices.sort_by_key(|(device, _)| !self.timeline.is_registered(user, device));
         devices.truncate(MAX_DEVICES);
         let last = |(device, head): (DeviceId, Head)| {
             let last_valid_seq = self.timeline.last_valid_seq(user, &device);
@@ -184,22 +184,20 @@ impl Journal {
         };
         Seen {
             devices: devices.into_iter().map(last).collect(),
-            guests: self.timeline.guests(user, None),
         }
     }
 
-    /// Cuts off a device after this event. Whoever has come in with its invites
-    /// by then stays.
-    pub fn revocation(&self, owner: &UserId, device: DeviceId, last_valid_seq: u64) -> Body {
-        Body::DeviceRevoke {
-            device,
-            last_valid_seq,
-            guests: self.timeline.guests(owner, Some((device, last_valid_seq))),
-            owner_sig: None,
+    /// Whom this event has let into the group.
+    pub(crate) fn guest_of(&self, door: &EventId) -> Option<UserId> {
+        let event = self.control.iter().find(|event| event.id == *door)?;
+        match event.body() {
+            Ok(Body::MemberAdd { user, .. }) => Some(user),
+            _ => None,
         }
     }
 
-    /// What this person has decided on other computers, as far as it counts.
+    /// What this person has decided on other computers than this one, as far as
+    /// it counts.
     pub(crate) fn control_elsewhere(&self, user: &UserId) -> impl Iterator<Item = &VerifiedEvent> {
         self.control.iter().filter(|event| {
             let EventContent { author, device, .. } = event.content;
@@ -283,13 +281,61 @@ impl Journal {
         body: Body,
         now_ms: u64,
     ) -> Result<VerifiedEvent, JournalError> {
-        let written = self.write_all(identity, None, channel, vec![body], now_ms)?;
-        Ok(written.into_iter().next().expect("one event was written"))
+        let mut written = self.write_all(identity, None, channel, vec![body], now_ms)?;
+        Ok(written.pop().expect("the event was written"))
     }
 
     /// Writes all of these events or none. With the key of the person, what they
-    /// decide about themselves is signed with it.
+    /// decide about themselves is signed with it. Before a decision of an admin
+    /// comes what it takes to say about invites, see
+    /// [`Timeline::about_invites`].
     pub fn write_all(
+        &mut self,
+        identity: &Identity,
+        owner: Option<&UserKey>,
+        channel: Option<ChannelId>,
+        bodies: Vec<Body>,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let me = identity.user();
+        let mut all: Vec<Body> = vec![];
+        for body in bodies {
+            self.check_sense(&me, &body)?;
+            let about = self.timeline.about_invites(&self.control, &me, Some(&body));
+            let new = about.into_iter().filter(|about| !all.contains(about));
+            let new: Vec<_> = new.collect();
+            all.extend(new);
+            all.push(body);
+        }
+        self.write_exactly(identity, owner, channel, all, now_ms)
+    }
+
+    /// If we are an admin, says who has come in with the invites, unless someone
+    /// has said it already. Nobody has asked for this, so a refusal is no reason to
+    /// stop whatever else is going on.
+    pub fn confirm_guests(
+        &mut self,
+        identity: &Identity,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        if !self.is_welcome(&self.own) {
+            return Ok(vec![]);
+        }
+        let me = identity.user();
+        let about = self.timeline.about_invites(&self.control, &me, None);
+        if about.is_empty() {
+            return Ok(vec![]);
+        }
+        match self.write_exactly(identity, None, None, about, now_ms) {
+            Err(JournalError::Rejected(reason)) => {
+                tracing::warn!("cannot say who has come in: {reason}");
+                Ok(vec![])
+            }
+            written => written,
+        }
+    }
+
+    fn write_exactly(
         &mut self,
         identity: &Identity,
         owner: Option<&UserKey>,
@@ -305,7 +351,6 @@ impl Journal {
                 Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
                 None => body,
             };
-            self.check_sense(&identity.user(), &body)?;
             let event = self.sign(identity, channel, body, hlc, last)?;
             last = Some(event.head());
             events.push(event);
@@ -376,7 +421,11 @@ impl Journal {
     /// whether we should have known better.
     fn check_sense(&self, me: &UserId, body: &Body) -> Result<(), JournalError> {
         let is_wrong = match body {
-            Body::InviteRevoke { invite } => self.timeline.check_invite(invite),
+            Body::InviteClose { invites } => {
+                let cancelled = invites.iter().filter(|(_, door)| door.is_none());
+                let mut checks = cancelled.map(|(id, _)| self.timeline.check_invite(id));
+                checks.find(Result::is_err).unwrap_or(Ok(()))
+            }
             Body::MemberAdd {
                 via: Admission::Invite(_),
                 ..

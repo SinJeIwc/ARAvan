@@ -10,9 +10,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Invite;
+use super::doors::{Closing, Entrance};
 use super::standing::OwnWords;
-use crate::body::{Guests, Seen};
+use crate::body::Seen;
 use crate::event::{EventContent, OrderKey};
 use crate::ids::{DeviceId, EventId, UserId};
 
@@ -59,16 +59,14 @@ pub(super) enum Turn {
 pub(super) enum Cut {
     Device(UserId, DeviceId, DeviceCut),
     Person(UserId, PersonCut),
-    /// Since when the one who has cancelled it is an admin.
-    Invite(EventId, Place),
+    Invites(Vec<(EventId, Closing)>),
 }
 
 /// The device was revoked: its later events do not count.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DeviceCut {
-    pub reach: Reach,
+    pub start: Start,
     pub last_valid_seq: u64,
-    pub guests: Guests,
 }
 
 /// Someone was removed, suspended, or stopped being an admin: everything that
@@ -76,20 +74,18 @@ pub(super) struct DeviceCut {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct PersonCut {
     pub at: Place,
-    pub reach: Reach,
+    pub start: Start,
     pub devices: BTreeMap<DeviceId, u64>,
-    pub guests: Guests,
     /// What the person has said with their own key is another matter.
     pub own_words: OwnWords,
 }
 
 impl PersonCut {
-    pub fn new(at: &Place, reach: Reach, seen: &Seen, own_words: OwnWords) -> PersonCut {
+    pub fn new(at: &Place, start: Start, seen: &Seen, own_words: OwnWords) -> PersonCut {
         PersonCut {
             at: at.clone(),
-            reach,
+            start,
             devices: seen.devices.iter().copied().collect(),
-            guests: seen.guests.clone(),
             own_words,
         }
     }
@@ -100,31 +96,14 @@ impl PersonCut {
     }
 }
 
-/// How far into the past a decision reaches.
-#[derive(Clone, PartialEq, Eq, Debug, Default)]
-pub(super) struct Reach {
-    /// Until then the person was senior to the author of the decision, or an
-    /// admin whose word stands, if they decide about themselves.
-    pub start: Option<Place>,
-    /// Since when the author is an admin. `None` if they decide about themselves.
-    pub rank: Option<Place>,
-}
+/// How far into the past a decision reaches. Until then the person was senior to
+/// the author of the decision, or an admin whose word stands, if they decide
+/// about themselves.
+pub(super) type Start = Option<Place>;
 
-impl Reach {
-    /// Not the step with which the person has stopped being an admin: it is the
-    /// last one of that time.
-    fn covers(&self, place: &Place) -> bool {
-        is_after(place, &self.start)
-    }
-
-    /// Whether it says anything about those who have come in at this time. If
-    /// they did before the author became an admin, they may be senior now.
-    fn covers_guests(&self, at: &Place) -> bool {
-        self.rank.as_ref().is_none_or(|rank| rank <= at)
-    }
-}
-
-fn is_after(place: &Place, start: &Option<Place>) -> bool {
+/// Not the step with which the person has stopped being an admin: it is the last
+/// one of that time.
+fn is_after(place: &Place, start: &Start) -> bool {
     start.as_ref().is_none_or(|start| start < place)
 }
 
@@ -136,7 +115,8 @@ pub(super) struct Cuts {
     pub decisions: BTreeSet<EventId>,
     devices: BTreeMap<(UserId, DeviceId), Vec<DeviceCut>>,
     people: BTreeMap<UserId, Vec<PersonCut>>,
-    invites: BTreeMap<EventId, Place>,
+    /// Only those words that count.
+    invites: BTreeMap<EventId, Closing>,
 }
 
 impl Cuts {
@@ -151,9 +131,13 @@ impl Cuts {
                 cuts.push(cut);
                 cuts.sort_by(|a, b| a.at.cmp(&b.at));
             }
-            Cut::Invite(invite, rank) => {
-                let first = self.invites.entry(invite).or_insert_with(|| rank.clone());
-                *first = rank.min(first.clone());
+            Cut::Invites(closings) => {
+                for (invite, closing) in closings {
+                    let known = self.invites.get(&invite);
+                    if known.is_none_or(|known| closing.overrules(known)) {
+                        self.invites.insert(invite, closing);
+                    }
+                }
             }
         }
     }
@@ -162,7 +146,7 @@ impl Cuts {
         let mut place = Place::from(time);
         for cut in self.of_person(&event.author) {
             let covers = match (&cut.own_words, is_by_owner) {
-                (_, false) => cut.reach.covers(&place),
+                (_, false) => is_after(&place, &cut.start),
                 (OwnWords::Stand, true) => false,
                 (OwnWords::MovedSince(start), true) => is_after(&place, start),
             };
@@ -176,28 +160,24 @@ impl Cuts {
     pub fn is_cut_off(&self, event: &EventContent, place: &Place) -> bool {
         self.of_device(&event.author, &event.device)
             .iter()
-            .any(|cut| event.seq > cut.last_valid_seq && cut.reach.covers(place))
+            .any(|cut| event.seq > cut.last_valid_seq && is_after(place, &cut.start))
     }
 
-    /// Whether this guest cannot come in with the invite at this time. `None`
-    /// asks about someone who comes in now.
-    pub fn closes(&self, id: &EventId, invite: &Invite, guest: Option<(&UserId, &Place)>) -> bool {
-        let is_known = |guests: &Guests| {
-            guest.is_some_and(|(guest, _)| {
-                let mut known = guests.iter();
-                known.any(|(invite, user)| (invite, user) == (id, guest))
-            })
-        };
-        let concerns = |reach: &Reach| {
-            reach.covers(&invite.at) && guest.is_none_or(|(_, at)| reach.covers_guests(at))
-        };
-        let cancelled = self.invites.get(id);
-        let mut devices = self.of_device(&invite.author, &invite.device).iter();
-        let mut people = self.of_person(&invite.author).iter();
-        cancelled.is_some_and(|rank| guest.is_none_or(|(_, at)| rank <= at))
-            || devices.any(|cut| concerns(&cut.reach) && !is_known(&cut.guests))
-            || people
-                .any(|cut| invite.at < cut.at && concerns(&cut.reach) && !is_known(&cut.guests))
+    pub fn closing(&self, invite: &EventId) -> Option<&Closing> {
+        self.invites.get(invite)
+    }
+
+    /// Whether an admin with this rank, or a senior one, says that a member has
+    /// really come in this way. Then nobody who is junior to them can take it
+    /// back.
+    pub fn confirms(&self, way: &Entrance, rank: &Place) -> bool {
+        match way {
+            Entrance::ByAdmin => true,
+            Entrance::Invite(invite) => {
+                let closing = self.closing(invite);
+                closing.is_some_and(|closing| closing.is_decided && &closing.rank <= rank)
+            }
+        }
     }
 
     /// The last event of a device that counts, if the device is revoked.

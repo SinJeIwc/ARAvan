@@ -12,7 +12,7 @@ use std::sync::Arc;
 use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, GroupId,
+    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId,
     INVITE_TTL_MS, InviteError, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
     OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase, invite_key,
 };
@@ -52,6 +52,9 @@ pub enum CoreError {
     KeysLost,
     #[error("this needs the 24 words of the person")]
     PhraseNeeded,
+    /// The computer is cut off all the same.
+    #[error("only a more senior admin can undo this decision")]
+    StillStands,
     #[error("the text has the 24 words in it")]
     PhraseInText,
     #[error("the message or the person is not known")]
@@ -407,7 +410,8 @@ impl Core {
     /// Nobody can come in with this link any more. Any admin may do it, also
     /// with an invite of another one.
     pub async fn cancel_invite(&self, invite: EventId) -> Result<(), CoreError> {
-        self.write(None, Body::InviteRevoke { invite }).await?;
+        let invites = vec![(invite, None)];
+        self.write(None, Body::InviteClose { invites }).await?;
         Ok(())
     }
 
@@ -632,44 +636,63 @@ impl Core {
         Ok(self.node.decide(None, decision).await?)
     }
 
-    /// What our other computers have decided about the group and what still
-    /// holds, from the oldest to the newest.
-    pub async fn decisions_elsewhere(&self) -> Result<Vec<Decision>, CoreError> {
-        let me = self.user();
-        self.read(move |journal| journal.decisions_elsewhere(&me))
-            .await
+    /// What this person has decided about the group and what still holds, from the
+    /// oldest to the newest. Of our own decisions, only those from our other
+    /// computers.
+    pub async fn decisions_of(&self, user: UserId) -> Result<Vec<Decision>, CoreError> {
+        self.read(move |journal| journal.decisions_of(&user)).await
     }
 
-    /// It was not us who decided this, but the thief of that computer. So neither
-    /// this nor anything that was written there later counts.
-    pub async fn disown(&self, decision: &Decision, phrase: &str) -> Result<(), CoreError> {
-        let last_valid_seq = decision.seq.saturating_sub(1);
-        self.cut_off(decision.device, Some(last_valid_seq), Some(phrase))
-            .await
+    /// It was not the person who decided this, but the thief of that computer. So
+    /// neither this nor anything that was written there later counts. If we are
+    /// that person, this takes our phrase, otherwise it takes an admin.
+    pub async fn disown(&self, decision: &Decision, phrase: Option<&str>) -> Result<(), CoreError> {
+        let (id, last_valid_seq) = (decision.id, decision.seq.saturating_sub(1));
+        self.cut_off(
+            decision.author,
+            decision.device,
+            Some(last_valid_seq),
+            phrase,
+        )
+        .await?;
+        let stands =
+            move |journal: &mut Journal| journal.timeline().control_verdict(&id) == Some(Ok(()));
+        match self.node.journal(stands).await? {
+            true => Err(CoreError::StillStands),
+            false => Ok(()),
+        }
     }
 
     /// Cuts off a device after the last event that we have from it. If it is
     /// ours, this takes our phrase.
     pub async fn revoke(&self, device: DeviceId, phrase: Option<&str>) -> Result<(), CoreError> {
-        self.cut_off(device, None, phrase).await
+        let me = self.user();
+        let find = move |journal: &mut Journal| {
+            let owners: Vec<_> = journal.timeline().owners(&device).collect();
+            let ours = owners.iter().find(|owner| **owner == me);
+            ours.or(owners.first()).copied()
+        };
+        let user = self.node.journal(find).await?.ok_or(CoreError::Unknown)?;
+        self.cut_off(user, device, None, phrase).await
     }
 
     async fn cut_off(
         &self,
+        user: UserId,
         device: DeviceId,
         last_valid_seq: Option<u64>,
         phrase: Option<&str>,
     ) -> Result<(), CoreError> {
-        let me = self.user();
-        let find = move |journal: &mut Journal| {
-            let owners = journal.timeline().owners(&device);
-            owners.get(&me).or(owners.first()).copied()
-        };
-        let user = self.node.journal(find).await?.ok_or(CoreError::Unknown)?;
-        let owner = (user == me).then(|| self.owner(phrase)).transpose()?;
+        let is_ours = user == self.user();
+        let owner = is_ours.then(|| self.owner(phrase)).transpose()?;
         let revoke = move |journal: &mut Journal| {
-            let last = last_valid_seq.unwrap_or_else(|| journal.last_seq(&user, &device));
-            vec![journal.revocation(&user, device, last)]
+            let last_seq = || journal.last_seq(&user, &device);
+            vec![Body::DeviceRevoke {
+                user,
+                device,
+                last_valid_seq: last_valid_seq.unwrap_or_else(last_seq),
+                owner_sig: None,
+            }]
         };
         Ok(self.node.decide(owner, revoke).await?)
     }

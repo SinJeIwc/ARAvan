@@ -20,7 +20,7 @@
 | `aravan/event/v1` | `EventId` | устройства |
 | `aravan/device-cert/v1` | `GroupId ‖ UserId ‖ DeviceId` | человека |
 | `aravan/owner/v1` | `GroupId ‖ UserId ‖ DeviceId ‖ ms ‖ c ‖` решение | человека |
-| `aravan/pass/v2` | `EventId приглашения ‖ UserId` | приглашения |
+| `aravan/pass/v2` | `EventId приглашения ‖ UserId` гостя `‖ DeviceId` того, кто открывает дверь | приглашения |
 
 Вторая строка таблицы — это сертификат устройства (`DeviceCert`). Человек говорит им: «это устройство моё, и только в этой группе». Последней строкой новичок доказывает, что ссылка у него есть, об этом написано [здесь](joining.md).
 

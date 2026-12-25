@@ -111,6 +111,73 @@ async fn member_admits_while_the_admin_is_offline() {
     assert!(members_of(&borya).await.contains(&user));
 }
 
+/// Whom the programs of admins have seen come in, in the order of the history.
+async fn confirmed(node: &Node) -> Vec<EventId> {
+    let read = |journal: &mut Journal| {
+        let mut doors = vec![];
+        let look = |event: VerifiedEvent, status| match event.body() {
+            Ok(Body::InviteUsed { invites }) if status == Stored::Accepted => {
+                doors.extend(invites.into_iter().map(|(_, door)| door));
+            }
+            _ => {}
+        };
+        journal.store().for_each(look).unwrap();
+        doors
+    };
+    node.journal(read).await.unwrap()
+}
+
+/// Borya lets Vasya in while Anya, the admin, is offline. As soon as her program
+/// hears of it, nobody can say that it was someone else.
+#[tokio::test(flavor = "multi_thread")]
+async fn program_of_an_admin_confirms_the_guest() {
+    let mut members = group_of(2);
+    let first = known_invite(&mut members, 5);
+    let second = known_invite(&mut members, 6);
+    let group = members[0].journal.group();
+    let borya = members.pop().unwrap().start().await;
+    let vasya = newcomer(stranger(group), config()).await;
+    join(&vasya, &[&borya], How::Invite(first)).await.unwrap();
+    assert_eq!(confirmed(&borya).await, []);
+
+    let anya = members.pop().unwrap().start().await;
+    anya.dial(borya.addr()).await.unwrap();
+    eventually("the word of Anya", || async {
+        confirmed(&borya).await.len() == 1
+    })
+    .await;
+    // This time she hears of it at once.
+    let gena = newcomer(stranger(group), config()).await;
+    join(&gena, &[&borya], How::Invite(second)).await.unwrap();
+    for node in [&borya, &anya, &gena] {
+        eventually("the second word", || async {
+            confirmed(node).await.len() == 2
+        })
+        .await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(confirmed(&anya).await.len(), 2);
+}
+
+/// The program was closed right after it had let someone in.
+#[tokio::test(flavor = "multi_thread")]
+async fn guest_is_confirmed_at_the_next_start() {
+    let mut members = group_of(2);
+    let ticket = known_invite(&mut members, 5);
+    let borya = members.pop().unwrap();
+    let mut anya = members.pop().unwrap();
+    let user = stranger(borya.journal.group()).user();
+    let via = Admission::Invite(ticket.pass(user, borya.identity.device.id()));
+    let mut journal = borya.journal;
+    let door = Body::MemberAdd { user, via };
+    let door = journal
+        .write(&borya.identity, None, door, now_ms())
+        .unwrap();
+    copy(&journal, &mut anya.journal);
+    let anya = anya.start().await;
+    assert_eq!(confirmed(&anya).await, [door.id]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn newcomer_waits_for_someone_who_has_just_come_online() {
     let mut anya = group_of(1).pop().unwrap();

@@ -51,6 +51,11 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::PhraseNeeded => {
             "Для этого нужны твои 24 слова. Одного компьютера мало, его могли и украсть.".into()
         }
+        CoreError::StillStands => {
+            "Тот компьютер отключён, но само решение осталось в силе. Отменить его может только \
+             админ, который получил права раньше."
+                .into()
+        }
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
         CoreError::Screen(e) => screen(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
@@ -75,12 +80,16 @@ pub fn decision(decision: &Decision) -> String {
         },
         Body::DeviceRevoke { .. } => "отключение компьютера",
         Body::InviteCreate { .. } => "новое приглашение",
-        Body::InviteRevoke { .. } => "отмена приглашения",
+        Body::InviteUsed { .. } => "кто вошёл по приглашению",
+        Body::InviteClose { invites } => match invites.iter().all(|(_, door)| door.is_none()) {
+            true => "отмена приглашения",
+            false => "решение, кто вошёл по приглашению",
+        },
         _ => "изменение в группе",
     };
-    match &decision.about {
-        Some(name) => format!("{what}: {name}"),
-        None => what.into(),
+    match decision.about.join(", ") {
+        names if names.is_empty() => what.into(),
+        names => format!("{what}: {names}"),
     }
 }
 
@@ -168,6 +177,10 @@ fn node(error: &NodeError) -> String {
                 "Это приглашение и так не действует: тот, кто его сделал, больше не админ.".into()
             }
             Reject::AlreadyMember => "Этот человек уже в группе.".into(),
+            Reject::NotConfirmed => {
+                "Пока непонятно, как этот человек попал в группу. Удали его и пригласи заново."
+                    .into()
+            }
             Reject::NeedsOwnerKey => {
                 "Это человек решает за себя сам, для этого нужны его 24 слова.".into()
             }
@@ -335,6 +348,7 @@ mod tests {
             JournalError::LastAdmin,
             JournalError::Rejected(Reject::UnknownInvite),
             JournalError::Rejected(Reject::NotSenior),
+            JournalError::Rejected(Reject::NotConfirmed),
             JournalError::Rejected(Reject::InviteUsed),
             JournalError::Rejected(Reject::InviteRevoked),
         ];
@@ -349,6 +363,7 @@ mod tests {
             CoreError::FileBlocked,
             CoreError::NoFile,
             CoreError::PhraseNeeded,
+            CoreError::StillStands,
             IdentityError::Damaged.into(),
             IdentityError::BadPhrase.into(),
             JoinError::Unreachable.into(),

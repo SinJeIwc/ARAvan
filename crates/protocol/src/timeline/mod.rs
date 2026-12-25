@@ -10,17 +10,19 @@
 
 mod claim;
 mod cuts;
+mod doors;
 mod standing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::body::{Admission, Body, Guests, MAX_GUESTS, Role, Seen, is_control_kind};
+use crate::body::{Admission, Body, Role, Seen, is_control_kind};
 use crate::event::{EventContent, VerifiedEvent};
 use crate::ids::{DeviceId, EventId, GroupId, UserId};
 use crate::invite::Pass;
 use claim::Claim;
 pub use cuts::Place;
-use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Reach, Turn};
+use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Start, Turn};
+use doors::{Closing, Door, Entrance};
 use standing::{OwnWords, Standings};
 
 /// Devices of one person over the whole life of the group, revoked ones
@@ -72,6 +74,8 @@ pub enum Reject {
     InviteRevoked,
     #[error("the invite is not in the history")]
     UnknownInvite,
+    #[error("no senior admin has confirmed how this person came in")]
+    NotConfirmed,
     #[error("only the author may do this")]
     NotAuthor,
     #[error("the event needs a channel")]
@@ -112,9 +116,14 @@ pub struct Invite {
     pub expires_ms: u64,
     /// Who has come in with it.
     pub guest: Option<UserId>,
-    /// Which event of which device has let them in.
-    door: Option<(DeviceId, u64)>,
-    at: Place,
+    door: Option<Door>,
+}
+
+impl Invite {
+    /// The event that has let the guest in.
+    pub fn door(&self) -> Option<EventId> {
+        self.door.map(|door| door.id)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,6 +134,8 @@ pub struct Timeline {
     ranks: BTreeMap<UserId, Place>,
     /// From when to when those who no longer are used to be admins.
     past_ranks: BTreeMap<UserId, Vec<(Place, Place)>>,
+    /// Every way the members have come in since they were out the last time.
+    entrances: BTreeMap<UserId, BTreeSet<Entrance>>,
     standings: Standings,
     /// Everyone who has ever been a member. Kept after they leave: their old
     /// messages still count, and a revoked device stays revoked if they return.
@@ -178,6 +189,7 @@ impl Timeline {
             members: BTreeMap::new(),
             ranks: BTreeMap::new(),
             past_ranks: BTreeMap::new(),
+            entrances: BTreeMap::new(),
             standings: Standings::default(),
             changes: BTreeMap::new(),
             devices: BTreeMap::new(),
@@ -286,29 +298,13 @@ impl Timeline {
         if invite.guest.is_some() {
             return Err(Reject::InviteUsed);
         }
-        if self.cuts.closes(id, invite, None) {
-            return Err(Reject::InviteRevoked);
+        if let Some(closing) = self.cuts.closing(id) {
+            return Err(closing.reason());
         }
         if !self.ranks.contains_key(&invite.author) {
             return Err(Reject::BadInvite);
         }
         Ok(())
-    }
-
-    /// Those who have come in with the invites of this person. Or only with the
-    /// invites made on one device of theirs, without those whom the device itself
-    /// has let in after this event.
-    pub fn guests(&self, user: &UserId, device: Option<(DeviceId, u64)>) -> Guests {
-        let is_from = |invite: &Invite, (device, last): (DeviceId, u64)| {
-            let is_later = |(door, seq)| door == device && seq > last;
-            invite.device == device && !invite.door.is_some_and(is_later)
-        };
-        let made = |invite: &Invite| {
-            invite.author == *user && device.is_none_or(|from| is_from(invite, from))
-        };
-        let made = self.invites.iter().filter(|(_, invite)| made(invite));
-        let guests = made.filter_map(|(id, invite)| Some((*id, invite.guest?)));
-        guests.take(MAX_GUESTS).collect()
     }
 
     /// `None` for events that are not control events or were not in `build`.
@@ -352,8 +348,9 @@ impl Timeline {
             if !(first && own && claim.is_signed) {
                 return Err(Reject::BadGenesis);
             }
-            self.standings.add(author);
-            self.standings.promote(&author, at);
+            self.standings.add(author, Entrance::ByAdmin);
+            self.standings.promote(&author, at, |_| true);
+            self.let_in(author, Entrance::ByAdmin);
             self.set_member(at, author, Role::Admin, false);
             return Ok(());
         }
@@ -365,9 +362,9 @@ impl Timeline {
             Body::DeviceRevoke {
                 device,
                 last_valid_seq,
-                guests,
                 owner_sig: Some(_),
-            } => return self.revoke_own(claim, at, *device, *last_valid_seq, guests),
+                ..
+            } => return self.revoke_own(claim, at, *device, *last_valid_seq),
             Body::MemberAdd {
                 user,
                 via: Admission::Invite(pass),
@@ -390,41 +387,34 @@ impl Timeline {
         let leaves = matches!(body, Body::MemberRemove { user, .. } if *user == author);
         if !is_admin && !leaves {
             return match body {
-                Body::DeviceRevoke { device, .. } if self.owns(&author, device) => {
-                    Err(Reject::NeedsOwnerKey)
-                }
+                Body::DeviceRevoke { user, .. } if *user == author => Err(Reject::NeedsOwnerKey),
                 _ => Err(Reject::NotAdmin),
             };
         }
 
         match body {
             Body::DeviceRevoke {
+                user,
                 device,
                 last_valid_seq,
-                guests,
                 ..
             } => {
-                let owners = self.owners(device);
-                if owners.contains(&author) {
+                if *user == author {
                     return Err(Reject::NeedsOwnerKey);
                 }
-                for owner in &owners {
-                    self.require_senior(&author, owner)?;
-                }
-                for &owner in &owners {
-                    let cut = DeviceCut {
-                        reach: self.reach(&author, &owner),
-                        last_valid_seq: *last_valid_seq,
-                        guests: guests.clone(),
-                    };
-                    self.decide(claim, Cut::Device(owner, *device, cut));
-                }
-                if !owners.iter().any(|owner| self.changes.contains_key(owner)) {
-                    return Err(Reject::BadDevice);
+                self.require_senior(&author, user)?;
+                let cut = DeviceCut {
+                    start: self.start(&author, user),
+                    last_valid_seq: *last_valid_seq,
+                };
+                self.decide(claim, Cut::Device(*user, *device, cut));
+                if !self.changes.contains_key(user) {
+                    return Err(Reject::NotMember);
                 }
             }
             Body::MemberAdd { user, .. } => {
-                self.standings.add(*user);
+                self.standings.add(*user, Entrance::ByAdmin);
+                self.let_in(*user, Entrance::ByAdmin);
                 if self.members.contains_key(user) {
                     return Err(Reject::AlreadyMember);
                 }
@@ -441,6 +431,7 @@ impl Timeline {
                     return Err(Reject::NotMember);
                 }
                 if self.members.remove(user).is_some() {
+                    self.entrances.remove(user);
                     self.end_rank(at, *user);
                     self.record(at, *user, Status::NotMember);
                 }
@@ -463,11 +454,18 @@ impl Timeline {
                 role: role @ Role::Admin,
                 ..
             } => {
-                self.standings.promote(user, at);
+                let rank = &self.ranks[&author];
+                let is_confirmed = |way: &Entrance| self.cuts.confirms(way, rank);
+                self.standings.promote(user, at, is_confirmed);
                 let member = self.members.get(user).ok_or(Reject::NotMember)?;
                 // Otherwise the only admin left could be unable to act.
                 if member.suspended {
                     return Err(Reject::AdminCannotBeSuspended);
+                }
+                // Or someone junior to them could say that it was not them who had
+                // come in, and take away all they have decided.
+                if member.role != Role::Admin && !self.entrances[user].iter().any(is_confirmed) {
+                    return Err(Reject::NotConfirmed);
                 }
                 self.set_member(at, *user, *role, false);
             }
@@ -503,13 +501,15 @@ impl Timeline {
                     expires_ms: *expires_ms,
                     guest: None,
                     door: None,
-                    at: at.clone(),
                 };
                 self.invites.insert(claim.event.id, invite);
             }
-            Body::InviteRevoke { invite } => {
-                let rank = self.ranks[&author].clone();
-                self.decide(claim, Cut::Invite(*invite, rank));
+            Body::InviteUsed { invites } => {
+                let invites = invites.iter().map(|(id, door)| (*id, Some(*door)));
+                self.close_invites(claim, at, invites, false);
+            }
+            Body::InviteClose { invites } => {
+                self.close_invites(claim, at, invites.iter().copied(), true);
             }
             _ => unreachable!("build passes only control events, the rest is handled above"),
         }
@@ -539,7 +539,6 @@ impl Timeline {
         at: &Place,
         device: DeviceId,
         last_valid_seq: u64,
-        guests: &Guests,
     ) -> Result<(), Reject> {
         let owner = claim.event.content.author;
         if !claim.is_by_owner {
@@ -548,8 +547,7 @@ impl Timeline {
         if !self.changes.contains_key(&owner) {
             return Err(Reject::NotMember);
         }
-        let is_from = claim.event.content.device;
-        if !self.is_registered(&owner, &is_from) || !self.owns(&owner, &device) {
+        if !self.is_registered(&owner, &claim.event.content.device) {
             return Err(Reject::BadDevice);
         }
         let past = self.past_ranks.get(&owner).into_iter().flatten();
@@ -565,9 +563,8 @@ impl Timeline {
             None => Turn::Nobody,
         };
         let cut = DeviceCut {
-            reach: Reach { start, rank: None },
+            start,
             last_valid_seq,
-            guests: guests.clone(),
         };
         self.decisions.push(Decision {
             id: claim.event.id,
@@ -599,26 +596,31 @@ impl Timeline {
         if !self.owns(&author, &device) {
             return Err(Reject::BadDevice);
         }
-        let invite = self.invites.get(&pass.invite);
+        let id = claim.event.id;
+        let invite = self.invites.get_mut(&pass.invite);
         let invite = invite.ok_or(Reject::UnknownInvite)?;
-        if !claim.is_signed || !self.ranks.contains_key(&invite.author) {
+        if !claim.is_signed {
             return Err(Reject::BadInvite);
         }
-        if hlc.ms > invite.expires_ms {
-            return Err(Reject::InviteExpired);
+        match self.cuts.closing(&pass.invite) {
+            // As good as if the admin had added the person.
+            Some(closing) if closing.door == Some(id) => {}
+            Some(closing) => return Err(closing.reason()),
+            None if !self.ranks.contains_key(&invite.author) => return Err(Reject::BadInvite),
+            None if hlc.ms > invite.expires_ms => return Err(Reject::InviteExpired),
+            None if invite.guest.is_some() => return Err(Reject::InviteUsed),
+            None => {}
         }
-        if invite.guest.is_some() {
-            return Err(Reject::InviteUsed);
-        }
-        if self.cuts.closes(&pass.invite, invite, Some((&user, at))) {
-            return Err(Reject::InviteRevoked);
-        }
-        if let Some(invite) = self.invites.get_mut(&pass.invite) {
-            invite.guest = Some(user);
-            invite.door = Some((device, seq));
-        }
+        invite.guest = Some(user);
+        invite.door = Some(Door {
+            id,
+            author,
+            device,
+            seq,
+        });
         self.doors.insert((author, device));
-        self.standings.add(user);
+        self.standings.add(user, Entrance::Invite(pass.invite));
+        self.let_in(user, Entrance::Invite(pass.invite));
         // The invite is spent all the same. Otherwise this person could leave
         // "before that" and throw out whoever has come in with it since.
         if self.members.contains_key(&user) {
@@ -648,10 +650,30 @@ impl Timeline {
             Some(rank) => self.standings.own_words(&user, &rank),
             None => OwnWords::Stand,
         };
-        let reach = self.reach(&author, &user);
-        let cut = PersonCut::new(at, reach, seen, own_words);
+        let start = self.start(&author, &user);
+        let cut = PersonCut::new(at, start, seen, own_words);
         self.decide(claim, Cut::Person(user, cut));
         Ok(())
+    }
+
+    fn close_invites(
+        &mut self,
+        claim: &Claim,
+        at: &Place,
+        invites: impl Iterator<Item = (EventId, Option<EventId>)>,
+        is_decided: bool,
+    ) {
+        let EventContent { author, device, .. } = claim.event.content;
+        let closing = |door| Closing {
+            door,
+            is_decided,
+            author,
+            device,
+            rank: self.ranks[&author].clone(),
+            at: at.clone(),
+        };
+        let closings = invites.map(|(id, door)| (id, closing(door))).collect();
+        self.decide(claim, Cut::Invites(closings));
     }
 
     fn decide(&mut self, claim: &Claim, cut: Cut) {
@@ -675,14 +697,11 @@ impl Timeline {
         rank.filter(|_| author != user).cloned()
     }
 
-    fn reach(&self, author: &UserId, user: &UserId) -> Reach {
+    fn start(&self, author: &UserId, user: &UserId) -> Start {
         let rank = self.ranks.get(author);
         let past = self.past_ranks.get(user).into_iter().flatten();
         let senior = past.filter(|(since, _)| rank.is_none_or(|rank| since < rank));
-        Reach {
-            start: senior.map(|(_, until)| until).max().cloned(),
-            rank: self.rank_over(author, user),
-        }
+        senior.map(|(_, until)| until).max().cloned()
     }
 
     /// Fails if `user` has been an admin for longer than the author. Otherwise
@@ -695,10 +714,17 @@ impl Timeline {
         }
     }
 
+    /// Whoever has ever used this device, also if it is revoked or if they are not
+    /// in the group any more.
+    pub fn owners(&self, device: &DeviceId) -> impl Iterator<Item = UserId> {
+        let everyone = self.devices.iter();
+        let owners = everyone.filter(|(_, devices)| devices.contains_key(device));
+        owners.map(|(user, _)| *user)
+    }
+
     /// Whether the device is or was registered to anyone.
     pub fn knows_device(&self, device: &DeviceId) -> bool {
-        let mut everyone = self.devices.values();
-        everyone.any(|devices| devices.contains_key(device))
+        self.owners(device).next().is_some()
     }
 
     /// Whether events of this device are a part of the history. It does not depend
@@ -708,7 +734,9 @@ impl Timeline {
         devices.is_some_and(|devices| devices.contains_key(device))
     }
 
-    fn is_registered(&self, user: &UserId, device: &DeviceId) -> bool {
+    /// Whether the device has a certificate of this person and is within their
+    /// limit.
+    pub fn is_registered(&self, user: &UserId, device: &DeviceId) -> bool {
         let devices = self.registered.get(user);
         devices.is_some_and(|devices| devices.contains_key(device))
     }
@@ -717,10 +745,8 @@ impl Timeline {
         self.certified.contains(&(*user, *device))
     }
 
-    /// Those who have ever claimed this device, even if they are not members.
-    pub fn owners(&self, device: &DeviceId) -> BTreeSet<UserId> {
-        let certified = self.certified.iter().filter(|(_, d)| d == device);
-        certified.map(|(user, _)| *user).collect()
+    fn let_in(&mut self, user: UserId, way: Entrance) {
+        self.entrances.entry(user).or_default().insert(way);
     }
 
     fn set_member(&mut self, at: &Place, user: UserId, role: Role, suspended: bool) {

@@ -41,15 +41,15 @@ async fn is_cut_off(node: &Node, device: DeviceId) {
 async fn revoked_device_that_came_through_the_side_door_is_cut_off() {
     let mut members = group_of(2);
     let borya = members.pop().unwrap();
-    let device = borya.identity.device.id();
+    let (user, device) = (borya.identity.user(), borya.identity.device.id());
     let thief = borya.start().await;
     let anya = members.pop().unwrap().start().await;
     join(&thief, &[&anya], by_certificate()).await.unwrap();
     assert_eq!(anya.connected(), [device]);
     let revoke = Body::DeviceRevoke {
+        user,
         device,
         last_valid_seq: 1,
-        guests: vec![],
         owner_sig: None,
     };
     anya.write(None, revoke).await.unwrap();

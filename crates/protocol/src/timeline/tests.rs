@@ -30,8 +30,8 @@ struct World {
     group: GroupId,
     people: Vec<Actor>,
     links: Vec<Ticket>,
-    /// Who was let in with what, whether that counts or not.
-    doors: Guests,
+    /// Who has let someone in with what, whether that counts or not.
+    doors: Vec<(EventId, EventId)>,
     events: Vec<VerifiedEvent>,
 }
 
@@ -115,18 +115,12 @@ impl World {
             true => number.min(target.seq()),
             false => number,
         };
-        let guests = match number % 2 {
-            _ if powers.honest => self.timeline().guests(&user, None),
-            0 => vec![],
-            _ => self.doors.clone(),
-        };
         let seen = Seen {
             devices: match number % 4 {
                 0 => vec![],
                 1 => self.heads(user),
                 _ => vec![(device, number)],
             },
-            guests: guests.clone(),
         };
         let owner_sig = None;
         let has_key = (powers.keys)(who);
@@ -144,9 +138,9 @@ impl World {
                 owner_sig,
             },
             3 => Body::DeviceRevoke {
+                user,
                 device,
                 last_valid_seq: number,
-                guests,
                 owner_sig,
             },
             4 => Body::MemberAdd {
@@ -169,10 +163,10 @@ impl World {
                 let Some(link) = known.get(number as usize % known.len().max(1)) else {
                     return;
                 };
-                self.doors.push((link.invite, user));
+                let door = self.people[who].device.id();
                 Body::MemberAdd {
                     user,
-                    via: Admission::Invite(link.pass(user)),
+                    via: Admission::Invite(link.pass(user, door)),
                 }
             }
             9 | 10 => {
@@ -181,9 +175,20 @@ impl World {
                 self.events.push(created);
                 return;
             }
-            11 if !self.links.is_empty() => Body::InviteRevoke {
-                invite: self.links[number as usize % self.links.len()].invite,
-            },
+            11 if !self.links.is_empty() => {
+                let number = number as usize;
+                let invite = self.links[number % self.links.len()].invite;
+                let doors = self.doors.iter().filter(|(used, _)| *used == invite);
+                let doors: Vec<_> = doors.map(|(_, door)| *door).collect();
+                match (doors.get(number % (doors.len() + 1)), second % 2) {
+                    (Some(door), 0) => Body::InviteUsed {
+                        invites: vec![(invite, *door)],
+                    },
+                    (door, _) => Body::InviteClose {
+                        invites: vec![(invite, door.copied())],
+                    },
+                }
+            }
             // Leaves, or says that a computer of theirs was stolen.
             _ => {
                 let own = &self.people[who];
@@ -192,9 +197,9 @@ impl World {
                 });
                 match other {
                     Some(other) if number % 3 != 0 => Body::DeviceRevoke {
+                        user: own.user.id(),
                         device: other.device.id(),
                         last_valid_seq: number,
-                        guests,
                         owner_sig,
                     },
                     _ => Body::MemberRemove {
@@ -205,15 +210,69 @@ impl World {
                 }
             }
         };
-        let hlc = Hlc {
+        let hlc = |c| Hlc {
             ms: second * 1_000,
-            c: 0,
+            c,
+        };
+        // The program has not been changed so much that it forgets the invites.
+        let me = self.people[who].user.id();
+        if powers.honest || second % 3 != 0 {
+            let t = self.timeline();
+            for body in t.about_invites(&self.events, &me, Some(&body)) {
+                let who = &mut self.people[who];
+                self.events
+                    .push(who.emit_at(self.group, None, body, hlc(0)));
+            }
+        }
+        let used = match &body {
+            Body::MemberAdd {
+                via: Admission::Invite(pass),
+                ..
+            } => Some(pass.invite),
+            _ => None,
+        };
+        let is_own = match &body {
+            Body::DeviceRevoke { user, .. }
+            | Body::MemberRemove { user, .. }
+            | Body::MemberRole { user, .. } => *user == me,
+            _ => false,
         };
         let who = &mut self.people[who];
-        self.events.push(match has_key {
-            true => who.declare_at(self.group, body, hlc),
-            false => who.emit_at(self.group, None, body, hlc),
-        });
+        let event = match has_key && is_own {
+            true => who.declare_at(self.group, body, hlc(1)),
+            false => who.emit_at(self.group, None, body, hlc(1)),
+        };
+        self.doors.extend(used.map(|invite| (invite, event.id)));
+        self.events.push(event);
+    }
+
+    /// The program of the founder says who has come in, and the founder cancels
+    /// all the invites that nobody has used. False if they have no computer left
+    /// to say it from.
+    fn close_all_invites(&mut self) -> bool {
+        let t = self.timeline();
+        let is_good = |who: &&mut Actor| {
+            let (user, device) = (who.user.id(), who.device.id());
+            t.ranks.contains_key(&user) && t.device_ok(&user, &device, u64::MAX)
+        };
+        let own = self
+            .people
+            .iter_mut()
+            .filter(|who| who.user.id() == user(0));
+        let Some(founder) = own.into_iter().find(is_good) else {
+            return false;
+        };
+        let unused = t.invites.iter().filter(|(_, invite)| invite.door.is_none());
+        let cancel = Body::InviteClose {
+            invites: unused.map(|(id, _)| (*id, None)).collect(),
+        };
+        let mut say = t.about_invites(&self.events, &founder.user.id(), None);
+        say.push(cancel);
+        for body in say {
+            self.events
+                .push(founder.emit(self.group, None, body, 90_000));
+        }
+        true
     }
 }
 
@@ -302,25 +361,21 @@ proptest! {
         prop_assert!(t.device_ok(&user(0), &world.people[0].device.id(), u64::MAX));
     }
 
-    /// Whoever has never been an admin decides only about themselves.
+    /// Whoever has never been an admin decides only about themselves, even if
+    /// they know all the links that have ever been used.
     #[test]
     fn a_member_changes_nothing_for_the_others(before in moves(None), after in moves(3..5)) {
         let mut world = World::new();
-        let liars = [user(3), user(4)];
         let is_promotion = |step: &Move| step.1 == 1 && (3..5).contains(&step.2);
         let before: Vec<_> = before.into_iter().filter(|step| !is_promotion(step)).collect();
         world.act(&before, &EVERYTHING);
+        if !world.close_all_invites() {
+            return Ok(());
+        }
         let t = world.timeline();
-        let used = |link: &Ticket| {
-            let invite = t.invites.get(&link.invite);
-            invite.and_then(|invite| invite.guest).is_some_and(|guest| liars.contains(&guest))
-        };
-        // Whoever has a link may let someone in: that is what it is for.
-        let is_door = |step: &Move| matches!(step.1, 7 | 8) && !(3..5).contains(&step.2);
-        let after: Vec<_> = after.into_iter().filter(|step| !is_door(step)).collect();
-        world.act(&after, &Powers { links: &used, ..EVERYTHING });
+        world.act(&after, &EVERYTHING);
         let after = world.timeline();
-        for n in [0, 1, 2, 5].into_iter().filter(|n| t.changes.contains_key(&user(*n))) {
+        for n in [0, 1, 2, 5] {
             prop_assert_eq!(t.changes.get(&user(n)), after.changes.get(&user(n)));
             prop_assert_eq!(t.devices.get(&user(n)), after.devices.get(&user(n)));
             prop_assert_eq!(t.ranks.get(&user(n)), after.ranks.get(&user(n)));
@@ -339,15 +394,16 @@ proptest! {
             past.chain(t.ranks.get(&user)).min().cloned()
         };
         let Some(rank) = ranks(user(2)) else { return Ok(()) };
-        let known = |link: &Ticket| {
-            let invite = t.invites.get(&link.invite);
-            invite.is_none_or(|invite| invite.author == user(2))
-        };
-        world.act(&after, &Powers { links: &known, ..EVERYTHING });
+        world.act(&after, &EVERYTHING);
         let after = world.timeline();
-        for (senior, _) in t.ranks.iter().filter(|(_, since)| **since < rank) {
-            prop_assert_eq!(t.ranks.get(senior), after.ranks.get(senior));
-            prop_assert_eq!(t.changes.get(senior), after.changes.get(senior));
+        for (senior, since) in t.ranks.iter().filter(|(_, since)| **since < rank) {
+            prop_assert_eq!(Some(since), after.ranks.get(senior));
+            // Before that they may turn out to have been a member for longer.
+            let since_then = |t: &Timeline| {
+                let changes = t.changes[senior].iter().filter(|(at, _)| at >= since);
+                changes.cloned().collect::<Vec<_>>()
+            };
+            prop_assert_eq!(since_then(&t), since_then(&after));
             prop_assert_eq!(t.devices.get(senior), after.devices.get(senior));
         }
     }
@@ -368,15 +424,14 @@ proptest! {
         let (seq, seed) = (world.people[who].seq(), PEOPLE[who].0);
         if is_theft {
             let mut owner = Actor::new(seed, 90);
-            let device = world.people[who].device.id();
             let revoke = Body::DeviceRevoke {
-                device,
+                user: target,
+                device: world.people[who].device.id(),
                 last_valid_seq: seq,
-                guests: known.guests(&target, Some((device, seq))),
                 owner_sig: None,
             };
             world.events.push(owner.add_device(g, 100_000));
-            world.events.push(owner.declare(g, revoke, 100_001));
+            owner.decide(g, &mut world.events, revoke, 100_001);
         } else {
             // Someone who has once been above the founder keeps their own words.
             // See "What cannot be closed" in docs/protocol/group.md.
@@ -385,10 +440,9 @@ proptest! {
             }
             let seen = Seen {
                 devices: world.heads(target),
-                guests: known.guests(&target, None),
             };
             let remove = Body::MemberRemove { user: target, seen, owner_sig: None };
-            world.events.push(world.people[0].emit(g, None, remove, 100_000));
+            world.people[0].decide(g, &mut world.events, remove, 100_000);
         }
         // The founder may have left. Then there is nobody to remove others.
         let decided = world.timeline();
@@ -397,6 +451,18 @@ proptest! {
             return Ok(());
         }
         let count = world.events.len();
+        // Nobody else than an admin can close an invite.
+        let decider = if is_theft { target } else { user(0) };
+        let is_closed = |id: &EventId| decided.cuts.closing(id).is_some();
+        if decided.ranks.contains_key(&decider) {
+            let device = world.people[who].device.id();
+            let theirs = decided.invites.iter().filter(|(_, invite)| {
+                invite.author == target && (!is_theft || invite.device == device)
+            });
+            for (id, _) in theirs {
+                prop_assert!(is_closed(id));
+            }
+        }
 
         // A thief does not have the key that certifies devices.
         if has_new_device && !is_theft {
@@ -404,20 +470,11 @@ proptest! {
             world.events.push(world.people[who].add_device(g, 500));
         }
         let after: Vec<_> = after.into_iter().map(|step| (who, step.1, step.2, step.3, step.4)).collect();
-        let own = |link: &Ticket| {
-            let invite = known.invites.get(&link.invite);
-            invite.is_none_or(|invite| invite.author == target)
+        // An invite that is still open lets in whoever has the link.
+        let closed = |link: &Ticket| {
+            !decided.invites.contains_key(&link.invite) || is_closed(&link.invite)
         };
-        world.act(&after, &Powers { keys: &|_| !is_theft, links: &own, honest: false });
-        // They may say that a known guest came in a little earlier.
-        let is_known_guest = |event: &VerifiedEvent| match event.body() {
-            Ok(Body::MemberAdd { user, via: Admission::Invite(pass) }) => {
-                known.guests(&target, None).contains(&(pass.invite, user))
-            }
-            _ => false,
-        };
-        let after = world.events.split_off(count);
-        world.events.extend(after.into_iter().filter(|event| !is_known_guest(event)));
+        world.act(&after, &Powers { keys: &|_| !is_theft, links: &closed, honest: false });
         let t = world.timeline();
         prop_assert_eq!(&t.members, &decided.members);
         prop_assert_eq!(&t.changes, &decided.changes);

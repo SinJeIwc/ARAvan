@@ -17,13 +17,13 @@ pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
-/// How many people one admin can have invited.
-pub const MAX_GUESTS: usize = 256;
+/// Invites closed by one event. Whoever has more to close writes several.
+pub const MAX_CLOSINGS: usize = 128;
 /// Avatars are sent whole and kept by everyone, so they have to be small.
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 19] = [
+pub const KINDS: [&str; 20] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -32,7 +32,8 @@ pub const KINDS: [&str; 19] = [
     "member.role",
     "member.suspend",
     "invite.create",
-    "invite.revoke",
+    "invite.used",
+    "invite.close",
     "channel.create",
     "channel.rename",
     "channel.delete",
@@ -102,8 +103,10 @@ pub struct Attachment {
     pub pixels: Option<(u32, u32)>,
 }
 
-/// Who has come in with which invite.
-pub type Guests = Vec<(EventId, UserId)>;
+/// Invites, and the `member.add` that has let someone in with each of them.
+pub type Uses = Vec<(EventId, EventId)>;
+/// The same, or `None` if nobody comes in with the invite.
+pub type Closings = Vec<(EventId, Option<EventId>)>;
 
 /// What an admin knew about a person when they decided about them. Whatever is
 /// not here comes after the decision, even if its time says otherwise.
@@ -111,9 +114,6 @@ pub type Guests = Vec<(EventId, UserId)>;
 pub struct Seen {
     /// The last event of every device.
     pub devices: Vec<(DeviceId, u64)>,
-    /// Those who have come in with an invite of this person. Nobody else comes
-    /// in with one any more.
-    pub guests: Guests,
 }
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
@@ -127,12 +127,12 @@ pub enum Body {
     DeviceAdd {
         cert: DeviceCert,
     },
-    /// Events of the device after `last_valid_seq` do not count, and nobody but
-    /// `guests` comes in with an invite that was made on it.
+    /// What this person has written on the device after `last_valid_seq` does not
+    /// count.
     DeviceRevoke {
+        user: UserId,
         device: DeviceId,
         last_valid_seq: u64,
-        guests: Guests,
         /// See [`Body::sign_by_owner`]. An admin revokes the device of someone
         /// else without it.
         owner_sig: Option<Signature>,
@@ -166,9 +166,16 @@ pub enum Body {
         key: [u8; 32],
         expires_ms: u64,
     },
-    /// Nobody comes in with this invite, not even whoever already has.
-    InviteRevoke {
-        invite: EventId,
+    /// The program of an admin has seen who has come in with these invites. From
+    /// then on they are of no use to anyone else, whatever time is on the event
+    /// that lets them in. If admins have seen different things, the first is right.
+    InviteUsed {
+        invites: Uses,
+    },
+    /// An admin decides who comes in with these invites, whatever anyone has seen.
+    /// The most senior one is right, and what they have said last.
+    InviteClose {
+        invites: Closings,
     },
     ChannelCreate {
         name: String,
@@ -330,7 +337,8 @@ impl Body {
                 | Body::MemberRole { .. }
                 | Body::MemberSuspend { .. }
                 | Body::InviteCreate { .. }
-                | Body::InviteRevoke { .. }
+                | Body::InviteUsed { .. }
+                | Body::InviteClose { .. }
         )
     }
 
@@ -361,15 +369,13 @@ impl Body {
             }
             Body::MemberRemove { seen, .. }
             | Body::MemberRole { seen, .. }
-            | Body::MemberSuspend { seen, .. } => {
-                limit("devices", seen.devices.len(), MAX_DEVICES)?;
-                limit("guests", seen.guests.len(), MAX_GUESTS)
-            }
-            Body::DeviceRevoke { guests, .. } => limit("guests", guests.len(), MAX_GUESTS),
+            | Body::MemberSuspend { seen, .. } => limit("devices", seen.devices.len(), MAX_DEVICES),
+            Body::InviteUsed { invites } => limit("invites", invites.len(), MAX_CLOSINGS),
+            Body::InviteClose { invites } => limit("invites", invites.len(), MAX_CLOSINGS),
             Body::DeviceAdd { .. }
+            | Body::DeviceRevoke { .. }
             | Body::MemberAdd { .. }
             | Body::InviteCreate { .. }
-            | Body::InviteRevoke { .. }
             | Body::ChannelDelete
             | Body::MessageDelete { .. }
             | Body::FileBlock { .. }
@@ -381,7 +387,7 @@ impl Body {
 
 /// Tells a control event apart even if its body cannot be decoded.
 pub fn is_control_kind(kind: &str) -> bool {
-    KINDS[..9].contains(&kind)
+    KINDS[..10].contains(&kind)
 }
 
 fn has_target(kind: &str) -> bool {
@@ -470,7 +476,8 @@ mod tests {
                 "member.role",
                 "member.suspend",
                 "invite.create",
-                "invite.revoke",
+                "invite.used",
+                "invite.close",
                 "channel.create",
                 "channel.rename",
                 "channel.delete",
@@ -496,7 +503,7 @@ mod tests {
 
     #[test]
     fn unknown_kind_or_newer_schema_is_unknown() {
-        let sealed = sample_bodies()[12].seal(SALT).unwrap();
+        let sealed = sample_bodies()[13].seal(SALT).unwrap();
         for bytes in [Some(&sealed.bytes[..]), None] {
             let kind = Body::open("poll.create", EVENT_SCHEMA_V, None, bytes);
             assert_eq!(kind.unwrap(), Body::Unknown);
@@ -539,14 +546,12 @@ mod tests {
             mentions: vec![],
             attachments: vec![file],
         };
-        let seen = |devices, guests| Seen {
-            devices: vec![(DeviceId([2; 32]), 1); devices],
-            guests: vec![(target, UserId([1; 32])); guests],
-        };
-        let suspend = |seen| Body::MemberSuspend {
+        let suspend = |devices| Body::MemberSuspend {
             user: UserId([1; 32]),
             suspended: true,
-            seen,
+            seen: Seen {
+                devices: vec![(DeviceId([2; 32]), 1); devices],
+            },
         };
         let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
             text: "a".repeat(text),
@@ -588,13 +593,12 @@ mod tests {
             }),
             pair("name", MAX_FILE_NAME_BYTES, &|n| with(file(n, 0))),
             pair("mime", MAX_MIME_BYTES, &|n| with(file(0, n))),
-            pair("devices", MAX_DEVICES, &|n| suspend(seen(n, 0))),
-            pair("guests", MAX_GUESTS, &|n| suspend(seen(0, n))),
-            pair("guests", MAX_GUESTS, &|n| Body::DeviceRevoke {
-                device: DeviceId([2; 32]),
-                last_valid_seq: 1,
-                guests: seen(0, n).guests,
-                owner_sig: None,
+            pair("devices", MAX_DEVICES, &suspend),
+            pair("invites", MAX_CLOSINGS, &|n| Body::InviteUsed {
+                invites: vec![(target, target); n],
+            }),
+            pair("invites", MAX_CLOSINGS, &|n| Body::InviteClose {
+                invites: vec![(target, Some(target)); n],
             }),
         ]
     }
@@ -643,10 +647,7 @@ mod tests {
         }
         let leave = |devices| Body::MemberRemove {
             user: owner.id(),
-            seen: Seen {
-                devices,
-                guests: vec![],
-            },
+            seen: Seen { devices },
             owner_sig: None,
         };
         let mut signed = leave(vec![]).sign_by_owner(&owner, group, device, hlc);

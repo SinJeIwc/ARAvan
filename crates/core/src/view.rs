@@ -87,16 +87,18 @@ pub struct OpenInvite {
     pub expires_ms: u64,
 }
 
-/// Something that was decided about the group on another computer of ours.
+/// Something that was decided about the group.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Decision {
+    pub id: EventId,
+    pub author: UserId,
     pub device: DeviceId,
     /// The place in the log of that computer: it can be cut off before this.
     pub seq: u64,
     pub at_ms: u64,
     pub what: Body,
-    /// The name of the person it is about.
-    pub about: Option<String>,
+    /// The names of those it is about.
+    pub about: Vec<String>,
 }
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
@@ -221,27 +223,35 @@ impl Journal {
         Ok(self.store().keep_only(&self.avatars()?)?)
     }
 
-    /// See [`Core::decisions_elsewhere`](crate::Core::decisions_elsewhere).
-    pub fn decisions_elsewhere(&self, me: &UserId) -> Result<Vec<Decision>, JournalError> {
+    /// See [`Core::decisions_of`](crate::Core::decisions_of).
+    pub fn decisions_of(&self, author: &UserId) -> Result<Vec<Decision>, JournalError> {
         let profiles = self.profiles()?;
         let name = |user: &UserId| match profiles.get(user) {
             Some((name, _)) => name.clone(),
             None => short_id(user),
         };
-        let decisions = self.control_elsewhere(me).filter_map(|event| {
+        let decisions = self.control_elsewhere(author).filter_map(|event| {
             let what = event.body().ok()?;
-            let about = match &what {
+            let about: Vec<UserId> = match &what {
                 Body::MemberAdd { user, .. }
                 | Body::MemberRemove { user, .. }
                 | Body::MemberRole { user, .. }
-                | Body::MemberSuspend { user, .. } => Some(*user),
-                Body::DeviceRevoke { device, .. } => {
-                    self.timeline().owners(device).first().copied()
+                | Body::MemberSuspend { user, .. }
+                | Body::DeviceRevoke { user, .. } => vec![*user],
+                Body::InviteUsed { invites } => {
+                    let doors = invites.iter().map(|(_, door)| door);
+                    doors.filter_map(|door| self.guest_of(door)).collect()
                 }
-                _ => None,
+                Body::InviteClose { invites } => {
+                    let doors = invites.iter().filter_map(|(_, door)| door.as_ref());
+                    doors.filter_map(|door| self.guest_of(door)).collect()
+                }
+                _ => vec![],
             };
             Some(Decision {
-                about: about.as_ref().map(name),
+                id: event.id,
+                author: *author,
+                about: about.iter().map(name).collect(),
                 device: event.content.device,
                 seq: event.content.seq,
                 at_ms: event.content.hlc.ms,

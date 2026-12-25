@@ -437,9 +437,9 @@ mod tests {
         // Written before the revocation, but with a number past the cut.
         let cut = borya.emit(g, CHANNEL, message(), 4_500);
         let body = Body::DeviceRevoke {
+            user: borya.user.id(),
             device: borya.device.id(),
             last_valid_seq: kept.content.seq,
-            guests: vec![],
             owner_sig: None,
         };
         events.push(anya.emit(g, None, body, 5_000));

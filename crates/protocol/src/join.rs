@@ -139,7 +139,7 @@ mod tests {
             JoinRequest::Invite {
                 version,
                 now_ms,
-                pass: ticket().pass(cert().user),
+                pass: ticket().pass(cert().user, cert().device),
                 cert: cert(),
             },
             JoinRequest::Device {

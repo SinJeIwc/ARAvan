@@ -336,7 +336,7 @@ mod tests {
             ("poll.create", true),
             ("message.delete", false),
             ("member.add", false),
-            ("invite.revoke", false),
+            ("invite.close", false),
             ("profile.update", false),
         ] {
             let mut c = sample(&user, &dev);

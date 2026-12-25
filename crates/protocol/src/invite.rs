@@ -26,8 +26,10 @@ pub enum InviteError {
     TooManyPeers,
 }
 
-/// Lets one person in. Made from the link by the one who comes in, so whoever
-/// opens the door does not learn the secret and cannot let in someone else.
+/// Lets one person in through one device. Made from the link by the one who comes
+/// in, so whoever opens the door does not learn the secret and cannot let in
+/// someone else. And nobody can say with a copy of it that they have opened the
+/// door earlier.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Pass {
     /// The event that has created the invite.
@@ -52,10 +54,10 @@ pub fn invite_key(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 impl Pass {
-    /// Whether it was made for this person by someone who has the link. `key` is
-    /// the one from `invite.create`.
-    pub fn is_for(&self, user: UserId, key: &[u8; 32]) -> bool {
-        let msg = pass_message(self.invite, user);
+    /// Whether it was made for this person and this device of a member by someone
+    /// who has the link. `key` is the one from `invite.create`.
+    pub fn is_for(&self, user: UserId, door: DeviceId, key: &[u8; 32]) -> bool {
+        let msg = pass_message(self.invite, user, door);
         keys::verify_sig(key, DOMAIN_PASS, &msg, &self.proof)
     }
 }
@@ -78,9 +80,9 @@ impl Ticket {
         })
     }
 
-    /// Uses the invite for this person.
-    pub fn pass(&self, user: UserId) -> Pass {
-        let msg = pass_message(self.invite, user);
+    /// Uses the invite for this person, who asks this device to let them in.
+    pub fn pass(&self, user: UserId, door: DeviceId) -> Pass {
+        let msg = pass_message(self.invite, user, door);
         Pass {
             invite: self.invite,
             proof: InviteKey::from_seed(&self.secret).sign(DOMAIN_PASS, &msg),
@@ -121,8 +123,8 @@ pub(crate) fn from_link<T: DeserializeOwned>(prefix: &str, link: &str) -> Result
         .ok_or(InviteError::Malformed)
 }
 
-fn pass_message(invite: EventId, user: UserId) -> Vec<u8> {
-    [invite.0, user.0].concat()
+fn pass_message(invite: EventId, user: UserId, door: DeviceId) -> Vec<u8> {
+    [invite.0, user.0, door.0].concat()
 }
 
 #[cfg(test)]
@@ -160,16 +162,18 @@ mod tests {
     #[test]
     fn pass_is_only_for_the_one_who_has_the_link() {
         let (guest, friend) = (UserId([3; 32]), UserId([4; 32]));
+        let (door, other_door) = (DeviceId([7; 32]), DeviceId([8; 32]));
         let mut t = ticket();
         let key = invite_key(&t.secret);
-        let pass = t.pass(guest);
-        assert!(pass.is_for(guest, &key));
-        assert!(!pass.is_for(friend, &key));
+        let pass = t.pass(guest, door);
+        assert!(pass.is_for(guest, door, &key));
+        assert!(!pass.is_for(friend, door, &key));
+        assert!(!pass.is_for(guest, other_door, &key));
         let mut of_another_invite = pass.clone();
         of_another_invite.invite = EventId([2; 32]);
-        assert!(!of_another_invite.is_for(guest, &key));
+        assert!(!of_another_invite.is_for(guest, door, &key));
         t.secret = [6; 32];
-        assert!(!t.pass(guest).is_for(guest, &key));
+        assert!(!t.pass(guest, door).is_for(guest, door, &key));
     }
 
     #[test]

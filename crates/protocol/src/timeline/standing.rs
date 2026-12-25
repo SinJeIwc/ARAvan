@@ -8,9 +8,10 @@
 //! nobody's senior. Then the words were first, and they stay where they are. To
 //! tell one from the other, one has to know what the person would be without them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Place;
+use super::doors::Entrance;
 use crate::ids::UserId;
 
 #[derive(Clone, Debug, Default)]
@@ -19,6 +20,8 @@ pub(super) struct Standings(BTreeMap<UserId, Standing>);
 #[derive(Clone, Debug, Default)]
 struct Standing {
     is_member: bool,
+    /// Every way they have come in since they were removed the last time.
+    entrances: BTreeSet<Entrance>,
     is_suspended: bool,
     admin_since: Option<Place>,
     /// From when to when they used to be an admin.
@@ -35,17 +38,21 @@ pub(super) enum OwnWords {
 }
 
 impl Standings {
-    pub fn add(&mut self, user: UserId) {
+    pub fn add(&mut self, user: UserId, way: Entrance) {
         let standing = self.0.entry(user).or_default();
+        standing.entrances.insert(way);
         if !standing.is_member {
             standing.is_member = true;
             standing.is_suspended = false;
         }
     }
 
-    pub fn promote(&mut self, user: &UserId, at: &Place) {
+    /// `is_confirmed` tells whether the promoter knows this way of coming in.
+    pub fn promote(&mut self, user: &UserId, at: &Place, is_confirmed: impl Fn(&Entrance) -> bool) {
         let known = self.0.get_mut(user);
-        if let Some(standing) = known.filter(|s| s.is_member && !s.is_suspended) {
+        if let Some(standing) = known.filter(|s| s.is_member && !s.is_suspended)
+            && standing.entrances.iter().any(is_confirmed)
+        {
             standing.admin_since.get_or_insert_with(|| at.clone());
         }
     }
@@ -54,6 +61,7 @@ impl Standings {
         if let Some(standing) = self.junior(user, by) {
             standing.demote(at);
             standing.is_member = false;
+            standing.entrances.clear();
         }
     }
 

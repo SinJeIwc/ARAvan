@@ -137,7 +137,7 @@ fn lines() -> Vec<String> {
     let invited = JoinRequest::Invite {
         version,
         now_ms,
-        pass: ticket.pass(user.id()),
+        pass: ticket.pass(user.id(), device),
         cert: cert.clone(),
     };
     let known = JoinRequest::Device {

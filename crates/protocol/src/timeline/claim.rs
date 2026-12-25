@@ -49,14 +49,14 @@ impl<'a> Claim<'a> {
                 via: Admission::Invite(pass),
             }) => {
                 let key = invites.get(&pass.invite);
-                key.is_some_and(|key| pass.is_for(*user, key))
+                key.is_some_and(|key| pass.is_for(*user, device, key))
             }
             _ => false,
         };
         let is_by_owner = match &body {
-            Ok(body @ Body::DeviceRevoke { .. }) => body.is_signed_by_owner(&event.content),
             Ok(
-                body @ (Body::MemberRemove { user, .. }
+                body @ (Body::DeviceRevoke { user, .. }
+                | Body::MemberRemove { user, .. }
                 | Body::MemberRole {
                     user,
                     role: Role::Member,

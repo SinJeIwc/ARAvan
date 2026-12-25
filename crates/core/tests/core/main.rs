@@ -18,7 +18,7 @@ use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
-use aravan_core::view::Message;
+use aravan_core::view::{Decision, Message};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
@@ -556,14 +556,14 @@ async fn owner_undoes_what_the_thief_has_decided() {
     let anya = Core::recover(config, &words, &link).await.unwrap();
     // Nobody can tell what the thief has done, so all of that is still there.
     assert_eq!(anya.people().await.unwrap().len(), 3);
-    let decisions = anya.decisions_elsewhere().await.unwrap();
+    let decisions = anya.decisions_of(anya.user()).await.unwrap();
     let removal = decisions
         .iter()
         .find(|d| matches!(d.what, Body::MemberRemove { user, .. } if user == vasya.user()))
         .unwrap();
-    let wrong = anya.disown(removal, &phrase(&borya)).await;
+    let wrong = anya.disown(removal, Some(&phrase(&borya))).await;
     assert!(matches!(wrong, Err(CoreError::PhraseNeeded)));
-    anya.disown(removal, &words).await.unwrap();
+    anya.disown(removal, Some(&words)).await.unwrap();
     for core in [&anya, &borya] {
         eventually("the old group", || async {
             let people = core.people().await.unwrap();
@@ -576,9 +576,102 @@ async fn owner_undoes_what_the_thief_has_decided() {
         .await;
     }
     assert_ne!(sock.user(), vasya.user());
-    let left = anya.decisions_elsewhere().await.unwrap();
+    let left = anya.decisions_of(anya.user()).await.unwrap();
     assert!(left.len() < decisions.len() && !left.contains(removal));
-    assert!(borya.decisions_elsewhere().await.unwrap().is_empty());
+    assert!(borya.decisions_of(borya.user()).await.unwrap().is_empty());
+}
+
+async fn role_of(core: &Core, user: UserId) -> Option<Role> {
+    let people = core.people().await.unwrap();
+    let person = people.into_iter().find(|person| person.user == user);
+    person.map(|person| person.role)
+}
+
+fn removal_of(user: UserId, decisions: &[Decision]) -> Decision {
+    let is_it = |d: &&Decision| matches!(d.what, Body::MemberRemove { user: u, .. } if u == user);
+    decisions.iter().find(is_it).unwrap().clone()
+}
+
+/// The thief has the computer of Borya, and he has not come back yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_undoes_what_the_thief_of_a_friend_has_decided() {
+    let homes: Vec<Home> = (0..3).map(|_| Home::new()).collect();
+    let anya = homes[0].create().await;
+    let stolen = homes[1].join(&anya, "Боря").await;
+    let vasya = homes[2].join(&anya, "Вася").await;
+    let (borya, device) = (stolen.user(), stolen.node().device());
+    anya.set_role(borya, Role::Admin).await.unwrap();
+    eventually("the role", || async {
+        stolen.remove(vasya.user()).await.is_ok()
+    })
+    .await;
+    eventually("the news", || async {
+        role_of(&anya, vasya.user()).await.is_none()
+    })
+    .await;
+
+    let decisions = anya.decisions_of(borya).await.unwrap();
+    let removal = removal_of(vasya.user(), &decisions);
+    assert_eq!(removal.about, ["Вася"]);
+    anya.disown(&removal, None).await.unwrap();
+    assert_eq!(role_of(&anya, vasya.user()).await, Some(Role::Member));
+    assert_eq!(role_of(&anya, borya).await, Some(Role::Admin));
+    let welcome = anya.node().journal(move |j| j.is_welcome(&device));
+    assert!(!welcome.await.unwrap());
+}
+
+/// Borya became an admin before Vasya. When he is one no more, Vasya can cut off
+/// his computer, but what he decided back then is not for Vasya to undo.
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_of_a_senior_admin_outlives_the_computer() {
+    let homes: Vec<Home> = (0..4).map(|_| Home::new()).collect();
+    let anya = homes[0].create().await;
+    let borya = homes[1].join(&anya, "Боря").await;
+    let vasya = homes[2].join(&anya, "Вася").await;
+    let gena = homes[3].join(&anya, "Гена").await;
+    for user in [borya.user(), vasya.user()] {
+        anya.set_role(user, Role::Admin).await.unwrap();
+    }
+    eventually("the role", || async {
+        borya.remove(gena.user()).await.is_ok()
+    })
+    .await;
+    eventually("the news", || async {
+        role_of(&anya, gena.user()).await.is_none()
+    })
+    .await;
+    anya.set_role(borya.user(), Role::Member).await.unwrap();
+    eventually("the news", || async {
+        role_of(&vasya, borya.user()).await == Some(Role::Member)
+            && role_of(&vasya, gena.user()).await.is_none()
+    })
+    .await;
+
+    let decisions = vasya.decisions_of(borya.user()).await.unwrap();
+    let removal = removal_of(gena.user(), &decisions);
+    let undone = vasya.disown(&removal, None).await;
+    assert!(matches!(undone, Err(CoreError::StillStands)), "{undone:?}");
+    let device = borya.node().device();
+    let welcome = vasya.node().journal(move |j| j.is_welcome(&device));
+    assert!(!welcome.await.unwrap());
+    assert_eq!(role_of(&vasya, gena.user()).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decisions_name_those_who_came_in_with_a_link() {
+    let homes: Vec<Home> = (0..3).map(|_| Home::new()).collect();
+    let anya = homes[0].create().await;
+    let borya = homes[1].join(&anya, "Боря").await;
+    let vasya = homes[2].join(&anya, "Вася").await;
+    anya.set_role(borya.user(), Role::Admin).await.unwrap();
+    eventually("the role", || async { borya.invite().await.is_ok() }).await;
+    let decisions = borya.decisions_of(anya.user()).await.unwrap();
+    let used = decisions
+        .iter()
+        .filter(|d| matches!(d.what, Body::InviteUsed { .. }));
+    let about: Vec<_> = used.flat_map(|d| &d.about).collect();
+    assert_eq!(about, ["Боря", "Вася"]);
+    drop(vasya);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -827,7 +920,7 @@ async fn interrupted_join_can_be_repeated() {
     keys.save(&*at_borya.keys).unwrap();
     let borya = keys.identity;
     let user = borya.user();
-    let via = Admission::Invite(ticket.pass(user));
+    let via = Admission::Invite(ticket.pass(user, anya.node().device()));
     let add = Body::MemberAdd { user, via };
     anya.node().write(None, add).await.unwrap();
     let everything = |j: &mut Journal| {

@@ -368,7 +368,7 @@ impl Session {
                             hungry = missing > skipped;
                             if !hungry {
                                 skipped = 0;
-                                self.hub.caught_up(self.device).await;
+                                self.hub.caught_up(self.device).await?;
                             }
                         }
                         SyncMsg::Want(ranges) => {
@@ -399,6 +399,9 @@ impl Session {
                                 return Err(SessionEnd::BadPeer("an invalid event"));
                             }
                             hungry |= received.incomplete && deadline.is_none();
+                            if received.group_changed && deadline.is_none() && !hungry {
+                                self.hub.confirm_guests().await?;
+                            }
                         }
                         SyncMsg::Presence(presence) => {
                             self.hub.see(self.device, session, presence).await;

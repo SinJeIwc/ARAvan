@@ -1,11 +1,12 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Attachment, Body, ChannelKind, Guests, Role, SALT_BYTES, Seen};
+use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES, Seen};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
 use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
 use crate::invite::{INVITE_TTL_MS, Ticket, invite_key};
 use crate::keys::{DOMAIN_OWNER, DeviceKey, UserKey};
+use crate::timeline::Timeline;
 
 /// One person on one device.
 pub struct Actor {
@@ -32,11 +33,10 @@ impl Actor {
     }
 
     /// What an admin puts into a decision about this person after seeing
-    /// everything they have written. Nobody has come in with their invites.
+    /// everything they have written.
     pub fn seen(&self) -> Seen {
         Seen {
             devices: vec![(self.device.id(), self.seq())],
-            guests: Guests::new(),
         }
     }
 
@@ -63,6 +63,34 @@ impl Actor {
     pub fn declare(&mut self, group: GroupId, body: Body, now_ms: u64) -> VerifiedEvent {
         let hlc = self.clock.tick(now_ms);
         self.declare_at(group, body, hlc)
+    }
+
+    /// Decides the way the program does it: the invites come first, and whatever
+    /// is about oneself is signed with the key of the person.
+    pub fn decide(
+        &mut self,
+        group: GroupId,
+        events: &mut Vec<VerifiedEvent>,
+        decision: Body,
+        now_ms: u64,
+    ) -> VerifiedEvent {
+        let me = self.user.id();
+        let t = Timeline::build(group, events);
+        for body in t.about_invites(events, &me, Some(&decision)) {
+            events.push(self.emit(group, None, body, now_ms));
+        }
+        let is_own = match &decision {
+            Body::DeviceRevoke { user, .. }
+            | Body::MemberRemove { user, .. }
+            | Body::MemberRole { user, .. } => *user == me,
+            _ => false,
+        };
+        let event = match is_own {
+            true => self.declare(group, decision, now_ms),
+            false => self.emit(group, None, decision, now_ms),
+        };
+        events.push(event.clone());
+        event
     }
 
     pub fn emit(
@@ -154,10 +182,8 @@ pub fn sample_bodies() -> Vec<Body> {
     let cert = user.certify(group, device);
     let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
     let ticket = Ticket::new(group, target, [5; 32], vec![device]).expect("one peer");
-    let guests = vec![(target, user.id())];
     let seen = Seen {
         devices: vec![(device, 300)],
-        guests: guests.clone(),
     };
     let owner_sig = Some(user.sign(DOMAIN_OWNER, &[]));
     let emoji = String::from("🔥");
@@ -169,14 +195,14 @@ pub fn sample_bodies() -> Vec<Body> {
         },
         Body::DeviceAdd { cert },
         Body::DeviceRevoke {
+            user: user.id(),
             device,
             last_valid_seq: 300,
-            guests,
             owner_sig,
         },
         Body::MemberAdd {
             user: user.id(),
-            via: Admission::Invite(ticket.pass(user.id())),
+            via: Admission::Invite(ticket.pass(user.id(), device)),
         },
         Body::MemberRemove {
             user: user.id(),
@@ -198,7 +224,12 @@ pub fn sample_bodies() -> Vec<Body> {
             key: invite_key(&[5; 32]),
             expires_ms: 1_800_000_000_000,
         },
-        Body::InviteRevoke { invite: target },
+        Body::InviteUsed {
+            invites: vec![(target, target)],
+        },
+        Body::InviteClose {
+            invites: vec![(target, None), (target, Some(target))],
+        },
         Body::ChannelCreate {
             name: "игры".into(),
             kind: ChannelKind::Voice,

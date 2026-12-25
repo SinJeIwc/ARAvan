@@ -239,9 +239,9 @@ fn events_of_a_made_up_computer_keep_nobody_waiting() {
     let added = anya.emit(group, None, Body::MemberAdd { user, via }, 2_000);
     let mut home = Actor::new(1, 11);
     let revoke = Body::DeviceRevoke {
+        user: anya.user.id(),
         device: anya.device.id(),
         last_valid_seq: anya.seq(),
-        guests: vec![],
         owner_sig: None,
     };
     let recovery = [
@@ -276,7 +276,7 @@ fn events_of_a_made_up_computer_keep_nobody_waiting() {
     let mut vasya = Actor::new(3, 3);
     let (ticket, invite) = home.invite(group, 4_000, 5);
     let user = vasya.user.id();
-    let via = Admission::Invite(ticket.pass(user));
+    let via = Admission::Invite(ticket.pass(user, borya.device.id()));
     let door = borya.emit(group, None, Body::MemberAdd { user, via }, 4_100);
     let device = vasya.add_device(group, 4_200);
     let hello = vasya.emit(group, CHANNEL, message("привет"), 4_300);
@@ -298,9 +298,9 @@ fn revocation_from_a_refused_device_counts_for_everyone() {
     let removed = anya.emit(group, None, remove(user, seen), 5_000);
     let mut new = Actor::new(2, 5);
     let revoke = Body::DeviceRevoke {
+        user,
         device: borya.device.id(),
         last_valid_seq: kept.content.seq,
-        guests: vec![],
         owner_sig: None,
     };
     let recovery = [
@@ -330,7 +330,7 @@ fn events_of_the_loser_of_an_invite_race_are_not_offered() {
     events.push(created);
     let join = |admits: &mut Actor, who: &Actor, now| {
         let user = who.user.id();
-        let via = Admission::Invite(ticket.pass(user));
+        let via = Admission::Invite(ticket.pass(user, admits.device.id()));
         admits.emit(group, None, Body::MemberAdd { user, via }, now)
     };
     let (vasya, mut gena) = (Actor::new(3, 3), Actor::new(4, 4));
@@ -504,7 +504,12 @@ fn decision_does_not_reach_behind_a_revocation() {
     let (user, device) = (borya.user.id(), borya.device.id());
     let last = borya.seq();
     let thief = borya.emit(group, CHANNEL, message("это вор"), 4_000);
-    let revoke = journal.revocation(&user, device, last);
+    let revoke = Body::DeviceRevoke {
+        user,
+        device,
+        last_valid_seq: last,
+        owner_sig: None,
+    };
     give(
         &mut journal,
         &[thief, anya.emit(group, None, revoke, 5_000)],
@@ -513,10 +518,10 @@ fn decision_does_not_reach_behind_a_revocation() {
     assert_eq!(journal.seen(&user).devices, [(device, last)]);
 }
 
-/// Those who have come in with the invites of a person are named when that
-/// person is judged, and the others lose the way in.
+/// Those who have come in with the invites of a person stay when that person is
+/// removed, and the others lose the way in.
 #[test]
-fn decision_names_the_guests() {
+fn removal_closes_the_invites_of_the_person() {
     let (group, mut anya, mut borya, mut events) = two_member_group();
     let promote = Body::MemberRole {
         user: borya.user.id(),
@@ -527,27 +532,65 @@ fn decision_names_the_guests() {
     events.push(anya.emit(group, None, promote, 3_500));
     let (used, first) = borya.invite(group, 4_000, 5);
     let (open, second) = borya.invite(group, 4_001, 6);
+    let home = anya.device.id();
     let door = |ticket: &Ticket, who: &Actor| {
         let user = who.user.id();
-        let via = Admission::Invite(ticket.pass(user));
+        let via = Admission::Invite(ticket.pass(user, home));
         Body::MemberAdd { user, via }
     };
-    let (vasya, gena) = (Actor::new(3, 3), Actor::new(4, 4));
+    let vasya = Actor::new(3, 3);
     let came = anya.emit(group, None, door(&used, &vasya), 5_000);
-    events.extend([first, second, came]);
-    let mut journal = watcher(group);
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, group, home).unwrap();
+    events.extend([first, second, came.clone()]);
     give(&mut journal, &events);
-    let seen = journal.seen(&borya.user.id());
-    assert_eq!(seen.guests, [(used.invite, vasya.user.id())]);
 
-    let removed = anya.emit(group, None, remove(borya.user.id(), seen), 6_000);
-    let late = anya.emit(group, None, door(&open, &gena), 5_500);
-    give(&mut journal, &[removed, late.clone()]);
-    assert_eq!(status(&journal, &late), Some(Stored::Rejected));
+    let me = identity(&anya, group);
+    let removal = remove(borya.user.id(), journal.seen(&borya.user.id()));
+    let removal = journal.write(&me, None, removal, NOW).unwrap();
+    assert_eq!(removal.content.kind, "member.remove");
+    let mut said = journal
+        .control
+        .iter()
+        .rev()
+        .map(|event| event.body().unwrap());
+    said.next();
+    let invites = vec![(open.invite, None)];
+    assert_eq!(said.next(), Some(Body::InviteClose { invites }));
+    let invites = vec![(used.invite, came.id)];
+    assert_eq!(said.next(), Some(Body::InviteUsed { invites }));
+    assert_eq!(journal.confirm_guests(&me, NOW).unwrap(), []);
+    let refused = journal.timeline().check_invite(&open.invite);
+    assert_eq!(refused, Err(Reject::InviteRevoked));
     let members: Vec<_> = journal.timeline().members().keys().copied().collect();
     let mut expected = [anya.user.id(), vasya.user.id()];
     expected.sort();
     assert_eq!(members, expected);
+}
+
+/// Anya was away while Borya let Vasya in with a link of hers.
+#[test]
+fn only_an_admin_confirms_guests_and_only_once() {
+    let (group, mut anya, mut borya, mut events) = two_member_group();
+    let (ticket, created) = anya.invite(group, 3_500, 5);
+    let user = Actor::new(3, 3).user.id();
+    let via = Admission::Invite(ticket.pass(user, borya.device.id()));
+    let door = borya.emit(group, None, Body::MemberAdd { user, via }, 4_000);
+    events.extend([created, door.clone()]);
+    let invites = vec![(ticket.invite, door.id)];
+    for (who, said) in [
+        (&borya, vec![]),
+        (&anya, vec![Body::InviteUsed { invites }]),
+    ] {
+        let store = Store::open_in_memory().unwrap();
+        let mut journal = Journal::empty(store, group, who.device.id()).unwrap();
+        give(&mut journal, &events);
+        let me = identity(who, group);
+        let written = journal.confirm_guests(&me, NOW).unwrap();
+        let written: Vec<_> = written.iter().map(|e| e.body().unwrap()).collect();
+        assert_eq!(written, said);
+        assert_eq!(journal.confirm_guests(&me, NOW).unwrap(), []);
+    }
 }
 
 /// The others would believe that Borya had let Vasya in while he still could.
@@ -564,9 +607,9 @@ fn nobody_opens_the_door_after_losing_the_right() {
         seen: borya.seen(),
     };
     let own_device = Body::DeviceRevoke {
+        user,
         device: borya.device.id(),
         last_valid_seq: borya.seq(),
-        guests: vec![],
         owner_sig: None,
     };
     let head = anya.head;
@@ -580,7 +623,7 @@ fn nobody_opens_the_door_after_losing_the_right() {
         let mut journal = Journal::empty(store, group, borya.device.id()).unwrap();
         give(&mut journal, &events);
         give(&mut journal, &[anya.emit(group, None, change, 4_000)]);
-        let via = Admission::Invite(ticket.pass(vasya));
+        let via = Admission::Invite(ticket.pass(vasya, borya.device.id()));
         let door = Body::MemberAdd { user: vasya, via };
         let opened = journal.write(&identity(&borya, group), None, door, NOW);
         let refused = matches!(&opened, Err(JournalError::Rejected(r)) if *r == reason);
@@ -664,9 +707,9 @@ fn removed_and_revoked_devices_are_not_welcome() {
     give(&mut other, &events);
 
     let body = Body::DeviceRevoke {
+        user: borya.user.id(),
         device,
         last_valid_seq: 1,
-        guests: vec![],
         owner_sig: None,
     };
     let saved = anya.head;
@@ -691,7 +734,7 @@ fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
     for (i, other) in others.iter_mut().enumerate() {
         let user = other.user.id();
         let via = match i {
-            0 => Admission::Invite(ticket.pass(user)),
+            0 => Admission::Invite(ticket.pass(user, borya.device.id())),
             _ => Admission::ByAdmin,
         };
         let admits = if i == 0 { &mut borya } else { &mut anya };
@@ -726,9 +769,9 @@ fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
                 owner_sig: None,
             },
             3 => Body::DeviceRevoke {
+                user: others[0].user.id(),
                 device: others[0].device.id(),
                 last_valid_seq: 4,
-                guests: vec![],
                 owner_sig: None,
             },
             4 => Body::MemberSuspend {

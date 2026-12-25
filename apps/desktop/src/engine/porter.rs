@@ -39,14 +39,17 @@ pub struct Parcel {
 /// The window that has asked. It may be gone when the work is done.
 pub type Asker = Option<UnboundedSender<Update>>;
 
+/// What is in the downloads. The name matters as much as the file: the same
+/// bytes are a program in `a.bat` and a text in `a.txt`.
+type Copies = HashMap<(BlobHash, String), PathBuf>;
+
 pub struct Porter {
     downloads: PathBuf,
     /// Pictures without a file of their own lie here until they are sent.
     outbox: PathBuf,
     parcels: u64,
     errands: UnboundedSender<Errand>,
-    /// The copies in the downloads.
-    saved: Arc<Mutex<HashMap<BlobHash, PathBuf>>>,
+    saved: Arc<Mutex<Copies>>,
     works: JoinSet<Option<String>>,
 }
 
@@ -197,16 +200,17 @@ impl Drop for Table {
 
 async fn copy_once(
     core: &Core,
-    saved: &Mutex<HashMap<BlobHash, PathBuf>>,
+    saved: &Mutex<Copies>,
     file: &Attached,
     downloads: &Path,
 ) -> Result<PathBuf, CoreError> {
     // Held to the end, or a double click would make two copies.
     let mut saved = saved.lock().await;
-    if let Some(path) = saved.get(&file.hash).filter(|path| path.is_file()) {
+    let copy = (file.hash, file.name.clone());
+    if let Some(path) = saved.get(&copy).filter(|path| path.is_file()) {
         return Ok(path.clone());
     }
     let path = core.save_file(file, downloads).await?;
-    saved.insert(file.hash, path.clone());
+    saved.insert(copy, path.clone());
     Ok(path)
 }

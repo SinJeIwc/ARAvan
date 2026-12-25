@@ -361,6 +361,30 @@ async fn file_is_saved_once() {
     assert!(folder.join("песня.mp3").exists());
 }
 
+/// `a.bat` is asked about before it is opened, and `notes.txt` is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn click_opens_the_file_that_was_clicked() {
+    let home = Home::new();
+    let (mut program, link, script) = kept(&home, "a.bat", b"echo hello").await;
+    let notes = File {
+        name: "notes.txt".into(),
+        ..script.clone()
+    };
+    save(&link, &script, None, Then::Show);
+    save(&link, &notes, None, Then::Open);
+    let mut shown = vec![];
+    for _ in 0..2 {
+        shown.push(match errand(&mut program).await {
+            Errand::Show(path) => (false, path),
+            Errand::Open(path) => (true, path),
+            Errand::Browse(_) => panic!("not a page"),
+        });
+    }
+    shown.sort();
+    let at = |name| home.downloads().join(name);
+    assert_eq!(shown, [(false, at("a.bat")), (true, at("notes.txt"))]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn check_opens_the_page_by_sha256() {
     let home = Home::new();

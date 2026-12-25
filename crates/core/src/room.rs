@@ -1,6 +1,6 @@
 //! Voice rooms as the person sees them, and how they like them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use aravan_media::sound::Choice;
 use aravan_media::voice::{Quality, Settings};
@@ -158,6 +158,14 @@ impl Journal {
     pub fn has_room(&self, id: &ChannelId) -> Result<bool, JournalError> {
         let mut channels = self.channels()?.into_iter();
         Ok(channels.any(|channel| channel.id == *id && channel.kind == ChannelKind::Voice))
+    }
+
+    /// Devices of those from whom nobody accepts anything for now.
+    pub fn suspended_devices(&self) -> HashSet<DeviceId> {
+        let members = self.timeline().members().values();
+        let suspended = members.filter(|member| member.suspended);
+        let devices = suspended.flat_map(|member| member.devices.keys());
+        devices.copied().collect()
     }
 
     /// Whose device this is, also if it is revoked.

@@ -1,6 +1,6 @@
 //! What all sessions of this device share.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -52,6 +52,8 @@ pub(crate) struct Hub {
     /// Changes when a peer has nothing more for us.
     pub caught_up: watch::Sender<u64>,
     sessions: Mutex<HashMap<DeviceId, Live>>,
+    /// Devices of those who are suspended.
+    suspended: Arc<Mutex<HashSet<DeviceId>>>,
     /// How many sessions are open.
     open: watch::Sender<usize>,
     /// Set once, when the program is about to stop.
@@ -112,6 +114,7 @@ impl Hub {
             voices: Voices::new(sound),
             shows: Shows::new(screens),
             presence: watch::Sender::default(),
+            suspended: Arc::new(Mutex::new(journal.suspended_devices())),
             desk: Desk::new(journal),
             identity,
             config,
@@ -230,14 +233,41 @@ impl Hub {
         if news.files {
             self.files.look_again();
         }
+        if news.members {
+            self.look_who_is_suspended().await;
+        }
         if news.group {
             self.people.send_modify(|count| *count += 1);
             self.emit(CoreEvent::GroupChanged);
-            self.leave_if_gone().await;
+            self.leave_lost_room().await;
         }
         if news.members {
             self.close_unwelcome().await;
         }
+    }
+
+    /// Whoever is suspended has no seat for us, whatever they say.
+    async fn look_who_is_suspended(&self) {
+        let known = self.suspended.clone();
+        let look = move |journal: &mut Journal| {
+            let now = journal.suspended_devices();
+            // In here nobody can overtake us with older news.
+            let before = std::mem::replace(&mut *known.lock().unwrap(), now.clone());
+            (before, now)
+        };
+        let Ok((before, now)) = self.desk.run(look).await else {
+            return;
+        };
+        if before == now {
+            return;
+        }
+        for device in now.difference(&before) {
+            self.dismiss_viewer(device);
+            self.voices.forget(&Heard::Voice(*device));
+        }
+        self.set_volumes().await;
+        self.moved();
+        self.emit(CoreEvent::Presence);
     }
 
     /// Closes the connections to those who are not in the group any more.
@@ -324,7 +354,15 @@ impl Hub {
 
     pub fn seat(&self, device: &DeviceId) -> Option<Seat> {
         let sessions = self.sessions.lock().unwrap();
-        sessions.get(device)?.presence.as_ref()?.room.clone()
+        self.presence_of(device, sessions.get(device)?)?
+            .room
+            .clone()
+    }
+
+    /// `None` also for those who are suspended.
+    fn presence_of<'a>(&self, device: &DeviceId, live: &'a Live) -> Option<&'a Presence> {
+        let is_suspended = self.suspended.lock().unwrap().contains(device);
+        live.presence.as_ref().filter(|_| !is_suspended)
     }
 
     /// Whether we are in the room where the friend shows this screen. `None`
@@ -337,7 +375,10 @@ impl Hub {
             .as_ref()
             .map(|seat| seat.channel);
         let sessions = self.sessions.lock().unwrap();
-        let seat = sessions.get(device)?.presence.as_ref()?.room.as_ref();
+        let live = sessions.get(device)?;
+        live.presence.as_ref()?;
+        let seat = self.presence_of(device, live);
+        let seat = seat.and_then(|presence| presence.room.as_ref());
         Some(seat.is_some_and(|seat| {
             let shown = seat.screen.as_ref().map(|screen| screen.take);
             Some(seat.channel) == ours && shown == Some(take)
@@ -354,21 +395,25 @@ impl Hub {
         let own = self.presence.borrow().room.clone();
         let own = own.map(|seat| (self.identity.device.id(), seat));
         let sessions = self.sessions.lock().unwrap();
-        let theirs = sessions.iter();
-        let theirs = theirs
-            .filter_map(|(device, live)| Some((*device, live.presence.as_ref()?.room.clone()?)));
+        let seat = |(device, live): (&DeviceId, &Live)| {
+            let presence = self.presence_of(device, live)?;
+            Some((*device, presence.room.clone()?))
+        };
+        let theirs = sessions.iter().filter_map(seat);
         own.into_iter().chain(theirs).collect()
     }
 
     /// Those in the room who want to hear us.
     pub fn listeners(&self, channel: ChannelId) -> Vec<(DeviceId, Connection)> {
         let sessions = self.sessions.lock().unwrap();
-        let listens = |live: &Live| {
-            let presence = live.presence.as_ref();
+        let listens = |device: &DeviceId, live: &Live| {
+            let presence = self.presence_of(device, live);
             let seat = presence.and_then(|presence| presence.room.as_ref());
             seat.is_some_and(|seat| seat.channel == channel && !seat.deaf)
         };
-        let listeners = sessions.iter().filter(|(_, live)| listens(live));
+        let listeners = sessions
+            .iter()
+            .filter(|(device, live)| listens(device, live));
         listeners
             .map(|(device, live)| (*device, live.connection.clone()))
             .collect()
@@ -376,10 +421,11 @@ impl Hub {
 
     pub fn who_types(&self) -> Vec<(DeviceId, ChannelId)> {
         let sessions = self.sessions.lock().unwrap();
-        let types = sessions.iter();
-        types
-            .filter_map(|(device, live)| Some((*device, live.presence.as_ref()?.typing?)))
-            .collect()
+        let types = |(device, live): (&DeviceId, &Live)| {
+            let presence = self.presence_of(device, live)?;
+            Some((*device, presence.typing?))
+        };
+        sessions.iter().filter_map(types).collect()
     }
 
     pub fn count_sessions(&self) -> watch::Receiver<usize> {

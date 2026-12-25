@@ -533,7 +533,8 @@ impl Core {
         Ok(())
     }
 
-    /// Until this is taken back, nobody accepts anything from the person.
+    /// Until this is taken back, nobody accepts anything from the person, and
+    /// voice rooms are closed to them.
     pub async fn suspend(&self, user: UserId, suspended: bool) -> Result<(), CoreError> {
         self.write(None, Body::MemberSuspend { user, suspended })
             .await?;

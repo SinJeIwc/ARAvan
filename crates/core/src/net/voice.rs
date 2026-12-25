@@ -130,6 +130,16 @@ impl Hub {
         volumes: HashMap<UserId, f32>,
     ) -> Result<(), IdentityError> {
         let _door = self.voices.door.lock().await;
+        self.enter(channel, settings, volumes).await
+    }
+
+    /// Behind the door.
+    async fn enter(
+        self: &Arc<Hub>,
+        channel: ChannelId,
+        settings: VoiceSettings,
+        volumes: HashMap<UserId, f32>,
+    ) -> Result<(), IdentityError> {
         let take = random_take()?;
         // Another microphone is no reason to stop.
         if self.voices.room() != Some(channel) {
@@ -159,12 +169,21 @@ impl Hub {
         }
         self.shows.set_volumes(&self.voices);
         self.set_volumes().await;
+        // The devices take their time, and a lot may have happened.
+        if self.has_lost_room().await {
+            self.close_room().await;
+        }
         self.show_seat();
         Ok(())
     }
 
     pub async fn leave_room(&self) {
         let _door = self.voices.door.lock().await;
+        self.stand_up().await;
+    }
+
+    /// Behind the door.
+    async fn stand_up(&self) {
         self.close_show().await;
         self.close_room().await;
         self.show_seat();
@@ -176,15 +195,27 @@ impl Hub {
         blocking(move || drop(room)).await;
     }
 
-    /// The room may be deleted while we are in it.
-    pub async fn leave_if_gone(&self) {
-        let Some(channel) = self.voices.room() else {
+    /// The room may be deleted while we are in it, or we may be suspended.
+    pub async fn leave_lost_room(&self) {
+        if !self.has_lost_room().await {
             return;
-        };
-        let is_there = move |journal: &mut Journal| journal.has_room(&channel);
-        if let Ok(false) = self.try_journal(is_there).await {
-            self.leave_room().await;
         }
+        let _door = self.voices.door.lock().await;
+        // By now we may be in another one.
+        if self.has_lost_room().await {
+            self.stand_up().await;
+        }
+    }
+
+    async fn has_lost_room(&self) -> bool {
+        let Some(channel) = self.voices.room() else {
+            return false;
+        };
+        let me = self.identity.device.id();
+        let may_stay = move |journal: &mut Journal| {
+            Ok(!journal.suspended_devices().contains(&me) && journal.has_room(&channel)?)
+        };
+        matches!(self.try_journal(may_stay).await, Ok(false))
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -210,6 +241,8 @@ impl Hub {
         self: &Arc<Hub>,
         settings: VoiceSettings,
     ) -> Result<(), IdentityError> {
+        // Whoever is just leaving must not come back with another microphone.
+        let _door = self.voices.door.lock().await;
         let again = {
             let mut state = self.voices.state.lock().unwrap();
             let volumes = state.volumes.clone();
@@ -224,7 +257,7 @@ impl Hub {
             again
         };
         if let Some((channel, volumes)) = again {
-            self.enter_room(channel, settings, volumes).await?;
+            self.enter(channel, settings, volumes).await?;
         }
         Ok(())
     }
@@ -239,15 +272,18 @@ impl Hub {
         self.set_volumes().await;
     }
 
-    /// Volumes belong to people, and we hear their devices.
+    /// Volumes belong to people, and we hear their devices. Those who are deaf
+    /// now will talk later.
     pub async fn set_volumes(&self) {
         let Some(channel) = self.voices.room() else {
             return;
         };
-        let devices: Vec<_> = self.listeners(channel).into_iter().map(|l| l.0).collect();
+        let mut seats = self.seats();
+        seats.retain(|(_, seat)| seat.channel == channel);
         let owners = move |journal: &mut Journal| -> Vec<_> {
             let owned = |device: DeviceId| Some((device, journal.owner(&device)?));
-            devices.into_iter().filter_map(owned).collect()
+            let devices = seats.into_iter().map(|(device, _)| device);
+            devices.filter_map(owned).collect()
         };
         let owners = self.desk.run(owners).await.unwrap_or_default();
         let state = self.voices.state.lock().unwrap();

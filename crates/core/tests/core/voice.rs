@@ -1,11 +1,12 @@
 //! Voice rooms, with computers that have no real microphones.
 
-use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use aravan_core::net::SYNC_ALPN;
 use aravan_core::room::{Seated, VoiceSettings};
+use aravan_core::screen::Plan;
 use aravan_core::sound::{Choice, Devices, Line, Sound, Trouble};
 use aravan_media::voice::{Frame, Settings, Speaker, Tick, loudness};
 use aravan_protocol::{PROTOCOL_VERSION, Presence, Screen, Seat, SyncMsg, Voice, VoiceFrame};
@@ -25,6 +26,8 @@ pub struct Booth {
     /// How many listen to what this computer plays.
     pub overhearing: Arc<AtomicUsize>,
     choice: Arc<Mutex<Choice>>,
+    /// How many milliseconds it takes to open a device.
+    slowness: Arc<AtomicU64>,
 }
 
 struct Humming {
@@ -77,6 +80,7 @@ impl Sound for Booth {
     }
 
     fn open(&self, choice: Choice, mut line: Line) -> Box<dyn Send + Sync> {
+        self.wait();
         *self.choice.lock().unwrap() = choice;
         (line.trouble)(Trouble::Speakers("нет колонок".into()));
         let heard = self.heard.clone();
@@ -89,6 +93,7 @@ impl Sound for Booth {
     }
 
     fn overhear(&self, mut heard: Box<dyn FnMut(&Tick) + Send>) -> Option<Box<dyn Send + Sync>> {
+        self.wait();
         let humming = Humming::start(&self.overhearing, move |tick| heard(tick));
         Some(Box::new(humming))
     }
@@ -97,6 +102,11 @@ impl Sound for Booth {
 const LOUD: f32 = 0.4;
 
 impl Booth {
+    fn wait(&self) {
+        let slowness = self.slowness.load(SeqCst);
+        std::thread::sleep(Duration::from_millis(slowness));
+    }
+
     pub async fn starts_to_hear(&self) {
         let start = Instant::now();
         let hears = || {
@@ -562,4 +572,101 @@ async fn only_those_who_sit_in_the_room_are_heard() {
     }
     borya.talk(1).await;
     assert!(last_heard().is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn volume_is_remembered_for_a_friend_who_was_deaf() {
+    let all = friends(&["Аня", "Боря"]).await;
+    let [anya, borya] = &all[..] else {
+        unreachable!()
+    };
+    let room = room(&all).await;
+    borya.core.set_volume(anya.core.user(), 0.0).await.unwrap();
+    anya.core.set_deaf(true);
+    anya.core.join_room(room).await.unwrap();
+    borya.core.join_room(room).await.unwrap();
+    sees(borya, &[anya, borya]).await;
+    anya.core.set_deaf(false);
+    eventually("her voice", || async {
+        let device = anya.core.node().device();
+        let loud = borya.core.loudness();
+        loud.iter().any(|(of, loud)| *of == device && *loud > LOUD)
+    })
+    .await;
+    borya.booth.stops_hearing().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn suspended_friend_has_no_seat() {
+    let all = friends(&["Аня", "Боря", "Гена"]).await;
+    let [anya, borya, gena] = &all[..] else {
+        unreachable!()
+    };
+    let room = room(&all).await;
+    borya.core.join_room(room).await.unwrap();
+    gena.core.join_room(room).await.unwrap();
+    borya.core.typing(room);
+    gena.booth.starts_to_hear().await;
+    borya.booth.starts_to_hear().await;
+
+    anya.core.suspend(borya.core.user(), true).await.unwrap();
+    for friend in [anya, gena] {
+        sees(friend, &[gena]).await;
+        assert_eq!(friend.core.who_types().await.unwrap(), []);
+    }
+    gena.booth.stops_hearing().await;
+    // His own computer lets go of the microphone.
+    sees(borya, &[gena]).await;
+    assert_eq!(borya.booth.open.load(SeqCst), 0);
+    let refused = borya.core.join_room(room).await.unwrap_err();
+    assert_eq!(refused.to_string(), "not allowed: the author is suspended");
+
+    anya.core.suspend(borya.core.user(), false).await.unwrap();
+    eventually("he may again", || async {
+        borya.core.join_room(room).await.is_ok()
+    })
+    .await;
+    sees(gena, &[borya, gena]).await;
+    gena.booth.starts_to_hear().await;
+}
+
+/// The devices take their time, and the person does not wait for them.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_left_does_not_come_back_with_another_microphone() {
+    let all = friends(&["Аня"]).await;
+    let anya = &all[0];
+    let room = room(&all).await;
+    anya.core.join_room(room).await.unwrap();
+    anya.booth.slowness.store(300, SeqCst);
+    let board = anya.core.screens().await.unwrap().remove(0);
+    let show = anya.core.show_screen(&board, Plan::default(), true);
+    let leave = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        anya.core.leave_room().await;
+    };
+    let change = async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let settings = VoiceSettings {
+            microphone: Some("Старый микрофон".into()),
+            ..VoiceSettings::default()
+        };
+        anya.core.set_voice_settings(settings).await.unwrap();
+    };
+    let _ = tokio::join!(show, leave, change);
+    assert!(seat(anya, anya).await.is_none());
+    assert_eq!(anya.booth.open.load(SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_sits_in_a_room_that_was_deleted_in_the_meantime() {
+    let all = friends(&["Аня"]).await;
+    let anya = &all[0];
+    let room = room(&all).await;
+    anya.booth.slowness.store(300, SeqCst);
+    let delete = async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        anya.core.delete_channel(room).await.unwrap();
+    };
+    let _ = tokio::join!(anya.core.join_room(room), delete);
+    assert_eq!(anya.booth.open.load(SeqCst), 0);
 }

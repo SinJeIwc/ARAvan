@@ -523,3 +523,23 @@ async fn viewer_who_only_pretends_to_see_has_to_go() {
         assert!(start.elapsed() < Duration::from_secs(40), "still there");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn suspended_friend_neither_watches_nor_shows() {
+    let (all, _) = cinema(&["Аня", "Боря", "Гена"], false).await;
+    let [anya, borya, gena] = &all[..] else {
+        unreachable!()
+    };
+    show(borya, false).await;
+    let mut his = gena.core.watch(borya.core.node().device()).await.unwrap();
+    sees_number(&mut his, 0).await;
+    let mut ours = borya.core.watch(anya.core.node().device()).await.unwrap();
+    sees_number(&mut ours, 0).await;
+    anya.core.suspend(borya.core.user(), true).await.unwrap();
+    ends(&mut his).await;
+    ends(&mut ours).await;
+    assert_eq!(anya.core.viewers().await.unwrap(), []);
+    assert!(!anya.board.is_watched());
+    let again = gena.core.watch(borya.core.node().device()).await;
+    assert!(again.is_err());
+}

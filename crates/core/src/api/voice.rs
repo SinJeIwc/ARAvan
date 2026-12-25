@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use aravan_media::sound::Devices;
-use aravan_protocol::{ChannelId, DeviceId, UserId};
+use aravan_protocol::{ChannelId, DeviceId, Reject, UserId};
 
 use super::{Core, CoreError};
-use crate::journal::Journal;
+use crate::journal::{Journal, JournalError};
 use crate::net::blocking;
 use crate::room::{Seated, VoiceSettings};
 
@@ -14,7 +14,11 @@ impl Core {
     /// Opens the microphone and the speakers. If we are in another room, we
     /// leave it.
     pub async fn join_room(&self, channel: ChannelId) -> Result<(), CoreError> {
+        let me = self.node.device();
         let read = move |journal: &mut Journal| {
+            if journal.suspended_devices().contains(&me) {
+                return Err(JournalError::Rejected(Reject::Suspended));
+            }
             let is_there = journal.has_room(&channel)?;
             Ok((is_there, journal.voice_settings()?, journal.volumes()?))
         };

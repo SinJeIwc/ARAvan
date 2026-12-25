@@ -101,14 +101,20 @@ async fn say(core: &Core, text: &str) {
     core.send(channel(core).await, text, None).await.unwrap();
 }
 
-async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
-    for _ in 0..1_000 {
-        if check().await {
-            return;
-        }
+async fn eventually<F: Future<Output = bool>>(what: &str, check: impl FnMut() -> F) {
+    within(Duration::from_secs(10), what, check).await;
+}
+
+async fn within<F: Future<Output = bool>>(
+    limit: Duration,
+    what: &str,
+    mut check: impl FnMut() -> F,
+) {
+    let start = std::time::Instant::now();
+    while !check().await {
+        assert!(start.elapsed() < limit, "did not happen: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("did not happen: {what}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -508,6 +514,9 @@ async fn friends_meet_as_soon_as_the_internet_is_back() {
     anya.stop().await;
 
     server.shutdown().await.unwrap();
+    // Turns everyone away at once. Windows alone would let them wait.
+    let closed = tokio::net::TcpListener::bind(address).await.unwrap();
+    let closed = tokio::spawn(async move { while closed.accept().await.is_ok() {} });
     let anya = Core::open(config(&at_anya, to_borya))
         .await
         .unwrap()
@@ -520,8 +529,11 @@ async fn friends_meet_as_soon_as_the_internet_is_back() {
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(anya.peers().await.unwrap().is_empty());
 
+    closed.abort();
+    let _ = closed.await;
     let _server = relay_at(address).await;
-    eventually("the meeting", || async {
+    // Without a relay at the start, iroh looks for one every 26 seconds.
+    within(Duration::from_secs(40), "the meeting", || async {
         !anya.peers().await.unwrap().is_empty() && !borya.peers().await.unwrap().is_empty()
     })
     .await;

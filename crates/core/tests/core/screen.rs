@@ -7,7 +7,7 @@ use aravan_protocol::{Ask, Codecs, MAX_SHOT_BYTES, Screen, Shot, Viewing, Voice}
 use iroh::endpoint::{RecvStream, SendStream};
 use tokio::time::timeout;
 
-use super::board::number;
+use super::board::{Board, number};
 use super::voice::*;
 use super::*;
 
@@ -104,7 +104,7 @@ async fn friends_see_a_screen_when_they_want_to() {
     sees_number(&mut gena_watches, 10).await;
     anya.core.stop_screen().await;
     ends(&mut gena_watches).await;
-    assert!(!anya.board.is_watched());
+    rests(&anya.board).await;
     eventually("no screen", || async {
         screen(borya, anya).await.is_none()
     })
@@ -147,7 +147,7 @@ async fn screen_is_only_for_the_room() {
     sees_number(&mut watching, 0).await;
     anya.core.leave_room().await;
     ends(&mut watching).await;
-    assert!(!anya.board.is_watched());
+    rests(&anya.board).await;
     // It does not begin by itself when she comes back.
     anya.core.join_room(room).await.unwrap();
     assert_eq!(seat(anya, anya).await.unwrap().screen, None);
@@ -364,7 +364,7 @@ async fn strange_viewers_get_nothing_more_than_the_others() {
         anya.core.viewers().await.unwrap().is_empty()
     })
     .await;
-    assert!(!anya.board.is_watched());
+    rests(&anya.board).await;
 
     // Reads nothing: the pictures wait for it no longer than usual.
     let silent = ask(&borya, &good).await;
@@ -386,6 +386,11 @@ async fn strange_viewers_get_nothing_more_than_the_others() {
     while shot(&mut greedy.1).await.is_some() {}
     assert_eq!(anya.core.viewers().await.unwrap(), []);
     assert!(!hears(&borya, take).await);
+}
+
+/// The one who draws hears a moment later that nobody looks any more.
+async fn rests(board: &Board) {
+    eventually("a rest", || async { !board.is_watched() }).await;
 }
 
 /// Whether sound with this take comes. Forgets what has come before.
@@ -539,7 +544,7 @@ async fn suspended_friend_neither_watches_nor_shows() {
     ends(&mut his).await;
     ends(&mut ours).await;
     assert_eq!(anya.core.viewers().await.unwrap(), []);
-    assert!(!anya.board.is_watched());
+    rests(&anya.board).await;
     let again = gena.core.watch(borya.core.node().device()).await;
     assert!(again.is_err());
 }

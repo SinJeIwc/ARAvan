@@ -265,6 +265,10 @@ fn person_comes_back_with_the_phrase() {
             break line;
         }
     };
+    borya.enter("/phrase done");
+    borya.wait_for("Слова стёрты");
+    borya.enter("/phrase");
+    borya.wait_for("Слов здесь уже нет");
     borya.quit();
 
     anya.enter("/device");

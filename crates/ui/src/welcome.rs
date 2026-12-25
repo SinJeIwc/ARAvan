@@ -75,11 +75,6 @@ impl Welcome {
         }
     }
 
-    /// Whether this person has new keys and has not seen their words yet.
-    pub fn made_keys(&self) -> bool {
-        self.waiting && matches!(self.way, Some(Way::Create | Way::Join))
-    }
-
     pub fn wait(&mut self, cx: &mut Context<Self>) {
         self.waiting = true;
         self.trouble = None;

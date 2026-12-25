@@ -41,7 +41,7 @@ const HELP: &str = "\
   /stop    перестать показывать
   /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
-  /phrase  твои 24 слова
+  /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
   /people  кто в группе
   /peers   кто сейчас на связи и как
   /quit    выйти";
@@ -115,6 +115,9 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         cinema: None,
     };
     println!("Ты в группе. Команды покажет /help.");
+    if core.phrase()?.is_some() {
+        println!("Запиши свои 24 слова, их покажет /phrase. Без них сюда не вернуться.");
+    }
     chat.show_new(AT_START).await?;
     loop {
         tokio::select! {
@@ -169,9 +172,17 @@ impl Chat<'_> {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
             }
-            "/phrase" => {
-                println!("Запиши эти слова на бумагу. Кто их знает, тот и есть ты:");
-                println!("{}", self.core.phrase());
+            "/phrase" => match self.core.phrase()? {
+                Some(words) => {
+                    println!("Запиши эти слова на бумагу. Кто их знает, тот и есть ты:");
+                    println!("{words}");
+                    println!("Когда запишешь, набери /phrase done, и программа их сотрёт.");
+                }
+                None => println!("Слов здесь уже нет, они только там, где ты их записал."),
+            },
+            "/phrase done" => {
+                self.core.forget_phrase()?;
+                println!("Слова стёрты с этого компьютера. Береги бумагу.");
             }
             "/people" => {
                 for person in self.core.people().await? {

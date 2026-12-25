@@ -37,7 +37,7 @@ fn advice(error: &CoreError) -> Option<&'static str> {
             "Открой чат командой run или возьми новый профиль: --profile ИМЯ."
         }
         CoreError::KeysLost => "Попроси у друга ссылку командой /device и запусти recover.",
-        CoreError::Identity(IdentityError::AlreadyExists | IdentityError::Damaged)
+        CoreError::Identity(IdentityError::Damaged)
         | CoreError::Join(JoinError::Refused(JoinRefusal::BadCertificate))
         | CoreError::Node(NodeError::Journal(JournalError::OtherGroup)) => NEW_PROFILE,
         _ => return None,

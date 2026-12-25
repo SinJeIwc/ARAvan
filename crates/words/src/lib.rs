@@ -39,6 +39,9 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::Link(_) => {
             "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
         }
+        CoreError::PhraseNeeded => {
+            "Для этого нужны твои 24 слова. Одного компьютера мало, его могли и украсть.".into()
+        }
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
         CoreError::Screen(e) => screen(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
@@ -61,7 +64,6 @@ fn screen(error: &ScreenError) -> String {
 
 fn identity(error: &IdentityError) -> String {
     match error {
-        IdentityError::AlreadyExists => "Здесь уже есть другой человек.".into(),
         IdentityError::Damaged => {
             "Сохранённые ключи повреждены. Вернись по своим 24 словам.".into()
         }
@@ -116,6 +118,9 @@ fn node(error: &NodeError) -> String {
             Reject::Suspended => "Тебя приостановили, писать пока нельзя.".into(),
             Reject::NotMember | Reject::BadDevice => "Ты больше не в этой группе.".into(),
             Reject::NotAdmin => "Это может только админ.".into(),
+            Reject::NotSenior => {
+                "Этот человек стал админом раньше тебя, решать за него ты не можешь.".into()
+            }
             Reject::NotAuthor => "Это не твоё сообщение.".into(),
             Reject::InviteUsed => "По этому приглашению уже вошли, отменять поздно.".into(),
             Reject::InviteRevoked => "Это приглашение уже отменено.".into(),
@@ -274,6 +279,7 @@ mod tests {
             JournalError::Store(StoreError::NewerSchema),
             JournalError::Rejected(Reject::Suspended),
             JournalError::Rejected(Reject::LastAdmin),
+            JournalError::Rejected(Reject::NotSenior),
             JournalError::Rejected(Reject::InviteUsed),
             JournalError::Rejected(Reject::InviteRevoked),
         ];
@@ -288,7 +294,7 @@ mod tests {
             CoreError::TooManyFiles,
             CoreError::FileBlocked,
             CoreError::NoFile,
-            IdentityError::AlreadyExists.into(),
+            CoreError::PhraseNeeded,
             IdentityError::Damaged.into(),
             IdentityError::BadPhrase.into(),
             JoinError::Unreachable.into(),

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::apply_system_reduce_motion;
-use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, SharedString, StyleRefinement, Subscription, Task, Window,
@@ -13,10 +13,10 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::group::GroupScreen;
-use crate::link::{Command, Link, Question, Update};
+use crate::link::{Command, Link, Update};
 use crate::look::{self, BAR, dp};
+use crate::paper::{Done, Paper};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
-use crate::secret::Secret;
 use crate::welcome::Welcome;
 use crate::words;
 
@@ -37,8 +37,8 @@ const START: Place = Place::Dunes;
 pub struct AppWindow {
     commands: UnboundedSender<Command>,
     screen: Screen,
-    /// The person has just got their 24 words and has to write them down.
-    words: Option<Entity<Secret>>,
+    /// The person still has to write down their 24 words.
+    paper: Option<Entity<Paper>>,
     landscape: Entity<Landscape>,
     badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
@@ -84,7 +84,7 @@ impl AppWindow {
         AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,
-            words: None,
+            paper: None,
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             stop: 0,
@@ -141,10 +141,7 @@ impl AppWindow {
                 Screen::Group(screen) => {
                     screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
                 }
-                old => {
-                    if matches!(old, Screen::Welcome(welcome) if welcome.read(cx).made_keys()) {
-                        self.show_words(cx);
-                    }
+                _ => {
                     let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
                     let screen =
                         cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));
@@ -153,11 +150,7 @@ impl AppWindow {
                     self.screen = Screen::Group(screen);
                 }
             },
-            Update::Secret(Question::Phrase, words) if self.words.is_some() => {
-                if let Some(secret) = &self.words {
-                    secret.update(cx, |secret, cx| secret.answer(words, cx));
-                }
-            }
+            Update::Words(words) => self.show_words(words, cx),
             update => {
                 if let Screen::Group(screen) = &self.screen {
                     screen.update(cx, |screen, cx| screen.hear(update, window, cx));
@@ -196,15 +189,23 @@ impl AppWindow {
         welcome
     }
 
-    fn show_words(&mut self, cx: &mut Context<Self>) {
-        let _ = self.commands.send(Command::Ask(Question::Phrase));
-        self.words = Some(cx.new(|_| Secret::new(Question::Phrase)));
+    fn show_words(&mut self, words: String, cx: &mut Context<Self>) {
+        let paper = cx.new(|_| Paper::new(words));
+        cx.subscribe(&paper, |this, _, done, cx| {
+            let written = matches!(done, Done::Written);
+            let _ = this.commands.send(Command::WordsSeen { written });
+            this.paper = None;
+            this.look_around(cx);
+            cx.notify();
+        })
+        .detach();
+        self.paper = Some(paper);
     }
 
     /// Every channel is another place on the road.
     fn look_around(&mut self, cx: &mut Context<Self>) {
         let channel = match &self.screen {
-            Screen::Group(screen) if self.words.is_none() => screen.read(cx).open_channel(),
+            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).open_channel(),
             _ => None,
         };
         let taste = look::taste(cx).clone();
@@ -225,27 +226,26 @@ impl AppWindow {
             landscape.pace(taste.motion, cx);
         });
     }
+}
 
-    fn words(&self, secret: &Entity<Secret>, cx: &mut Context<Self>) -> AnyElement {
-        use crate::welcome::{card, submit, title};
-        card(cx)
-            .child(title(
-                words::welcome::WORDS,
-                words::welcome::WORDS_ABOUT,
-                cx,
-            ))
-            .child(secret.clone())
-            .child(
-                submit("written", words::welcome::WRITTEN)
-                    .disabled(!secret.read(cx).is_answered())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.words = None;
-                        this.look_around(cx);
-                        cx.notify();
-                    })),
-            )
-            .into_any_element()
-    }
+/// In the middle of the window, or under its top edge if the window is too low.
+fn middle(card: impl IntoElement) -> AnyElement {
+    use gpui_kit::base::TestSupportExt as _;
+
+    let card = v_flex()
+        .min_h_full()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .py(dp(12.))
+        .child(card);
+    div()
+        .id("middle")
+        .test_support()
+        .size_full()
+        .overflow_y_scroll()
+        .child(card)
+        .into_any_element()
 }
 
 impl Render for AppWindow {
@@ -253,16 +253,10 @@ impl Render for AppWindow {
         use gpui_kit::base::TestSupportExt as _;
 
         let whole = StyleRefinement::default().size_full();
-        let middle = || v_flex().size_full().items_center().justify_center();
-        let (name, screen) = match (&self.words, &self.screen) {
-            (Some(secret), _) => (
-                None,
-                middle().child(self.words(secret, cx)).into_any_element(),
-            ),
+        let (name, screen) = match (&self.paper, &self.screen) {
+            (Some(paper), _) => (None, middle(paper.clone())),
             (None, Screen::Waiting) => (None, div().into_any_element()),
-            (None, Screen::Welcome(welcome)) => {
-                (None, middle().child(welcome.clone()).into_any_element())
-            }
+            (None, Screen::Welcome(welcome)) => (None, middle(welcome.clone())),
             (None, Screen::Group(group)) => (
                 Some(group.read(cx).name()),
                 // The landscape moves all the time, and the messages behind
@@ -276,10 +270,10 @@ impl Render for AppWindow {
                     .aria_label(why.clone())
                     .child(why.clone());
                 let card = crate::welcome::card(cx).child(why);
-                (None, middle().child(card).into_any_element())
+                (None, middle(card))
             }
         };
-        let first = matches!(self.screen, Screen::Welcome(_)) && self.words.is_none();
+        let first = matches!(self.screen, Screen::Welcome(_)) && self.paper.is_none();
         // Left to itself, the bar adds a gradient of its own.
         let clear = cx.theme().title_bar;
         let air = look::air(cx);

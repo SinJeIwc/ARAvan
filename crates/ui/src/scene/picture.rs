@@ -9,7 +9,7 @@ use image::{DynamicImage, ImageFormat, RgbaImage};
 
 use super::{Backdrop, Hour, Place, Scene, paint};
 use crate::look::contrast::brightness;
-use crate::look::face::{self, NotAPicture};
+use crate::look::face::{self, Unfit};
 
 /// Of the longer side. More is not seen on the screens that people have.
 const SIDE: u32 = 2560;
@@ -43,16 +43,17 @@ struct Row {
 impl Picture {
     /// Makes a file for [`Picture::read`] of a photo, without the place and
     /// the time that phones write into it.
-    pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
+    pub fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
         let mut picture = face::open(file)?;
         if picture.width().max(picture.height()) > SIDE {
-            picture = picture.resize(SIDE, SIDE, FilterType::CatmullRom);
+            // Finer ways take several times as much memory and time.
+            picture = picture.thumbnail(SIDE, SIDE);
         }
         let mut jpeg = vec![];
         let written = picture
             .into_rgb8()
             .write_with_encoder(JpegEncoder::new_with_quality(&mut jpeg, 88));
-        written.map(|()| jpeg).map_err(|_| NotAPicture)
+        written.map(|()| jpeg).map_err(|_| Unfit::NotAPicture)
     }
 
     pub fn read(jpeg: &[u8]) -> Option<Picture> {
@@ -301,19 +302,16 @@ pub(crate) mod tests {
     #[test]
     fn huge_or_broken_picture_is_refused() {
         let photo = file(image::RgbImage::new(64, 64), ImageFormat::Png);
-        // The size is right after the signature and the name of the chunk.
-        let mut endless = photo.clone();
-        for side in [16, 20] {
-            endless[side..side + 4].copy_from_slice(&100_000_u32.to_be_bytes());
-        }
+        let endless = face::tests::bomb(100_000);
         let film = b"\0\0\0\x18ftypmp42".to_vec();
-        for (name, bytes) in [
-            ("endless", endless),
-            ("cut", photo[..photo.len() / 2].to_vec()),
-            ("film", film),
-            ("nothing", vec![]),
+        use Unfit::{NotAPicture, TooLarge};
+        for (name, bytes, why) in [
+            ("endless", endless, TooLarge),
+            ("cut", photo[..photo.len() / 2].to_vec(), NotAPicture),
+            ("film", film, NotAPicture),
+            ("nothing", vec![], NotAPicture),
         ] {
-            assert_eq!(Picture::prepare(&bytes), Err(NotAPicture), "{name}");
+            assert_eq!(Picture::prepare(&bytes), Err(why), "{name}");
             assert!(Picture::read(&bytes).is_none(), "{name}");
         }
         let whole = Picture::prepare(&photo).unwrap();

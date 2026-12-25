@@ -79,6 +79,7 @@ pub mod group {
     pub const CHOOSE_PICTURE: &str = "Поставить аву…";
     pub const REMOVE_PICTURE: &str = "Убрать аву";
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
+    pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
     pub const DEVICE: &str = "Войти на другом компьютере";
     pub const PHRASE: &str = "Мои 24 слова";

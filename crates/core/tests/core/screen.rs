@@ -472,17 +472,15 @@ async fn text_is_shown_with_all_its_letters() {
     let [anya, borya] = &all[..] else {
         unreachable!()
     };
+    let old = screen(borya, anya).await;
     let board = anya.core.screens().await.unwrap().remove(0);
     let plan = Plan {
         look: Look::Sharp,
         lines: 1080,
     };
     anya.core.show_screen(&board, plan, false).await.unwrap();
+    hears_of_screen(borya, anya, old).await;
     let device = anya.core.node().device();
-    eventually("the new show", || async {
-        borya.core.watch(device).await.is_ok()
-    })
-    .await;
     let mut watching = borya.core.watch(device).await.unwrap();
     sees_number(&mut watching, 0).await;
     let viewers = anya.core.viewers().await.unwrap();

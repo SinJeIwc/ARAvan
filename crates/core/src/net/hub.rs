@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, UserKey,
-    VerifiedEvent, VersionVector,
+    Body, ChannelId, DeviceId, Presence, Seat, SignedEvent, UserId, UserKey, VerifiedEvent,
+    VersionVector,
 };
 use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -261,8 +261,8 @@ impl Hub {
     /// Tells the sessions and the interface about new events in the history.
     async fn announce(&self, news: News) {
         self.news.send_modify(|count| *count += 1);
-        for id in news.messages {
-            self.emit(CoreEvent::Message(id));
+        for event in news.messages {
+            self.emit(event);
         }
         for notice in news.notices {
             self.emit(CoreEvent::Notice(Box::new(notice)));
@@ -601,7 +601,7 @@ pub(crate) fn close(connection: &Connection, end: &SessionEnd) {
 
 /// What to tell the interface about.
 struct News {
-    messages: Vec<EventId>,
+    messages: Vec<CoreEvent>,
     notices: Vec<Notice>,
     group: bool,
     members: bool,
@@ -633,8 +633,8 @@ impl News {
                 continue;
             }
             let message = match (event.content.kind.as_str(), event.content.target) {
-                (_, Some(target)) => target,
-                ("message.create", _) => event.id,
+                (_, Some(target)) => CoreEvent::MessageChanged(target),
+                ("message.create", _) => CoreEvent::Message(event.id),
                 (kind, _) => {
                     news.group |= kind.starts_with("channel.") || kind == "profile.update";
                     continue;
@@ -690,8 +690,9 @@ mod tests {
         hub.write(channel, add).await.unwrap();
         let remove = Body::ReactionRemove { target, emoji };
         hub.write(channel, remove).await.unwrap();
-        for _ in 0..3 {
-            assert_eq!(events.try_recv(), Ok(CoreEvent::Message(target)));
+        assert_eq!(events.try_recv(), Ok(CoreEvent::Message(target)));
+        for _ in 0..2 {
+            assert_eq!(events.try_recv(), Ok(CoreEvent::MessageChanged(target)));
         }
         assert!(events.try_recv().is_err());
     }

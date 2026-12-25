@@ -24,8 +24,10 @@ pub use aravan_media::sound;
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CoreEvent {
-    /// This message is new, edited or deleted.
+    /// This message is new.
     Message(EventId),
+    /// This message was edited or deleted, or someone has reacted to it.
+    MessageChanged(EventId),
     /// Worth telling the person about, even if they are doing something else.
     Notice(Box<unread::Notice>),
     /// More of this file has come: see [`Core::file`].

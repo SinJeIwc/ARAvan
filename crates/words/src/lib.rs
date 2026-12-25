@@ -261,6 +261,7 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
         }
         CoreEvent::ScreenEnded => "Показ закончился: этого окна больше нет.".into(),
         CoreEvent::Message(_)
+        | CoreEvent::MessageChanged(_)
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files

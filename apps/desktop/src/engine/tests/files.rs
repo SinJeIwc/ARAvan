@@ -79,8 +79,6 @@ async fn file_travels_with_its_progress() {
     assert!(come.is_sorted() && come.iter().all(|come| *come <= 3 << 20));
 }
 
-/// The sender has not told, and the window must not offer to open it as if it
-/// was a photo.
 #[tokio::test(flavor = "multi_thread")]
 async fn answer_to_a_file_tells_to_what() {
     let (home, table) = (Home::new(), Home::new());
@@ -92,10 +90,17 @@ async fn answer_to_a_file_tells_to_what() {
         .unwrap();
     let film = message(&mut link).await.id;
     borya.send(channel, "хорошее", Some(film)).await.unwrap();
-    let reply = message(&mut link).await.reply.unwrap();
+    // The film is told about once more when it comes.
+    let reply = hear(&mut link, |update| match update {
+        Update::Message { message, .. } => message.reply,
+        _ => None,
+    });
+    let reply = reply.await;
     assert_eq!(reply.text.as_deref(), Some("Файл «кино.mp4»"));
 }
 
+/// The sender has not told, and the window must not offer to open it as if it
+/// was a photo.
 #[tokio::test(flavor = "multi_thread")]
 async fn disguised_program_is_named_when_it_comes() {
     let (home, table) = (Home::new(), Home::new());

@@ -134,7 +134,7 @@ async fn typing_friend_is_told_and_forgotten() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    timeout(Duration::from_secs(10), sees).await.unwrap();
+    timeout(PATIENCE, sees).await.unwrap();
 }
 
 struct Found {

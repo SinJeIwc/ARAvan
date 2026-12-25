@@ -208,7 +208,7 @@ async fn answer(link: &mut Link) -> (u64, Result<(), String>) {
 }
 
 async fn errand(program: &mut Program) -> Errand {
-    let next = timeout(Duration::from_secs(10), program.errands.recv());
+    let next = timeout(PATIENCE, program.errands.recv());
     next.await.expect("nobody was asked").unwrap()
 }
 

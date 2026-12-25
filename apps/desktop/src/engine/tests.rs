@@ -16,6 +16,10 @@ use super::*;
 mod files;
 mod talk;
 
+/// Only for what never comes: a busy computer with a slow disk may need many
+/// seconds to write down a few hundred messages.
+const PATIENCE: Duration = Duration::from_secs(60);
+
 struct Home {
     dir: tempfile::TempDir,
     keys: Arc<MemoryKeyStore>,
@@ -72,7 +76,7 @@ fn start(home: &Home, known: &[&Core]) -> Program {
 }
 
 async fn notice(program: &mut Program) -> Notice {
-    let next = timeout(Duration::from_secs(10), program.notices.recv());
+    let next = timeout(PATIENCE, program.notices.recv());
     next.await.expect("the notice did not come").unwrap()
 }
 
@@ -86,7 +90,7 @@ async fn hear<T>(link: &mut Link, mut pick: impl FnMut(Update) -> Option<T>) -> 
             }
         }
     };
-    let found = timeout(Duration::from_secs(10), search).await;
+    let found = timeout(PATIENCE, search).await;
     found.expect("the update did not come")
 }
 
@@ -207,7 +211,7 @@ async fn taste_is_written_while_the_program_works() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     };
-    timeout(Duration::from_secs(10), written).await.unwrap();
+    timeout(PATIENCE, written).await.unwrap();
     program.engine.stop();
 }
 

@@ -26,7 +26,7 @@ jobs:
         run: >
           sudo apt-get update && sudo apt-get install --yes --no-install-recommends
           clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
-          libssl-dev libzstd-dev libvulkan1
+          libssl-dev libzstd-dev libvulkan1 libasound2-dev
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --workspace --all-features

@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
-use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
+use aravan_core::identity::{IdentityError, KeyStore, Keys, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
 use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
 use aravan_core::screen::Screens;
@@ -21,8 +21,9 @@ use aravan_core::unread::Notice;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
-    Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, GroupId, Hlc,
-    JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, Ticket, UserKey, VersionVector,
+    Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
+    GroupId, Hlc, JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES, SignedEvent, Ticket,
+    UserId, UserKey, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -74,6 +75,20 @@ impl Home {
         let config = self.config(&[through]);
         Core::join(config, &link, name).await.unwrap()
     }
+}
+
+/// The 24 words of someone who has not written them down yet.
+fn phrase(core: &Core) -> String {
+    core.phrase().unwrap().unwrap()
+}
+
+/// A link from someone who does not answer.
+fn dead_link() -> String {
+    let (admin, device) = (UserId([9; 32]), DeviceKey::from_seed([8; 32]));
+    let issued = Hlc { ms: real(), c: 0 };
+    let (group, peers) = (GroupId([1; 32]), vec![device.id()]);
+    let ticket = Ticket::new(admin, &device, group, issued, peers, [5; 32]);
+    ticket.unwrap().to_link()
 }
 
 fn is(error: &CoreError, expected: Reject) -> bool {
@@ -365,7 +380,7 @@ async fn person_comes_back_with_the_phrase() {
     let borya = at_borya.join(&anya, "Боря").await;
     say(&borya, "запомните меня").await;
     eventually("the message", || async { texts(&anya).await.len() == 1 }).await;
-    let phrase = borya.phrase();
+    let phrase = phrase(&borya);
     let old = borya.node().device();
     borya.stop().await;
 
@@ -390,6 +405,96 @@ async fn person_comes_back_with_the_phrase() {
         !welcome.await.unwrap(),
         "the lost computer is still trusted"
     );
+}
+
+/// Whoever steals the computer after that has only the computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_are_shown_until_they_are_written_down() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let words = phrase(&anya);
+    let seed = UserKey::from_phrase(&words).unwrap().seed();
+    anya.stop().await;
+    let anya = home.open(&[]).await;
+    assert_eq!(phrase(&anya), words);
+
+    anya.forget_phrase().unwrap();
+    assert_eq!(anya.phrase().unwrap(), None);
+    let record = home.keys.load().unwrap().unwrap();
+    assert!(!record.windows(32).any(|part| part == seed));
+    anya.stop().await;
+    let anya = home.open(&[]).await;
+    assert_eq!(anya.phrase().unwrap(), None);
+    say(&anya, "я всё ещё тут").await;
+}
+
+/// Borya has two computers, and one of them is lost.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_computer_is_cut_off_only_with_the_words() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let words = phrase(&borya);
+    let person = UserKey::from_phrase(&words).unwrap();
+    let group = Keys::load(&*at_borya.keys)
+        .unwrap()
+        .unwrap()
+        .identity
+        .group();
+    let other = DeviceKey::from_seed([7; 32]);
+    let lost = other.id();
+    let cert = person.certify(group, lost);
+    let body = Body::DeviceAdd { cert }.seal([0; SALT_BYTES]).unwrap();
+    let at = Hlc {
+        ms: real() + 10,
+        c: 0,
+    };
+    let added = EventContent::new(group, borya.user(), lost, None, at, None, &body);
+    let added = SignedEvent::sign(&added, body.bytes, &other).unwrap();
+    let receive = move |j: &mut Journal| j.receive(vec![added], real()).unwrap().new.len();
+    assert_eq!(borya.node().journal(receive).await.unwrap(), 1);
+
+    let without = borya.revoke(lost, None).await;
+    assert!(matches!(without, Err(CoreError::PhraseNeeded)));
+    let others = borya.revoke(lost, Some(&phrase(&anya))).await;
+    assert!(matches!(others, Err(CoreError::PhraseNeeded)));
+    let wrong = borya.revoke(lost, Some("abandon")).await;
+    assert!(matches!(
+        wrong,
+        Err(CoreError::Identity(IdentityError::BadPhrase))
+    ));
+    borya.revoke(lost, Some(&words)).await.unwrap();
+    let welcome = borya.node().journal(move |j| j.is_welcome(&lost));
+    assert!(!welcome.await.unwrap());
+
+    // An admin does not need the words of the person.
+    let device = borya.node().device();
+    eventually("the news", || async {
+        anya.revoke(device, None).await.is_ok()
+    })
+    .await;
+}
+
+/// The computer of Borya is stolen, and he is an admin.
+#[tokio::test(flavor = "multi_thread")]
+async fn founder_stays_whatever_a_later_admin_does() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    anya.set_role(borya.user(), Role::Admin).await.unwrap();
+    eventually("the role", || async { borya.invite().await.is_ok() }).await;
+    let (founder, device) = (anya.user(), anya.node().device());
+    let attempts = [
+        borya.remove(founder).await,
+        borya.set_role(founder, Role::Member).await,
+        borya.revoke(device, None).await,
+    ];
+    for attempt in attempts {
+        let error = attempt.unwrap_err();
+        assert!(is(&error, Reject::NotSenior), "{error}");
+    }
+    anya.remove(borya.user()).await.unwrap();
+    assert_eq!(anya.people().await.unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -588,9 +693,12 @@ async fn interrupted_join_can_be_repeated() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
     let anya = at_anya.create().await;
     let link = anya.invite().await.unwrap();
-    let Ticket { invite, secret } = Ticket::from_link(&link).unwrap();
-    let borya = Identity::create(&*at_borya.keys).unwrap();
-    let (user, via) = (borya.user.id(), Admission::Invite { invite, secret });
+    let ticket = Ticket::from_link(&link).unwrap();
+    let keys = Keys::of_newcomer(ticket.invite.invite.group).unwrap();
+    keys.save(&*at_borya.keys).unwrap();
+    let borya = keys.identity;
+    let user = borya.user();
+    let via = Admission::Invite(ticket.pass(user));
     let add = Body::MemberAdd { user, via };
     anya.node().write(None, add).await.unwrap();
     let everything = |j: &mut Journal| {
@@ -620,11 +728,16 @@ async fn interrupted_join_can_be_repeated() {
 async fn interrupted_recovery_can_be_repeated() {
     let (at_anya, new_home) = (Home::new(), Home::new());
     let anya = at_anya.create().await;
-    let (phrase, link) = (anya.phrase(), anya.device_link().await.unwrap());
-    let unfinished = Identity::recover(&*new_home.keys, &phrase).unwrap();
+    let (phrase, link) = (phrase(&anya), anya.device_link().await.unwrap());
+    let user = UserKey::from_phrase(&phrase).unwrap();
+    let group = DeviceLink::from_link(&link).unwrap().group;
+    let unfinished = Keys::of_member(&user, group).unwrap();
+    unfinished.save(&*new_home.keys).unwrap();
     let config = new_home.config(&[&anya]);
     let again = Core::recover(config, &phrase, &link).await.unwrap();
-    assert_eq!(again.node().device(), unfinished.device.id());
+    assert_eq!(again.user(), anya.user());
+    // The person has just typed them.
+    assert_eq!(again.phrase().unwrap(), None);
     say(&again, "я").await;
     again.stop().await;
 
@@ -633,13 +746,57 @@ async fn interrupted_recovery_can_be_repeated() {
     assert!(matches!(twice, Err(CoreError::AlreadyInGroup)));
     let other = UserKey::from_seed([9; 32]).to_phrase();
     let other = Core::recover(new_home.config(&[&anya]), &other, &link).await;
-    let exists = IdentityError::AlreadyExists;
-    assert!(
-        matches!(&other, Err(CoreError::Identity(e)) if e.to_string() == exists.to_string()),
-        "{:?}",
-        other.err()
-    );
+    assert!(matches!(other, Err(CoreError::AlreadyInGroup)));
     assert!(Core::open(new_home.config(&[])).await.unwrap().is_some());
+}
+
+/// Nobody is online. The next attempt may be with another link.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_recovery_leaves_the_keys_as_they_were() {
+    let words = UserKey::from_seed([9; 32]).to_phrase();
+    let nobody = vec![DeviceKey::from_seed([8; 32]).id()];
+    let link = DeviceLink {
+        group: GroupId([1; 32]),
+        peers: nobody,
+    };
+    let home = Home::new();
+    let mut keys = vec![None, Some(vec![2; 10])];
+    let invited = Keys::of_newcomer(GroupId([3; 32])).unwrap();
+    invited.save(&*home.keys).unwrap();
+    keys.push(home.keys.load().unwrap());
+    for before in keys {
+        match &before {
+            Some(record) => home.keys.save(record).unwrap(),
+            None => home.keys.delete().unwrap(),
+        }
+        let mut config = home.config(&[]);
+        config.net.patience = Duration::from_millis(200);
+        let failed = Core::recover(config, &words, &link.to_link()).await;
+        assert!(matches!(
+            failed,
+            Err(CoreError::Join(JoinError::Unreachable))
+        ));
+        assert_eq!(home.keys.load().unwrap(), before);
+    }
+}
+
+/// The keys are damaged, and the program says: come back with your 24 words.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_help_when_the_keys_are_damaged() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let (user, words) = (borya.user(), phrase(&borya));
+    borya.stop().await;
+    at_borya.keys.save(&[2; 10]).unwrap();
+    let damaged = Core::open(at_borya.config(&[])).await;
+    assert!(matches!(
+        damaged,
+        Err(CoreError::Identity(IdentityError::Damaged))
+    ));
+    let link = anya.device_link().await.unwrap();
+    let borya = Core::recover(at_borya.config(&[&anya]), &words, &link);
+    assert_eq!(borya.await.unwrap().user(), user);
 }
 
 static ANYA_AHEAD_MS: AtomicU64 = AtomicU64::new(10 * 60_000);
@@ -696,18 +853,13 @@ async fn history_outlives_lost_keys() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     say(&anya, "единственная копия").await;
-    let phrase = anya.phrase();
+    let phrase = phrase(&anya);
     anya.stop().await;
     let old_keys = std::mem::take(&mut at_anya.keys);
 
     let lost = Core::open(at_anya.config(&[])).await;
     assert!(matches!(lost, Err(CoreError::KeysLost)));
-    // Somebody else's link, and nobody answers.
-    let (user, nobody) = (UserKey::from_seed([9; 32]), DeviceKey::from_seed([8; 32]));
-    let issued = Hlc { ms: real(), c: 0 };
-    let group = GroupId([1; 32]);
-    let link = Ticket::new(&user, group, issued, vec![nobody.id()], [5; 32]).unwrap();
-    let joined = Core::join(at_anya.config(&[]), &link.to_link(), "Аня").await;
+    let joined = Core::join(at_anya.config(&[]), &dead_link(), "Аня").await;
     assert!(joined.is_err());
     at_anya.keys = old_keys.clone();
     let anya = at_anya.open(&[]).await;

@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{
-    Admission, Body, Compat, DeviceCert, DeviceId, JoinRefusal, JoinReply, JoinRequest,
-    MAX_CLOCK_SKEW_MS, MAX_JOIN_MSG_BYTES, Reject, Ticket, compat,
+    Admission, Body, Compat, DeviceId, JoinRefusal, JoinReply, JoinRequest, MAX_CLOCK_SKEW_MS,
+    MAX_JOIN_MSG_BYTES, Reject, Ticket, UserKey, compat,
 };
 use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, SendStream};
@@ -30,8 +30,8 @@ const PAUSE: Duration = Duration::from_secs(1);
 pub enum How {
     Invite(Ticket),
     /// We are a member, restored from the recovery phrase on a new device. The
-    /// other devices of ours are revoked.
-    Recovery,
+    /// other devices of ours are revoked, and that takes the key of the person.
+    Recovery(UserKey),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -118,13 +118,13 @@ async fn decide(
     device: DeviceId,
     request: JoinRequest,
 ) -> Result<Result<(), JoinRefusal>, SessionEnd> {
-    let (version, cert, ticket) = match request {
+    let (version, cert, pass) = match request {
         JoinRequest::Invite {
             version,
-            ticket,
+            pass,
             cert,
             ..
-        } => (version, cert, Some(ticket)),
+        } => (version, cert, Some(pass)),
         JoinRequest::Device { version, cert, .. } => (version, cert, None),
     };
     if compat(hub.config.version, version) != Compat::Compatible {
@@ -152,10 +152,10 @@ async fn decide(
     if known.member {
         return Ok(Ok(()));
     }
-    let Some(Ticket { invite, secret }) = ticket else {
+    let Some(pass) = pass else {
         return Ok(Err(JoinRefusal::NotMember));
     };
-    let via = Admission::Invite { invite, secret };
+    let via = Admission::Invite(pass);
     match hub.write(None, Body::MemberAdd { user, via }).await {
         Ok(_) => Ok(Ok(())),
         Err(NodeError::Journal(JournalError::Rejected(reason))) => match reason {
@@ -209,7 +209,7 @@ impl Node {
         // refusal: it is what the person can do something about.
         let (mut refused, mut wrong_clock) = (None, None);
         for &peer in peers.iter().filter(|&&peer| peer != self.device()) {
-            let request = self.request(Some(how)).await?;
+            let request = self.request(Some(how));
             match self.ask(peer, request, Some(Guest::Host)).await {
                 Ok(()) => return Ok(()),
                 // Another member may know more.
@@ -228,8 +228,7 @@ impl Node {
     /// is a member. That happens if the connection was lost right after joining,
     /// before our first event has reached anyone.
     pub(super) async fn introduce(&self, peer: DeviceId) -> Result<(), SessionEnd> {
-        let request = self.request(None).await.map_err(|_| SessionEnd::Stopped)?;
-        match self.ask(peer, request, None).await {
+        match self.ask(peer, self.request(None), None).await {
             Ok(()) => Ok(()),
             Err(JoinError::Refused(_)) => Err(SessionEnd::NotWelcome),
             Err(JoinError::Node(_)) => Err(SessionEnd::Stopped),
@@ -292,37 +291,32 @@ impl Node {
         }
     }
 
-    async fn request(&self, how: Option<&How>) -> Result<JoinRequest, JoinError> {
+    fn request(&self, how: Option<&How>) -> JoinRequest {
         let (version, now_ms) = (self.hub.config.version, self.hub.now_ms());
-        let cert = self.certificate().await?;
-        Ok(match how {
+        let cert = self.hub.identity.cert.clone();
+        match how {
             Some(How::Invite(ticket)) => JoinRequest::Invite {
                 version,
                 now_ms,
-                ticket: ticket.clone(),
+                pass: ticket.pass(cert.user),
                 cert,
             },
-            Some(How::Recovery) | None => JoinRequest::Device {
+            Some(How::Recovery(_)) | None => JoinRequest::Device {
                 version,
                 now_ms,
                 cert,
             },
-        })
-    }
-
-    async fn certificate(&self) -> Result<DeviceCert, JoinError> {
-        let group = self.journal(|journal| journal.group()).await?;
-        Ok(self.hub.identity.user.certify(group, self.device()))
+        }
     }
 
     /// Our first events in the group.
     async fn settle_in(&self, how: &How, name: Option<&str>) -> Result<(), JoinError> {
-        let (user, device) = (self.hub.identity.user.id(), self.device());
+        let (user, device) = (self.hub.identity.user(), self.device());
         let known = move |journal: &mut Journal| journal.timeline().has_device(&user, &device);
         if !self.journal(known).await? {
             self.journal(move |journal| journal.follow_admission(&user))
                 .await?;
-            let cert = self.certificate().await?;
+            let cert = self.hub.identity.cert.clone();
             self.write(None, Body::DeviceAdd { cert }).await?;
         }
         if let Some(name) = name {
@@ -330,16 +324,16 @@ impl Node {
             let profile = Body::ProfileUpdate { name, avatar: None };
             self.write(None, profile).await?;
         }
-        if let How::Recovery = how {
-            self.revoke_other_devices().await?;
+        if let How::Recovery(user) = how {
+            self.revoke_other_devices(user).await?;
         }
         Ok(())
     }
 
     /// Everything our other devices have written so far stays, anything later
     /// does not count.
-    async fn revoke_other_devices(&self) -> Result<(), JoinError> {
-        let (user, own) = (self.hub.identity.user.id(), self.device());
+    async fn revoke_other_devices(&self, key: &UserKey) -> Result<(), JoinError> {
+        let (user, own) = (key.id(), self.device());
         let others = move |journal: &mut Journal| {
             let member = journal.timeline().members().get(&user);
             let devices = member.map(|member| member.devices.clone());
@@ -351,8 +345,7 @@ impl Node {
         };
         let (group, others) = self.journal(others).await?;
         for (device, last_valid_seq) in others {
-            let user = &self.hub.identity.user;
-            let sig = user.sign_revocation(group, device, last_valid_seq);
+            let sig = key.sign_revocation(group, device, last_valid_seq);
             let revoke = Body::DeviceRevoke {
                 device,
                 last_valid_seq,

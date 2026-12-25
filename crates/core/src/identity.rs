@@ -1,14 +1,12 @@
-//! Who we are: the key of the person and the key of this device.
+//! Who we are in a group, and the keys that prove it.
 
 #[cfg(any(test, feature = "testkit"))]
 use std::sync::Mutex;
 
-use aravan_protocol::{DeviceKey, UserKey};
+use aravan_protocol::{DeviceCert, DeviceKey, GroupId, Hlc, Signature, UserId, UserKey};
 
 #[derive(Debug, thiserror::Error)]
 pub enum IdentityError {
-    #[error("this profile already belongs to someone")]
-    AlreadyExists,
     #[error("the saved keys are damaged")]
     Damaged,
     #[error("the recovery phrase is not 24 valid words")]
@@ -34,54 +32,133 @@ pub struct OsKeyStore {
 #[derive(Default)]
 pub struct MemoryKeyStore(Mutex<Option<Vec<u8>>>);
 
+/// What this computer signs with in its group. It is enough to talk, but not to
+/// add another computer: only the person can do that, see [`Keys::user`].
 #[derive(Clone)]
 pub struct Identity {
-    pub user: UserKey,
     pub device: DeviceKey,
+    pub cert: DeviceCert,
 }
 
-/// The record is written whole, so a power loss cannot leave half of it.
-const RECORD_VERSION: u8 = 1;
-
 impl Identity {
+    pub fn new(user: &UserKey, device: DeviceKey, group: GroupId) -> Identity {
+        let cert = user.certify(group, device.id());
+        Identity { device, cert }
+    }
+
+    pub fn user(&self) -> UserId {
+        self.cert.user
+    }
+
+    pub fn group(&self) -> GroupId {
+        self.cert.group
+    }
+}
+
+/// What the key store holds for a profile.
+#[derive(Clone)]
+pub struct Keys {
+    pub identity: Identity,
+    /// The key of the person. Whoever steals it is that person for good, so it
+    /// stays here only until the 24 words are written down.
+    pub user: Option<UserKey>,
+}
+
+/// The record is written whole, so a power loss cannot leave half of it:
+/// version, device seed, group, user, signature of the certificate, and the
+/// user seed if it is still here.
+const RECORD_VERSION: u8 = 2;
+/// Of protocol 2. The history of that group cannot be read any more either.
+const OUTDATED_VERSION: u8 = 1;
+
+impl Keys {
+    /// A new person in this group.
+    pub fn of_newcomer(group: GroupId) -> Result<Keys, IdentityError> {
+        let user = UserKey::from_seed(random()?);
+        let device = DeviceKey::from_seed(random()?);
+        Ok(Keys {
+            identity: Identity::new(&user, device, group),
+            user: Some(user),
+        })
+    }
+
+    /// A person who has the 24 words, on a new device.
+    pub fn of_member(user: &UserKey, group: GroupId) -> Result<Keys, IdentityError> {
+        let device = DeviceKey::from_seed(random()?);
+        Ok(Keys {
+            identity: Identity::new(user, device, group),
+            user: None,
+        })
+    }
+
     /// `None` if the profile is new.
-    pub fn load(keys: &dyn KeyStore) -> Result<Option<Identity>, IdentityError> {
-        let Some(record) = keys.load()? else {
+    pub fn load(store: &dyn KeyStore) -> Result<Option<Keys>, IdentityError> {
+        let Some(record) = store.load()? else {
             return Ok(None);
         };
-        let seeds: &[u8; 64] = match record.split_first() {
-            Some((&RECORD_VERSION, seeds)) => {
-                seeds.try_into().map_err(|_| IdentityError::Damaged)?
+        match record.split_first() {
+            Some((&RECORD_VERSION, rest)) => {
+                Keys::read(rest).map(Some).ok_or(IdentityError::Damaged)
             }
-            _ => return Err(IdentityError::Damaged),
-        };
-        let (user, device) = seeds.split_at(32);
-        let seed = |half: &[u8]| half.try_into().expect("half of 64 bytes");
-        Ok(Some(Identity {
-            user: UserKey::from_seed(seed(user)),
-            device: DeviceKey::from_seed(seed(device)),
-        }))
-    }
-
-    /// A new person.
-    pub fn create(keys: &dyn KeyStore) -> Result<Identity, IdentityError> {
-        Identity::save_new(keys, UserKey::from_seed(random()?))
-    }
-
-    /// The person with this recovery phrase, on a new device.
-    pub fn recover(keys: &dyn KeyStore, phrase: &str) -> Result<Identity, IdentityError> {
-        let user = UserKey::from_phrase(phrase).map_err(|_| IdentityError::BadPhrase)?;
-        Identity::save_new(keys, user)
-    }
-
-    fn save_new(keys: &dyn KeyStore, user: UserKey) -> Result<Identity, IdentityError> {
-        if keys.load()?.is_some() {
-            return Err(IdentityError::AlreadyExists);
+            Some((&OUTDATED_VERSION, seeds)) if seeds.len() == 64 => Ok(None),
+            _ => Err(IdentityError::Damaged),
         }
+    }
+
+    pub fn save(&self, store: &dyn KeyStore) -> Result<(), IdentityError> {
+        let Identity { device, cert } = &self.identity;
+        let mut record = vec![RECORD_VERSION];
+        record.extend(device.seed());
+        record.extend(cert.group.0);
+        record.extend(cert.user.0);
+        record.extend(cert.sig.to_bytes());
+        record.extend(self.user.iter().flat_map(UserKey::seed));
+        store.save(&record)
+    }
+
+    fn read(record: &[u8]) -> Option<Keys> {
+        let (device, rest) = record.split_first_chunk()?;
+        let (group, rest) = rest.split_first_chunk()?;
+        let (user, rest) = rest.split_first_chunk()?;
+        let (sig, seed) = rest.split_first_chunk()?;
+        let device = DeviceKey::from_seed(*device);
+        let cert = DeviceCert {
+            group: GroupId(*group),
+            user: UserId(*user),
+            device: device.id(),
+            sig: Signature::from_bytes(sig),
+        };
+        let user = match seed {
+            [] => None,
+            seed => Some(UserKey::from_seed(seed.try_into().ok()?)),
+        };
+        let is_right = cert.verify() && user.iter().all(|user| user.id() == cert.user);
+        let identity = Identity { device, cert };
+        is_right.then_some(Keys { identity, user })
+    }
+}
+
+/// A group that is about to appear. Its id is made of its founder, so the two
+/// are made together.
+pub struct Founding {
+    pub keys: Keys,
+    pub at: Hlc,
+    pub nonce: [u8; 16],
+}
+
+impl Founding {
+    pub fn new(now_ms: u64) -> Result<Founding, IdentityError> {
+        let user = UserKey::from_seed(random()?);
         let device = DeviceKey::from_seed(random()?);
-        let record = [&[RECORD_VERSION][..], &user.seed(), &device.seed()].concat();
-        keys.save(&record)?;
-        Ok(Identity { user, device })
+        let mut nonce = [0; 16];
+        nonce.copy_from_slice(&random()?[..16]);
+        let at = Hlc { ms: now_ms, c: 0 };
+        let group = GroupId::derive(user.id(), device.id(), at, nonce);
+        let keys = Keys {
+            identity: Identity::new(&user, device, group),
+            user: Some(user),
+        };
+        Ok(Founding { keys, at, nonce })
     }
 }
 
@@ -143,69 +220,98 @@ fn unavailable(error: impl std::fmt::Display) -> IdentityError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aravan_protocol::DeviceId;
 
-    fn ids(identity: &Identity) -> (aravan_protocol::UserId, aravan_protocol::DeviceId) {
-        (identity.user.id(), identity.device.id())
+    const GROUP: GroupId = GroupId([9; 32]);
+
+    fn ids(keys: &Keys) -> (UserId, DeviceId, GroupId) {
+        let identity = &keys.identity;
+        (identity.user(), identity.device.id(), identity.group())
+    }
+
+    fn reloaded(keys: &Keys) -> Keys {
+        let store = MemoryKeyStore::default();
+        keys.save(&store).unwrap();
+        Keys::load(&store).unwrap().unwrap()
     }
 
     #[test]
-    fn identity_survives_reload() {
-        let keys = MemoryKeyStore::default();
-        assert!(Identity::load(&keys).unwrap().is_none());
-        let created = Identity::create(&keys).unwrap();
-        let loaded = Identity::load(&keys).unwrap().unwrap();
-        assert_eq!(ids(&created), ids(&loaded));
-        assert_ne!(created.user.id().0, created.device.id().0);
+    fn keys_survive_a_reload() {
+        assert!(Keys::load(&MemoryKeyStore::default()).unwrap().is_none());
+        let keys = Keys::of_newcomer(GROUP).unwrap();
+        let loaded = reloaded(&keys);
+        assert_eq!(ids(&loaded), ids(&keys));
+        assert_eq!(loaded.identity.cert, keys.identity.cert);
+        assert_eq!(loaded.user.unwrap().id(), keys.identity.user());
     }
 
     #[test]
-    fn every_identity_is_different() {
-        let a = Identity::create(&MemoryKeyStore::default()).unwrap();
-        let b = Identity::create(&MemoryKeyStore::default()).unwrap();
-        assert_ne!(a.user.id(), b.user.id());
-        assert_ne!(a.device.id(), b.device.id());
+    fn everyone_is_different() {
+        let a = Keys::of_newcomer(GROUP).unwrap();
+        let b = Keys::of_newcomer(GROUP).unwrap();
+        assert_ne!(a.identity.user(), b.identity.user());
+        assert_ne!(a.identity.device.id(), b.identity.device.id());
+        assert_ne!(a.identity.user().0, a.identity.device.id().0);
     }
 
     #[test]
-    fn create_and_recover_do_not_overwrite() {
-        let keys = MemoryKeyStore::default();
-        let first = Identity::create(&keys).unwrap();
-        let phrase = first.user.to_phrase();
-        let again = Identity::create(&keys);
-        assert!(matches!(again, Err(IdentityError::AlreadyExists)));
-        let again = Identity::recover(&keys, &phrase);
-        assert!(matches!(again, Err(IdentityError::AlreadyExists)));
-        assert_eq!(ids(&Identity::load(&keys).unwrap().unwrap()), ids(&first));
+    fn member_keeps_the_user_and_changes_the_device() {
+        let lost = Keys::of_newcomer(GROUP).unwrap();
+        let found = Keys::of_member(&lost.user.unwrap(), GROUP).unwrap();
+        assert_eq!(found.identity.user(), lost.identity.user());
+        assert_ne!(found.identity.device.id(), lost.identity.device.id());
+        assert!(found.identity.cert.verify());
+    }
+
+    /// Someone who has the computer must not become the person.
+    #[test]
+    fn forgotten_key_of_the_person_is_not_in_the_record() {
+        let mut keys = Keys::of_newcomer(GROUP).unwrap();
+        let seed = keys.user.take().unwrap().seed();
+        let store = MemoryKeyStore::default();
+        keys.save(&store).unwrap();
+        let record = store.load().unwrap().unwrap();
+        assert!(!record.windows(32).any(|part| part == seed));
+        let loaded = Keys::load(&store).unwrap().unwrap();
+        assert!(loaded.user.is_none());
+        assert_eq!(ids(&loaded), ids(&keys));
     }
 
     #[test]
-    fn recover_keeps_the_user_and_changes_the_device() {
-        let lost = Identity::create(&MemoryKeyStore::default()).unwrap();
-        let keys = MemoryKeyStore::default();
-        let found = Identity::recover(&keys, &lost.user.to_phrase()).unwrap();
-        assert_eq!(found.user.id(), lost.user.id());
-        assert_ne!(found.device.id(), lost.device.id());
-        assert_eq!(ids(&Identity::load(&keys).unwrap().unwrap()), ids(&found));
+    fn founder_is_a_part_of_the_group_id() {
+        let founding = Founding::new(5).unwrap();
+        let (user, device, group) = ids(&founding.keys);
+        let id = GroupId::derive(user, device, founding.at, founding.nonce);
+        assert_eq!(id, group);
+        assert!(founding.keys.identity.cert.verify());
     }
 
     #[test]
-    fn bad_phrase_saves_nothing() {
-        let keys = MemoryKeyStore::default();
-        let bad = Identity::recover(&keys, "abandon abandon");
-        assert!(matches!(bad, Err(IdentityError::BadPhrase)));
-        assert!(keys.load().unwrap().is_none());
-    }
-
-    #[test]
-    fn damaged_record_is_an_error_and_is_kept() {
-        for record in [vec![], vec![1; 64], vec![9; 65]] {
-            let keys = MemoryKeyStore::default();
-            keys.save(&record).unwrap();
-            let loaded = Identity::load(&keys);
-            assert!(matches!(loaded, Err(IdentityError::Damaged)));
-            assert!(Identity::create(&keys).is_err());
-            assert_eq!(keys.load().unwrap(), Some(record));
+    fn damaged_record_is_an_error() {
+        let store = MemoryKeyStore::default();
+        Keys::of_newcomer(GROUP).unwrap().save(&store).unwrap();
+        let good = store.load().unwrap().unwrap();
+        let mut records = vec![vec![], vec![1; 64], vec![9; 65], vec![2; 193]];
+        records.extend((0..good.len()).map(|n| good[..n].to_vec()));
+        // Without the key of the person the record is as good as before.
+        records.retain(|record| record.len() != 161);
+        records.extend((0..good.len()).map(|n| {
+            let mut wrong = good.clone();
+            wrong[n] ^= 0x40;
+            wrong
+        }));
+        for record in records {
+            store.save(&record).unwrap();
+            let loaded = Keys::load(&store);
+            assert!(matches!(loaded, Err(IdentityError::Damaged)), "{record:?}");
         }
+    }
+
+    #[test]
+    fn keys_of_an_older_version_do_not_count() {
+        let store = MemoryKeyStore::default();
+        store.save(&[1; 65]).unwrap();
+        assert!(Keys::load(&store).unwrap().is_none());
     }
 
     /// Uses the real key store of this computer: run it by hand with
@@ -213,15 +319,16 @@ mod tests {
     #[test]
     #[ignore = "touches the key store of the system"]
     fn os_key_store_round_trips() {
-        let keys = OsKeyStore {
+        let store = OsKeyStore {
             profile: "test-os-key-store".into(),
         };
-        keys.delete().unwrap();
-        assert!(keys.load().unwrap().is_none());
-        let created = Identity::create(&keys).unwrap();
-        let loaded = Identity::load(&keys).unwrap().unwrap();
-        keys.delete().unwrap();
-        assert_eq!(ids(&created), ids(&loaded));
-        assert!(keys.load().unwrap().is_none());
+        store.delete().unwrap();
+        assert!(store.load().unwrap().is_none());
+        let keys = Keys::of_newcomer(GROUP).unwrap();
+        keys.save(&store).unwrap();
+        let loaded = Keys::load(&store).unwrap().unwrap();
+        store.delete().unwrap();
+        assert_eq!(ids(&loaded), ids(&keys));
+        assert!(store.load().unwrap().is_none());
     }
 }

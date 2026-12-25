@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use aravan_core::identity::{Identity, MemoryKeyStore};
+use aravan_core::identity::{Founding, MemoryKeyStore};
 use aravan_core::journal::Journal;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::store::Store;
@@ -110,10 +110,11 @@ async fn main() -> Result<(), Failure> {
     std::fs::create_dir_all(&home)?;
     let path = home.join("history.db");
     let keys = Arc::new(MemoryKeyStore::default());
-    let me = Identity::create(&*keys)?;
-
     let begin = now_ms() - YEARS_MS - 1_000_000;
-    let mut journal = Journal::create(Store::open(&path)?, &me, "Друзья", begin)?;
+    let founding = Founding::new(begin)?;
+    founding.keys.save(&*keys)?;
+    let mut journal = Journal::create(Store::open(&path)?, &founding, "Друзья")?;
+    let me = founding.keys.identity;
     let group = journal.group();
     let mut channels = vec![journal.channels()?[0].id];
     for i in 1..CHANNELS {
@@ -181,11 +182,11 @@ async fn main() -> Result<(), Failure> {
     time("channels", 3, || journal.channels())?;
     time("people", 3, || journal.people())?;
     time("unread, nothing was ever read", 3, || {
-        journal.unread(&me.user.id())
+        journal.unread(&me.user())
     })?;
     journal.mark_all_read()?;
     time("unread, everything was read", 3, || {
-        journal.unread(&me.user.id())
+        journal.unread(&me.user())
     })?;
     time("mark a channel as read", 3, || {
         journal.mark_read(&channels[0])

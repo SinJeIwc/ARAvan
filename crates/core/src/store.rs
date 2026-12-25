@@ -8,10 +8,10 @@ use aravan_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 4;
-/// The first one of protocol 2. In the older ones the text is a part of what is
-/// signed, so there is no way to turn them into new ones.
-const OLDEST_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+/// The first one of protocol 3. In the older ones the decisions about people
+/// lack something that is signed, so there is no way to turn them into new ones.
+const OLDEST_VERSION: i64 = 5;
 
 /// `raw` is the event without its body, which can be erased. `pos` sorts like
 /// `(hlc, id)`, see [`pos`].
@@ -428,17 +428,18 @@ impl Store {
         // Two queries, because SQLite does not jump over a log if it is asked
         // for `(author, device) < (?1, ?2)`.
         let mut same_author = self.db.prepare_cached(
-            "SELECT author, device, seq, id FROM events WHERE author = ?1 AND device < ?2
+            "SELECT author, device, seq, id, pos FROM events WHERE author = ?1 AND device < ?2
              ORDER BY device DESC, seq DESC LIMIT 1",
         )?;
         let mut author_before = self.db.prepare_cached(
-            "SELECT author, device, seq, id FROM events WHERE author < ?1
+            "SELECT author, device, seq, id, pos FROM events WHERE author < ?1
              ORDER BY author DESC, device DESC, seq DESC LIMIT 1",
         )?;
         let read = |row: &Row<'_>| {
             let head = Head {
                 seq: row.get::<_, i64>(2)?.unsigned_abs(),
                 id: EventId(row.get(3)?),
+                hlc: time_of(&row.get::<_, [u8; 44]>(4)?),
             };
             Ok(((UserId(row.get(0)?), DeviceId(row.get(1)?)), head))
         };
@@ -535,6 +536,15 @@ impl Store {
 /// Bytes that sort like the order of events: time, counter, id.
 pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
     [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
+}
+
+fn time_of(pos: &[u8; 44]) -> Hlc {
+    let (ms, rest) = pos.split_first_chunk().expect("44 bytes");
+    let (c, _) = rest.split_first_chunk().expect("36 bytes");
+    Hlc {
+        ms: u64::from_be_bytes(*ms),
+        c: u32::from_be_bytes(*c),
+    }
 }
 
 pub(crate) fn clamp(x: u64) -> i64 {

@@ -7,11 +7,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
     Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
-    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SALT_BYTES, SeqRange, SignedEvent,
-    TargetInfo, Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
+    MAX_CLOCK_SKEW_MS, MAX_DEVICES, PROTOCOL_VERSION, Reject, Rejudge, SALT_BYTES, Seen, SeqRange,
+    SignedEvent, TargetInfo, Timeline, UserId, Verdict, VerifiedEvent, VersionVector,
+    is_control_kind,
 };
 
-use crate::identity::{Identity, IdentityError, random};
+use crate::identity::{Founding, Identity, IdentityError, random};
 use crate::store::{Store, StoreError, Stored};
 use waiting::WaitingRoom;
 pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
@@ -76,31 +77,25 @@ impl Journal {
     /// A new group with the first channel.
     pub fn create(
         mut store: Store,
-        identity: &Identity,
+        founding: &Founding,
         name: &str,
-        now_ms: u64,
     ) -> Result<Journal, JournalError> {
-        let mut nonce = [0; 16];
-        nonce.copy_from_slice(&random()?[..16]);
-        let mut clock = HlcClock::new();
-        let founded = clock.tick(now_ms);
-        let device = identity.device.id();
-        let group = GroupId::derive(identity.user.id(), device, founded, nonce);
+        let (identity, at) = (&founding.keys.identity, founding.at);
         let create = Body::GroupCreate {
-            nonce,
+            nonce: founding.nonce,
             name: name.into(),
-            cert: identity.user.certify(group, device),
+            cert: identity.cert.clone(),
         };
         // One step, so that a power loss does not leave a group half founded.
         store.begin()?;
-        let mut journal = Journal::empty(store, group, device)?;
-        journal.clock = clock;
-        journal.write_at(identity, None, create, founded)?;
+        let mut journal = Journal::empty(store, identity.group(), identity.device.id())?;
+        journal.clock.follow(at);
+        journal.write_at(identity, None, create, at)?;
         let general = Body::ChannelCreate {
             name: "общий".into(),
             kind: aravan_protocol::ChannelKind::Text,
         };
-        journal.write(identity, None, general, now_ms)?;
+        journal.write(identity, None, general, at.ms)?;
         journal.store.commit()?;
         Ok(journal)
     }
@@ -171,6 +166,16 @@ impl Journal {
         let mut offer = self.have.clone();
         offer.retain(|user, device| *device == self.own || self.timeline.belongs(user, device));
         offer
+    }
+
+    /// What a decision about this person rests on: the last event that we have
+    /// from each of their devices.
+    pub fn seen(&self, user: &UserId) -> Seen {
+        let mut devices: Vec<_> = self.have.devices_of(user).collect();
+        devices.sort_by_key(|(device, _)| !self.timeline.belongs(user, device));
+        devices.truncate(MAX_DEVICES);
+        let seen = devices.into_iter();
+        seen.map(|(device, head)| (device, head.seq)).collect()
     }
 
     pub fn store(&self) -> &Store {
@@ -254,7 +259,7 @@ impl Journal {
         body: Body,
         hlc: Hlc,
     ) -> Result<VerifiedEvent, JournalError> {
-        let (user, device) = (identity.user.id(), identity.device.id());
+        let (user, device) = (identity.user(), identity.device.id());
         debug_assert_eq!(device, self.own);
         let last = self.have.head(&user, &device);
         let mut salt = [0; SALT_BYTES];
@@ -347,6 +352,10 @@ impl Journal {
             Advance::Fork => {
                 out.forks
                     .insert((event.content.author, event.content.device));
+                return Ok(());
+            }
+            Advance::BackInTime => {
+                out.invalid = true;
                 return Ok(());
             }
         }

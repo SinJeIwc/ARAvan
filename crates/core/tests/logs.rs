@@ -70,7 +70,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let phrase = borya.phrase();
+    let phrase = borya.phrase().unwrap().unwrap();
     borya.stop().await;
     anya.stop().await;
 
@@ -79,7 +79,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
     let secret = Ticket::from_link(&link).unwrap().secret;
     let words: Vec<&str> = phrase.split(' ').collect();
     let record = keys[1].load().unwrap().unwrap();
-    let (user_seed, device_seed) = (&record[1..33], &record[33..]);
+    let (device_seed, user_seed) = (&record[1..33], &record[record.len() - 32..]);
     let numbers = |bytes: &[u8]| format!("{:?}", &bytes[..6]).replace(['[', ']'], "");
     for private in [
         &HEXLOWER.encode(user_seed)[..16],

@@ -2,15 +2,21 @@
 
 use super::*;
 
-fn new_identity() -> Identity {
-    Identity::create(&MemoryKeyStore::default()).unwrap()
+/// Someone who is not in the group yet.
+fn stranger(group: GroupId) -> Identity {
+    Keys::of_newcomer(group).unwrap().identity
+}
+
+/// Says "I am a member" without having the key of the person.
+pub fn by_certificate() -> How {
+    How::Recovery(UserKey::from_seed([0x77; 32]))
 }
 
 /// A device that knows the group only from a link.
-async fn newcomer(identity: Identity, group: GroupId, config: NetConfig) -> Node {
+pub async fn newcomer(identity: Identity, config: NetConfig) -> Node {
     let store = Store::open_in_memory().unwrap();
-    let journal = Journal::empty(store, group, identity.device.id()).unwrap();
-    Member { identity, journal }.start_with(config).await
+    let journal = Journal::empty(store, identity.group(), identity.device.id()).unwrap();
+    start(identity, journal, config).await
 }
 
 fn invite(admin: &Member, secret: u8, issued_ms: u64) -> Ticket {
@@ -18,8 +24,9 @@ fn invite(admin: &Member, secret: u8, issued_ms: u64) -> Ticket {
         ms: issued_ms,
         c: 0,
     };
-    let group = admin.journal.group();
-    Ticket::new(&admin.identity.user, group, issued, vec![], [secret; 32]).unwrap()
+    let (user, group) = (admin.identity.user(), admin.identity.group());
+    let device = &admin.identity.device;
+    Ticket::new(user, device, group, issued, vec![], [secret; 32]).unwrap()
 }
 
 async fn members_of(node: &Node) -> Vec<UserId> {
@@ -39,7 +46,9 @@ pub async fn join(node: &Node, through: &[&Node], how: How) -> Result<(), JoinEr
 #[tokio::test(flavor = "multi_thread")]
 async fn newcomer_joins_by_link_and_sees_history() {
     let mut anya = group_of(1).pop().unwrap();
-    let Member { identity, journal } = &mut anya;
+    let Member {
+        identity, journal, ..
+    } = &mut anya;
     for n in 0..50 {
         let text = format!("до Васи {n}");
         journal
@@ -49,9 +58,9 @@ async fn newcomer_joins_by_link_and_sees_history() {
     let ticket = invite(&anya, 5, now_ms());
     let group = anya.journal.group();
     let anya = anya.start().await;
-    let vasya = new_identity();
-    let user = vasya.user.id();
-    let vasya = newcomer(vasya, group, config()).await;
+    let vasya = stranger(group);
+    let user = vasya.user();
+    let vasya = newcomer(vasya, config()).await;
     join(&vasya, &[&anya], How::Invite(ticket)).await.unwrap();
 
     let read = |journal: &mut Journal| {
@@ -77,9 +86,9 @@ async fn member_admits_while_the_admin_is_offline() {
     let group = members[0].journal.group();
     let offline = DeviceId([0x42; 32]);
     let borya = members.pop().unwrap().start().await;
-    let vasya = new_identity();
-    let user = vasya.user.id();
-    let vasya = newcomer(vasya, group, config()).await;
+    let vasya = stranger(group);
+    let user = vasya.user();
+    let vasya = newcomer(vasya, config()).await;
     vasya.add_addr(borya.addr());
     // The first device in the link does not answer.
     let peers = [offline, borya.device()];
@@ -96,7 +105,7 @@ async fn newcomer_waits_for_someone_who_has_just_come_online() {
     let ticket = invite(&anya, 5, now_ms());
     let group = anya.journal.group();
     let anya = anya.start().await;
-    let vasya = newcomer(new_identity(), group, config()).await;
+    let vasya = newcomer(stranger(group), config()).await;
     let peers = [anya.device()];
     let join = vasya.join(&peers, How::Invite(ticket), Some("Вася"));
     let come_online = async {
@@ -116,7 +125,7 @@ async fn newcomer_learns_that_nobody_answers() {
         patience,
         ..config()
     };
-    let vasya = newcomer(new_identity(), anya.journal.group(), hasty).await;
+    let vasya = newcomer(stranger(anya.journal.group()), hasty).await;
     let peers = [anya.identity.device.id()];
     let join = vasya.join(&peers, How::Invite(ticket), Some("Вася"));
     let end = tokio::time::timeout(patience * 10, join).await.unwrap();
@@ -133,7 +142,7 @@ async fn used_and_expired_links_are_refused_with_a_reason() {
     let mut forged = invite(&anya, 7, now_ms());
     forged.secret = [8; 32];
     let anya = anya.start().await;
-    let first = newcomer(new_identity(), group, config()).await;
+    let first = newcomer(stranger(group), config()).await;
     join(&first, &[&anya], How::Invite(ticket.clone()))
         .await
         .unwrap();
@@ -142,7 +151,7 @@ async fn used_and_expired_links_are_refused_with_a_reason() {
         (expired, JoinRefusal::InviteExpired),
         (forged, JoinRefusal::BadInvite),
     ] {
-        let late = newcomer(new_identity(), group, config()).await;
+        let late = newcomer(stranger(group), config()).await;
         let end = join(&late, &[&anya], How::Invite(ticket)).await;
         assert!(
             matches!(&end, Err(JoinError::Refused(r)) if *r == reason),
@@ -164,10 +173,10 @@ async fn loser_of_an_invite_race_can_use_the_next_link() {
     let borya = members.pop().unwrap().start().await;
     let anya = members.pop().unwrap().start().await;
     // Anya and Borya are not connected, so both let someone in.
-    let (vasya, gena) = (new_identity(), new_identity());
-    let people = [vasya.user.id(), gena.user.id()];
-    let vasya = newcomer(vasya, group, config()).await;
-    let gena = newcomer(gena, group, config()).await;
+    let (vasya, gena) = (stranger(group), stranger(group));
+    let people = [vasya.user(), gena.user()];
+    let vasya = newcomer(vasya, config()).await;
+    let gena = newcomer(gena, config()).await;
     join(&vasya, &[&anya], How::Invite(shared.clone()))
         .await
         .unwrap();
@@ -207,13 +216,13 @@ async fn newcomer_with_wrong_clock_is_told_so() {
     let anya = group_of(1).pop().unwrap();
     let (group, ticket) = (anya.journal.group(), invite(&anya, 5, now_ms()));
     let anya = anya.start().await;
-    let vasya = new_identity();
+    let vasya = stranger(group);
     let device = vasya.device.id();
     let slow = NetConfig {
         now_ms: || now_ms() - CLOCK_ERROR_MS.load(SeqCst),
         ..config()
     };
-    let vasya = newcomer(vasya, group, slow).await;
+    let vasya = newcomer(vasya, slow).await;
     let end = join(&vasya, &[&anya], How::Invite(ticket.clone())).await;
     let Err(JoinError::WrongClock { ahead_ms }) = end else {
         panic!("{end:?}");
@@ -234,13 +243,16 @@ async fn newcomer_with_wrong_clock_is_told_so() {
 async fn recovery_by_phrase_revokes_the_old_device() {
     let mut members = group_of(2);
     let group = members[0].journal.group();
-    let lost = members.pop().unwrap().identity;
+    let Member {
+        person,
+        identity: lost,
+        ..
+    } = members.pop().unwrap();
     let anya = members.pop().unwrap().start().await;
-    let phrase = lost.user.to_phrase();
-    let found = Identity::recover(&MemoryKeyStore::default(), &phrase).unwrap();
+    let found = Keys::of_member(&person, group).unwrap().identity;
     let new_device = found.device.id();
-    let borya = newcomer(found, group, config()).await;
-    join(&borya, &[&anya], How::Recovery).await.unwrap();
+    let borya = newcomer(found, config()).await;
+    join(&borya, &[&anya], How::Recovery(person)).await.unwrap();
     become_equal(&anya, &borya).await;
     let old_device = lost.device.id();
     let check = move |j: &mut Journal| (j.is_welcome(&new_device), j.is_welcome(&old_device));
@@ -248,8 +260,8 @@ async fn recovery_by_phrase_revokes_the_old_device() {
     assert_eq!(members_of(&anya).await.len(), 2);
 
     // Whoever has the old device cannot come back with it, even as a new one.
-    let thief = newcomer(lost, group, config()).await;
-    let end = join(&thief, &[&anya], How::Recovery).await;
+    let thief = newcomer(lost, config()).await;
+    let end = join(&thief, &[&anya], by_certificate()).await;
     let refused = matches!(end, Err(JoinError::Refused(JoinRefusal::BadCertificate)));
     assert!(refused, "{end:?}");
     assert!(history(&thief).await.is_empty());
@@ -260,12 +272,12 @@ async fn device_link_does_not_admit_a_stranger() {
     let anya = group_of(1).pop().unwrap();
     let group = anya.journal.group();
     let anya = anya.start().await;
-    let stranger = newcomer(new_identity(), group, config()).await;
-    let end = join(&stranger, &[&anya], How::Recovery).await;
+    let nobody = newcomer(stranger(group), config()).await;
+    let end = join(&nobody, &[&anya], by_certificate()).await;
     let refused = matches!(end, Err(JoinError::Refused(JoinRefusal::NotMember)));
     assert!(refused, "{end:?}");
-    let elsewhere = newcomer(new_identity(), GroupId([1; 32]), config()).await;
-    let end = join(&elsewhere, &[&anya], How::Recovery).await;
+    let elsewhere = newcomer(stranger(GroupId([1; 32])), config()).await;
+    let end = join(&elsewhere, &[&anya], by_certificate()).await;
     let refused = matches!(end, Err(JoinError::Refused(JoinRefusal::WrongGroup)));
     assert!(refused, "{end:?}");
     assert!(anya.connected().is_empty());
@@ -278,12 +290,12 @@ async fn stolen_certificate_does_not_help() {
     let group = members[0].journal.group();
     let borya = members.pop().unwrap().identity;
     let anya = members.pop().unwrap().start().await;
-    let thief = new_identity();
+    let thief = stranger(group);
     let connection = raw_connection_to(&anya, &thief, JOIN_ALPN).await;
     let request = JoinRequest::Device {
         version: PROTOCOL_VERSION,
         now_ms: now_ms(),
-        cert: borya.user.certify(group, borya.device.id()),
+        cert: borya.cert,
     };
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
     let bytes = request.encode();

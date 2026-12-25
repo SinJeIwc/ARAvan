@@ -278,6 +278,14 @@ impl Node {
         self.hub.write(channel, body).await
     }
 
+    pub(crate) async fn write_with(
+        &self,
+        channel: Option<ChannelId>,
+        body: impl FnOnce(&Journal) -> Body + Send + 'static,
+    ) -> Result<VerifiedEvent, NodeError> {
+        self.hub.write_with(channel, body).await
+    }
+
     /// Connects to a device. Returns when both sides have agreed to talk; the
     /// session goes on in the background.
     pub async fn dial(&self, addr: impl Into<EndpointAddr>) -> Result<(), SessionEnd> {

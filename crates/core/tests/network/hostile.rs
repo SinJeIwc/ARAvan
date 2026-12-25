@@ -1,6 +1,6 @@
 //! Peers that lie, hang up, drip or knock where they should not.
 
-use super::joining::join;
+use super::joining::{by_certificate, join};
 use super::*;
 
 async fn say(send: &mut iroh::endpoint::SendStream, message: &SyncMsg) {
@@ -44,7 +44,7 @@ async fn revoked_device_that_came_through_the_side_door_is_cut_off() {
     let device = borya.identity.device.id();
     let thief = borya.start().await;
     let anya = members.pop().unwrap().start().await;
-    join(&thief, &[&anya], How::Recovery).await.unwrap();
+    join(&thief, &[&anya], by_certificate()).await.unwrap();
     assert_eq!(anya.connected(), [device]);
     let revoke = Body::DeviceRevoke {
         device,
@@ -64,13 +64,13 @@ async fn revoked_device_that_came_through_the_side_door_is_cut_off() {
 async fn member_we_introduced_ourselves_to_is_cut_off_after_removal() {
     let mut members = group_of(3);
     let vasya = members.pop().unwrap();
-    let (user, device) = (vasya.identity.user.id(), vasya.identity.device.id());
+    let (user, device) = (vasya.identity.user(), vasya.identity.device.id());
     let vasya = vasya.start().await;
     let borya = members.pop().unwrap().start().await;
     let anya = members.pop().unwrap().start().await;
-    join(&borya, &[&vasya], How::Recovery).await.unwrap();
+    join(&borya, &[&vasya], by_certificate()).await.unwrap();
     borya.dial(anya.addr()).await.unwrap();
-    anya.write(None, Body::MemberRemove { user }).await.unwrap();
+    remove(&anya, user).await;
     is_cut_off(&borya, device).await;
 }
 
@@ -79,7 +79,7 @@ async fn member_we_introduced_ourselves_to_is_cut_off_after_removal() {
 async fn member_removed_while_greeting_gets_nothing() {
     let mut members = group_of(2);
     let borya = members.pop().unwrap().identity;
-    let user = borya.user.id();
+    let user = borya.user();
     let group = members[0].journal.group();
     let anya = members.pop().unwrap().start().await;
     let connection = raw_connection(&anya, &borya).await;
@@ -89,7 +89,7 @@ async fn member_removed_while_greeting_gets_nothing() {
     let frame = [&(bytes.len() as u32).to_le_bytes()[..], &bytes].concat();
     send.write_all(&frame[..1]).await.unwrap();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    anya.write(None, Body::MemberRemove { user }).await.unwrap();
+    remove(&anya, user).await;
     send.write_all(&frame[1..]).await.unwrap();
     let listen = async { while hear(&mut recv).await.is_some() {} };
     let closed = tokio::time::timeout(Duration::from_secs(5), listen);
@@ -101,7 +101,9 @@ async fn member_removed_while_greeting_gets_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn repeated_ranges_are_answered_once() {
     let mut anya = group_of(1).pop().unwrap();
-    let Member { identity, journal } = &mut anya;
+    let Member {
+        identity, journal, ..
+    } = &mut anya;
     for n in 0..20 {
         let text = n.to_string();
         journal
@@ -109,7 +111,7 @@ async fn repeated_ranges_are_answered_once() {
             .unwrap();
     }
     let range = |from, to| SeqRange {
-        author: identity.user.id(),
+        author: identity.user(),
         device: identity.device.id(),
         from,
         to,
@@ -125,7 +127,9 @@ async fn second_question_before_the_answer_ends_the_session() {
     let mut members = group_of(2);
     let borya = members.pop().unwrap().identity;
     let group = members[0].journal.group();
-    let Member { identity, journal } = &mut members[0];
+    let Member {
+        identity, journal, ..
+    } = &mut members[0];
     for _ in 0..3_000 {
         let text = "м".repeat(1_000);
         journal
@@ -168,9 +172,16 @@ async fn dripping_peer_does_not_keep_us_from_catching_up() {
     let connection = raw_connection(&anya, &borya.identity).await;
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
     say(&mut send, &hello(group, now_ms())).await;
-    let log = (borya.identity.user.id(), borya.identity.device.id());
+    let log = (borya.identity.user(), borya.identity.device.id());
     let id = EventId([1; 32]);
-    let lie = VersionVector::from_heads([(log, Head { seq: 1_000_000, id })]);
+    let lie = VersionVector::from_heads([(
+        log,
+        Head {
+            seq: 1_000_000,
+            id,
+            hlc: Hlc::default(),
+        },
+    )]);
     say(&mut send, &SyncMsg::Have(lie)).await;
     tokio::spawn(async move { while hear(&mut recv).await.is_some() {} });
     tokio::spawn(async move {
@@ -198,10 +209,7 @@ async fn impossible_numbers_do_not_stop_the_node() {
     let group = members[0].journal.group();
     let vasya = members.pop().unwrap().start().await;
     let borya = members.pop().unwrap().identity;
-    let log = (
-        members[0].identity.user.id(),
-        members[0].identity.device.id(),
-    );
+    let log = (members[0].identity.user(), members[0].identity.device.id());
     let anya = members.pop().unwrap().start().await;
     for now in [1 << 63, u64::MAX, 0, now_ms()] {
         let connection = raw_connection(&anya, &borya).await;
@@ -210,6 +218,7 @@ async fn impossible_numbers_do_not_stop_the_node() {
         let head = Head {
             seq: u64::MAX,
             id: EventId([1; 32]),
+            hlc: Hlc::default(),
         };
         let have = VersionVector::from_heads([(log, head)]);
         say(&mut send, &SyncMsg::Have(have)).await;
@@ -228,14 +237,16 @@ async fn slow_reader_is_not_taken_for_silent() {
     let mut members = group_of(2);
     let borya = members.pop().unwrap().identity;
     let group = members[0].journal.group();
-    let Member { identity, journal } = &mut members[0];
+    let Member {
+        identity, journal, ..
+    } = &mut members[0];
     for _ in 0..2_000 {
         let text = "м".repeat(1_000);
         journal
             .write(identity, CHANNEL, message(&text), now_ms())
             .unwrap();
     }
-    let log = (borya.user.id(), borya.device.id());
+    let log = (borya.user(), borya.device.id());
     let known = journal.have().head(&log.0, &log.1).unwrap().seq;
     let everything = VersionVector::default().missing_from(journal.have());
     let impatient = NetConfig {
@@ -252,6 +263,7 @@ async fn slow_reader_is_not_taken_for_silent() {
     let head = Head {
         seq: known + 1,
         id: EventId([1; 32]),
+        hlc: Hlc::default(),
     };
     let have = VersionVector::from_heads([(log, head)]);
     say(&mut send, &SyncMsg::Have(have)).await;

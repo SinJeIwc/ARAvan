@@ -186,8 +186,18 @@ impl Hub {
         channel: Option<ChannelId>,
         body: Body,
     ) -> Result<VerifiedEvent, NodeError> {
+        self.write_with(channel, |_| body).await
+    }
+
+    /// For what depends on the history: nothing comes in between.
+    pub async fn write_with(
+        &self,
+        channel: Option<ChannelId>,
+        body: impl FnOnce(&Journal) -> Body + Send + 'static,
+    ) -> Result<VerifiedEvent, NodeError> {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
+            let body = body(journal);
             let event = journal.write(&identity, channel, body, now_ms)?;
             let mut news = News::of(journal, std::slice::from_ref(&event), false)?;
             news.files = journal.files_changed();
@@ -199,7 +209,7 @@ impl Hub {
     }
 
     pub async fn receive(&self, events: Vec<SignedEvent>) -> Result<Received, SessionEnd> {
-        let (me, now_ms) = (self.identity.user.id(), self.now_ms());
+        let (me, now_ms) = (self.identity.user(), self.now_ms());
         let receive = move |journal: &mut Journal| {
             let received = journal.receive(events, now_ms)?;
             let mut news = News::of(journal, &received.new, received.group_changed)?;
@@ -608,7 +618,7 @@ impl News {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::MemoryKeyStore;
+    use crate::identity::Founding;
     use crate::sound::NoSound;
     use crate::store::Store;
 
@@ -623,14 +633,14 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_is_about_a_message_and_not_about_the_group() {
-        let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
         let config = NetConfig::default();
+        let founding = Founding::new((config.now_ms)()).unwrap();
         let store = Store::open_in_memory().unwrap();
-        let journal = Journal::create(store, &identity, "g", (config.now_ms)()).unwrap();
+        let journal = Journal::create(store, &founding, "g").unwrap();
         let channel = Some(journal.channels().unwrap()[0].id);
         let hub = Hub::new(
             journal,
-            identity,
+            founding.keys.identity,
             "no files".into(),
             Arc::new(NoSound),
             Screens::none(),
@@ -661,11 +671,10 @@ mod tests {
         for room in 0..4 {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("history.db");
-            let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
             let store = Store::open(&path).unwrap();
             let config = NetConfig::default();
-            let now = (config.now_ms)();
-            let journal = Journal::create(store, &identity, "g", now).unwrap();
+            let founding = Founding::new((config.now_ms)()).unwrap();
+            let journal = Journal::create(store, &founding, "g").unwrap();
             let channel = Some(journal.channels().unwrap()[0].id);
             let db = &journal.store().db;
             let pages: i64 = db
@@ -676,7 +685,7 @@ mod tests {
 
             let hub = Hub::new(
                 journal,
-                identity.clone(),
+                founding.keys.identity,
                 "no files".into(),
                 Arc::new(NoSound),
                 Screens::none(),

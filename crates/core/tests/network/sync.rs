@@ -1,12 +1,15 @@
 //! Two members exchange their histories.
 
+use super::joining::newcomer;
 use super::*;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn histories_become_equal_after_connecting() {
     let mut members = group_of(2);
     for (i, count) in [(0, 300), (1, 5)] {
-        let Member { identity, journal } = &mut members[i];
+        let Member {
+            identity, journal, ..
+        } = &mut members[i];
         for n in 0..count {
             let text = format!("сообщение {n}");
             journal
@@ -62,10 +65,7 @@ async fn stranger_is_not_served() {
     let anya = group_of(1).pop().unwrap();
     let group = anya.journal.group();
     let anya = anya.start().await;
-    let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
-    let store = Store::open_in_memory().unwrap();
-    let journal = Journal::empty(store, group, identity.device.id()).unwrap();
-    let stranger = Member { identity, journal }.start().await;
+    let stranger = newcomer(Keys::of_newcomer(group).unwrap().identity, config()).await;
     let end = stranger.dial(anya.addr()).await;
     assert!(matches!(end, Err(SessionEnd::NotWelcome)), "{end:?}");
     assert!(history(&stranger).await.is_empty());
@@ -75,13 +75,13 @@ async fn stranger_is_not_served() {
 #[tokio::test(flavor = "multi_thread")]
 async fn removed_member_is_not_served() {
     let mut members = group_of(2);
-    let user = members[1].identity.user.id();
+    let user = members[1].identity.user();
     let borya = members.pop().unwrap().start().await;
     let anya = members.pop().unwrap().start().await;
     anya.dial(borya.addr()).await.unwrap();
     become_equal(&anya, &borya).await;
 
-    anya.write(None, Body::MemberRemove { user }).await.unwrap();
+    remove(&anya, user).await;
     eventually("the end of the session", || async {
         anya.connected().is_empty() && borya.connected().is_empty()
     })
@@ -98,7 +98,7 @@ async fn other_major_version_is_reported() {
     let mut members = group_of(2);
     let newer = ProtocolVersion { major: 9, minor: 3 };
     let borya = members.pop().unwrap();
-    let user = borya.identity.user.id();
+    let user = borya.identity.user();
     let borya = borya
         .start_with(NetConfig {
             version: newer,
@@ -125,7 +125,7 @@ async fn other_major_version_is_reported() {
 async fn wrong_clock_is_reported() {
     let mut members = group_of(2);
     let borya = members.pop().unwrap();
-    let user = borya.identity.user.id();
+    let user = borya.identity.user();
     let fast = NetConfig {
         now_ms: || now_ms() + 7 * 60_000,
         ..config()
@@ -148,22 +148,24 @@ async fn split_log_is_reported() {
     let mut members = group_of(2);
     // Borya restored an old copy of his history and wrote again.
     let lost = {
-        let Member { identity, journal } = &mut members[1];
-        let head = journal
-            .have()
-            .head(&identity.user.id(), &identity.device.id());
+        let Member {
+            identity, journal, ..
+        } = &mut members[1];
+        let head = journal.have().head(&identity.user(), &identity.device.id());
         let hlc = Hlc { ms: now_ms(), c: 0 };
-        let (user, device) = (identity.user.id(), identity.device.id());
+        let (user, device) = (identity.user(), identity.device.id());
         let body = message("потеряно").seal([9; SALT_BYTES]).unwrap();
         let content = EventContent::new(journal.group(), user, device, head, hlc, CHANNEL, &body);
         SignedEvent::sign(&content, body.bytes, &identity.device).unwrap()
     };
     members[0].journal.receive(vec![lost], now_ms()).unwrap();
-    let Member { identity, journal } = &mut members[1];
+    let Member {
+        identity, journal, ..
+    } = &mut members[1];
     journal
         .write(identity, CHANNEL, message("снова"), now_ms())
         .unwrap();
-    let who = (identity.user.id(), identity.device.id());
+    let who = (identity.user(), identity.device.id());
 
     let borya = members.pop().unwrap().start().await;
     let anya = members.pop().unwrap().start().await;
@@ -227,14 +229,13 @@ async fn friend_who_crashed_is_talked_to_again() {
     let store = Store::open_in_memory().unwrap();
     let mut journal = Journal::empty(store, borya.journal.group(), identity.device.id()).unwrap();
     copy(&borya.journal, &mut journal);
-    let after_the_crash = Member { identity, journal };
 
     let anya = anya.start_with(quick()).await;
     let borya = borya.start_with(quick()).await;
     anya.dial(borya.addr()).await.unwrap();
     tokio::time::sleep(patience * 2).await;
     // Nobody has told her that the first program is gone.
-    let borya = after_the_crash.start_with(quick()).await;
+    let borya = start(identity, journal, quick()).await;
     borya.dial(anya.addr()).await.unwrap();
     borya.write(CHANNEL, message("я снова тут")).await.unwrap();
     become_equal(&anya, &borya).await;

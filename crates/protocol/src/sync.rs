@@ -126,6 +126,14 @@ impl VersionVector {
         self.0.keys().map(|(author, _)| *author)
     }
 
+    /// The devices that this person has written from.
+    pub fn devices_of(&self, author: &UserId) -> impl Iterator<Item = (DeviceId, Head)> {
+        let all = (*author, DeviceId([0; 32]))..=(*author, DeviceId([0xFF; 32]));
+        self.0
+            .range(all)
+            .map(|((_, device), head)| (*device, *head))
+    }
+
     /// Records an event, if it is the next one from its device.
     pub fn advance(&mut self, event: &VerifiedEvent) -> Advance {
         let key = (event.content.author, event.content.device);

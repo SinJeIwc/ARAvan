@@ -420,8 +420,8 @@ mod tests {
         let text = "чужая правка".into();
         chat.emit(false, Some(CHANNEL), Body::MessageEdit { target, text });
         chat.emit(false, Some(CHANNEL), Body::ChannelDelete);
-        let user = chat.borya.user.id();
-        chat.emit(true, None, Body::MemberRemove { user });
+        let (user, seen) = (chat.borya.user.id(), chat.borya.seen());
+        chat.emit(true, None, Body::MemberRemove { user, seen });
         chat.say(false, "я ещё тут");
         assert_eq!(chat.texts(), some(&["моё"]));
     }

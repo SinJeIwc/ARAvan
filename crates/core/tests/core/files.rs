@@ -303,11 +303,7 @@ async fn files_stay_with_the_old_history() {
         keys: Arc::default(),
     };
     // Nobody answers at this link, so everything has to be as before.
-    let (user, nobody) = (UserKey::from_seed([9; 32]), DeviceKey::from_seed([8; 32]));
-    let issued = Hlc { ms: real(), c: 0 };
-    let group = GroupId([1; 32]);
-    let link = Ticket::new(&user, group, issued, vec![nobody.id()], [5; 32]).unwrap();
-    let joined = Core::join(stranger.config(&[]), &link.to_link(), "Аня").await;
+    let joined = Core::join(stranger.config(&[]), &dead_link(), "Аня").await;
     assert!(joined.is_err());
     let home = Home {
         dir: stranger.dir,

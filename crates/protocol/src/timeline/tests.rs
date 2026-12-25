@@ -320,11 +320,14 @@ proptest! {
         let in_force: BTreeSet<_> = t.decisions.iter().map(|decision| decision.id).collect();
         prop_assert_eq!(&t.cuts.decisions, &in_force);
 
-        let mut events: Vec<_> = world.events.iter().collect();
-        events.sort_by_key(|event| event.order_key());
         let mut cuts = Cuts::default();
-        t.decisions.iter().cloned().for_each(|decision| cuts.add(decision));
-        let again = Timeline::fold(world.group, &Claim::all(world.group, events), cuts);
+        for decision in t.decisions.iter().cloned() {
+            cuts.add(decision);
+        }
+        let claims = Claim::all(world.group, world.events.iter().collect());
+        let mut order = Order::new(&claims);
+        order.update(&cuts, &world.events.iter().map(|event| event.content.author).collect());
+        let again = Timeline::fold(world.group, &order, cuts);
         prop_assert_eq!(outcome(&t), outcome(&again));
     }
 

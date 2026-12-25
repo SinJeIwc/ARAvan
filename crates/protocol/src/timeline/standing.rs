@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::Place;
 use super::doors::Entrance;
+use super::{Place, last_before};
 use crate::ids::UserId;
 
 #[derive(Clone, Debug, Default)]
@@ -92,8 +92,7 @@ impl Standings {
         if standing.is_senior(by) {
             return OwnWords::Stand;
         }
-        let senior = standing.past.iter().filter(|(since, _)| since < by);
-        OwnWords::MovedSince(senior.map(|(_, until)| until).max().cloned())
+        OwnWords::MovedSince(last_before(&standing.past, by))
     }
 
     fn junior(&mut self, user: &UserId, by: &Place) -> Option<&mut Standing> {

@@ -168,22 +168,31 @@ impl Timeline {
         control.sort_by_key(|e| e.order_key());
         control.dedup_by_key(|e| e.id);
         let claims = Claim::all(group, control);
-        let mut cuts = Cuts::default();
+        let mut order = Order::new(&claims);
+        let mut timeline = Timeline::fold(group, &order, Cuts::default());
         loop {
-            let timeline = Timeline::fold(group, &claims, cuts);
             let new = timeline.new_decisions();
             if new.is_empty() {
                 return timeline;
             }
-            cuts = timeline.cuts;
-            new.into_iter().for_each(|decision| cuts.add(decision));
+            let mut has_changed = false;
+            let mut people = BTreeSet::new();
+            for decision in new {
+                if let Cut::Person(user, _) = &decision.cut {
+                    people.insert(*user);
+                }
+                has_changed |= timeline.cuts.add(decision);
+            }
+            has_changed |= order.update(&timeline.cuts, &people);
+            // Most decisions say nothing new. A thief could write thousands of
+            // them, so it matters that they cost nothing.
+            if has_changed {
+                timeline = Timeline::fold(group, &order, timeline.cuts);
+            }
         }
     }
 
-    fn fold(group: GroupId, claims: &[Claim], cuts: Cuts) -> Timeline {
-        let place = |claim: &Claim| place_of(&cuts, claim);
-        let mut order: Vec<(Place, &Claim)> = claims.iter().map(|c| (place(c), c)).collect();
-        order.sort_by(|(a, _), (b, _)| a.cmp(b));
+    fn fold(group: GroupId, order: &Order, cuts: Cuts) -> Timeline {
         let mut timeline = Timeline {
             group,
             members: BTreeMap::new(),
@@ -193,8 +202,8 @@ impl Timeline {
             standings: Standings::default(),
             changes: BTreeMap::new(),
             devices: BTreeMap::new(),
-            registered: registered(&order),
-            certified: claims.iter().filter_map(Claim::certifies).collect(),
+            registered: order.registered(),
+            certified: order.claims().filter_map(Claim::certifies).collect(),
             doors: BTreeSet::new(),
             invites: BTreeMap::new(),
             verdicts: BTreeMap::new(),
@@ -206,13 +215,13 @@ impl Timeline {
             claim.is_owner_revocation() || matches!(claim.body, Ok(Body::DeviceAdd { .. }))
         };
         let (personal, others): (Vec<_>, Vec<_>) =
-            order.into_iter().partition(|(_, claim)| is_personal(claim));
+            order.0.iter().partition(|(_, claim)| is_personal(claim));
         for (place, claim) in others.into_iter().chain(personal) {
             let verdict = match &claim.body {
                 // A newer schema: not for us to judge.
                 Ok(Body::Unknown) => continue,
                 Ok(Body::Erased) | Err(_) => Err(Reject::BadBody),
-                Ok(body) => timeline.apply(claim, body, &place),
+                Ok(body) => timeline.apply(claim, body, place),
             };
             timeline.verdicts.insert(claim.event.id, verdict);
         }
@@ -550,12 +559,11 @@ impl Timeline {
         if !self.is_registered(&owner, &claim.event.content.device) {
             return Err(Reject::BadDevice);
         }
-        let past = self.past_ranks.get(&owner).into_iter().flatten();
-        let ended = past.clone().filter(|(_, until)| until <= at);
-        let start = ended.map(|(_, until)| until).max().cloned();
-        let later = past.filter(|(_, until)| start.as_ref().is_none_or(|start| start < until));
-        let later = later.map(|(since, _)| since).chain(self.ranks.get(&owner));
-        let turn = match later.min() {
+        let past = self.past_ranks.get(&owner).map_or(&[][..], Vec::as_slice);
+        let (ended, later) = past.split_at(past.partition_point(|(_, until)| until <= at));
+        let start = ended.last().map(|(_, until)| until.clone());
+        let later = later.first().map(|(since, _)| since);
+        let turn = match later.or_else(|| self.ranks.get(&owner)) {
             Some(since) => Turn::Admin {
                 since: since.clone(),
                 by_device: false,
@@ -698,10 +706,11 @@ impl Timeline {
     }
 
     fn start(&self, author: &UserId, user: &UserId) -> Start {
-        let rank = self.ranks.get(author);
-        let past = self.past_ranks.get(user).into_iter().flatten();
-        let senior = past.filter(|(since, _)| rank.is_none_or(|rank| since < rank));
-        senior.map(|(_, until)| until).max().cloned()
+        let past = self.past_ranks.get(user)?;
+        match self.ranks.get(author) {
+            Some(rank) => last_before(past, rank),
+            None => past.last().map(|(_, until)| until.clone()),
+        }
     }
 
     /// Fails if `user` has been an admin for longer than the author. Otherwise
@@ -785,26 +794,60 @@ impl Timeline {
     }
 }
 
-fn place_of(cuts: &Cuts, claim: &Claim) -> Place {
-    let time = claim.event.order_key();
-    match claim.stands_alone() {
-        true => time.into(),
-        false => cuts.place(&claim.event.content, time, claim.is_by_owner),
+/// All claims from the first to the last.
+struct Order<'a>(Vec<(Place, &'a Claim<'a>)>);
+
+impl<'a> Order<'a> {
+    fn new(claims: &'a [Claim<'a>]) -> Order<'a> {
+        let place = |claim: &Claim| Place::from(claim.event.order_key());
+        let mut order: Vec<_> = claims.iter().map(|claim| (place(claim), claim)).collect();
+        order.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Order(order)
+    }
+
+    /// Takes into account what was decided about these people. Returns whether
+    /// anything stands elsewhere now.
+    fn update(&mut self, cuts: &Cuts, people: &BTreeSet<UserId>) -> bool {
+        let mut has_changed = false;
+        for (place, claim) in &mut self.0 {
+            let event = &claim.event.content;
+            if claim.stands_alone() || !people.contains(&event.author) {
+                continue;
+            }
+            let new = cuts.place(event, claim.event.order_key(), claim.is_by_owner);
+            has_changed |= new != *place;
+            *place = new;
+        }
+        if has_changed {
+            self.0.sort_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        has_changed
+    }
+
+    fn claims(&self) -> impl Iterator<Item = &'a Claim<'a>> {
+        self.0.iter().map(|(_, claim)| *claim)
+    }
+
+    fn registered(&self) -> BTreeMap<UserId, BTreeMap<DeviceId, EventId>> {
+        let mut registered: BTreeMap<UserId, BTreeMap<_, _>> = BTreeMap::new();
+        for claim in self.claims() {
+            let Some((user, device)) = claim.certifies() else {
+                continue;
+            };
+            let devices = registered.entry(user).or_default();
+            if devices.len() < MAX_DEVICES {
+                devices.entry(device).or_insert(claim.event.id);
+            }
+        }
+        registered
     }
 }
 
-fn registered(order: &[(Place, &Claim)]) -> BTreeMap<UserId, BTreeMap<DeviceId, EventId>> {
-    let mut registered: BTreeMap<UserId, BTreeMap<_, _>> = BTreeMap::new();
-    for (_, claim) in order {
-        let Some((user, device)) = claim.certifies() else {
-            continue;
-        };
-        let devices = registered.entry(user).or_default();
-        if devices.len() < MAX_DEVICES {
-            devices.entry(device).or_insert(claim.event.id);
-        }
-    }
-    registered
+/// When the last of these times that began before `rank` was over. They go one
+/// after another.
+fn last_before(past: &[(Place, Place)], rank: &Place) -> Option<Place> {
+    let began = past.partition_point(|(since, _)| since < rank);
+    past[..began].last().map(|(_, until)| until.clone())
 }
 
 #[cfg(test)]

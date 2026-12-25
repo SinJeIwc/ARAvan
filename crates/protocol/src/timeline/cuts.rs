@@ -120,24 +120,34 @@ pub(super) struct Cuts {
 }
 
 impl Cuts {
-    pub fn add(&mut self, decision: Decision) {
+    /// Returns whether it changes anything but the places of events.
+    pub fn add(&mut self, decision: Decision) -> bool {
         self.decisions.insert(decision.id);
         match decision.cut {
             Cut::Device(user, device, cut) => {
-                self.devices.entry((user, device)).or_default().push(cut);
+                let cuts = self.devices.entry((user, device)).or_default();
+                let is_new = !cuts.contains(&cut);
+                if is_new {
+                    cuts.push(cut);
+                }
+                is_new
             }
             Cut::Person(user, cut) => {
                 let cuts = self.people.entry(user).or_default();
-                cuts.push(cut);
-                cuts.sort_by(|a, b| a.at.cmp(&b.at));
+                let earlier = cuts.partition_point(|known| known.at < cut.at);
+                cuts.insert(earlier, cut);
+                false
             }
             Cut::Invites(closings) => {
+                let mut has_changed = false;
                 for (invite, closing) in closings {
                     let known = self.invites.get(&invite);
                     if known.is_none_or(|known| closing.overrules(known)) {
                         self.invites.insert(invite, closing);
+                        has_changed = true;
                     }
                 }
+                has_changed
             }
         }
     }

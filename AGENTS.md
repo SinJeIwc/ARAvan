@@ -4,7 +4,7 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 ## Layout
 
-`crates/protocol` is the rules, `crates/media` turns a voice into packets and back, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. Dependencies only point one way: apps use the core, the core uses the protocol and the media.
+`crates/protocol` is the rules, `crates/media` turns a voice or a screen into packets and back, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. `vendor` is a library that we had to change; its README says how. Dependencies only point one way: apps use the core, the core uses the protocol and the media.
 
 Read `docs/architecture/README.md` before moving anything between them, `docs/architecture/core` before working on the core, and `docs/protocol` before touching formats or rules. The specification is in `docs/superpowers/specs`, the plans are in `docs/superpowers/plans`.
 

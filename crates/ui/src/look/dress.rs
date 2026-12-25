@@ -31,6 +31,12 @@ pub struct Air {
     pub on_accent: Hsla,
 }
 
+/// Lies under the open channel. The landscape is as bright there as white words
+/// allow, so the mark can only be darker, and its light edge is seen at night.
+pub fn mark() -> Hsla {
+    black().opacity(0.28)
+}
+
 impl Air {
     pub fn button(&self, cx: &App) -> ButtonCustomVariant {
         ButtonCustomVariant::new(cx)
@@ -210,6 +216,8 @@ struct Cloth {
     paper: Hsla,
     /// How much of the landscape the paper hides.
     dense: f32,
+    /// The sheet where it is read worst.
+    worst: Hsla,
     ink: Hsla,
     accent: Hsla,
     on_accent: Hsla,
@@ -233,6 +241,7 @@ impl Cloth {
             light,
             paper,
             dense: glass,
+            worst: paper,
             ink: ink.into(),
             accent,
             on_accent: white(),
@@ -244,11 +253,13 @@ impl Cloth {
             false => backdrop.colours().into_iter().max_by(dark),
         };
         let behind = behind.unwrap_or(paper);
-        while !cloth.is_read_on(cloth.on(behind)) && cloth.dense < 1. {
+        cloth.worst = cloth.on(behind);
+        while !cloth.is_read_on(cloth.bubble()) && cloth.dense < 1. {
             cloth.dense = (cloth.dense + 0.01).min(1.);
+            cloth.worst = cloth.on(behind);
         }
         // Menus are a little lighter than the sheet.
-        let accent = legible(accent, cloth.on(behind), MUTED + MARGIN);
+        let accent = legible(accent, cloth.bubble(), MUTED + MARGIN);
         let accent = legible(accent, cloth.raised(), MUTED + MARGIN);
         (cloth.accent, cloth.on_accent) = with_words(accent);
         cloth
@@ -257,6 +268,12 @@ impl Cloth {
     /// The paper with that behind it.
     fn on(&self, behind: Hsla) -> Hsla {
         over(self.paper.opacity(self.dense), behind)
+    }
+
+    /// Under what friends have said. It is a little nearer to the ink than the
+    /// sheet, so whatever is read here is read there too.
+    fn bubble(&self) -> Hsla {
+        over(self.ink.opacity(BUBBLE), self.worst)
     }
 
     fn is_read_on(&self, paper: Hsla) -> bool {
@@ -282,15 +299,34 @@ impl Cloth {
 
     fn mine(&self) -> Hsla {
         let mut mine = self.accent.opacity(0.26);
-        while contrast(self.ink, over(mine, self.paper)) < TEXT + MARGIN && mine.a > 0. {
-            mine.a -= 0.01;
+        let is_read = |mine| {
+            let bubble = over(mine, self.worst);
+            self.is_read_on(bubble) && contrast(self.accent, bubble) >= MUTED + MARGIN
+        };
+        while !is_read(mine) && mine.a > 0. {
+            mine.a = (mine.a - 0.01).max(0.);
         }
         mine
+    }
+
+    /// What tells about trouble, and the words to write on it.
+    fn danger(&self) -> (Hsla, Hsla) {
+        let red = rgb(if self.light { 0xc4351f } else { 0xe5432f });
+        let mut red = legible(red.into(), self.worst, MUTED + MARGIN);
+        // The kit writes with it on a paler red.
+        let button = |red: Hsla| over(red.opacity(0.2), self.raised());
+        while contrast(red, button(red)) < MUTED + MARGIN && (0.01..0.99).contains(&red.l) {
+            red = legible(red, button(red), MUTED + MARGIN);
+        }
+        with_words(red)
     }
 }
 
 /// Colours in a file are rounded.
 const MARGIN: f32 = 0.05;
+
+/// How much ink there is in what friends' messages lie on.
+const BUBBLE: f32 = 0.07;
 
 /// How dense the ink is for what matters least.
 pub(super) fn faint(dark: bool) -> f32 {
@@ -323,13 +359,13 @@ fn colours(cloth: &Cloth) -> Vec<(String, serde_json::Value)> {
         true => over(pen(opacity), paper),
         false => pen(opacity),
     };
-    let danger = Hsla::from(rgb(if light { 0xc4351f } else { 0xe5432f }));
+    let (danger, on_danger) = cloth.danger();
     let nothing = transparent_black();
     let colours = [
         ("background", paper),
         ("sidebar.background", paper.opacity(cloth.dense)),
         ("foreground", ink),
-        ("muted.background", pen(0.07)),
+        ("muted.background", pen(BUBBLE)),
         ("muted.foreground", pen(cloth.muted())),
         ("border", pen(0.12)),
         ("input.border", pen(0.14)),
@@ -359,7 +395,7 @@ fn colours(cloth: &Cloth) -> Vec<(String, serde_json::Value)> {
         ("danger.background", danger),
         ("danger.hover.background", danger.opacity(0.88)),
         ("danger.active.background", danger.opacity(0.76)),
-        ("danger.foreground", white()),
+        ("danger.foreground", on_danger),
         ("title_bar.background", nothing),
         ("title_bar.border", nothing),
         ("scrollbar.background", nothing),
@@ -405,17 +441,24 @@ mod tests {
 
     fn check(cx: &gpui_kit::App, whose: &str) {
         let theme = Theme::global(cx);
-        for behind in with_backdrop(cx, |backdrop| backdrop.colours()) {
-            is_read(cx, over(theme.panel(), behind), whose);
+        let sheets = with_backdrop(cx, |backdrop| backdrop.colours()).into_iter();
+        for sheet in sheets.map(|behind| over(theme.panel(), behind)) {
+            is_read(cx, sheet, whose);
+            is_read(cx, over(theme.muted, sheet), &format!("{whose}, bubble"));
+            is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
+            let trouble = contrast(theme.danger, sheet);
+            assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
         }
         is_read(cx, theme.popover, whose);
-        let solid = over(theme.panel(), theme.background);
-        let mine = contrast(theme.foreground, over(mine(cx), solid));
-        assert!(mine >= 7., "{whose}: mine {mine}");
+        // The kit writes on a button that deletes with its own colour.
+        let button = over(theme.danger.opacity(0.2), theme.popover);
+        let delete = contrast(theme.danger, button);
+        assert!(delete >= 4.5, "{whose}: delete {delete}");
         let air = air(cx);
         for (accent, on_it) in [
             (theme.primary, theme.primary_foreground),
             (theme.button_primary, theme.button_primary_foreground),
+            (theme.danger, theme.danger_foreground),
             (air.accent, air.on_accent),
         ] {
             let contrast = contrast(on_it, accent);

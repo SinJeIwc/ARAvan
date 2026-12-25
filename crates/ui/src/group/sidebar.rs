@@ -38,7 +38,9 @@ fn mark(at: usize, window: &mut Window, cx: &mut App) -> impl IntoElement + use<
         .left(dp(12. * stretch))
         .right(dp(12. * stretch))
         .rounded(cx.theme().radius)
-        .bg(look::air(cx).hover)
+        .bg(look::mark())
+        .border_1()
+        .border_color(look::air(cx).hover)
 }
 
 impl GroupScreen {

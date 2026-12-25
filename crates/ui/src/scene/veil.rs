@@ -164,6 +164,7 @@ pub(super) mod tests {
     use super::super::{Hour, LAYERS, Place, Scene};
     use super::*;
     use crate::look::contrast::{contrast, over};
+    use crate::look::mark;
 
     pub const WORDS: Option<Words> = Some(Words {
         bar: 0.06,
@@ -187,6 +188,8 @@ pub(super) mod tests {
                     let above = (0..=68).chain(90..100);
                     for y in above.map(|y| y as f32 / 100.) {
                         let on = over(veil.at(x, y), behind(&scene, x, y));
+                        let open = contrast(white(), over(mark(), on));
+                        assert!(open >= 7., "{place:?} {hour:?} {x} {y}: {open} on the mark");
                         for (opacity, least) in [(1., 7.), (0.84, 4.5), (0.7, 3.)] {
                             let contrast = contrast(white().opacity(opacity), on);
                             let here = format!("{place:?} {hour:?} {x} {y} {opacity}");

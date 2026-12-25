@@ -348,8 +348,7 @@ impl GroupScreen {
                 .text_color(cx.theme().faint())
                 .child(say::EDITED)
         });
-        line.text_color(cx.theme().foreground.opacity(0.92))
-            .child(div().relative().child(shown).children(clicks))
+        line.child(div().relative().child(shown).children(clicks))
             .children(edited)
             .into_any_element()
     }

@@ -190,7 +190,6 @@ impl GroupScreen {
             purpose => {
                 self.composer.set("", window, cx);
                 self.stop_typing();
-                self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
                 self.moments.begin(Moment::Sent, cx);
                 self.send(Command::Send {
                     files: enclosed,
@@ -202,6 +201,7 @@ impl GroupScreen {
                         _ => None,
                     },
                 });
+                self.go_to_the_news(cx);
             }
         }
         cx.notify();

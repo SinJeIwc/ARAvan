@@ -30,7 +30,7 @@ impl Worker {
         key: OrderKey,
     ) -> Result<(), CoreError> {
         let (said, whole) = before(core, channel, Some(key), PAGE).await?;
-        let part = Part::Older;
+        let part = Part::Older { before: key };
         self.tell_page(core, channel, said, whole, part).await
     }
 
@@ -41,7 +41,7 @@ impl Worker {
         key: OrderKey,
     ) -> Result<(), CoreError> {
         let (said, last) = after(core, channel, key, PAGE).await?;
-        let part = Part::Newer { last };
+        let part = Part::Newer { after: key, last };
         self.tell_page(core, channel, said, false, part).await
     }
 

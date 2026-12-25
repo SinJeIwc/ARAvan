@@ -6,11 +6,11 @@ use gpui_kit::base::{SelectableText, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Div, FontWeight, HighlightStyle, InteractiveText,
-    SharedString, StyleRefinement, StyledText, UnderlineStyle, WeakEntity, Window, div, px,
+    SharedString, StyleRefinement, StyledText, UnderlineStyle, WeakEntity, Window, canvas, div, px,
     transparent_black,
 };
 use jiff::ZonedDateTime;
@@ -18,7 +18,7 @@ use jiff::ZonedDateTime;
 use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
-use super::{GroupScreen, id};
+use super::{GroupScreen, Panel, id};
 use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::face::face;
 use crate::look::{self, Look, Talk, dp, gives_way};
@@ -75,7 +75,19 @@ impl GroupScreen {
             .pr(dp(16.))
             .gap(dp(4.))
             .child(about)
+            .child(self.magnifier(cx))
             .children(self.current().map(|channel| self.bell(channel, cx)))
+    }
+
+    fn magnifier(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        Button::new("search")
+            .active(gives_way)
+            .ghost()
+            .icon(IconName::Search)
+            .size(dp(34.))
+            .tooltip(words::search::FIND)
+            .selected(self.panel == Some(Panel::Search))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Search, window, cx)))
     }
 
     /// Whether the channel may disturb.
@@ -132,15 +144,30 @@ impl GroupScreen {
             row.unwrap_or_else(|_| div().into_any_element())
         });
         let plain = StyleRefinement::default().p_0();
+        let screen = cx.weak_entity();
+        // The list says nothing when the end is reached after it was sent
+        // somewhere by us.
+        let look = canvas(
+            move |_, window, cx| {
+                window.defer(cx, move |window, cx| {
+                    let _ = screen.update(cx, |screen, cx| screen.look(window, cx));
+                });
+            },
+            |_, (), _, _| {},
+        );
         div()
             .flex_1()
             .min_h_0()
+            .relative()
             .child(
                 feed.with_row_style(plain)
                     .with_list_style(StyleRefinement::default().pt(dp(8.)).pb(dp(14.)))
                     .with_jump_button_label(say::TO_THE_END)
+                    .jump_button(self.feed.has_end())
                     .size_full(),
             )
+            .child(look.absolute().size_0())
+            .children(self.way_back(cx))
             .into_any_element()
     }
 
@@ -148,6 +175,7 @@ impl GroupScreen {
         let Some(message) = self.feed.messages().get(row).cloned() else {
             return div().into_any_element();
         };
+        self.load_newer(row);
         let place = self.feed.place(row);
         let time: SharedString = words::time(&local(message.at.ms)).into();
         let label = match &message.text {
@@ -181,7 +209,12 @@ impl GroupScreen {
         let words = (!silent || message.reply.is_some()).then(|| {
             v_flex()
                 .min_w_0()
-                .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)))
+                .children(
+                    message
+                        .reply
+                        .as_ref()
+                        .map(|reply| self.quote(message.id, reply, cx)),
+                )
                 .children((!silent).then(|| self.text(&message, mine, cx)))
         });
         let files = self.files(&message.files, mine, cx);
@@ -260,6 +293,26 @@ impl GroupScreen {
                 .w(dp(3.))
                 .bg(cx.theme().primary)
         });
+        let light = self.light_on(message.id, cx).map(|bright| {
+            let edge = div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(dp(5.))
+                .bg(cx.theme().primary);
+            div()
+                .id(id("lit", &message.id.0))
+                .test_support()
+                .absolute()
+                .inset_0()
+                .bg(look::lit(cx))
+                // On a light sheet the colour alone can hardly be seen.
+                .border_y_1()
+                .border_color(cx.theme().primary.opacity(0.4))
+                .opacity(bright)
+                .child(edge)
+        });
         let line = h_flex()
             .id(id("message", &message.id.0))
             .test_support()
@@ -278,6 +331,7 @@ impl GroupScreen {
             .when(message.to_me, |line| line.bg(look::called(cx)))
             .hover(|line| line.bg(hovered))
             .children(to_me)
+            .children(light)
             .child(face)
             .child(body)
             .children(can.clone().map(|can| self.actions(can, mine, group, cx)));
@@ -354,6 +408,20 @@ impl GroupScreen {
         }
     }
 
+    /// This row is being drawn, so the person is not far from it.
+    fn load_newer(&mut self, row: usize) {
+        let messages = self.feed.messages();
+        let close = row + EARLY >= messages.len();
+        if self.feed.asked_newer || self.feed.has_end() || !close {
+            return;
+        }
+        let last = messages.last().map(Message::order);
+        if let (Some(channel), Some(after)) = (self.channel, last) {
+            self.feed.asked_newer = true;
+            self.send(Command::Newer { channel, after });
+        }
+    }
+
     fn name_and_time(
         &self,
         message: &Message,
@@ -383,7 +451,15 @@ impl GroupScreen {
             )
     }
 
-    fn quote(&self, reply: &Reply, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// A click leads to the message it is from.
+    fn quote(
+        &self,
+        answer: EventId,
+        reply: &Reply,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let from = self.channel.filter(|_| reply.author.is_some());
+        let from = from.map(|channel| (channel, reply.to));
         let quoted = match (reply.author, &reply.text) {
             (None, _) => say::LOST_REPLY.to_string(),
             (Some(_), None) => say::DELETED.to_string(),
@@ -392,14 +468,26 @@ impl GroupScreen {
                 format!("{}: {line}", self.name_of(author))
             }
         };
+        let (bright, back) = (cx.theme().foreground, cx.theme().faint().opacity(0.06));
         div()
+            .id(id("quote", &answer.0))
+            .test_support()
             .my(dp(3.))
             .pl(dp(10.))
+            .pr(dp(8.))
             .border_l_2()
             .border_color(cx.theme().primary.opacity(0.7))
             .text_size(dp(13.5))
             .text_color(cx.theme().muted_foreground)
             .truncate()
+            .when_some(from, |quote, (channel, message)| {
+                quote
+                    .cursor_pointer()
+                    .hover(|quote| quote.text_color(bright).bg(back))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.go_to(channel, message, window, cx);
+                    }))
+            })
             .child(quoted)
     }
 

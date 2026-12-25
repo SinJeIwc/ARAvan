@@ -484,12 +484,14 @@ impl History {
             }
             Command::Older { channel, before } => {
                 let end = self.place_of(channel, before.1);
-                self.page(channel, end.saturating_sub(50)..end, |_| Part::Older);
+                self.page(channel, end.saturating_sub(50)..end, |_| Part::Older {
+                    before,
+                });
             }
             Command::Newer { channel, after } => {
                 let start = self.place_of(channel, after.1) + 1;
                 let end = self.talks[number(channel)].len().min(start + 50);
-                self.page(channel, start..end, |last| Part::Newer { last });
+                self.page(channel, start..end, |last| Part::Newer { after, last });
             }
             Command::Around { channel, message } => {
                 let place = self.place_of(channel, message);

@@ -245,11 +245,11 @@ async fn page_around_an_old_message() {
     let after = all[440].order();
     order(&link, Command::Newer { channel, after });
     let (page, _, newer) = hear(&mut link, part).await;
-    assert!(page[..] == all[441..] && newer == Part::Newer { last: true });
+    assert!(page[..] == all[441..] && newer == Part::Newer { after, last: true });
     let after = all[100].order();
     order(&link, Command::Newer { channel, after });
     let (page, _, newer) = hear(&mut link, part).await;
-    assert!(page[..] == all[101..201] && newer == Part::Newer { last: false });
+    assert!(page[..] == all[101..201] && newer == Part::Newer { after, last: false });
 }
 
 /// Nobody can be led to a message that this computer does not have.

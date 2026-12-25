@@ -27,6 +27,9 @@ pub enum Moment {
     Reacted(EventId, u64),
     /// It was the person themselves, and the emojis fly.
     Burst(EventId, u64),
+    /// The person has come to this message, and its light goes on.
+    Lit(EventId),
+    Dimmed(EventId),
     Sent,
     /// Another channel is open.
     Turned,

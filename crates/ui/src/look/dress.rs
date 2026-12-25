@@ -75,6 +75,7 @@ struct Wardrobe {
     air: Air,
     mine: Hsla,
     called: Hsla,
+    lit: Hsla,
     still: bool,
 }
 
@@ -88,6 +89,7 @@ pub(super) fn init(cx: &mut App) {
         air: Air::new(white()),
         mine: transparent_black(),
         called: transparent_black(),
+        lit: transparent_black(),
         still: false,
     });
     dress(cx);
@@ -162,6 +164,11 @@ pub fn called(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().called
 }
 
+/// Behind the message that the person was looking for.
+pub fn lit(cx: &App) -> Hsla {
+    cx.global::<Wardrobe>().lit
+}
+
 fn is_light(cx: &App) -> bool {
     use WindowAppearance::{Light, VibrantLight};
     match taste(cx).sheet {
@@ -177,6 +184,7 @@ pub(super) fn dress(cx: &mut App) {
     let wardrobe = cx.global_mut::<Wardrobe>();
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
     wardrobe.called = clothes.called;
+    wardrobe.lit = clothes.lit;
     let still = taste(cx).motion == Motion::Still;
     let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
     if before != still {
@@ -201,6 +209,7 @@ struct Clothes {
     air: Air,
     mine: Hsla,
     called: Hsla,
+    lit: Hsla,
 }
 
 fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
@@ -224,6 +233,7 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
         mine: cloth.tint(0.26, &[]),
         // Friends' bubbles lie on it.
         called: cloth.tint(0.09, &[cloth.ink.opacity(BUBBLE)]),
+        lit: cloth.tint(0.2, &[cloth.ink.opacity(BUBBLE)]),
     }
 }
 
@@ -468,13 +478,12 @@ mod tests {
             is_read(cx, sheet, whose);
             is_read(cx, over(theme.muted, sheet), &format!("{whose}, bubble"));
             is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
-            let to_me = over(called(cx), sheet);
-            is_read(cx, to_me, &format!("{whose}, to me"));
-            is_read(
-                cx,
-                over(theme.muted, to_me),
-                &format!("{whose}, bubble to me"),
-            );
+            for (light, what) in [(called(cx), "to me"), (lit(cx), "lit")] {
+                let paper = over(light, sheet);
+                is_read(cx, paper, &format!("{whose}, {what}"));
+                let bubble = over(theme.muted, paper);
+                is_read(cx, bubble, &format!("{whose}, bubble {what}"));
+            }
             let trouble = contrast(theme.danger, sheet);
             assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
             let ours = over(theme.primary.opacity(0.22), sheet);
@@ -490,6 +499,13 @@ mod tests {
             }
         }
         is_read(cx, theme.popover, whose);
+        // What has been found, with the words marked.
+        for paper in [theme.background, over(theme.muted, theme.background)] {
+            is_read(cx, paper, &format!("{whose}, found"));
+            let mark = over(theme.primary.opacity(0.32), paper);
+            let words = contrast(theme.foreground, mark);
+            assert!(words >= 4.5, "{whose}: marked {words}");
+        }
         // The kit writes on a button that deletes with its own colour.
         let button = over(theme.danger.opacity(0.2), theme.popover);
         let delete = contrast(theme.danger, button);

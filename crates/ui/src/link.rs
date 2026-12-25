@@ -225,10 +225,10 @@ pub enum Update {
 pub enum Part {
     /// The end of the channel.
     Last,
-    /// They go before those that are here.
-    Older,
-    /// They go after those that are here. `last` if nothing is newer.
-    Newer { last: bool },
+    /// They go right before this one.
+    Older { before: OrderKey },
+    /// They go right after this one. `last` if nothing is newer.
+    Newer { after: OrderKey, last: bool },
     /// They are instead of those that are here.
     Around { message: EventId, last: bool },
 }

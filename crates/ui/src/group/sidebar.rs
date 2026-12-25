@@ -11,7 +11,7 @@ use gpui_kit::{
     canvas, div,
 };
 
-use super::{GroupScreen, id};
+use super::{GroupScreen, Panel, id};
 use crate::link::{Channel, Command, Person, Question, Unread};
 use crate::look::face::face;
 use crate::look::{self, dp, gives_way};
@@ -305,9 +305,9 @@ impl GroupScreen {
             .custom(air.button(cx))
             .icon(IconName::Settings)
             .tooltip(words::look::TITLE)
-            .selected(self.tuning)
+            .selected(self.panel == Some(Panel::Tune))
             .size(dp(38.))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_tune(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Tune, window, cx)));
         let button = Button::new("myself")
             .active(gives_way)
             .custom(air.button(cx).foreground(air.text))

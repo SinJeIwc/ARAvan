@@ -49,7 +49,9 @@ fn only_new_messages_arrive_with_a_sweep(cx: &mut TestAppContext) {
         channel: channel_id(1),
         messages: older.clone(),
         whole: true,
-        part: Part::Older,
+        part: Part::Older {
+            before: page[0].order(),
+        },
     });
     assert_eq!(desk.wait(100), 0);
     assert!(desk.see(sweep(&older[0])).is_none());

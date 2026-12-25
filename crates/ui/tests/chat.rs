@@ -8,41 +8,11 @@ use aravan_protocol::EventId;
 use aravan_ui::link::{Avatar, Command, Group, Message, Part, Question, Update};
 use aravan_ui::look::{self, Talk};
 use common::{
-    BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, unread, user,
+    BORYA, Desk, ME, channel_id, group, id, many, open, open_group, person, row, said, scroll, top,
+    unread, user,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
-
-fn row(message: &Message) -> gpui_kit::ElementId {
-    id("message", message.id.0)
-}
-
-fn top(desk: &mut Desk, message: &Message) -> f32 {
-    f32::from(desk.see(row(message)).expect("not drawn").bounds().top())
-}
-
-/// More than fits on the screen.
-fn many(count: u64) -> Vec<Message> {
-    (0..count)
-        .map(|n| said(BORYA, n * 10, &format!("сообщение {n}")))
-        .collect()
-}
-
-fn scroll(desk: &mut Desk, points: f32) {
-    let delta = ScrollDelta::Pixels(point(px(0.), px(points)));
-    desk.at(|window, cx| {
-        let place = window.find("channel-name").bounds().center() + point(px(0.), px(300.));
-        window.dispatch_event(
-            ScrollEvent {
-                position: place,
-                delta,
-                ..Default::default()
-            }
-            .to_platform_input(),
-            cx,
-        );
-    });
-}
+use gpui_kit::{TestAppContext, point, px};
 
 #[gpui_kit::test]
 fn channel_is_loaded_and_read(cx: &mut TestAppContext) {
@@ -289,6 +259,7 @@ fn older_page_is_asked_for_once(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     let page: Vec<_> = many(100).split_off(50);
     let first = page[0].clone();
+    let before_it = first.order();
     desk.page(1, page, false);
     desk.orders();
     scroll(&mut desk, 20_000.);
@@ -306,7 +277,7 @@ fn older_page_is_asked_for_once(cx: &mut TestAppContext) {
         channel: channel_id(1),
         messages,
         whole: true,
-        part: Part::Older,
+        part: Part::Older { before: before_it },
     });
     let moved = top(&mut desk, &first) - before;
     // The date above it is gone, the message itself is where it was.

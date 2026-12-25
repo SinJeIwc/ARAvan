@@ -26,6 +26,7 @@ icon_assets!(
         Paperclip,
         Pencil,
         Reply,
+        Search,
         ShieldAlert,
         ShieldCheck,
         Trash,

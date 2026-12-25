@@ -9,8 +9,8 @@ use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, Modifiers, TestAppContext, VisualTestContext,
-    Window, px, size,
+    AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, ScrollDelta,
+    ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -243,6 +243,37 @@ pub fn group() -> Group {
         channels: vec![channel(1, "общий"), channel(2, "игры")],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
     }
+}
+
+pub fn row(message: &Message) -> ElementId {
+    id("message", message.id.0)
+}
+
+pub fn top(desk: &mut Desk, message: &Message) -> f32 {
+    f32::from(desk.see(row(message)).expect("not drawn").bounds().top())
+}
+
+/// More than fits on the screen.
+pub fn many(count: u64) -> Vec<Message> {
+    (0..count)
+        .map(|n| said(BORYA, n * 10, &format!("сообщение {n}")))
+        .collect()
+}
+
+pub fn scroll(desk: &mut Desk, points: f32) {
+    let delta = ScrollDelta::Pixels(point(px(0.), px(points)));
+    desk.at(|window, cx| {
+        let place = window.find("channel-name").bounds().center() + point(px(0.), px(300.));
+        window.dispatch_event(
+            ScrollEvent {
+                position: place,
+                delta,
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    });
 }
 
 /// `minute` is counted from noon.

@@ -105,6 +105,26 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+pub mod search {
+    pub const TITLE: &str = "Поиск";
+    pub const FIND: &str = match cfg!(target_os = "macos") {
+        true => "Найти сообщение (⌘F)",
+        false => "Найти сообщение (Ctrl+F)",
+    };
+    pub const EXAMPLE: &str = "Слово из сообщения";
+    pub const WHERE: &str = "Где искать";
+    pub const HERE: &str = "Здесь";
+    pub const EVERYWHERE: &str = "Везде";
+    pub const MORE: &str = "Показать ещё";
+    pub const CLOSE: &str = "Закрыть";
+
+    pub const EMPTY: &str = "Что найти?";
+    pub const EMPTY_ABOUT: &str = "Хватит и начала слова: «собак» найдёт и собаку, и собаки.";
+    pub const NOTHING: &str = "Ничего не нашлось";
+    pub const NOTHING_HERE: &str = "Попробуй другое слово или поищи везде.";
+    pub const NOTHING_ANYWHERE: &str = "Попробуй другое слово, а лучше только его начало.";
+}
+
 pub mod files {
     pub const PICTURE: &str = "Картинка";
 
@@ -391,6 +411,14 @@ fn people(n: usize) -> &'static str {
 
 pub fn time(at: &ZonedDateTime) -> String {
     at.strftime("%H:%M").to_string()
+}
+
+pub fn moment(at: &ZonedDateTime, today: Date) -> String {
+    format!("{}, {}", day(at.date(), today), time(at))
+}
+
+pub fn in_channel(name: &str) -> String {
+    format!("в «{name}»")
 }
 
 pub fn day(day: Date, today: Date) -> String {

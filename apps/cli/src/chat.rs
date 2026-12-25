@@ -443,9 +443,10 @@ impl Chat<'_> {
 
     async fn react(&mut self, event: CoreEvent) -> Result<(), CoreError> {
         match event {
-            CoreEvent::Message(_) | CoreEvent::GroupChanged | CoreEvent::Files => {
-                self.show_new(RECENT).await?
-            }
+            CoreEvent::Message(_)
+            | CoreEvent::MessageChanged(_)
+            | CoreEvent::GroupChanged
+            | CoreEvent::Files => self.show_new(RECENT).await?,
             CoreEvent::PeerConnected(device) => {
                 if let Some(name) = self.owner(device).await? {
                     println!("* {name} на связи");

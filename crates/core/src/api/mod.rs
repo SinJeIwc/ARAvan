@@ -368,6 +368,13 @@ impl Core {
         self.read(move |journal| journal.mark_read(&channel)).await
     }
 
+    /// The person has seen this message, but perhaps not those that came after
+    /// it.
+    pub async fn mark_read_up_to(&self, message: EventId) -> Result<(), CoreError> {
+        self.read(move |journal| journal.mark_read_up_to(&message))
+            .await
+    }
+
     /// See [`Journal::mute`].
     pub async fn mute(&self, channel: ChannelId, muted: bool) -> Result<(), CoreError> {
         self.read(move |journal| journal.mute(&channel, muted))

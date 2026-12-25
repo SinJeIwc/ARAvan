@@ -168,14 +168,17 @@ impl Worker {
                 }
             };
             let next = tokio::select! {
+                // What the person did comes before what happened meanwhile: a
+                // message is news if they have looked away before it came.
+                biased;
                 request = requests.recv() => Next::Request(request),
                 command = commands => Next::Command(command),
-                event = events => Next::Event(event),
                 () = self.taste.due() => Next::Taste,
                 Some(result) = self.entering.join_next() => match result {
                     Ok(result) => Next::Entered(Box::new(result)),
                     Err(_) => continue,
                 },
+                event = events => Next::Event(event),
             };
             match next {
                 Next::Request(Some(Request::Attach(window))) => {
@@ -405,7 +408,7 @@ impl Worker {
                 self.seen = channel;
                 if let Some(channel) = channel {
                     core.mark_read(channel).await?;
-                    self.count_unread(&core, &HashMap::new()).await?;
+                    self.count_unread(&core).await?;
                 }
             }
             Command::Load { channel, count } => {
@@ -502,13 +505,13 @@ impl Worker {
             return;
         };
         let mut next = Some(first);
-        let mut said: Vec<EventId> = vec![];
+        let mut said = vec![];
         let (mut people, mut everything) = (false, false);
         for _ in 0..BATCH {
             let Some(event) = next else { break };
             match event {
-                Ok(CoreEvent::Message(id)) if !said.contains(&id) => said.push(id),
-                Ok(CoreEvent::Message(_)) => {}
+                Ok(CoreEvent::Message(id)) => remember(&mut said, id, true),
+                Ok(CoreEvent::MessageChanged(id)) => remember(&mut said, id, false),
                 Ok(CoreEvent::GroupChanged) => everything = true,
                 Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
                 // The window does not show files yet.
@@ -537,14 +540,22 @@ impl Worker {
         if everything {
             self.tell(Update::Stale);
         }
-        if let Err(e) = self.spread(&core, said).await {
+        if let Err(e) = self.spread(&core, said, everything).await {
             self.tell(Update::Trouble(explain(&e)));
         }
     }
 
-    async fn spread(&mut self, core: &Core, said: Vec<EventId>) -> Result<(), CoreError> {
-        let mut last: HashMap<ChannelId, Said> = HashMap::new();
-        for id in said {
+    /// The history on the disk may be ahead of the events, so what is news and
+    /// what has been seen follows from the events alone.
+    async fn spread(
+        &mut self,
+        core: &Core,
+        said: Vec<Heard>,
+        everything: bool,
+    ) -> Result<(), CoreError> {
+        let mut news: HashMap<ChannelId, (Said, usize)> = HashMap::new();
+        let mut last_seen = None;
+        for Heard { id, is_new } in said {
             let Some((channel, message)) = core.message(id).await? else {
                 continue;
             };
@@ -552,32 +563,33 @@ impl Worker {
                 let message = shown(core, message.clone()).await?;
                 self.tell(Update::Message { channel, message });
             }
-            let newer = last.get(&channel).is_none_or(|old| old.at < message.at);
-            if newer && message.author != core.user() && message.text.is_some() {
-                last.insert(channel, message);
+            if !is_new {
+                continue;
+            }
+            if self.seen == Some(channel) {
+                last_seen = Some(id);
+            } else if message.author != core.user() && message.text.is_some() {
+                let (last, count) = news.entry(channel).or_insert_with(|| (message.clone(), 0));
+                *count += 1;
+                if last.at < message.at {
+                    *last = message;
+                }
             }
         }
-        if let Some(channel) = self.seen {
-            core.mark_read(channel).await?;
+        match (self.seen, last_seen) {
+            // The window shows the whole channel anew.
+            (Some(channel), _) if everything => core.mark_read(channel).await?,
+            (_, Some(message)) => core.mark_read_up_to(message).await?,
+            _ => {}
         }
-        self.count_unread(core, &last).await
+        for (channel, (last, count)) in news {
+            self.notify(core, channel, &last, count).await?;
+        }
+        self.count_unread(core).await
     }
 
-    /// If there is more to read than before, `last` has what came.
-    async fn count_unread(
-        &mut self,
-        core: &Core,
-        last: &HashMap<ChannelId, Said>,
-    ) -> Result<(), CoreError> {
+    async fn count_unread(&mut self, core: &Core) -> Result<(), CoreError> {
         let unread = unread(core).await?;
-        for (channel, message) in last {
-            let count = unread.get(channel).copied().unwrap_or(0);
-            let before = self.unread.get(channel).copied().unwrap_or(0);
-            if count > before {
-                let count = count - before;
-                self.notify(core, *channel, message, count).await?;
-            }
-        }
         if unread != self.unread {
             self.unread = unread;
             self.tell(Update::Unread(self.unread.clone()));
@@ -614,6 +626,20 @@ impl Worker {
         if let Some(text) = trouble(event, &name) {
             self.tell(Update::Trouble(text));
         }
+    }
+}
+
+/// A message that the core has told about.
+struct Heard {
+    id: EventId,
+    is_new: bool,
+}
+
+/// Remembers every message once, even if it was changed right away.
+fn remember(said: &mut Vec<Heard>, id: EventId, is_new: bool) {
+    match said.iter_mut().find(|heard| heard.id == id) {
+        Some(heard) => heard.is_new |= is_new,
+        None => said.push(Heard { id, is_new }),
     }
 }
 
@@ -713,6 +739,11 @@ mod tests {
         let (send, notices) = mpsc::unbounded_channel();
         let engine = Engine::start(home.config(known), Autostart::none(), send).unwrap();
         Program { engine, notices }
+    }
+
+    async fn notice(program: &mut Program) -> Notice {
+        let next = timeout(Duration::from_secs(10), program.notices.recv());
+        next.await.expect("the notice did not come").unwrap()
     }
 
     /// Waits for the update that `pick` is looking for, skips the others.
@@ -946,9 +977,9 @@ mod tests {
         borya.send(channel, "ты тут?", None).await.unwrap();
         assert_eq!(message(&mut link).await.text.unwrap(), "ты тут?");
         assert_eq!(unread(&mut link).await, 1);
-        let notice = program.notices.recv().await.unwrap();
-        assert_eq!((&*notice.author, &*notice.text), ("Боря", "ты тут?"));
-        assert_eq!((&*notice.channel_name, notice.count), ("общий", 1));
+        let news = notice(&mut program).await;
+        assert_eq!((&*news.author, &*news.text), ("Боря", "ты тут?"));
+        assert_eq!((&*news.channel_name, news.count), ("общий", 1));
 
         // She looks at the channel now, so nothing is news.
         order(&link, Command::Look(Some(channel)));
@@ -958,7 +989,54 @@ mod tests {
         order(&link, Command::Look(None));
         borya.send(channel, "ушла?", None).await.unwrap();
         assert_eq!(message(&mut link).await.text.unwrap(), "ушла?");
-        assert_eq!(program.notices.recv().await.unwrap().text, "ушла?");
+        assert_eq!(notice(&mut program).await.text, "ушла?");
+    }
+
+    /// The history on the disk is always a bit ahead of what the window has
+    /// heard about.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn every_message_of_a_quick_friend_is_told_about() {
+        let home = Home::new();
+        let (mut program, _link, borya, channel) = two_friends(&home).await;
+        for n in 1..=100 {
+            borya.send(channel, &n.to_string(), None).await.unwrap();
+        }
+        let mut told = 0;
+        while told < 100 {
+            let news = notice(&mut program).await;
+            told += news.count;
+            assert_eq!(news.text, told.to_string());
+        }
+        assert_eq!(told, 100);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_comes_after_she_has_looked_away_is_news() {
+        let home = Home::new();
+        let (mut program, mut link, borya, channel) = two_friends(&home).await;
+        for n in 0..30 {
+            order(&link, Command::Look(Some(channel)));
+            for _ in 0..10 {
+                borya.send(channel, "вижу", None).await.unwrap();
+            }
+            message(&mut link).await;
+            order(&link, Command::Look(None));
+            let last = format!("ушла? {n}");
+            for text in ["эй", "ты тут?", &last] {
+                borya.send(channel, text, None).await.unwrap();
+            }
+            let mut told = 0;
+            loop {
+                let news = notice(&mut program).await;
+                told += news.count;
+                if news.text == last {
+                    break;
+                }
+            }
+            // The new window hears how many messages are unread now.
+            link = program.engine.attach();
+            assert_eq!(unread(&mut link).await, told);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -966,12 +1044,12 @@ mod tests {
         let home = Home::new();
         let (mut program, mut link, borya, channel) = two_friends(&home).await;
         let id = borya.send(channel, "превет", None).await.unwrap();
-        assert_eq!(program.notices.recv().await.unwrap().text, "превет");
+        assert_eq!(notice(&mut program).await.text, "превет");
         borya.edit(id, "привет").await.unwrap();
         send(&link, channel, "и тебе");
         while message(&mut link).await.text.as_deref() != Some("и тебе") {}
         borya.send(channel, "конец", None).await.unwrap();
-        assert_eq!(program.notices.recv().await.unwrap().text, "конец");
+        assert_eq!(notice(&mut program).await.text, "конец");
     }
 
     #[tokio::test(flavor = "multi_thread")]

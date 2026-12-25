@@ -75,6 +75,15 @@ impl Store {
         Ok(())
     }
 
+    fn mark_read_up_to(&self, message: &EventId) -> Result<(), StoreError> {
+        let sql = "INSERT INTO reads (channel, seen)
+                   SELECT channel, rowid FROM events
+                   WHERE id = ?1 AND kind = 'message.create'
+                   ON CONFLICT (channel) DO UPDATE SET seen = MAX(seen, excluded.seen)";
+        self.db.prepare_cached(sql)?.execute([&message.0[..]])?;
+        Ok(())
+    }
+
     fn is_read(&self, channel: &ChannelId, message: &EventId) -> Result<bool, StoreError> {
         let sql = "SELECT EXISTS (SELECT 1 FROM reads, events
                    WHERE reads.channel = ?1 AND events.id = ?2 AND events.rowid <= reads.seen)";
@@ -114,6 +123,11 @@ impl Journal {
     /// The person has seen everything in this channel.
     pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
         Ok(self.store().mark_read(channel)?)
+    }
+
+    /// The person has seen this message and what came to its channel earlier.
+    pub fn mark_read_up_to(&self, message: &EventId) -> Result<(), JournalError> {
+        Ok(self.store().mark_read_up_to(message)?)
     }
 
     /// For someone who has just come: what was said before them is not news.
@@ -238,6 +252,19 @@ mod tests {
         assert_eq!(unread_in(&chat, games), (0, 0));
         chat.emit(false, Some(games), mention(anya, "@Аня!"));
         assert_eq!(unread_in(&chat, games), (1, 1));
+    }
+
+    #[test]
+    fn what_came_after_the_seen_message_stays_unread() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let seen = chat.emit(false, Some(games), message("вижу"));
+        let next = chat.emit(false, Some(games), message("ушла?"));
+        chat.journal.mark_read_up_to(&seen).unwrap();
+        assert_eq!(unread_in(&chat, games), (1, 0));
+        chat.journal.mark_read_up_to(&next).unwrap();
+        chat.journal.mark_read_up_to(&seen).unwrap();
+        assert_eq!(unread_in(&chat, games), (0, 0));
     }
 
     #[test]

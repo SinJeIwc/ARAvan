@@ -1,6 +1,7 @@
 //! Everything the window says.
 
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
 
 pub const APP: &str = "ARAvan";
 
@@ -151,11 +152,11 @@ fn people(n: usize) -> &'static str {
     }
 }
 
-pub fn time(at: DateTime<Local>) -> String {
-    at.format("%H:%M").to_string()
+pub fn time(at: &ZonedDateTime) -> String {
+    at.strftime("%H:%M").to_string()
 }
 
-pub fn day(day: NaiveDate, today: NaiveDate) -> String {
+pub fn day(day: Date, today: Date) -> String {
     const MONTHS: [&str; 12] = [
         "января",
         "февраля",
@@ -173,10 +174,10 @@ pub fn day(day: NaiveDate, today: NaiveDate) -> String {
     if day == today {
         return "Сегодня".into();
     }
-    if Some(day) == today.pred_opt() {
+    if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
         return "Вчера".into();
     }
-    let month = MONTHS[day.month0() as usize];
+    let month = MONTHS[day.month() as usize - 1];
     match day.year() == today.year() {
         true => format!("{} {month}", day.day()),
         false => format!("{} {month} {}", day.day(), day.year()),
@@ -189,7 +190,7 @@ mod tests {
 
     #[test]
     fn days_and_people_are_counted_in_russian() {
-        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let date = |y, m, d| Date::new(y, m, d).unwrap();
         let today = date(2027, 1, 1);
         assert_eq!(day(today, today), "Сегодня");
         assert_eq!(day(date(2026, 12, 31), today), "Вчера");

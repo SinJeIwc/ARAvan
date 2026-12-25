@@ -1,7 +1,6 @@
 //! The channel itself: its name, the messages and what can be done with them.
 
 use aravan_protocol::EventId;
-use chrono::Local;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{SelectableText, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,6 +12,7 @@ use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, FontWeight, HighlightStyle, InteractiveText,
     SharedString, StyleRefinement, StyledText, WeakEntity, Window, div, transparent_black,
 };
+use jiff::ZonedDateTime;
 
 use super::feed::local;
 use super::text::links;
@@ -110,7 +110,7 @@ impl GroupScreen {
             return div().into_any_element();
         };
         let place = self.feed.place(row);
-        let time: SharedString = words::time(local(message.at.ms)).into();
+        let time: SharedString = words::time(&local(message.at.ms)).into();
         let label = match &message.text {
             Some(text) => format!("{}: {text}", self.name_of(message.author)),
             None => say::DELETED.into(),
@@ -163,7 +163,7 @@ impl GroupScreen {
         v_flex()
             .w_full()
             .children(place.day.map(|day| {
-                let today = Local::now().date_naive();
+                let today = ZonedDateTime::now().date();
                 div()
                     .w_full()
                     .pt(dp(22.))

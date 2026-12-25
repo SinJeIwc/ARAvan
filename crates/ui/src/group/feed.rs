@@ -1,7 +1,9 @@
 //! What is known about one channel, in the order it is read.
 
 use aravan_protocol::EventId;
-use chrono::{DateTime, Local, NaiveDate};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
 
 use crate::link::Message;
 
@@ -35,7 +37,7 @@ pub enum Change {
 #[derive(PartialEq, Eq, Debug)]
 pub struct Place {
     /// The date to write above, if a new day begins.
-    pub day: Option<NaiveDate>,
+    pub day: Option<Date>,
     /// Whether the name and the picture are needed.
     pub named: bool,
 }
@@ -125,21 +127,20 @@ impl Feed {
     }
 }
 
-pub fn local(ms: u64) -> DateTime<Local> {
-    let time = i64::try_from(ms)
-        .ok()
-        .and_then(DateTime::from_timestamp_millis);
-    time.unwrap_or_default().with_timezone(&Local)
+pub fn local(ms: u64) -> ZonedDateTime {
+    let time = i64::try_from(ms).ok();
+    let time = time.and_then(|ms| Timestamp::from_millisecond(ms).ok());
+    time.unwrap_or_default()
+        .to_zoned_datetime(TimeZone::system())
 }
 
-fn day(ms: u64) -> NaiveDate {
-    local(ms).date_naive()
+fn day(ms: u64) -> Date {
+    local(ms).date()
 }
 
 #[cfg(test)]
 mod tests {
     use aravan_protocol::{Hlc, UserId};
-    use chrono::TimeZone;
 
     use super::*;
 
@@ -203,9 +204,17 @@ mod tests {
     }
 
     #[test]
+    fn strange_times_do_no_harm() {
+        for ms in [0, 1, i64::MAX as u64, u64::MAX] {
+            assert!(!crate::words::time(&local(ms)).is_empty());
+        }
+    }
+
+    #[test]
     fn neighbours_share_one_name() {
-        let noon = Local.with_ymd_and_hms(2026, 12, 25, 12, 0, 0).unwrap();
-        let noon = noon.timestamp_millis() as u64;
+        let noon = jiff::civil::date(2026, 12, 25).at(12, 0, 0, 0);
+        let noon = noon.to_zoned_datetime(TimeZone::system()).unwrap();
+        let noon = noon.timestamp().as_millisecond() as u64;
         let minute = 60_000;
         let mut answer = at(noon + 3 * minute, 2);
         answer.reply = Some(crate::link::Reply {

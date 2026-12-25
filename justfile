@@ -55,3 +55,7 @@ show:
 # The same from friend to friend, over a line of so many megabits if you like
 cinema MEGABITS="":
     cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }}
+
+# The window with made-up friends, for working on how it looks
+look:
+    cargo run --release -p aravan-ui --example look

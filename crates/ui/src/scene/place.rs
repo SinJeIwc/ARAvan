@@ -27,6 +27,17 @@ pub enum Weather {
     Embers,
 }
 
+impl Weather {
+    pub const ALL: [Weather; 6] = [
+        Weather::Clear,
+        Weather::Snow,
+        Weather::Rain,
+        Weather::Fireflies,
+        Weather::Petals,
+        Weather::Embers,
+    ];
+}
+
 impl Place {
     pub const ALL: [Place; 5] = [
         Place::Dunes,
@@ -56,13 +67,16 @@ impl Place {
 }
 
 pub(super) struct Land {
-    pub far: u32,
-    pub near: u32,
+    pub tones: Tones,
     /// How tall every layer is, and what it looks like from the side.
     layers: [(f64, Shape); LAYERS],
 }
 
 impl Land {
+    pub fn shape(&self, layer: usize) -> &Shape {
+        &self.layers[layer].1
+    }
+
     /// How much the ground rises above the foot of its layer, in heights of
     /// the window.
     pub fn rise(&self, layer: usize, x: f64) -> f64 {
@@ -71,9 +85,16 @@ impl Land {
     }
 }
 
+/// The colours of the layers at noon and without any haze.
+pub(super) enum Tones {
+    /// From the farthest layer to the nearest.
+    Between(u32, u32),
+    Each([u32; LAYERS]),
+}
+
 /// The first number is the seed, the second is the width in heights of the
 /// window.
-enum Shape {
+pub(super) enum Shape {
     Dune(f64, f64),
     Peaks(f64, f64),
     Hill(f64, f64),
@@ -87,8 +108,7 @@ use Shape::{Dune, Flat, Hill, Island, Peaks, Water, Waves};
 
 static LAND: [Land; 5] = [
     Land {
-        far: 0xf3c58b,
-        near: 0xb4632f,
+        tones: Tones::Between(0xf3c58b, 0xb4632f),
         layers: [
             (0.10, Dune(1., 0.62)),
             (0.13, Dune(2., 0.8)),
@@ -98,8 +118,7 @@ static LAND: [Land; 5] = [
         ],
     },
     Land {
-        far: 0xa9bfd8,
-        near: 0x33503f,
+        tones: Tones::Between(0xa9bfd8, 0x33503f),
         layers: [
             (0.30, Peaks(2., 0.19)),
             (0.24, Peaks(5., 0.24)),
@@ -109,8 +128,7 @@ static LAND: [Land; 5] = [
         ],
     },
     Land {
-        far: 0x9fc4b4,
-        near: 0x1c4a3b,
+        tones: Tones::Between(0x9fc4b4, 0x1c4a3b),
         layers: [
             (0.17, Hill(1., 0.5)),
             (0.16, Hill(2., 0.45)),
@@ -120,8 +138,8 @@ static LAND: [Land; 5] = [
         ],
     },
     Land {
-        far: 0x8fc3dd,
-        near: 0xe0b27a,
+        // The water has nothing to do with the sand in front of it.
+        tones: Tones::Each([0x7fa8b8, 0x2f93b8, 0x1f7fa8, 0xeac893, 0xd9a468]),
         layers: [
             (0.10, Island),
             (0.05, Water),
@@ -131,8 +149,7 @@ static LAND: [Land; 5] = [
         ],
     },
     Land {
-        far: 0xbcd6a0,
-        near: 0x4b7a34,
+        tones: Tones::Between(0xbcd6a0, 0x4b7a34),
         layers: [
             (0.24, Peaks(9., 0.26)),
             (0.13, Hill(2., 0.6)),
@@ -144,6 +161,10 @@ static LAND: [Land; 5] = [
 ];
 
 impl Shape {
+    pub fn is_water(&self) -> bool {
+        matches!(self, Water | Waves)
+    }
+
     fn at(&self, x: f64) -> f64 {
         match *self {
             Dune(seed, width) => {
@@ -169,7 +190,8 @@ impl Shape {
             Hill(seed, width) => 0.25 + 0.75 * noise(0, x / width + seed * 7.),
             Flat(seed, width) => 0.35 + 0.18 * noise(1, x / width + seed * 5.),
             Island => (Hill(9., 0.3).at(x) * 1.6 - 0.9).max(0.),
-            Water => 0.,
+            // Up to the horizon, where the islands begin.
+            Water => 1.,
             Waves => 0.2 * (x * 22. % (2. * PI)).sin(),
         }
     }

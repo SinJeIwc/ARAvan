@@ -5,17 +5,21 @@ use std::time::Duration;
 use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, Context, Entity, FontWeight, SharedString,
-    Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyElement, App, Context, Entity, FontWeight, SharedString, StyleRefinement, Subscription,
+    Task, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::group::GroupScreen;
 use crate::link::{Command, Link, Question, Update};
 use crate::look::{self, Light, dp};
+use crate::scene::{Hour, Landscape, Place};
 use crate::secret::Secret;
 use crate::welcome::Welcome;
 use crate::words;
+
+/// How often to look at the clock on the wall.
+const MINUTE: Duration = Duration::from_secs(60);
 
 pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
@@ -31,11 +35,11 @@ pub struct AppWindow {
     /// The person has just got their 24 words and has to write them down.
     words: Option<Entity<Secret>>,
     light: &'static Light,
-    /// The light that is going out.
-    before: Option<&'static Light>,
-    /// Makes every change of the light a new animation.
-    changes: usize,
+    landscape: Entity<Landscape>,
+    /// Which channel from the top was open when the caravan last set off.
+    stop: usize,
     _listening: Task<()>,
+    _clock: Task<()>,
     _system: Subscription,
 }
 
@@ -53,14 +57,16 @@ impl AppWindow {
         let system = cx.observe_window_appearance(window, |_, window, cx| {
             look::system_is(window.appearance(), cx);
         });
+        let landscape = cx.new(|cx| Landscape::new(Place::Dunes, hour(), window, cx));
         AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,
             words: None,
             light: Light::home(),
-            before: None,
-            changes: 0,
+            landscape,
+            stop: 0,
             _listening: Self::listen(link.updates, window, cx),
+            _clock: Self::watch_the_clock(cx),
             _system: system,
         }
     }
@@ -74,6 +80,21 @@ impl AppWindow {
             while let Some(update) = updates.recv().await {
                 let heard = this.update_in(cx, |this, window, cx| this.hear(update, window, cx));
                 if heard.is_err() {
+                    return;
+                }
+            }
+        })
+    }
+
+    fn watch_the_clock(cx: &Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(MINUTE).await;
+                let turned = this.update(cx, |this, cx| {
+                    this.landscape
+                        .update(cx, |landscape, cx| landscape.turn_to(hour(), cx));
+                });
+                if turned.is_err() {
                     return;
                 }
             }
@@ -101,6 +122,8 @@ impl AppWindow {
                     }
                     let commands = self.commands.clone();
                     let screen = cx.new(|cx| GroupScreen::new(group, commands, window, cx));
+                    cx.observe(&screen, |this, _, cx| this.look_around(cx))
+                        .detach();
                     self.screen = Screen::Group(screen);
                 }
             },
@@ -115,6 +138,7 @@ impl AppWindow {
                 }
             }
         }
+        self.look_around(cx);
         cx.notify();
     }
 
@@ -133,36 +157,27 @@ impl AppWindow {
         self.words = Some(cx.new(|_| Secret::new(Question::Phrase)));
     }
 
-    fn turn_the_light(&mut self, cx: &mut Context<Self>) {
-        let light = match &self.screen {
-            Screen::Group(screen) if self.words.is_none() => screen.read(cx).light(),
-            _ => Light::home(),
+    /// Every channel is another place on the road.
+    fn look_around(&mut self, cx: &mut Context<Self>) {
+        let (light, channel) = match &self.screen {
+            Screen::Group(screen) if self.words.is_none() => {
+                let screen = screen.read(cx);
+                (screen.light(), screen.open_channel())
+            }
+            _ => (Light::home(), None),
         };
         if light.name != self.light.name {
-            self.before = Some(self.light);
             self.light = light;
-            self.changes += 1;
             light.shine(cx);
         }
-    }
-
-    fn glow(&self, cx: &App) -> AnyElement {
-        let theme = look::worn(cx);
-        let glow = self.light.glow(theme);
-        let Some(before) = self.before.filter(|_| !cx.reduce_motion()) else {
-            return glow.into_any_element();
+        let Some((channel, stop)) = channel else {
+            return;
         };
-        let fading = Animation::new(Duration::from_millis(450));
-        div()
-            .absolute()
-            .inset_0()
-            .child(before.glow(theme))
-            .child(
-                glow.with_animation(("light", self.changes), fading, |glow, done| {
-                    glow.opacity(done)
-                }),
-            )
-            .into_any_element()
+        let forward = stop >= self.stop;
+        self.stop = stop;
+        self.landscape.update(cx, |landscape, cx| {
+            landscape.go(Place::of(&channel), forward, cx);
+        });
     }
 
     fn words(&self, secret: &Entity<Secret>, cx: &mut Context<Self>) -> AnyElement {
@@ -179,6 +194,7 @@ impl AppWindow {
                     .disabled(!secret.read(cx).is_answered())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.words = None;
+                        this.look_around(cx);
                         cx.notify();
                     })),
             )
@@ -190,7 +206,7 @@ impl Render for AppWindow {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::base::TestSupportExt as _;
 
-        self.turn_the_light(cx);
+        let whole = StyleRefinement::default().size_full();
         let middle = || v_flex().size_full().items_center().justify_center();
         let (name, screen) = match (&self.words, &self.screen) {
             (Some(secret), _) => (
@@ -203,7 +219,9 @@ impl Render for AppWindow {
             }
             (None, Screen::Group(group)) => (
                 Some(group.read(cx).name()),
-                group.clone().into_any_element(),
+                // The landscape moves all the time, and the messages behind
+                // which it does need not be drawn anew.
+                group.clone().cached(whole.clone()).into_any_element(),
             ),
             (None, Screen::Broken(why)) => {
                 let why = div()
@@ -228,8 +246,89 @@ impl Render for AppWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(self.glow(cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(self.landscape.clone().cached(whole)),
+            )
             .child(bar)
             .child(div().flex_1().min_h_0().w_full().child(screen))
+    }
+}
+
+fn hour() -> Hour {
+    Hour::at(jiff::ZonedDateTime::now().hour())
+}
+
+#[cfg(test)]
+mod tests {
+    use aravan_protocol::{ChannelId, EventId, UserId};
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use tokio::sync::mpsc::unbounded_channel;
+
+    use super::*;
+    use crate::link::{Channel, Group};
+
+    fn channel(n: u8) -> Channel {
+        Channel {
+            id: ChannelId(EventId([n; 32])),
+            name: format!("{n}"),
+        }
+    }
+
+    #[gpui_kit::test]
+    fn landscape_does_not_redraw_the_messages(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let group = Group {
+            name: "Наши".into(),
+            me: UserId([1; 32]),
+            channels: vec![channel(1), channel(2)],
+            people: vec![],
+        };
+        updates.send(Update::Group(group)).unwrap();
+        cx.run_until_parked();
+
+        let drawn = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| {
+                let Screen::Group(group) = &root.screen else {
+                    panic!("no group on the screen");
+                };
+                (root.landscape.read(cx).drawn, group.read(cx).drawn)
+            })
+        };
+        let wait = |cx: &mut TestAppContext| {
+            for _ in 0..200 {
+                cx.executor().advance_clock(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+        };
+        // The list measures its rows for a frame or two.
+        wait(cx);
+        let before = drawn(cx);
+        wait(cx);
+        let after = drawn(cx);
+        assert!(after.0 > before.0 + 25, "{before:?} {after:?}");
+        // The cursor in the field blinks twice a second.
+        assert!(after.1 <= before.1 + 2, "{before:?} {after:?}");
+
+        let place = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| root.landscape.read(cx).place())
+        };
+        assert_eq!(place(cx), Place::of(&channel(1).id));
+        updates.send(Update::Show(channel(2).id)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(place(cx), Place::of(&channel(2).id));
     }
 }

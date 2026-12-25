@@ -45,6 +45,8 @@ pub struct GroupScreen {
     /// `None` where it cannot be changed.
     autostart: Option<bool>,
     _watching: Vec<Subscription>,
+    #[cfg(test)]
+    pub(crate) drawn: usize,
 }
 
 impl GroupScreen {
@@ -63,7 +65,10 @@ impl GroupScreen {
         let composer = Composer::new(window, cx);
         let watching = vec![
             cx.observe_window_activation(window, |this, window, cx| this.look(window, cx)),
-            cx.observe_in(&rows, window, |this, _, window, cx| this.look(window, cx)),
+            cx.observe_in(&rows, window, |this, _, window, cx| {
+                this.look(window, cx);
+                cx.notify();
+            }),
             cx.subscribe_in(composer.field(), window, |this, _, event, window, cx| {
                 this.typed(event, window, cx);
             }),
@@ -82,6 +87,8 @@ impl GroupScreen {
             secret: None,
             autostart: None,
             _watching: watching,
+            #[cfg(test)]
+            drawn: 0,
         };
         screen.faces.meet(&screen.group.people, window, cx);
         if let Some(first) = first {
@@ -96,6 +103,14 @@ impl GroupScreen {
 
     pub fn light(&self) -> &'static Light {
         self.channel.as_ref().map_or(Light::home(), Light::of)
+    }
+
+    /// The open channel and which one it is from the top.
+    pub fn open_channel(&self) -> Option<(ChannelId, usize)> {
+        let id = self.channel?;
+        let all = &self.group.channels;
+        let at = all.iter().position(|channel| channel.id == id)?;
+        Some((id, at))
     }
 
     fn send(&self, command: Command) {
@@ -246,6 +261,10 @@ impl GroupScreen {
 
 impl Render for GroupScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.drawn += 1;
+        }
         self.load_older(cx);
         let sidebar = panel(cx).w(dp(244.)).flex_none().child(self.sidebar(cx));
         let chat = panel(cx)

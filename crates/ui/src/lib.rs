@@ -5,6 +5,7 @@
 mod group;
 pub mod link;
 pub mod look;
+pub mod motion;
 pub mod scene;
 mod secret;
 mod welcome;

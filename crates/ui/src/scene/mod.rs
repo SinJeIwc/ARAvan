@@ -2,13 +2,21 @@
 //! follows the clock. Here is only where things are and what colour they have;
 //! nothing is painted.
 
+mod easel;
 mod hour;
+mod paint;
 mod place;
+mod scenery;
+mod view;
+mod weather;
 
 use gpui_kit::{Hsla, Rgba, rgb};
 
+use place::Tones;
+
 pub use hour::Hour;
 pub use place::{Place, Weather};
+pub use view::Landscape;
 
 /// From the farthest hills to the ground under the feet.
 pub const LAYERS: usize = 5;
@@ -25,6 +33,16 @@ const WALK: f64 = 0.022;
 const RUN: f64 = 1.43;
 const TRAVEL_SECONDS: f32 = 1.25;
 const SUNSET_SECONDS: f32 = 1.1;
+
+/// Or the moon.
+pub struct Sun {
+    /// In widths of the window; everything else is in its heights.
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+    pub disc: Hsla,
+    pub halo: Hsla,
+}
 
 pub struct Scene {
     camera: f64,
@@ -73,33 +91,87 @@ impl Scene {
         self.places.done < 1.
     }
 
+    /// The caravan is on its way or the sun is going up or down.
+    pub fn is_changing(&self) -> bool {
+        self.is_travelling() || self.hours.done < 1.
+    }
+
+    /// How much there is of every place that can be seen, one in all.
+    pub fn shown(&self) -> impl Iterator<Item = (Place, f32)> {
+        let places = Place::ALL.into_iter().zip(self.places.shares());
+        places.filter(|(_, share)| *share > 0.)
+    }
+
+    /// How much of a layer has gone by, in heights of the window.
+    fn passed(&self, layer: usize) -> f64 {
+        self.camera * NEARNESS[layer] * 1.2
+    }
+
     /// How far from the top the ground of a layer is. Both this and `x` are
     /// counted in heights of the window.
     pub fn ground(&self, layer: usize, x: f32) -> f32 {
-        let x = f64::from(x) + self.camera * NEARNESS[layer] * 1.2;
+        let x = f64::from(x) + self.passed(layer);
         let rise = |place: Place| place.land().rise(layer, x);
-        let places = Place::ALL.into_iter().zip(self.places.shares());
-        let visible = places.filter(|(_, share)| *share > 0.);
-        let rises = visible.map(|(place, share)| rise(place) * f64::from(share));
+        let rises = self
+            .shown()
+            .map(|(place, share)| rise(place) * f64::from(share));
         (FOOT[layer] - rises.sum::<f64>()) as f32
     }
 
     pub fn colour(&self, layer: usize) -> Hsla {
         let depth = layer as f32 / (LAYERS - 1) as f32;
-        let land = self.places.mix(Place::ALL.map(|place| {
-            let land = place.land();
-            mix(parts(land.far), parts(land.near), depth)
-        }));
-        paint(self.hours.mix(Hour::ALL.map(|hour| {
+        let land = self
+            .places
+            .mix(Place::ALL.map(|place| match place.land().tones {
+                Tones::Between(far, near) => mix(parts(far), parts(near), depth),
+                Tones::Each(tones) => parts(tones[layer]),
+            }));
+        let colour = self.hours.mix(Hour::ALL.map(|hour| {
             let light = hour.light();
             let lit = std::array::from_fn(|k| land[k] * light.tint[k]);
             mix(lit, parts(light.haze), HAZE[layer])
-        })))
+        }));
+        let wet = self
+            .shown()
+            .filter(|(place, _)| place.land().shape(layer).is_water());
+        let water: f32 = wet.map(|(_, share)| share).sum();
+        // The sky is seen in the water.
+        let sky = self.by_hour(|hour| hour.light().sky[1]);
+        paint(mix(colour, sky, 0.5 * water))
+    }
+
+    /// What a thing of this colour looks like at this hour.
+    pub fn lit(&self, colour: u32) -> Hsla {
+        let tint = self.hours.mix(Hour::ALL.map(|hour| hour.light().tint));
+        let colour = parts(colour);
+        paint(std::array::from_fn(|k| colour[k] * tint[k]))
     }
 
     /// From the top to the horizon.
     pub fn sky(&self) -> [Hsla; 4] {
         std::array::from_fn(|k| paint(self.by_hour(|hour| hour.light().sky[k])))
+    }
+
+    /// How well the stars are seen, from 0 to 1.
+    pub fn stars(&self) -> f32 {
+        let [stars, ..] = self
+            .hours
+            .mix(Hour::ALL.map(|hour| [hour.light().stars; 3]));
+        stars
+    }
+
+    pub fn sun(&self) -> Sun {
+        let [x, y, radius] = self.hours.mix(Hour::ALL.map(|hour| {
+            let sun = &hour.light().sun;
+            [sun.at[0], sun.at[1], sun.radius]
+        }));
+        Sun {
+            x,
+            y,
+            radius,
+            disc: paint(self.by_hour(|hour| hour.light().sun.disc)),
+            halo: paint(self.by_hour(|hour| hour.light().sun.halo)),
+        }
     }
 
     /// For what should stand out on the sheet.

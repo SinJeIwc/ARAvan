@@ -119,8 +119,9 @@ impl Painter {
         self.work(now)
     }
 
-    /// The viewer needs a whole picture.
+    /// The viewer needs a whole picture, and skips all that comes before it.
     pub fn repair(&mut self, now: Instant) -> Result<(), ScreenError> {
+        self.pace.begin_anew();
         self.encoder.request_keyframe();
         if let Some(picture) = self.last.take() {
             self.waiting.get_or_insert(picture);

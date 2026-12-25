@@ -6,6 +6,7 @@ mod board;
 #[path = "../examples/common/film.rs"]
 mod film;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
@@ -273,10 +274,24 @@ fn slow_network_makes_the_picture_smaller() {
     let picture = drawn(1280, 720, 5);
     let mut way = Way::new(Board::new(1280, 720), Plan::default(), &picture);
     let before = way.painter.state();
-    way.show(&picture, Duration::from_millis(20));
-    for _ in 0..200 {
-        way.show(&picture, Duration::from_millis(400));
-        way.now += Duration::from_millis(20);
+    // Half a megabit goes through, and the rest has to wait.
+    let (mut coming, mut free_at) = (VecDeque::new(), way.now);
+    for _ in 0..600 {
+        way.now += Duration::from_millis(17);
+        way.painter.show(picture.clone(), way.now).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+        while let Some(shot) = way.painter.next_shot(way.now) {
+            let (shot, _) = shot.unwrap();
+            let takes = shot.video.len() as f64 * 8.0 / 500_000.0;
+            free_at = free_at.max(way.now) + Duration::from_secs_f64(takes);
+            coming.push_back((free_at, shot));
+        }
+        while coming.front().is_some_and(|(at, _)| *at <= way.now) {
+            let (_, shot) = coming.pop_front().unwrap();
+            let Seen { count, picture, .. } = way.view(shot).unwrap();
+            way.painter.seen(count, way.now).unwrap();
+            way.seen = Some(picture);
+        }
     }
     let after = way.painter.state();
     assert!(after.rate < before.rate, "{after:?}");
@@ -453,4 +468,26 @@ fn busy_encoder_loses_nothing_and_a_dead_one_says_so() {
             .err()
     });
     assert!(matches!(died, ScreenError::Broken(_)));
+}
+
+/// The graphics card of the viewer hangs for a second. They say nothing until
+/// then, and then that the picture is broken.
+#[test]
+fn viewer_who_was_silent_gets_a_whole_picture() {
+    let mut way = Way::new(Board::new(320, 180), Plan::default(), &drawn(320, 180, 0));
+    for n in 0..30 {
+        way.show(&drawn(320, 180, n), Duration::from_millis(20));
+    }
+    // A film goes on for a second, and nothing is seen.
+    for n in 30..90 {
+        way.now += Duration::from_millis(17);
+        way.painter.show(drawn(320, 180, n), way.now).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        while let Some(shot) = way.painter.next_shot(way.now) {
+            shot.unwrap();
+        }
+    }
+    assert!(way.painter.due(way.now).is_none());
+    way.painter.repair(way.now).unwrap();
+    assert!(way.shot().is_whole);
 }

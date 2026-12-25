@@ -1,6 +1,8 @@
 //! A window without the rest of the program: the test plays the engine.
 #![allow(dead_code)]
 
+use std::time::Duration;
+
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Update};
 use aravan_ui::{AppWindow, look};
@@ -70,9 +72,47 @@ impl Desk<'_> {
         done.unwrap()
     }
 
+    /// The same, but whatever is being done in the background has to wait.
+    pub fn meanwhile<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let done = self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        });
+        done.unwrap()
+    }
+
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.cx
+            .simulate_window_resize(self.window, size(px(width), px(height)));
+        self.at(|_, _| ());
+    }
+
     pub fn hear(&mut self, update: Update) {
         assert!(self.updates.send(update).is_ok());
+        self.settle();
+    }
+
+    /// Everything that moves gets where it is going.
+    pub fn settle(&mut self) {
         self.at(|_, _| ());
+        self.cx.executor().advance_clock(Duration::from_secs(3));
+        self.at(|window, cx| window.simulate_next_frame(cx));
+    }
+
+    /// Lets the time go as it does before a screen, and counts how many times
+    /// the window has asked for the next frame.
+    pub fn wait(&mut self, ms: u64) -> usize {
+        const FRAME: u64 = 20;
+        self.at(|_, _| ());
+        let mut asked = 0;
+        for _ in 0..ms / FRAME {
+            self.cx
+                .executor()
+                .advance_clock(Duration::from_millis(FRAME));
+            let frames = self.at(|window, cx| window.simulate_next_frame(cx));
+            asked += usize::from(frames > 0);
+        }
+        asked
     }
 
     pub fn page(&mut self, channel: u8, messages: Vec<Message>, whole: bool) {

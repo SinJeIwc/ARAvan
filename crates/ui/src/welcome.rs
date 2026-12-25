@@ -14,7 +14,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::Command;
 use crate::look::face::{drawn, face};
-use crate::look::{Look, dp};
+use crate::look::{self, Look, dp, gives_way};
+use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,7 @@ enum Way {
 
 pub struct Welcome {
     commands: UnboundedSender<Command>,
+    badge: Entity<Badge>,
     way: Option<Way>,
     group: Entity<InputState>,
     name: Entity<InputState>,
@@ -40,6 +42,7 @@ pub struct Welcome {
 impl Welcome {
     pub fn new(
         commands: UnboundedSender<Command>,
+        landscape: Entity<Landscape>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Welcome {
@@ -59,6 +62,7 @@ impl Welcome {
         typing.push(cx.subscribe_in(&phrase, window, |this, _, e, w, cx| this.typed(e, w, cx)));
         Welcome {
             commands,
+            badge: cx.new(|cx| Badge::large(landscape, cx)),
             way: None,
             group,
             name,
@@ -236,6 +240,7 @@ impl Welcome {
                     .child(say::AUTOSTART_ABOUT),
             );
         let back = Button::new("back")
+            .active(gives_way)
             .ghost()
             .icon(IconName::ArrowLeft)
             .tooltip(say::BACK)
@@ -293,11 +298,19 @@ impl Render for Welcome {
             Some(way) => self.form(way, cx),
             None => self.ways(cx),
         };
-        card(cx).child(inside.w_full()).children(self.trouble(cx))
+        v_flex()
+            .items_center()
+            .gap(dp(28.))
+            .child(
+                div()
+                    .text_color(look::air(cx).text)
+                    .child(self.badge.clone()),
+            )
+            .child(card(cx).child(inside.w_full()).children(self.trouble(cx)))
     }
 }
 
-/// Dark glass in the middle of the window.
+/// A sheet in the middle of the window.
 pub fn card(cx: &App) -> Div {
     v_flex()
         .w(dp(460.))
@@ -305,8 +318,6 @@ pub fn card(cx: &App) -> Div {
         .gap(dp(20.))
         .p(dp(32.))
         .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
         .bg(cx.theme().panel())
 }
 
@@ -333,6 +344,7 @@ pub fn title(heading: &'static str, about: &'static str, cx: &App) -> Div {
 /// The large button at the end of a screen.
 pub fn submit(id: &'static str, label: &'static str) -> Button {
     Button::new(id)
+        .active(gives_way)
         .label(label)
         .h(dp(46.))
         .w_full()

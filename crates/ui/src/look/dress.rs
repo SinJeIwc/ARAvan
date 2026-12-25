@@ -1,0 +1,590 @@
+//! What the window wears: colours that come from the landscape behind it and
+//! from the taste of the person. The reasons are in `docs/design`.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
+use gpui_kit::component::button::ButtonCustomVariant;
+use gpui_kit::component::{Theme, ThemeConfig};
+use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance, black, rgb, transparent_black, white};
+use serde_json::json;
+
+use super::contrast::{brightness, contrast, legible, over};
+use super::{Sheet, Taste, taste};
+use crate::motion::Motion;
+use crate::scene::{Backdrop, Hour, Picture, Place, Scene};
+
+/// How well everything must be read, the way WCAG counts it.
+const TEXT: f32 = 7.;
+const MUTED: f32 = 4.5;
+const FAINT: f32 = 3.;
+
+/// The colours of what lies right on the landscape and not on the sheet.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Air {
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub faint: Hsla,
+    pub hover: Hsla,
+    pub accent: Hsla,
+    pub on_accent: Hsla,
+}
+
+/// Lies under the open channel. The landscape is as bright there as white words
+/// allow, so the mark can only be darker, and its light edge is seen at night.
+pub fn mark() -> Hsla {
+    black().opacity(0.28)
+}
+
+impl Air {
+    pub fn button(&self, cx: &App) -> ButtonCustomVariant {
+        ButtonCustomVariant::new(cx)
+            .foreground(self.muted)
+            .hover_foreground(self.text)
+            .hover(self.hover)
+            .active(self.hover)
+    }
+
+    fn new(accent: Hsla) -> Air {
+        // The veil never lets anything brighter than this through.
+        let under = Hsla { l: 0.35, ..black() };
+        let (accent, on_accent) = with_words(legible(accent, under, FAINT));
+        Air {
+            text: white(),
+            muted: white().opacity(0.84),
+            faint: white().opacity(0.7),
+            hover: white().opacity(0.18),
+            accent,
+            on_accent,
+        }
+    }
+}
+
+struct Wardrobe {
+    outside: (Place, Hour),
+    /// Of one's own. It may be there and not be worn.
+    picture: Option<Arc<Picture>>,
+    system: WindowAppearance,
+    air: Air,
+    mine: Hsla,
+    still: bool,
+}
+
+impl Global for Wardrobe {}
+
+pub(super) fn init(cx: &mut App) {
+    cx.set_global(Wardrobe {
+        outside: (Place::Dunes, Hour::Evening),
+        picture: None,
+        system: cx.window_appearance(),
+        air: Air::new(white()),
+        mine: transparent_black(),
+        still: false,
+    });
+    dress(cx);
+}
+
+/// What can be seen from the window.
+pub fn overlook(place: Place, hour: Hour, cx: &mut App) {
+    if cx.global::<Wardrobe>().outside != (place, hour) {
+        cx.global_mut::<Wardrobe>().outside = (place, hour);
+        dress(cx);
+    }
+}
+
+pub fn outside(cx: &App) -> (Place, Hour) {
+    cx.global::<Wardrobe>().outside
+}
+
+/// Gives the person's own picture to the window, or takes it away. Returns the
+/// one that was there.
+pub fn hang(picture: Option<Arc<Picture>>, cx: &mut App) -> Option<Arc<Picture>> {
+    let old = std::mem::replace(&mut cx.global_mut::<Wardrobe>().picture, picture);
+    dress(cx);
+    old
+}
+
+pub fn picture(cx: &App) -> Option<Arc<Picture>> {
+    cx.global::<Wardrobe>().picture.clone()
+}
+
+/// The picture, if it is what the person wants to see now.
+pub fn worn_picture(cx: &App) -> Option<Arc<Picture>> {
+    picture(cx).filter(|_| taste(cx).picture)
+}
+
+fn with_backdrop<R>(cx: &App, act: impl FnOnce(&dyn Backdrop) -> R) -> R {
+    match worn_picture(cx) {
+        Some(picture) => act(&picture.whole()),
+        None => {
+            let (place, hour) = outside(cx);
+            act(&Scene::new(place, hour))
+        }
+    }
+}
+
+/// What a main colour looks like, and `None` is the one of the sky.
+pub fn painted(accent: Option<u32>, cx: &App) -> Hsla {
+    let own = accent.map(|accent| rgb(accent).into());
+    let light = usize::from(is_light(cx));
+    own.unwrap_or_else(|| with_backdrop(cx, |backdrop| backdrop.accents()[light]))
+}
+
+/// The person has switched the whole computer to light or to dark.
+pub fn system_is(appearance: WindowAppearance, cx: &mut App) {
+    let before = is_light(cx);
+    cx.global_mut::<Wardrobe>().system = appearance;
+    if is_light(cx) != before {
+        dress(cx);
+    }
+}
+
+pub fn air(cx: &App) -> Air {
+    cx.global::<Wardrobe>().air
+}
+
+/// What the person's own messages lie on when they are in bubbles.
+pub fn mine(cx: &App) -> Hsla {
+    cx.global::<Wardrobe>().mine
+}
+
+fn is_light(cx: &App) -> bool {
+    use WindowAppearance::{Light, VibrantLight};
+    match taste(cx).sheet {
+        Sheet::Dark => false,
+        Sheet::Light => true,
+        Sheet::System => matches!(cx.global::<Wardrobe>().system, Light | VibrantLight),
+    }
+}
+
+/// Changes the clothes of all windows.
+pub(super) fn dress(cx: &mut App) {
+    let clothes = with_backdrop(cx, |behind| sewn(taste(cx), is_light(cx), behind));
+    let wardrobe = cx.global_mut::<Wardrobe>();
+    (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
+    let still = taste(cx).motion == Motion::Still;
+    let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
+    if before != still {
+        ask_the_kit_to_stand(still, cx);
+    }
+    Theme::update(cx, |theme| theme.apply_config(&clothes.theme));
+}
+
+/// Its menus and dialogs move on their own.
+fn ask_the_kit_to_stand(still: bool, cx: &mut App) {
+    let ask = match still {
+        true => ReduceMotionPreference::Reduce,
+        false => ReduceMotionPreference::System,
+    };
+    // Where the system says nothing, the last answer would stay for good.
+    cx.set_reduce_motion(still);
+    set_reduce_motion_preference(ask, cx);
+}
+
+struct Clothes {
+    theme: Rc<ThemeConfig>,
+    air: Air,
+    mine: Hsla,
+}
+
+fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
+    let own = taste.accent.map(|accent| Hsla::from(rgb(accent)));
+    let [on_dark, on_light] = backdrop.accents().map(|accent| own.unwrap_or(accent));
+    let accent = if light { on_light } else { on_dark };
+    let cloth = Cloth::new(light, f32::from(taste.glass) / 100., accent, backdrop);
+    let radius = usize::from(taste.radius);
+    let theme = json!({
+        "name": "ARAvan",
+        "mode": if light { "light" } else { "dark" },
+        "font.size": f32::from(taste.text),
+        "radius": radius,
+        "radius.lg": radius + 6,
+        "shadow": false,
+        "colors": colours(&cloth).into_iter().collect::<serde_json::Map<_, _>>(),
+    });
+    Clothes {
+        theme: Rc::new(serde_json::from_value(theme).expect("checked by a test")),
+        air: Air::new(on_dark),
+        mine: cloth.mine(),
+    }
+}
+
+/// The few colours that all the others are made of.
+struct Cloth {
+    light: bool,
+    paper: Hsla,
+    /// How much of the landscape the paper hides.
+    dense: f32,
+    /// The sheet where it is read worst.
+    worst: Hsla,
+    ink: Hsla,
+    accent: Hsla,
+    on_accent: Hsla,
+}
+
+impl Cloth {
+    fn new(light: bool, glass: f32, accent: Hsla, backdrop: &dyn Backdrop) -> Cloth {
+        let [on_dark, on_light] = backdrop.tints();
+        // A little of what is outside, so that the sheet belongs there.
+        let (paper, ink) = match light {
+            true => (
+                over(on_light.opacity(0.1), rgb(0xfbf8f3).into()),
+                rgb(0x1d1a22),
+            ),
+            false => (
+                over(on_dark.opacity(0.06), rgb(0x15101f).into()),
+                rgb(0xf7f3ee),
+            ),
+        };
+        let mut cloth = Cloth {
+            light,
+            paper,
+            dense: glass,
+            worst: paper,
+            ink: ink.into(),
+            accent,
+            on_accent: white(),
+        };
+        // Text is read worst where the landscape is least like the paper.
+        let dark = |a: &Hsla, b: &Hsla| brightness(*a).total_cmp(&brightness(*b));
+        let behind = match light {
+            true => backdrop.colours().into_iter().min_by(dark),
+            false => backdrop.colours().into_iter().max_by(dark),
+        };
+        let behind = behind.unwrap_or(paper);
+        cloth.worst = cloth.on(behind);
+        while !cloth.is_read_on(cloth.bubble()) && cloth.dense < 1. {
+            cloth.dense = (cloth.dense + 0.01).min(1.);
+            cloth.worst = cloth.on(behind);
+        }
+        // Menus are a little lighter than the sheet.
+        let accent = legible(accent, cloth.bubble(), MUTED + MARGIN);
+        let accent = legible(accent, cloth.raised(), MUTED + MARGIN);
+        (cloth.accent, cloth.on_accent) = with_words(accent);
+        cloth
+    }
+
+    /// The paper with that behind it.
+    fn on(&self, behind: Hsla) -> Hsla {
+        over(self.paper.opacity(self.dense), behind)
+    }
+
+    /// Under what friends have said. It is a little nearer to the ink than the
+    /// sheet, so whatever is read here is read there too.
+    fn bubble(&self) -> Hsla {
+        over(self.ink.opacity(BUBBLE), self.worst)
+    }
+
+    fn is_read_on(&self, paper: Hsla) -> bool {
+        let inks = [(1., TEXT), (self.muted(), MUTED), (self.faint(), FAINT)];
+        inks.into_iter()
+            .all(|(opacity, least)| contrast(self.ink.opacity(opacity), paper) >= least + MARGIN)
+    }
+
+    fn raised(&self) -> Hsla {
+        match self.light {
+            true => over(white().opacity(0.6), self.paper),
+            false => over(self.ink.opacity(0.05), self.paper),
+        }
+    }
+
+    fn muted(&self) -> f32 {
+        if self.light { 0.74 } else { 0.68 }
+    }
+
+    fn faint(&self) -> f32 {
+        faint(!self.light)
+    }
+
+    fn mine(&self) -> Hsla {
+        let mut mine = self.accent.opacity(0.26);
+        let is_read = |mine| {
+            let bubble = over(mine, self.worst);
+            self.is_read_on(bubble) && contrast(self.accent, bubble) >= MUTED + MARGIN
+        };
+        while !is_read(mine) && mine.a > 0. {
+            mine.a = (mine.a - 0.01).max(0.);
+        }
+        mine
+    }
+
+    /// What tells about trouble, and the words to write on it.
+    fn danger(&self) -> (Hsla, Hsla) {
+        let red = rgb(if self.light { 0xc4351f } else { 0xe5432f });
+        let mut red = legible(red.into(), self.worst, MUTED + MARGIN);
+        // The kit writes with it on a paler red.
+        let button = |red: Hsla| over(red.opacity(0.2), self.raised());
+        while contrast(red, button(red)) < MUTED + MARGIN && (0.01..0.99).contains(&red.l) {
+            red = legible(red, button(red), MUTED + MARGIN);
+        }
+        with_words(red)
+    }
+}
+
+/// Colours in a file are rounded.
+const MARGIN: f32 = 0.05;
+
+/// How much ink there is in what friends' messages lie on.
+const BUBBLE: f32 = 0.07;
+
+/// How dense the ink is for what matters least.
+pub(super) fn faint(dark: bool) -> f32 {
+    if dark { 0.5 } else { 0.62 }
+}
+
+/// This colour and the one to write on it.
+fn with_words(colour: Hsla) -> (Hsla, Hsla) {
+    // White is read well on anything darker than that, and what is lighter can
+    // only become lighter still.
+    let words = match brightness(colour) > 0.18 {
+        true => rgb(0x1d1220).into(),
+        false => white(),
+    };
+    (legible(colour, words, MUTED + MARGIN), words)
+}
+
+fn colours(cloth: &Cloth) -> Vec<(String, serde_json::Value)> {
+    let Cloth {
+        light,
+        paper,
+        ink,
+        accent,
+        on_accent,
+        ..
+    } = *cloth;
+    let pen = |opacity| ink.opacity(opacity);
+    // These also lie on the landscape, under the buttons of the window.
+    let solid = |opacity| match light {
+        true => over(pen(opacity), paper),
+        false => pen(opacity),
+    };
+    let (danger, on_danger) = cloth.danger();
+    let nothing = transparent_black();
+    let colours = [
+        ("background", paper),
+        ("sidebar.background", paper.opacity(cloth.dense)),
+        ("foreground", ink),
+        ("muted.background", pen(BUBBLE)),
+        ("muted.foreground", pen(cloth.muted())),
+        ("border", pen(0.12)),
+        ("input.border", pen(0.14)),
+        ("window.border", pen(0.12)),
+        ("accent.background", pen(0.1)),
+        ("accent.foreground", ink),
+        ("secondary.background", pen(0.08)),
+        ("secondary.hover.background", solid(0.13)),
+        ("secondary.active.background", solid(0.18)),
+        ("secondary.foreground", ink),
+        ("primary.background", accent),
+        ("primary.hover.background", accent.opacity(0.88)),
+        ("primary.active.background", accent.opacity(0.76)),
+        ("primary.foreground", on_accent),
+        ("button.primary.background", accent),
+        ("button.primary.hover.background", accent.opacity(0.88)),
+        ("button.primary.active.background", accent.opacity(0.76)),
+        ("button.primary.foreground", on_accent),
+        ("ring", accent.opacity(0.6)),
+        ("caret", accent),
+        ("link", accent),
+        ("link.hover", accent),
+        ("link.active", accent),
+        ("selection.background", accent.opacity(0.3)),
+        ("popover.background", cloth.raised()),
+        ("popover.foreground", ink),
+        ("danger.background", danger),
+        ("danger.hover.background", danger.opacity(0.88)),
+        ("danger.active.background", danger.opacity(0.76)),
+        ("danger.foreground", on_danger),
+        ("title_bar.background", nothing),
+        ("title_bar.border", nothing),
+        ("scrollbar.background", nothing),
+        ("scrollbar.thumb.background", pen(0.2)),
+        ("scrollbar.thumb.hover.background", pen(0.32)),
+        ("overlay", black().opacity(if light { 0.35 } else { 0.6 })),
+        ("skeleton.background", pen(0.08)),
+    ];
+    let colours = colours.into_iter();
+    colours
+        .map(|(name, colour)| (name.into(), hex(colour).into()))
+        .collect()
+}
+
+fn hex(colour: Hsla) -> String {
+    let Rgba { r, g, b, a } = colour.into();
+    let [r, g, b, a] = [r, g, b, a].map(|part| (part * 255.).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::component::Theme;
+    use gpui_kit::{Hsla, TestAppContext, WindowAppearance, black, px, rgb, white};
+
+    use super::super::{Look as _, Sheet, Talk, Taste, change, contrast::contrast, contrast::over};
+    use super::*;
+    use crate::scene::{Hour, Place, Scene};
+
+    /// What is written on it, how it is called and how well it must be read.
+    fn is_read(cx: &gpui_kit::App, on: Hsla, whose: &str) {
+        let theme = Theme::global(cx);
+        for (what, colour, least) in [
+            ("text", theme.foreground, 7.0),
+            ("muted", theme.muted_foreground, 4.5),
+            ("faint", theme.faint(), 3.0),
+            ("primary", theme.primary, 4.5),
+        ] {
+            let contrast = contrast(colour, on);
+            assert!(contrast >= least, "{whose}: {what} {contrast}");
+        }
+    }
+
+    fn check(cx: &gpui_kit::App, whose: &str) {
+        let theme = Theme::global(cx);
+        let sheets = with_backdrop(cx, |backdrop| backdrop.colours()).into_iter();
+        for sheet in sheets.map(|behind| over(theme.panel(), behind)) {
+            is_read(cx, sheet, whose);
+            is_read(cx, over(theme.muted, sheet), &format!("{whose}, bubble"));
+            is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
+            let trouble = contrast(theme.danger, sheet);
+            assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
+        }
+        is_read(cx, theme.popover, whose);
+        // The kit writes on a button that deletes with its own colour.
+        let button = over(theme.danger.opacity(0.2), theme.popover);
+        let delete = contrast(theme.danger, button);
+        assert!(delete >= 4.5, "{whose}: delete {delete}");
+        let air = air(cx);
+        for (accent, on_it) in [
+            (theme.primary, theme.primary_foreground),
+            (theme.button_primary, theme.button_primary_foreground),
+            (theme.danger, theme.danger_foreground),
+            (air.accent, air.on_accent),
+        ] {
+            let contrast = contrast(on_it, accent);
+            assert!(contrast >= 4.5, "{whose}: on the accent {contrast}");
+        }
+        for solid in [theme.primary, theme.popover, theme.background, air.accent] {
+            assert!(solid.a > 0.999, "{whose}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn text_is_readable_everywhere(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        for place in Place::ALL {
+            for hour in Hour::ALL {
+                for sheet in [Sheet::Dark, Sheet::Light] {
+                    for glass in [70, 100] {
+                        cx.update(|cx| {
+                            overlook(place, hour, cx);
+                            change(cx, |taste| (taste.sheet, taste.glass) = (sheet, glass));
+                            check(cx, &format!("{place:?} {hour:?} {sheet:?} {glass}"));
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn any_picture_keeps_the_text_readable(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        cx.update(|cx| change(cx, |taste| taste.picture = true));
+        for (name, picture) in crate::scene::worst_pictures() {
+            cx.update(|cx| hang(Some(Arc::new(picture)), cx));
+            for sheet in [Sheet::Dark, Sheet::Light] {
+                for glass in [70, 100] {
+                    cx.update(|cx| {
+                        change(cx, |taste| (taste.sheet, taste.glass) = (sheet, glass));
+                        check(cx, &format!("{name} {sheet:?} {glass}"));
+                    });
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn any_accent_is_legible(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        for accent in [0x000000, 0xffffff, 0xffff00, 0x0000ff, 0x777777, 0xff0000] {
+            for sheet in [Sheet::Dark, Sheet::Light] {
+                for hour in Hour::ALL {
+                    cx.update(|cx| {
+                        overlook(Place::Sea, hour, cx);
+                        change(cx, |taste| {
+                            (taste.sheet, taste.accent) = (sheet, Some(accent));
+                        });
+                        check(cx, &format!("{accent:06x} {sheet:?} {hour:?}"));
+                    });
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn window_wears_what_is_outside(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        cx.update(|cx| {
+            let look = |cx: &gpui_kit::App| {
+                let theme = Theme::global(cx);
+                (theme.background, theme.primary)
+            };
+            overlook(Place::Dunes, Hour::Evening, cx);
+            let evening = look(cx);
+            overlook(Place::Dunes, Hour::Night, cx);
+            assert_ne!(look(cx).1, evening.1, "the accent is from the sky");
+            overlook(Place::Forest, Hour::Evening, cx);
+            assert_ne!(look(cx).0, evening.0, "the sheet is a little of the ground");
+            change(cx, |taste| taste.accent = Some(0x50e0a0));
+            assert_eq!(look(cx).1, Hsla::from(rgb(0x50e0a0)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn sizes_are_as_chosen(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        cx.update(|cx| {
+            change(cx, |taste| {
+                *taste = Taste {
+                    radius: 4,
+                    text: 18,
+                    talk: Talk::Dense,
+                    ..Taste::default()
+                };
+            });
+            let theme = Theme::global(cx);
+            assert_eq!((theme.radius, theme.radius_lg), (px(4.), px(10.)));
+            assert_eq!(theme.font_size, px(18.));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn system_sheet_follows_the_system(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        cx.update(|cx| {
+            let is_dark = |cx: &gpui_kit::App| Theme::global(cx).is_dark();
+            system_is(WindowAppearance::Light, cx);
+            assert!(is_dark(cx), "nobody has asked to follow it");
+            change(cx, |taste| taste.sheet = Sheet::System);
+            assert!(!is_dark(cx));
+            system_is(WindowAppearance::Dark, cx);
+            assert!(is_dark(cx));
+            change(cx, |taste| taste.sheet = Sheet::Light);
+            assert!(!is_dark(cx));
+        });
+    }
+
+    /// The kit silently puts its own colour in place of a misspelt one.
+    #[test]
+    fn colours_have_the_names_the_kit_knows() {
+        let scene = Scene::new(Place::Dunes, Hour::Evening);
+        let clothes = sewn(&Taste::default(), false, &scene);
+        let known = serde_json::to_value(clothes.theme.as_ref()).unwrap();
+        for (name, colour) in colours(&Cloth::new(false, 1., scene.accents()[0], &scene)) {
+            assert_eq!(known["colors"][&name], colour, "{name}");
+        }
+        assert_eq!(hex(white()), "#ffffffff");
+        assert_eq!(hex(black().opacity(0.)), "#00000000");
+    }
+}

@@ -146,3 +146,12 @@ fn reason_is_shown_when_nothing_works(cx: &mut TestAppContext) {
     desk.hear(Update::Broken("ARAvan здесь уже запущен.".into()));
     assert_eq!(desk.label("broken").unwrap(), "ARAvan здесь уже запущен.");
 }
+
+/// The letters are painted one by one, which a screen reader cannot see.
+#[gpui_kit::test]
+fn badge_is_read_as_a_name(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    assert_eq!(desk.label("badge").unwrap(), "ARAvan");
+    desk.hear(Update::Group(group()));
+    assert_eq!(desk.label("badge").unwrap(), "ARAvan");
+}

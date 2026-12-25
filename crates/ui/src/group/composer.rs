@@ -12,8 +12,9 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 
 use super::GroupScreen;
+use super::moments::Moment;
 use crate::link::Command;
-use crate::look::{Look, dp};
+use crate::look::{Look, dp, gives_way};
 use crate::words;
 use crate::words::group as say;
 
@@ -131,6 +132,7 @@ impl GroupScreen {
             purpose => {
                 self.composer.set("", window, cx);
                 self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
+                self.moments.begin(Moment::Sent, cx);
                 self.send(Command::Send {
                     draft,
                     channel,
@@ -257,6 +259,7 @@ impl GroupScreen {
                 .text_color(cx.theme().muted_foreground)
                 .child(what);
             let stop = Button::new("stop")
+                .active(gives_way)
                 .ghost()
                 .icon(IconName::X)
                 .tooltip(stop)
@@ -283,13 +286,19 @@ impl GroupScreen {
                 .child(trouble)
         });
         let empty = self.composer.text(cx).trim().is_empty();
+        let arrow = self.arrow(cx);
+        let flies = arrow.is_some();
         let send = Button::new("send")
+            .active(gives_way)
             .primary()
-            .icon(IconName::ArrowUp)
+            .map(|send| match arrow {
+                Some(arrow) => send.child(arrow),
+                None => send.icon(IconName::ArrowUp),
+            })
             .size(dp(34.))
             .mb(dp(2.))
             .tooltip(words::group::SEND)
-            .disabled(empty)
+            .disabled(empty && !flies)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         let line = h_flex()
             .w_full()
@@ -310,9 +319,10 @@ impl GroupScreen {
             .child(send);
         v_flex()
             .flex_none()
-            .mx(dp(14.))
-            .mb(dp(14.))
-            .rounded(dp(12.))
+            .mx(dp(16.))
+            .mb(dp(16.))
+            .mt(dp(4.))
+            .rounded(cx.theme().radius)
             .bg(cx.theme().faint().opacity(0.07))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.edit_last(window, cx) {

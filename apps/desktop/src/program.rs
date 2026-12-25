@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use aravan_protocol::ChannelId;
-use aravan_ui::look::Scheme;
+use aravan_ui::look::Taste;
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Global, QuitMode, SharedString,
@@ -20,7 +20,7 @@ use crate::tray::{Tray, Wish};
 const GATHER: Duration = Duration::from_secs(1);
 
 pub struct Start {
-    pub scheme: Scheme,
+    pub taste: Taste,
     pub engine: Engine,
     pub notices: UnboundedReceiver<Notice>,
     /// Somebody has started the program once more.
@@ -48,7 +48,7 @@ pub fn run(start: Start) {
     app.run(move |cx| {
         cx.set_app_identity("ARAvan.Desktop", "ARAvan");
         look::init(cx);
-        look::wear(start.scheme, cx);
+        look::change(cx, |taste| *taste = start.taste);
         let (tray, wishes) = Tray::new().ok().unzip();
         // Without the icon nobody would know that the program is still here.
         cx.set_quit_mode(match tray {

@@ -9,7 +9,7 @@ mod engine;
 mod notices;
 mod program;
 mod single;
-mod theme;
+mod taste;
 mod tray;
 
 use std::process::ExitCode;
@@ -43,11 +43,11 @@ fn run() -> Result<(), String> {
         // Two programs cannot open one history anyway, the core sees to it.
         Err(_) => None,
     };
-    let scheme = theme::read(&config.data_dir);
+    let taste = taste::read(&config.data_dir);
     let (send, notices) = unbounded_channel();
     let engine = Engine::start(config, autostart, send).map_err(|e| e.to_string())?;
     program::run(Start {
-        scheme,
+        taste,
         engine,
         notices,
         calls,

@@ -9,7 +9,10 @@ use aravan_protocol::{MAX_AVATAR_BYTES, UserId};
 use gpui_kit::{Img, ObjectFit, RenderImage, Styled, StyledImage, img};
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, Frame, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba, RgbaImage};
+use image::{
+    DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits, Rgba,
+    RgbaImage,
+};
 
 /// The largest size on the screen is 96 points, and screens may be doubled.
 const SHOWN: u32 = 192;
@@ -32,8 +35,12 @@ static DRAWN: LazyLock<Vec<(&str, Arc<RenderImage>)>> = LazyLock::new(|| {
            "moon" "mountains" "mushroom" "planet" "robot" "shades" "sunset" "whale"]
 });
 
+/// Why a file will not do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct NotAPicture;
+pub enum Unfit {
+    NotAPicture,
+    TooLarge,
+}
 
 /// A round picture of a person.
 pub fn face(picture: Arc<RenderImage>, points: f32) -> Img {
@@ -75,13 +82,11 @@ pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 /// Makes an avatar of a file: a small square without the place and the time
 /// that phones write into photos.
-pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
-    use ImageFormat::{Gif, Jpeg, Png, WebP};
-    let picture = decode(file, &[Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)?;
-    let picture = square(picture, SENT);
+pub fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
+    let picture = square(open(file)?, SENT);
     if picture.pixels().any(|dot| dot.0[3] < 255) {
         let mut png = vec![];
-        let written = picture.write_to(&mut Cursor::new(&mut png), Png);
+        let written = picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png);
         if written.is_ok() && png.len() <= MAX_AVATAR_BYTES {
             return Ok(png);
         }
@@ -91,29 +96,47 @@ pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
     let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
     opaque
         .write_with_encoder(encoder)
-        .map_err(|_| NotAPicture)?;
+        .map_err(|_| Unfit::NotAPicture)?;
     Ok(jpeg)
 }
 
-fn decode(bytes: &[u8], formats: &[ImageFormat], side: u32) -> Result<DynamicImage, NotAPicture> {
+/// Opens a file that the person has chosen.
+pub(crate) fn open(file: &[u8]) -> Result<DynamicImage, Unfit> {
+    use ImageFormat::{Gif, Jpeg, Png, WebP};
+    decode(file, &[Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)
+}
+
+pub(crate) fn decode(
+    bytes: &[u8],
+    formats: &[ImageFormat],
+    side: u32,
+) -> Result<DynamicImage, Unfit> {
+    let unfit = |why| match why {
+        ImageError::Limits(_) => Unfit::TooLarge,
+        _ => Unfit::NotAPicture,
+    };
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|_| NotAPicture)?;
+        .map_err(|_| Unfit::NotAPicture)?;
     if !reader
         .format()
         .is_some_and(|format| formats.contains(&format))
     {
-        return Err(NotAPicture);
+        return Err(Unfit::NotAPicture);
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(side);
     limits.max_image_height = Some(side);
     limits.max_alloc = Some(MAX_FILE_MEMORY);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| NotAPicture)?;
+    let mut decoder = reader.into_decoder().map_err(unfit)?;
+    // The limit above is only for what the decoder needs for itself.
+    if decoder.total_bytes() > MAX_FILE_MEMORY {
+        return Err(Unfit::TooLarge);
+    }
     // Phones store photos lying on their side and say how to turn them.
-    let orientation = decoder.orientation().map_err(|_| NotAPicture)?;
-    let mut picture = DynamicImage::from_decoder(decoder).map_err(|_| NotAPicture)?;
+    let orientation = decoder.orientation().map_err(unfit)?;
+    let mut picture = DynamicImage::from_decoder(decoder).map_err(unfit)?;
     picture.apply_orientation(orientation);
     Ok(picture)
 }
@@ -131,7 +154,7 @@ pub(super) fn drawn_by_us(png: &[u8]) -> RgbaImage {
 }
 
 /// GPUI wants blue first.
-pub(super) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
+pub(crate) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
     for Rgba([r, _, b, _]) in picture.pixels_mut() {
         std::mem::swap(r, b);
     }
@@ -139,7 +162,7 @@ pub(super) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use image::ExtendedColorType::Rgb8;
     use image::ImageEncoder;
 
@@ -229,12 +252,39 @@ mod tests {
         assert!(picture.get_pixel(128, 246).0[2] > 180);
     }
 
+    /// Its sides are within the limits, and the file itself is tiny.
+    #[test]
+    fn photo_too_large_for_the_memory_is_not_opened() {
+        assert_eq!(prepare(&bomb(9_000)), Err(Unfit::TooLarge));
+    }
+
+    /// A tiny PNG that says how large it is, and lies.
+    pub fn bomb(side: u32) -> Vec<u8> {
+        let mut bomb = encoded(&RgbaImage::new(8, 8), ImageFormat::Png);
+        // The size is right after the signature and the name of the chunk.
+        for at in [16, 20] {
+            bomb[at..at + 4].copy_from_slice(&side.to_be_bytes());
+        }
+        let header = crc(&bomb[12..29]).to_be_bytes();
+        bomb[29..33].copy_from_slice(&header);
+        bomb
+    }
+
+    /// The sum that PNG checks its parts with.
+    fn crc(bytes: &[u8]) -> u32 {
+        !bytes.iter().fold(!0, |sum, byte| {
+            (0..8).fold(sum ^ u32::from(*byte), |sum, _| {
+                (sum >> 1) ^ (0xedb8_8320 & (sum & 1).wrapping_neg())
+            })
+        })
+    }
+
     #[test]
     fn anything_else_is_refused() {
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>";
         let png = encoded(&RgbaImage::new(8, 8), ImageFormat::Png);
         for bytes in [&svg[..], b"", b"MZ\x90", &png[..20]] {
-            assert_eq!(prepare(bytes), Err(NotAPicture));
+            assert_eq!(prepare(bytes), Err(Unfit::NotAPicture));
             assert!(read(bytes).is_none());
         }
         // A few kilobytes that would take gigabytes when opened.

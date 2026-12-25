@@ -1,0 +1,360 @@
+//! Ways to choose one of several things. The arrows go through them, and Tab
+//! goes past.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::base::{Radio, RadioGroup};
+use gpui_kit::component::slider::{Slider, SliderState};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
+    px, relative,
+};
+
+use crate::look::dp;
+use crate::motion::slide;
+use crate::scene::round_corners;
+
+type Act<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
+
+pub struct Choice<T> {
+    kind: &'static str,
+    label: &'static str,
+    chosen: T,
+    items: Vec<(T, SharedString)>,
+    act: Act<T>,
+}
+
+impl<T: Copy + PartialEq + 'static> Choice<T> {
+    pub fn new<N: Into<SharedString>>(
+        kind: &'static str,
+        label: &'static str,
+        chosen: T,
+        items: impl IntoIterator<Item = T>,
+        name: impl Fn(T) -> N,
+        act: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Choice<T> {
+        Choice {
+            kind,
+            label,
+            chosen,
+            items: items
+                .into_iter()
+                .map(|item| (item, name(item).into()))
+                .collect(),
+            act: Rc::new(act),
+        }
+    }
+
+    fn group(&self) -> RadioGroup {
+        RadioGroup::new(self.kind).aria_label(self.label)
+    }
+
+    /// Buttons that are yet to be given a look. `round` is that of the ring
+    /// around the one that has the focus.
+    fn buttons(&self, round: Pixels, window: &mut Window, cx: &mut App) -> Vec<Button<T>> {
+        let ring = cx.theme().ring;
+        let items = self.items.iter().enumerate();
+        items
+            .map(|(number, (item, name))| {
+                let id: ElementId = (self.kind, number).into();
+                let own = ElementId::NamedChild(Arc::new(id.clone()), "focus".into());
+                let focus = window.use_keyed_state(own, cx, |_, cx| cx.focus_handle());
+                let focus = focus.read(cx).clone();
+                let by_keys = focus.is_focused(window) && window.last_input_was_keyboard();
+                let (act, item) = (self.act.clone(), *item);
+                let radio = Radio::new(id)
+                    .track_focus(&focus)
+                    .checked(item == self.chosen)
+                    .accessibility_label(name.clone())
+                    .set_position(number + 1, self.items.len())
+                    .relative()
+                    .cursor_pointer()
+                    .on_change(move |_, _, window, cx| act(item, window, cx));
+                Button {
+                    radio,
+                    item,
+                    name: name.clone(),
+                    chosen: item == self.chosen,
+                    ring: by_keys.then(|| {
+                        let ring = div()
+                            .absolute()
+                            .inset(px(-3.))
+                            .border_2()
+                            .border_color(ring);
+                        ring.rounded(round + px(3.))
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    /// All in one row, and what lies under the chosen one slides to it.
+    pub fn segments(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = cx.theme();
+        let (radius, inner) = (theme.radius, theme.radius * 0.8);
+        let (back, thumb) = (theme.muted, theme.primary);
+        let (on, off) = (theme.primary_foreground, theme.muted_foreground);
+        let chosen = self.items.iter().position(|(item, _)| *item == self.chosen);
+        let place = slide((self.kind, "thumb"), chosen.unwrap_or(0) as f32, window, cx);
+        let share = 1. / self.items.len() as f32;
+        let buttons = self.buttons(inner, window, cx).into_iter();
+        let buttons = buttons.map(|button| {
+            let colour = if button.chosen { on } else { off };
+            let name = button.name.clone();
+            button.with(name).radio(|radio| {
+                radio
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .h(dp(32.))
+                    .text_color(colour)
+            })
+        });
+        let thumb = div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(relative(place * share))
+            .w(relative(share))
+            .rounded(inner)
+            .bg(thumb);
+        self.group()
+            .w_full()
+            .p(px(3.))
+            .rounded(radius)
+            .bg(back)
+            .text_size(dp(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .child(h_flex().relative().w_full().child(thumb).children(buttons))
+            .into_any_element()
+    }
+
+    /// As many in a row as there is room for.
+    pub fn pills(self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let theme = cx.theme();
+        let (paint, on) = (theme.primary, theme.primary_foreground);
+        let (back, hover, text) = (theme.muted, theme.accent, theme.foreground);
+        let round = (theme.radius * 1.3).min(px(17.));
+        let buttons = self.buttons(round, window, cx).into_iter();
+        let buttons = buttons.map(|button| {
+            let (chosen, name) = (button.chosen, button.name.clone());
+            button.with(name).radio(|radio| {
+                radio
+                    .flex()
+                    .items_center()
+                    .h(dp(34.))
+                    .px(dp(14.))
+                    .rounded(round)
+                    .map(|radio| match chosen {
+                        true => radio.bg(paint).text_color(on),
+                        false => radio
+                            .bg(back)
+                            .text_color(text)
+                            .hover(|radio| radio.bg(hover)),
+                    })
+            })
+        });
+        self.group()
+            .flex()
+            .flex_wrap()
+            .gap(dp(7.))
+            .text_size(dp(13.5))
+            .font_weight(FontWeight::MEDIUM)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// Pictures with their names on them, in the colour that is read there.
+    /// The first one is twice as wide.
+    pub fn views(
+        self,
+        views: impl IntoIterator<Item = (AnyElement, Hsla)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let radius = cx.theme().radius;
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(views);
+        let buttons: Vec<_> = buttons
+            .enumerate()
+            .map(|(number, (button, (view, colour)))| {
+                let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
+                let name = div()
+                    .absolute()
+                    .left(dp(11.))
+                    .top(dp(6.))
+                    .text_color(colour)
+                    .child(button.name.clone());
+                let view = frame.around(view);
+                button.with(view).with(name).radio(|radio| {
+                    radio
+                        .h(dp(74.))
+                        .when(number == 0, |radio| radio.col_span(2))
+                })
+            })
+            .collect();
+        self.group()
+            .grid()
+            .grid_cols(2)
+            .gap(dp(9.))
+            .text_size(dp(13.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// Round pictures with their names below.
+    pub fn discs<V: IntoElement>(
+        self,
+        view: impl Fn(T) -> V,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let (on, off) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let across = dp(48.);
+        let round = across.to_pixels(window.rem_size()) / 2.;
+        let buttons = self.buttons(px(8.), window, cx).into_iter().enumerate();
+        let buttons: Vec<_> = buttons
+            .map(|(number, button)| {
+                let frame = Frame::new((self.kind, number), button.chosen, round, window, cx);
+                let view = div()
+                    .relative()
+                    .size(across)
+                    .child(frame.around(view(button.item)));
+                let (chosen, name) = (button.chosen, button.name.clone());
+                button.with(view).with(name).radio(|radio| {
+                    radio
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(dp(6.))
+                        .text_color(if chosen { on } else { off })
+                })
+            })
+            .collect();
+        self.group()
+            .flex()
+            .justify_between()
+            .text_size(dp(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// Only colours, their names are for those who cannot see them. `mark` is
+    /// on the first one.
+    pub fn paints(
+        self,
+        paint: impl Fn(T) -> Hsla,
+        mark: Icon,
+        after: AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let ring = cx.theme().foreground;
+        let marks = std::iter::once(Some(mark)).chain(std::iter::repeat_with(|| None));
+        let buttons = self.buttons(px(15.), window, cx).into_iter().zip(marks);
+        let buttons = buttons.map(|(button, mark)| {
+            let dot = h_flex().size_full().justify_center().rounded_full();
+            let mark = mark.map(|mark| mark.size(dp(14.)));
+            let dot = dot.bg(paint(button.item)).children(mark);
+            let chosen = button.chosen;
+            button.with(dot).radio(|radio| {
+                radio
+                    .size(dp(30.))
+                    .rounded_full()
+                    .p(px(4.))
+                    .border_2()
+                    .border_color(ring.opacity(if chosen { 1. } else { 0. }))
+            })
+        });
+        h_flex()
+            .justify_between()
+            .child(self.group().flex().gap(dp(2.)).children(buttons))
+            .child(after)
+            .into_any_element()
+    }
+}
+
+struct Button<T> {
+    radio: Radio,
+    item: T,
+    name: SharedString,
+    chosen: bool,
+    ring: Option<Div>,
+}
+
+impl<T> Button<T> {
+    fn with(mut self, child: impl IntoElement) -> Self {
+        self.radio = self.radio.child(child);
+        self
+    }
+
+    fn radio(self, dress: impl FnOnce(Radio) -> Radio) -> Radio {
+        dress(self.radio).children(self.ring)
+    }
+}
+
+/// What tells the chosen picture from the others.
+struct Frame {
+    width: f32,
+    colour: Hsla,
+    around: Hsla,
+    radius: Pixels,
+}
+
+impl Frame {
+    fn new(
+        id: (&'static str, usize),
+        chosen: bool,
+        radius: Pixels,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Frame {
+        let id = ElementId::NamedChild(Arc::new(id.into()), "frame".into());
+        Frame {
+            width: slide((id, "width"), if chosen { 3. } else { 0. }, window, cx).max(0.),
+            colour: cx.theme().primary,
+            around: cx.theme().background,
+            radius,
+        }
+    }
+
+    fn around(self, view: impl IntoElement) -> impl IntoElement {
+        let ring = (self.width > 0.1).then(|| {
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(self.radius)
+                .border(px(self.width))
+                .border_color(self.colour)
+        });
+        div()
+            .absolute()
+            .inset_0()
+            .child(div().absolute().inset_0().overflow_hidden().child(view))
+            .child(round_corners(self.radius, self.around))
+            .children(ring)
+    }
+}
+
+pub fn slider(label: &'static str, state: &Entity<SliderState>, cx: &App) -> AnyElement {
+    let (paint, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+    h_flex()
+        .h(dp(36.))
+        .gap(dp(10.))
+        .text_size(dp(14.))
+        .text_color(muted)
+        .child(div().flex_none().w(dp(112.)).child(label))
+        .child(
+            Slider::new(state)
+                .accessibility_label(label)
+                .flex_1()
+                .bg(paint)
+                .text_color(paint),
+        )
+        .into_any_element()
+}

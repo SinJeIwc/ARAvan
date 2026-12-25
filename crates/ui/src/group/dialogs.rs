@@ -5,20 +5,17 @@ use std::path::PathBuf;
 use aravan_protocol::EventId;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, PathPromptOptions, Window, div, px};
+use gpui_kit::{Context, Window, div, px};
 
 use super::GroupScreen;
+use crate::files;
 use crate::link::{Command, Question};
-use crate::look::dp;
 use crate::look::face::prepare;
+use crate::look::{dp, gives_way};
 use crate::secret::Secret;
 use crate::words::group as say;
-
-/// Photos are smaller, and a film chosen by mistake would fill the memory.
-const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 impl GroupScreen {
     pub fn show_secret(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,6 +91,7 @@ impl GroupScreen {
                             .gap(dp(8.))
                             .child(
                                 Button::new("cancel")
+                                    .active(gives_way)
                                     .ghost()
                                     .h(dp(40.))
                                     .px(dp(16.))
@@ -102,6 +100,7 @@ impl GroupScreen {
                             )
                             .child(
                                 Button::new("create-channel")
+                                    .active(gives_way)
                                     .primary()
                                     .h(dp(40.))
                                     .px(dp(16.))
@@ -134,44 +133,20 @@ impl GroupScreen {
     // ---------- the picture ----------
 
     pub fn choose_picture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |screen, cx| {
-            if let Ok(Ok(Some(files))) = chosen.await
-                && let Some(file) = files.into_iter().next()
-            {
-                let _ = screen.update_in(cx, |screen, window, cx| {
-                    screen.set_picture(file, window, cx);
-                });
-            }
-        })
-        .detach();
+        files::choose(window, cx, Self::set_picture);
     }
 
     pub fn set_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let prepared = cx.background_executor().spawn(async move {
-            let size = std::fs::metadata(&file).map_err(|_| say::NOT_READ)?.len();
-            if size > MAX_FILE_BYTES {
-                return Err(say::NOT_A_PICTURE);
+        let prepared = files::picture(file, prepare, window, cx, |screen, picture, _| {
+            if picture.is_some() {
+                screen.send(Command::Avatar(picture));
             }
-            let bytes = std::fs::read(&file).map_err(|_| say::NOT_READ)?;
-            prepare(&bytes).map_err(|_| say::NOT_A_PICTURE)
         });
-        cx.spawn_in(window, async move |screen, cx| {
-            let prepared = prepared.await;
-            let _ = screen.update_in(cx, |screen, window, cx| match prepared {
-                Ok(picture) => screen.send(Command::Avatar(Some(picture))),
-                Err(why) => window.push_notification(Notification::error(why), cx),
-            });
-        })
-        .detach();
+        self.preparing = Some(prepared);
     }
 
     pub fn remove_picture(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.preparing = None;
         self.send(Command::Avatar(None));
     }
 }

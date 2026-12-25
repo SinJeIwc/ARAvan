@@ -133,7 +133,11 @@ fn window_has_a_name_and_speaks_russian(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     let title = VisualTestContext::from_window(desk.window, desk.cx).window_title();
     assert_eq!(title.as_deref(), Some("ARAvan"));
-    assert!(desk.sees_label("Закрыть"));
+    assert_eq!(&*gpui_kit::component::locale(), "ru");
+    // Elsewhere the system draws this button itself.
+    if cfg!(windows) {
+        assert!(desk.sees_label("Закрыть"));
+    }
 }
 
 #[gpui_kit::test]

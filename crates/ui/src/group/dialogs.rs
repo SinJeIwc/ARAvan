@@ -12,8 +12,8 @@ use gpui_kit::{Context, Window, div, px};
 use super::GroupScreen;
 use crate::files;
 use crate::link::{Command, Question};
-use crate::look::dp;
 use crate::look::face::prepare;
+use crate::look::{dp, gives_way};
 use crate::secret::Secret;
 use crate::words::group as say;
 
@@ -91,6 +91,7 @@ impl GroupScreen {
                             .gap(dp(8.))
                             .child(
                                 Button::new("cancel")
+                                    .active(gives_way)
                                     .ghost()
                                     .h(dp(40.))
                                     .px(dp(16.))
@@ -99,6 +100,7 @@ impl GroupScreen {
                             )
                             .child(
                                 Button::new("create-channel")
+                                    .active(gives_way)
                                     .primary()
                                     .h(dp(40.))
                                     .px(dp(16.))

@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use self::controls::{Choice, slider};
 use crate::files;
-use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp};
+use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Picture, Place, Vista, Weather};
 use crate::words::look as say;
@@ -278,6 +278,7 @@ impl Tune {
 
     fn other_picture(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = Button::new("other-picture")
+            .active(gives_way)
             .icon(IconName::ImagePlus)
             .label(say::OTHER_PICTURE)
             .h(dp(40.))
@@ -326,6 +327,7 @@ impl Tune {
             )
             .child(
                 Button::new("close-tune")
+                    .active(gives_way)
                     .ghost()
                     .icon(IconName::X)
                     .tooltip(say::CLOSE)

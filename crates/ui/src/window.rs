@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::base::apply_system_reduce_motion;
 use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -70,6 +71,8 @@ impl AppWindow {
             taste.hour.unwrap_or_else(Hour::now),
         );
         look::overlook(place, hour, cx);
+        // The person may have changed it since the last window.
+        apply_system_reduce_motion(cx);
         // It takes as much memory as all the rest, and the program may stay
         // for days without a window.
         cx.on_release(|_, cx| drop(look::hang(None, cx))).detach();

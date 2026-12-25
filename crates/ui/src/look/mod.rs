@@ -8,7 +8,7 @@ mod icons;
 mod taste;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
-use gpui_kit::{App, BoxShadow, Hsla, Rems, black, point, px, rems};
+use gpui_kit::{App, BoxShadow, Hsla, Rems, StyleRefinement, Styled as _, black, point, px, rems};
 
 pub use dress::{
     Air, air, hang, mine, outside, overlook, painted, picture, system_is, worn_picture,
@@ -40,6 +40,11 @@ impl Look for Theme {
     fn faint(&self) -> Hsla {
         self.foreground.opacity(dress::faint(self.is_dark()))
     }
+}
+
+/// What a button does under the finger.
+pub fn gives_way(style: StyleRefinement) -> StyleRefinement {
+    style.top(px(1.))
 }
 
 /// Under what lies over the sheet.

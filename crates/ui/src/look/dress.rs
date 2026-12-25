@@ -4,6 +4,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::{Theme, ThemeConfig};
 use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance, black, rgb, transparent_black, white};
@@ -11,6 +12,7 @@ use serde_json::json;
 
 use super::contrast::{brightness, contrast, legible, over};
 use super::{Sheet, Taste, taste};
+use crate::motion::Motion;
 use crate::scene::{Backdrop, Hour, Picture, Place, Scene};
 
 /// How well everything must be read, the way WCAG counts it.
@@ -60,6 +62,7 @@ struct Wardrobe {
     system: WindowAppearance,
     air: Air,
     mine: Hsla,
+    still: bool,
 }
 
 impl Global for Wardrobe {}
@@ -71,6 +74,7 @@ pub(super) fn init(cx: &mut App) {
         system: cx.window_appearance(),
         air: Air::new(white()),
         mine: transparent_black(),
+        still: false,
     });
     dress(cx);
 }
@@ -153,7 +157,23 @@ pub(super) fn dress(cx: &mut App) {
     let clothes = with_backdrop(cx, |behind| sewn(taste(cx), is_light(cx), behind));
     let wardrobe = cx.global_mut::<Wardrobe>();
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
+    let still = taste(cx).motion == Motion::Still;
+    let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
+    if before != still {
+        ask_the_kit_to_stand(still, cx);
+    }
     Theme::update(cx, |theme| theme.apply_config(&clothes.theme));
+}
+
+/// Its menus and dialogs move on their own.
+fn ask_the_kit_to_stand(still: bool, cx: &mut App) {
+    let ask = match still {
+        true => ReduceMotionPreference::Reduce,
+        false => ReduceMotionPreference::System,
+    };
+    // Where the system says nothing, the last answer would stay for good.
+    cx.set_reduce_motion(still);
+    set_reduce_motion_preference(ask, cx);
 }
 
 struct Clothes {

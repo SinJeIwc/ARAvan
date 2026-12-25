@@ -14,15 +14,46 @@ use gpui_kit::{
 use super::{GroupScreen, id};
 use crate::link::{Channel, Command, Person, Question};
 use crate::look::face::face;
-use crate::look::{self, dp};
+use crate::look::{self, dp, gives_way};
+use crate::motion::slide;
 use crate::words::{self, group as say};
 
+/// How high a channel is, and how far from the next one.
+const ROW: f32 = 38.;
+const BETWEEN: f32 = 2.;
+
+/// Lies under the open channel and slides to the next one.
+fn mark(at: usize, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
+    let place = slide("mark", at as f32, window, cx);
+    // Stretches on the way, like a drop.
+    let stretch = ((at as f32 - place).abs() / 4.).min(0.35);
+    let height = ROW * (1. + 0.6 * stretch);
+    let top = place * (ROW + BETWEEN) - (height - ROW) / 2.;
+    div()
+        .id("mark")
+        .test_support()
+        .absolute()
+        .top(dp(top))
+        .h(dp(height))
+        .left(dp(12. * stretch))
+        .right(dp(12. * stretch))
+        .rounded(cx.theme().radius)
+        .bg(look::air(cx).hover)
+}
+
 impl GroupScreen {
-    pub fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+    pub fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let channels = self.group.channels.iter();
         let channels: Vec<_> = channels
             .map(|channel| self.channel_row(channel, cx))
             .collect();
+        let mark = self.open_channel().map(|(_, at)| mark(at, window, cx));
+        let channels = v_flex()
+            .relative()
+            .flex_none()
+            .gap(dp(BETWEEN))
+            .children(mark)
+            .children(channels);
         let mut friends: Vec<_> = self.group.people.iter().collect();
         friends.retain(|person| person.id != self.group.me);
         friends.sort_by_key(|person| (!person.online, person.name.to_lowercase()));
@@ -33,6 +64,7 @@ impl GroupScreen {
 
         let air = look::air(cx);
         let new_channel = Button::new("new-channel")
+            .active(gives_way)
             .custom(air.button(cx))
             .accessibility_label(say::NEW_CHANNEL)
             .h(dp(38.))
@@ -48,6 +80,7 @@ impl GroupScreen {
             .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
         let invite = self.am_admin().then(|| {
             Button::new("invite")
+                .active(gives_way)
                 .custom(air.button(cx))
                 .icon(IconName::UserPlus)
                 .tooltip(say::INVITE)
@@ -60,8 +93,8 @@ impl GroupScreen {
             .flex_shrink_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(dp(2.))
-            .children(channels)
+            .gap(dp(BETWEEN))
+            .child(channels)
             .child(new_channel)
             .child(
                 h_flex()
@@ -104,7 +137,9 @@ impl GroupScreen {
 
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.channel == Some(channel.id);
-        let unread = self.unread.get(&channel.id).copied().unwrap_or(0);
+        let unread = self.unread.as_ref();
+        let unread = unread.and_then(|unread| unread.get(&channel.id).copied());
+        let unread = unread.unwrap_or(0);
         let (air, theme) = (look::air(cx), cx.theme());
         let count = (unread > 0).then(|| {
             let count = if unread > 99 {
@@ -112,20 +147,27 @@ impl GroupScreen {
             } else {
                 unread.to_string()
             };
-            h_flex()
+            let size = self.size_of_count(channel.id, cx);
+            let count = h_flex()
                 .id(id("unread", &channel.id.0.0))
                 .test_support()
                 .aria_label(count.clone())
                 .flex_none()
                 .justify_center()
-                .h(dp(20.))
-                .min_w(dp(20.))
-                .px(dp(6.))
+                .h(dp(20. * size))
+                .min_w(dp(20. * size))
+                .px(dp(6. * size))
                 .rounded_full()
                 .bg(air.accent)
                 .text_color(air.on_accent)
-                .text_size(dp(13.))
+                .text_size(dp(13. * size))
                 .font_weight(FontWeight::SEMIBOLD)
+                .child(count);
+            // It takes the same room whatever its size is.
+            h_flex()
+                .flex_none()
+                .justify_center()
+                .size(dp(20.))
                 .child(count)
         });
         let bright = open || unread > 0;
@@ -134,7 +176,7 @@ impl GroupScreen {
             .id(id("channel", &channel.id.0.0))
             .test_support()
             .aria_label(channel.name.clone())
-            .h(dp(38.))
+            .h(dp(ROW))
             .flex_none()
             .px(dp(14.))
             .gap(dp(8.))
@@ -145,10 +187,8 @@ impl GroupScreen {
             })
             .text_color(if bright { air.text } else { air.muted })
             .cursor_pointer()
-            .map(|row| match open {
-                true => row.bg(air.hover),
-                false => row.hover(|row| row.bg(air.hover.opacity(0.5))),
-            })
+            .when(!open, |row| row.hover(|row| row.bg(air.hover.opacity(0.5))))
+            .active(gives_way)
             .on_click(cx.listener(move |this, _, window, cx| this.open(channel_id, window, cx)))
             .child(
                 div()
@@ -210,6 +250,7 @@ impl GroupScreen {
         let label: SharedString = format!("{}: {name}", say::ME).into();
         let air = look::air(cx);
         let gear = Button::new("tune")
+            .active(gives_way)
             .custom(air.button(cx))
             .icon(IconName::Settings)
             .tooltip(words::look::TITLE)
@@ -217,6 +258,7 @@ impl GroupScreen {
             .size(dp(38.))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_tune(window, cx)));
         let button = Button::new("myself")
+            .active(gives_way)
             .custom(air.button(cx).foreground(air.text))
             .accessibility_label(label)
             .w_full()

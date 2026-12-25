@@ -15,6 +15,7 @@ fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open_group(cx);
     desk.resize(1200., 1600.);
     desk.click("tune");
+    desk.settle();
     desk
 }
 
@@ -148,6 +149,7 @@ fn panel_closes_with_escape(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     assert!(desk.see("tune-panel").is_none());
     desk.click("tune");
+    desk.settle();
     assert!(desk.see("tune-panel").is_some());
     desk.press("escape");
     assert!(desk.see("tune-panel").is_none());
@@ -156,11 +158,13 @@ fn panel_closes_with_escape(cx: &mut TestAppContext) {
     assert_eq!(desk.field(), "привет");
 
     desk.click("tune");
+    desk.settle();
     desk.click_label("Сообщение");
     desk.press("escape");
     assert!(desk.see("tune-panel").is_none(), "from the field too");
     for close in ["tune", "close-tune"] {
         desk.click("tune");
+        desk.settle();
         assert!(desk.see("tune-panel").is_some());
         desk.click(close);
         assert!(desk.see("tune-panel").is_none(), "{close}");
@@ -218,6 +222,7 @@ fn panel_leaves_room_for_the_chat(cx: &mut TestAppContext) {
         desk.resize(width, height);
         let before = desk.see("chat").unwrap().bounds();
         desk.click("tune");
+        desk.settle();
         let (chat, panel) = (desk.see("chat"), desk.see("tune-panel"));
         let (chat, panel) = (chat.unwrap().bounds(), panel.unwrap().bounds());
         assert!(panel.right() <= px(width) && panel.bottom() <= px(height));

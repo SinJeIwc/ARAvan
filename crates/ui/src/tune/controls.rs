@@ -3,9 +3,8 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
-use gpui_kit::base::{Radio, RadioGroup, Spring, spring};
+use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
@@ -14,8 +13,8 @@ use gpui_kit::{
     px, relative,
 };
 
-use crate::look::{self, dp};
-use crate::motion::Motion;
+use crate::look::dp;
+use crate::motion::slide;
 use crate::scene::round_corners;
 
 type Act<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -340,18 +339,6 @@ impl Frame {
             .child(round_corners(self.radius, self.around))
             .children(ring)
     }
-}
-
-/// Goes to where it has to be with a little swing.
-fn slide(
-    id: impl Into<gpui_kit::base::TransitionId>,
-    to: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> f32 {
-    let still = look::taste(cx).motion.allowed(cx) == Motion::Still;
-    let swing = Spring::new(Duration::from_millis(340)).with_damping(0.72);
-    spring(id, to, swing.with_travel(!still), window, cx)
 }
 
 pub fn slider(label: &'static str, state: &Entity<SliderState>, cx: &App) -> AnyElement {

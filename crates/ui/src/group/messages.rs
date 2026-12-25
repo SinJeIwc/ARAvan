@@ -20,7 +20,8 @@ use super::text::links;
 use super::{GroupScreen, id};
 use crate::link::{Command, Message, Reply};
 use crate::look::face::face;
-use crate::look::{self, Look, Talk, dp};
+use crate::look::{self, Look, Talk, dp, gives_way};
+use crate::scene::rug;
 use crate::words;
 use crate::words::group as say;
 
@@ -69,7 +70,12 @@ impl GroupScreen {
             )
     }
 
-    pub fn messages(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn messages(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let feed = div().flex().flex_col().flex_1().min_h_0();
+        self.turning(feed, cx).child(self.feed(cx))
+    }
+
+    fn feed(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.feed.loaded && self.feed.messages().is_empty() {
             return v_flex()
                 .id("empty")
@@ -213,7 +219,7 @@ impl GroupScreen {
                 .into_any_element(),
             None => line.into_any_element(),
         };
-        v_flex()
+        let row = v_flex()
             .w_full()
             .children(place.day.map(|day| {
                 let today = ZonedDateTime::now().date();
@@ -225,8 +231,8 @@ impl GroupScreen {
                     .text_color(cx.theme().faint())
                     .child(words::day(day, today))
             }))
-            .child(line)
-            .into_any_element()
+            .child(line);
+        self.arriving(row, message.id, rug(message.author), cx)
     }
 
     /// Every scroll draws a frame, so it is enough to look at each of them.
@@ -299,10 +305,8 @@ impl GroupScreen {
             .min_w_0()
             .line_height(dp(23.));
         let Some(text) = message.text.clone() else {
-            return line
-                .text_color(cx.theme().faint())
-                .child(say::DELETED)
-                .into_any_element();
+            let line = line.text_color(cx.theme().faint()).child(say::DELETED);
+            return self.fading(line, message.id, cx).into_any_element();
         };
         let text = SharedString::from(text);
         let links = links(&text);
@@ -387,6 +391,7 @@ impl GroupScreen {
             .group_hover(group, |actions| actions.visible())
             .child(
                 Button::new(id("reply", &message.0))
+                    .active(gives_way)
                     .ghost()
                     .icon(IconName::Reply)
                     .tooltip(say::REPLY)
@@ -396,6 +401,7 @@ impl GroupScreen {
             )
             .child(
                 Button::new(id("more", &message.0))
+                    .active(gives_way)
                     .ghost()
                     .icon(IconName::Ellipsis)
                     .accessibility_label(say::MORE)

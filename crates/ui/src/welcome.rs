@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::Command;
 use crate::look::face::{drawn, face};
-use crate::look::{self, Look, dp};
+use crate::look::{self, Look, dp, gives_way};
 use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
@@ -240,6 +240,7 @@ impl Welcome {
                     .child(say::AUTOSTART_ABOUT),
             );
         let back = Button::new("back")
+            .active(gives_way)
             .ghost()
             .icon(IconName::ArrowLeft)
             .tooltip(say::BACK)
@@ -343,6 +344,7 @@ pub fn title(heading: &'static str, about: &'static str, cx: &App) -> Div {
 /// The large button at the end of a screen.
 pub fn submit(id: &'static str, label: &'static str) -> Button {
     Button::new(id)
+        .active(gives_way)
         .label(label)
         .h(dp(46.))
         .w_full()

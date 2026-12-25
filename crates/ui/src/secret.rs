@@ -10,7 +10,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, ClipboardItem, Context, FontWeight, SharedString, Window, div};
 
 use crate::link::Question;
-use crate::look::{Look, dp};
+use crate::look::{Look, dp, gives_way};
 use crate::words::group as say;
 
 pub struct Secret {
@@ -72,8 +72,14 @@ impl Secret {
 
     fn link(&self, answer: &SharedString, cx: &mut Context<Self>) -> AnyElement {
         let copy = match self.copied {
-            true => Button::new("copy").label(say::COPIED).icon(IconName::Check),
-            false => Button::new("copy").label(say::COPY).icon(IconName::Copy),
+            true => Button::new("copy")
+                .active(gives_way)
+                .label(say::COPIED)
+                .icon(IconName::Check),
+            false => Button::new("copy")
+                .active(gives_way)
+                .label(say::COPY)
+                .icon(IconName::Copy),
         };
         v_flex()
             .w_full()

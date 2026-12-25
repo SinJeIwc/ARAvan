@@ -13,7 +13,7 @@ use gpui_kit::{AnyElement, Context, Window};
 
 use super::Tune;
 use crate::files;
-use crate::look::{self, Taste, dp};
+use crate::look::{self, Taste, dp, gives_way};
 use crate::words::look as say;
 
 const EXTENSION: &str = "aravan-look";
@@ -23,7 +23,12 @@ const LARGEST: u64 = 64 << 10;
 impl Tune {
     pub(super) fn share(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = |id: &'static str, icon, label: &'static str| {
-            Button::new(id).icon(icon).label(label).h(dp(40.)).flex_1()
+            Button::new(id)
+                .active(gives_way)
+                .icon(icon)
+                .label(label)
+                .h(dp(40.))
+                .flex_1()
         };
         let save = button("save-look", IconName::Download, say::SAVE)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));

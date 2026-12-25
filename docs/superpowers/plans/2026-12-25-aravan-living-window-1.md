@@ -132,6 +132,24 @@ docs/architecture/window.md      # как окно устроено
 
 ---
 
+### Task 4а: Живой логотип
+
+Владелец попросил, чтобы логотип с именем в окне постоянно немного жил.
+
+**Files:** Create: `crates/ui/src/scene/badge.rs`; Modify: `window.rs`, `welcome.rs`
+
+**Interfaces:**
+- `struct Badge` с `Render`: верблюд из второго логотипа и слово ARAvan. Верблюд неспешно шагает, раз в несколько секунд моргает или жуёт, а по буквам изредка проходит свет цвета неба за окном. `Badge::pace(&mut self, Motion, cx)`.
+- Отдельный вид, как пейзаж: перерисовывает только себя, отдыхает вместе с ним.
+
+- [ ] **Step 1: Падающие тесты:** `badge_moves_by_itself` (кадры идут, счётчик переписки стоит); `badge_rests_with_the_window`; `still_badge_stands`; `badge_is_read_as_a_name` (для чтеца экрана это «ARAvan»).
+- [ ] **Step 2: Run** `cargo test -p aravan-ui --all-features badge` — Expected: ошибка компиляции.
+- [ ] **Step 3: Реализовать.** Стоит слева вверху окна и крупно на первом экране.
+- [ ] **Step 4: Run** та же команда — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(ui): the logo is alive`
+
+---
+
 ### Task 5: Настройки, которые помнятся
 
 **Files:** Create: `crates/ui/src/look/taste.rs`, `apps/desktop/src/taste.rs`; Modify: `link.rs`, `engine.rs`, `program.rs`, `main.rs`; Delete: `apps/desktop/src/theme.rs`
@@ -177,6 +195,7 @@ docs/architecture/window.md      # как окно устроено
 
 - [ ] **Step 1: Падающие тесты:** `every_setting_changes_the_window_at_once` (каждая кнопка панели меняет `taste` и шлёт `Command::Taste`); `panel_closes_with_escape`; `panel_works_from_the_keyboard` (Tab обходит все элементы, стрелки двигают ползунок и переключатель); `panel_leaves_room_for_the_chat` (720×480: панель ложится поверх, а не сжимает переписку до нуля).
 - [ ] **Step 2: Run** `cargo test -p aravan-ui --all-features tune` — Expected: ошибка компиляции.
+- [ ] **Step 2а: Свои темы.** `Command::SaveLook(Taste)` и `Command::OpenLook` спрашивают файл `*.aravan-look`, `Update::Look(Taste)` возвращает прочитанное. Внутри тот же JSON, что в `look.json`, с именем; чужой файл проходит через `Taste::from_json`, поэтому испорченный или слишком новый не ломает окно. Тест: `look_of_a_friend_is_worn` (в том числе файл с мусором и файл на сто мегабайт).
 - [ ] **Step 3: Реализовать.** Слова из макета: «Место за окном», «Который там час», «Погода», «Лист», «Главный цвет», «Сообщения», «Сколько движения».
 - [ ] **Step 4: Run** та же команда — Expected: PASS.
 - [ ] **Step 5: Commit** `feat(ui): make the window your own`

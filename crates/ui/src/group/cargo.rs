@@ -39,11 +39,6 @@ struct Road {
 }
 
 impl Cargo {
-    fn of(&self, file: &File) -> Delivery {
-        let delivery = self.deliveries.get(&file.hash);
-        delivery.copied().unwrap_or(Delivery::Waiting)
-    }
-
     /// Whoever is not drawn in this frame is forgotten in the next one.
     pub fn begin_frame(&mut self) {
         self.roads.retain(|_, road| std::mem::take(&mut road.drawn));
@@ -84,6 +79,11 @@ fn hop(seconds: f32) -> f32 {
 }
 
 impl GroupScreen {
+    pub fn delivery(&self, file: &File) -> Delivery {
+        let delivery = self.cargo.deliveries.get(&file.hash);
+        delivery.copied().unwrap_or(Delivery::Waiting)
+    }
+
     /// What has become of the files.
     pub fn deliver(&mut self, files: Vec<(BlobHash, Delivery)>, cx: &App) {
         for (file, delivery) in files {
@@ -99,7 +99,7 @@ impl GroupScreen {
         let landscape = self.landscape.read(cx);
         let (time, moves) = (landscape.time(), landscape.is_moving());
         let pace = f64::from(landscape.motion(cx).pace());
-        let coming = match self.cargo.of(file) {
+        let coming = match self.delivery(file) {
             Delivery::Absent | Delivery::Waiting => return Way::default(),
             Delivery::Coming(come) => Some(share(come, file.size)),
             Delivery::Here => None,
@@ -147,7 +147,7 @@ impl GroupScreen {
         mine: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let delivery = self.cargo.of(file);
+        let delivery = self.delivery(file);
         let is_here = delivery == Delivery::Here && !file.blocked;
         let size = match delivery {
             Delivery::Coming(come) => say::come(come, file.size),
@@ -310,7 +310,7 @@ impl GroupScreen {
             .dropdown_menu(move |menu, _, _| menu_of(menu, &file, is_admin, &screen))
     }
 
-    fn save(&mut self, file: &File, then: Then) {
+    pub fn save(&mut self, file: &File, then: Then) {
         self.send(Command::Save {
             file: file.hash,
             name: file.name.clone(),
@@ -319,7 +319,7 @@ impl GroupScreen {
         });
     }
 
-    fn save_somewhere(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn save_somewhere(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
         let (file, name) = (file.hash, file.name.clone());
         files::choose_folder(window, cx, move |screen, folder, _, _| {
             screen.send(Command::Save {

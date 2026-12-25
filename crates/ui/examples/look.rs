@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{
-    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reply, Unread,
-    Update,
+    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reply, Shape,
+    Unread, Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
@@ -99,6 +99,7 @@ const TALKS: [&[Line]; 5] = [
     &[
         (2, 460, "Машина готова, резина новая, музыка с меня", None),
         (7, 445, "Юрты свободны с десятого по четырнадцатое", None),
+        (7, 444, "", None),
         (8, 438, "Берём две, нас же восемь", None),
         (2, 417, "Я за рулём туда, обратно кто-нибудь другой", None),
         (3, 416, "Обратно я", None),
@@ -121,11 +122,94 @@ const PARCELS: [Parcel; 3] = [
     (3, 3, "табы_для_комуза.pdf", 2, None),
 ];
 
+/// In which message of which talk, its name, width and height, and the hour of
+/// the day in it.
+const PHOTOS: [(usize, usize, &str, (u32, u32), f32); 3] = [
+    (0, 4, "за_окном.jpg", (3000, 2000), 0.),
+    (4, 2, "юрты_утром.jpg", (3000, 2000), 0.35),
+    (4, 2, "юрты_вечером.jpg", (1500, 2000), 0.8),
+];
+
 fn files_of(talk: usize, message: usize) -> Vec<File> {
-    let all = PARCELS.into_iter();
-    all.filter(|(to, at, ..)| (*to, *at) == (talk, message))
-        .map(|(_, _, name, size, danger)| file(name, size << 20, danger))
-        .collect()
+    let parcels = PARCELS.into_iter();
+    let parcels = parcels
+        .filter(|(to, at, ..)| (*to, *at) == (talk, message))
+        .map(|(_, _, name, size, danger)| file(name, size << 20, danger));
+    let photos = PHOTOS.into_iter();
+    let photos = photos
+        .filter(|(to, at, ..)| (*to, *at) == (talk, message))
+        .map(|(_, _, name, pixels, _)| {
+            let preview = BlobHash::of(format!("small {name}").as_bytes());
+            let picture = Some(Shape { preview, pixels });
+            File {
+                picture,
+                ..file(name, 3 << 20, None)
+            }
+        });
+    parcels.chain(photos).collect()
+}
+
+/// A valley with a lake, because there are no real photos to show.
+fn photo(hour: f32, (width, height): (u32, u32)) -> Arc<[u8]> {
+    let mix = |a: [f32; 3], b: [f32; 3], part: f32| {
+        let part = part.clamp(0., 1.);
+        [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * part)
+    };
+    let ridge = |x: f32, n: f32| {
+        let waves = [
+            (2.1, 0.5),
+            (5.3, 0.27),
+            (11.7, 0.13),
+            (27., 0.06),
+            (61., 0.03),
+        ];
+        let heights = waves.map(|(often, high)| (x * often + n * 9.7 + often).sin().abs() * high);
+        heights.iter().sum::<f32>()
+    };
+    let top = mix([64., 122., 196.], [38., 34., 92.], hour);
+    let low = mix([250., 214., 170.], [255., 132., 92.], hour);
+    let wide = width as f32 / height as f32;
+    let above = |x: f32, y: f32| {
+        let mut colour = mix(top, low, y / 0.58);
+        let far = ((x - 0.68 * wide).powi(2) + (y - 0.3).powi(2)).sqrt();
+        colour = mix(colour, [255., 240., 205.], (0.045 - far) * 200.);
+        colour = mix(colour, [255., 226., 180.], 0.5 - far * 1.6);
+        for n in 0..4 {
+            let near = n as f32 / 3.;
+            let edge =
+                0.36 + near * 0.16 - ridge(x * (0.7 + near * 0.5), near) * (0.24 - near * 0.17);
+            let hill = mix(
+                low,
+                mix([40., 72., 84.], [38., 24., 62.], hour),
+                0.42 + near * 0.5,
+            );
+            colour = mix(colour, hill, (y - edge) * height as f32);
+        }
+        colour
+    };
+    let picture = image::RgbImage::from_fn(width, height, |x, y| {
+        let [x, y] = [x, y].map(|side| side as f32 / height as f32);
+        const SHORE: f32 = 0.6;
+        let colour = match y < SHORE {
+            true => above(x, y),
+            false => {
+                let deep = (y - SHORE) / (1. - SHORE);
+                let wave = (y * 420. + (x * 23.).sin() * 2.).sin() * 0.012 * deep;
+                let seen = above(x + wave, SHORE - (y - SHORE) * 0.95 + wave);
+                mix(
+                    seen,
+                    mix([22., 66., 96.], [30., 20., 60.], hour),
+                    0.22 + deep * 0.4,
+                )
+            }
+        };
+        image::Rgb(colour.map(|part| part.clamp(0., 255.) as u8))
+    });
+    let mut jpeg = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90)
+        .encode_image(&picture)
+        .expect("it is a picture");
+    jpeg.into()
 }
 
 fn file(name: &str, size: u64, danger: Option<&'static str>) -> File {
@@ -304,6 +388,17 @@ impl History {
                     self.coming.insert(hash, (0, size));
                     self.tell(Update::Files(vec![(hash, Delivery::Coming(0))]));
                 }
+            }
+            Command::See(hash) => {
+                let asked = PHOTOS.iter().find_map(|(_, _, name, pixels, hour)| {
+                    let small = hash == BlobHash::of(format!("small {name}").as_bytes());
+                    let size = if small { 600 } else { 1500 };
+                    let size = (size * pixels.0 / pixels.1, size);
+                    let is_this = small || hash == BlobHash::of(name.as_bytes());
+                    is_this.then(|| photo(*hour, size))
+                });
+                let (picture, bytes) = (hash, asked);
+                self.tell(Update::Seen { picture, bytes });
             }
             Command::Edit { draft, id, text } => {
                 self.tell(Update::Sent { draft });

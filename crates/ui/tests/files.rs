@@ -2,8 +2,11 @@
 
 mod common;
 
+use std::io::Cursor;
+use std::sync::Arc;
+
 use aravan_protocol::BlobHash;
-use aravan_ui::link::{Command, Delivery, File, Message, Then, Update};
+use aravan_ui::link::{Command, Delivery, File, Message, Shape, Then, Update};
 use aravan_ui::look::{self, Talk};
 use common::{BORYA, Desk, ME, group, id, open_group, said};
 use gpui_kit::{ElementId, TestAppContext};
@@ -263,4 +266,145 @@ fn copy_goes_where_the_person_wants(cx: &mut TestAppContext) {
         window.notifications(cx).len()
     });
     assert_eq!(shown, 1);
+}
+
+// ---------- pictures ----------
+
+fn photo(width: u32, height: u32) -> Arc<[u8]> {
+    let mut png = vec![];
+    image::RgbaImage::from_pixel(width, height, image::Rgba([200, 90, 40, 255]))
+        .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png.into()
+}
+
+fn picture(name: &str, pixels: (u32, u32)) -> (File, BlobHash) {
+    let preview = BlobHash::of(format!("small {name}").as_bytes());
+    let picture = Some(Shape { preview, pixels });
+    (
+        File {
+            picture,
+            ..file(name, 3 * MB)
+        },
+        preview,
+    )
+}
+
+fn asked(desk: &mut Desk) -> Vec<BlobHash> {
+    let orders = desk.orders().into_iter();
+    let asked = orders.filter_map(|order| match order {
+        Command::See(hash) => Some(hash),
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn seen(desk: &mut Desk, picture: BlobHash, bytes: Option<Arc<[u8]>>) {
+    desk.hear(Update::Seen { picture, bytes });
+}
+
+fn frame(file: &File) -> ElementId {
+    id("picture", file.hash.0)
+}
+
+#[gpui_kit::test]
+fn picture_is_asked_for_once_and_shown(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (sea, small) = picture("море.jpg", (3000, 2000));
+    desk.page(1, vec![carrying(&sea)], true);
+    assert!(asked(&mut desk) == [small], "only the small one");
+    desk.wait(200);
+    assert!(asked(&mut desk).is_empty());
+    assert!(desk.see(id("waits", sea.hash.0)).is_some());
+    seen(&mut desk, small, Some(photo(300, 200)));
+    assert!(desk.see(id("waits", sea.hash.0)).is_none());
+    assert_eq!(desk.label(frame(&sea)).unwrap(), "Картинка «море.jpg»");
+    assert!(desk.see(card(&sea)).is_none());
+    assert!(asked(&mut desk).is_empty());
+}
+
+#[gpui_kit::test]
+fn feed_does_not_jump_when_a_picture_comes(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (sea, small) = picture("море.jpg", (3000, 2000));
+    let message = carrying(&sea);
+    desk.page(1, vec![message.clone(), said(BORYA, 10, "вот")], true);
+    let row = |desk: &mut Desk| desk.see(id("message", message.id.0)).unwrap().bounds();
+    let before = row(&mut desk);
+    // It is not of the shape that was promised.
+    seen(&mut desk, small, Some(photo(100, 900)));
+    assert_eq!(row(&mut desk), before);
+}
+
+#[gpui_kit::test]
+fn picture_that_lies_becomes_a_file(cx: &mut TestAppContext) {
+    let svg = b"<svg xmlns='http://www.w3.org/2000/svg'><script/></svg>";
+    let whole = photo(8, 8);
+    for bytes in [None, Some(&svg[..]), Some(b""), Some(&whole[..20])] {
+        let mut desk = open_group(cx);
+        let (lie, small) = picture("море.jpg", (3000, 2000));
+        show(&mut desk, &lie, Delivery::Here);
+        seen(&mut desk, small, bytes.map(Into::into));
+        assert!(desk.see(frame(&lie)).is_none());
+        assert_eq!(desk.label(card(&lie)).unwrap(), "море.jpg, 3 МБ");
+    }
+}
+
+#[gpui_kit::test]
+fn viewer_opens_and_closes(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (sea, small) = picture("море.jpg", (3000, 2000));
+    desk.page(1, vec![carrying(&sea)], true);
+    tell(&mut desk, &sea, Delivery::Here);
+    seen(&mut desk, small, Some(photo(300, 200)));
+    desk.orders();
+    let opens = |desk: &mut Desk| {
+        desk.click(frame(&sea));
+        desk.settle();
+        desk.see("viewer").is_some()
+    };
+    assert!(opens(&mut desk));
+    assert!(asked(&mut desk) == [sea.hash], "now the large one");
+    seen(&mut desk, sea.hash, Some(photo(3000, 2000)));
+    let shown = desk.see("viewed").unwrap().bounds();
+    let ratio = shown.size.width / shown.size.height;
+    assert!((ratio - 1.5).abs() < 0.02, "{shown:?}");
+    assert!(f32::from(shown.size.width) > 600.);
+
+    desk.click("viewed");
+    assert!(desk.see("viewer").is_some(), "it is only looked at");
+    desk.press("escape");
+    assert!(desk.see("viewer").is_none());
+    desk.write("красиво");
+    assert_eq!(desk.field(), "красиво", "one can go on writing");
+
+    assert!(opens(&mut desk));
+    desk.click("close-viewer");
+    assert!(desk.see("viewer").is_none());
+    assert!(opens(&mut desk));
+    desk.orders();
+    desk.click("viewer-show");
+    assert!(matches!(
+        desk.orders()[..],
+        [Command::Save {
+            then: Then::Show,
+            ..
+        }]
+    ));
+}
+
+#[gpui_kit::test]
+fn large_picture_is_fetched_from_the_viewer(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (sea, small) = picture("море.jpg", (3000, 2000));
+    show(&mut desk, &sea, Delivery::Absent);
+    seen(&mut desk, small, Some(photo(300, 200)));
+    desk.click(frame(&sea));
+    desk.orders();
+    assert!(
+        desk.see("viewer-show").is_none(),
+        "there is nothing to show"
+    );
+    desk.click("viewer-fetch");
+    assert!(matches!(desk.orders()[..], [Command::Fetch(hash)] if hash == sea.hash));
 }

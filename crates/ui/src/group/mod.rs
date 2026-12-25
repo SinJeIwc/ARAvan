@@ -5,10 +5,12 @@ mod composer;
 mod dialogs;
 mod faces;
 mod feed;
+mod gallery;
 mod messages;
 mod moments;
 mod sidebar;
 mod text;
+mod viewer;
 
 use std::collections::HashMap;
 
@@ -30,7 +32,9 @@ use self::cargo::Cargo;
 use self::composer::Composer;
 use self::faces::Faces;
 use self::feed::{Change, Feed};
+use self::gallery::Gallery;
 use self::moments::Moment;
+use self::viewer::Viewer;
 use crate::link::{Channel, Command, Group, Part, Person, Unread, Update};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
@@ -55,6 +59,8 @@ pub struct GroupScreen {
     composer: Composer,
     moments: Moments<Moment>,
     cargo: Cargo,
+    gallery: Gallery,
+    viewer: Option<Viewer>,
     /// Something is drawn that moves together with the landscape.
     lively: bool,
     /// Where the open channel is from the one before it: 1 is below, and -1 is
@@ -118,6 +124,8 @@ impl GroupScreen {
             composer,
             moments: Moments::default(),
             cargo: Cargo::default(),
+            gallery: Gallery::default(),
+            viewer: None,
             lively: false,
             side: 0.,
             seen: None,
@@ -285,6 +293,12 @@ impl GroupScreen {
                 self.apply(change, cx);
             }
             Update::Files(files) => self.deliver(files, cx),
+            Update::Seen { picture, bytes } => {
+                if let Some(bytes) = &bytes {
+                    self.view_whole(picture, bytes.clone(), window, cx);
+                }
+                self.seen(picture, bytes, cx);
+            }
             Update::Saved { folder } => {
                 let saved = Notification::success(words::files::saved(&folder));
                 window.push_notification(saved, cx);
@@ -403,6 +417,7 @@ impl Render for GroupScreen {
         }
         self.moments.go_on(window, cx);
         self.cargo.begin_frame();
+        self.forget_pictures(window);
         self.lively = false;
         self.load_older(cx);
         let round = cx.theme().radius_lg;
@@ -452,6 +467,7 @@ impl Render for GroupScreen {
             .child(self.sidebar(window, cx).w(dp(232.)).flex_none())
             .child(chat)
             .children(tune)
+            .children(self.viewer(window, cx))
     }
 }
 

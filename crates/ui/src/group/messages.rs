@@ -252,23 +252,37 @@ impl GroupScreen {
         if files.is_empty() {
             return None;
         }
-        let cards = files.iter().enumerate().map(|(at, file)| {
+        let (mut pictures, mut cards) = (vec![], vec![]);
+        for (at, file) in files.iter().enumerate() {
             // The same file may be there twice.
-            div()
-                .id(("enclosure", at))
-                .w_full()
-                .flex()
+            let place = div().id(("enclosure", at)).max_w_full();
+            let shape = file.picture;
+            match shape.and_then(|shape| self.picture(file, shape, cx)) {
+                Some(picture) => pictures.push(place.child(picture)),
+                None => cards.push(
+                    place
+                        .w_full()
+                        .flex()
+                        .when(mine, |line| line.justify_end())
+                        .child(self.card(file, mine, cx)),
+                ),
+            }
+        }
+        let pictures = (!pictures.is_empty()).then(|| {
+            h_flex()
+                .flex_wrap()
+                .items_start()
+                .gap(dp(8.))
                 .when(mine, |line| line.justify_end())
-                .child(self.card(file, mine, cx))
+                .children(pictures)
         });
-        let cards: Vec<_> = cards.collect();
-        let line = v_flex()
+        let files = v_flex()
             .w_full()
             .min_w_0()
             .gap(dp(8.))
             .pt(dp(6.))
             .pb(dp(2.));
-        Some(line.children(cards))
+        Some(files.children(pictures).children(cards))
     }
 
     /// Every scroll draws a frame, so it is enough to look at each of them.

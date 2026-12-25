@@ -32,9 +32,13 @@ pub struct Trail {
 impl Trail {
     /// Where the camel is on a strip of this width.
     fn at(&self, width: f32) -> f32 {
-        let done = if self.done.is_finite() { self.done } else { 0. };
         let way = (width - 2. * MARGIN).max(0.);
-        (MARGIN + way * done.clamp(0., 1.)).min(width)
+        (MARGIN + way * self.share()).min(width)
+    }
+
+    fn share(&self) -> f32 {
+        let done = if self.done.is_finite() { self.done } else { 0. };
+        done.clamp(0., 1.)
     }
 
     fn paint(&self, scene: &Scene, easel: &mut Easel) {
@@ -42,7 +46,9 @@ impl Trail {
         let ground = |x: f32| HEIGHT - 13. - 7. * noise(1, f64::from(x) / 70. + 3.) as f32;
         let hill = blend(scene.colour(ROAD), rgb(0x140a28), 0.45);
         let at = self.at(width);
-        for (end, colour) in [(width, hill), (at, blend(hill, rgb(0xfff0d2), 0.12))] {
+        // From edge to edge, although the camel cannot come that close to them.
+        let behind = width * self.share();
+        for (end, colour) in [(width, hill), (behind, blend(hill, rgb(0xfff0d2), 0.12))] {
             easel.shape(colour, |pen| {
                 pen.start(0., 1.);
                 let steps = (end / 4.).ceil().max(1.) as usize;

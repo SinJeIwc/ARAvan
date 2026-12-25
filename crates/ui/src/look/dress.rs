@@ -37,6 +37,12 @@ pub fn mark() -> Hsla {
     black().opacity(0.28)
 }
 
+/// Between the window and a picture that lies over all of it. White words are
+/// read on it whatever is behind.
+pub fn curtain() -> Hsla {
+    black().opacity(0.92)
+}
+
 impl Air {
     pub fn button(&self, cx: &App) -> ButtonCustomVariant {
         ButtonCustomVariant::new(cx)
@@ -468,6 +474,7 @@ mod tests {
             (theme.button_primary, theme.button_primary_foreground),
             (theme.danger, theme.danger_foreground),
             (air.accent, air.on_accent),
+            (over(curtain(), white()), over(air.muted, black())),
         ] {
             let contrast = contrast(on_it, accent);
             assert!(contrast >= 4.5, "{whose}: on the accent {contrast}");

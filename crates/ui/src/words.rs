@@ -109,6 +109,7 @@ pub mod files {
     pub const SAVE: &str = "Сохранить в…";
     pub const CHECK: &str = "Проверить на VirusTotal";
     pub const MORE: &str = "Что сделать с файлом";
+    pub const CLOSE: &str = "Закрыть";
 
     pub const OPEN_ASK: &str = "Точно открыть?";
     pub const OPEN_ANYWAY: &str = "Всё равно открыть";
@@ -169,6 +170,10 @@ pub mod files {
 
     pub fn named(name: &str) -> String {
         format!("Файл «{name}»")
+    }
+
+    pub fn picture(name: &str) -> String {
+        format!("{PICTURE} «{name}»")
     }
 
     pub fn several(count: usize) -> String {

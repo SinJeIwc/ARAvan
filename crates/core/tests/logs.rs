@@ -44,6 +44,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
         data_dir: dirs[i].path().into(),
         keys: keys[i].clone(),
         sound: Arc::new(aravan_core::sound::NoSound),
+        screens: aravan_core::screen::Screens::none(),
         net: NetConfig {
             network: Network::Local,
             known,

@@ -1,6 +1,7 @@
 //! What the window and the terminal use.
 
 mod files;
+mod screen;
 mod voice;
 
 use std::collections::HashMap;
@@ -8,6 +9,7 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc,
@@ -35,6 +37,8 @@ pub struct Config {
     pub keys: Arc<dyn KeyStore>,
     /// Microphone and speakers for voice rooms.
     pub sound: Arc<dyn Sound>,
+    /// What can be shown to friends, and the codecs for it.
+    pub screens: Screens,
     pub net: NetConfig,
 }
 
@@ -60,6 +64,10 @@ pub enum CoreError {
     FileBlocked,
     #[error("the file is not on this computer")]
     NoFile,
+    #[error("this works only in a voice room")]
+    NotInRoom,
+    #[error("the screen: {0}")]
+    Screen(#[from] ScreenError),
     #[error("the link is not valid: {0}")]
     Link(#[from] InviteError),
     #[error("cannot use the data folder: {0}")]
@@ -124,8 +132,7 @@ impl Core {
             return Ok(None);
         };
         journal.forget_old_pictures()?;
-        let files = config.data_dir.join(FILES);
-        let node = Node::start(journal, identity.clone(), files, config.sound, config.net).await?;
+        let node = start(&config, journal, &identity).await?;
         Ok(Some(Core::run(node, identity, lock)))
     }
 
@@ -143,8 +150,7 @@ impl Core {
         let name = name.into();
         let profile = Body::ProfileUpdate { name, avatar: None };
         journal.write(&identity, None, profile, now_ms)?;
-        let files = config.data_dir.join(FILES);
-        let node = Node::start(journal, identity.clone(), files, config.sound, config.net).await?;
+        let node = start(&config, journal, &identity).await?;
         Ok(Core::run(node, identity, lock))
     }
 
@@ -206,9 +212,7 @@ impl Core {
         };
         let device = identity.device.id();
         let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
-        let files = folder.join(FILES);
-        let (sound, net) = (config.sound.clone(), config.net.clone());
-        let node = Node::start(journal, identity.clone(), files, sound, net).await?;
+        let node = start(config, journal, identity).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
             if let Some(old) = old {
@@ -564,6 +568,20 @@ impl Drop for Core {
     fn drop(&mut self) {
         self.dialer.abort();
     }
+}
+
+async fn start(config: &Config, journal: Journal, identity: &Identity) -> Result<Node, NodeError> {
+    let files = config.data_dir.join(FILES);
+    let (sound, screens, net) = (&config.sound, &config.screens, &config.net);
+    Node::start(
+        journal,
+        identity.clone(),
+        files,
+        sound.clone(),
+        screens.clone(),
+        net.clone(),
+    )
+    .await
 }
 
 fn lock(folder: &Path) -> Result<File, CoreError> {

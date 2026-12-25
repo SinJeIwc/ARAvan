@@ -235,7 +235,11 @@ impl Session {
             let _ = agreed.send(Ok(()));
         }
         let (hub, connection) = (self.hub.clone(), self.connection.clone());
-        let _answers = Task(tokio::spawn(ask::answer(hub.clone(), connection.clone())));
+        let _answers = Task(tokio::spawn(ask::answer(
+            hub.clone(),
+            self.device,
+            connection.clone(),
+        )));
         let _voices = Task(tokio::spawn(voice::listen(
             hub.clone(),
             self.device,

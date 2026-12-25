@@ -8,6 +8,7 @@ use aravan_core::files::Danger;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
+use aravan_core::screen::ScreenError;
 use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
 use aravan_core::{CoreError, CoreEvent};
@@ -38,10 +39,23 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::Link(_) => {
             "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
         }
+        CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
+        CoreError::Screen(e) => screen(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
         CoreError::Identity(e) => identity(e),
         CoreError::Join(e) => join(e),
         CoreError::Node(e) => node(e),
+    }
+}
+
+fn screen(error: &ScreenError) -> String {
+    match error {
+        ScreenError::Missing => "Этот компьютер не умеет работать с видео.".into(),
+        ScreenError::NotAllowed => {
+            "Система не даёт снимать экран. Разреши это в её настройках.".into()
+        }
+        ScreenError::Gone => "Этого окна больше нет.".into(),
+        ScreenError::Broken(e) => format!("С экраном что-то не так: {e}"),
     }
 }
 
@@ -167,12 +181,14 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
         CoreEvent::SoundTrouble(Trouble::Speakers(e)) => {
             format!("Колонки не работают, поэтому ничего не слышно. Причина: {e}")
         }
+        CoreEvent::ScreenEnded => "Показ закончился: этого окна больше нет.".into(),
         CoreEvent::Message(_)
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files
         | CoreEvent::GroupChanged
         | CoreEvent::Presence
+        | CoreEvent::Viewers
         | CoreEvent::PeerConnected(_)
         | CoreEvent::PeerDisconnected(_) => return None,
     })

@@ -1,6 +1,9 @@
 //! The core the way the interface uses it.
 
+#[path = "../../../media/tests/common/board.rs"]
+mod board;
 mod files;
+mod screen;
 mod voice;
 
 use std::sync::Arc;
@@ -11,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
 use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
+use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
@@ -44,6 +48,7 @@ impl Home {
             data_dir: self.dir.path().into(),
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
+            screens: Screens::none(),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),

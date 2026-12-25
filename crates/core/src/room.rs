@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use aravan_media::sound::Choice;
 use aravan_media::voice::{Quality, Settings};
-use aravan_protocol::{ChannelId, ChannelKind, DeviceId, UserId};
+use aravan_protocol::{ChannelId, ChannelKind, DeviceId, Screen, UserId};
 use rusqlite::OptionalExtension;
 
 use crate::journal::{Journal, JournalError};
@@ -20,6 +20,8 @@ pub struct Seated {
     pub muted: bool,
     /// Does not hear the others.
     pub deaf: bool,
+    /// The screen that this one shows: see [`crate::Core::watch`].
+    pub screen: Option<Screen>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -76,6 +78,14 @@ impl VoiceSettings {
 
 /// Louder than this is more a joke than a setting.
 const MAX_VOLUME: f32 = 4.0;
+
+/// The nearest one that is allowed.
+pub(crate) fn allowed_volume(volume: f32) -> f32 {
+    match volume.is_nan() {
+        true => 1.0,
+        false => volume.clamp(0.0, MAX_VOLUME),
+    }
+}
 
 impl Journal {
     pub fn voice_settings(&self) -> Result<VoiceSettings, JournalError> {
@@ -137,10 +147,7 @@ impl Journal {
 
     /// Returns the nearest volume that is allowed.
     pub fn set_volume(&self, user: &UserId, volume: f32) -> Result<f32, JournalError> {
-        let volume = match volume.is_nan() {
-            true => 1.0,
-            false => volume.clamp(0.0, MAX_VOLUME),
-        };
+        let volume = allowed_volume(volume);
         let sql = "INSERT OR REPLACE INTO volumes (user, volume) VALUES (?1, ?2)";
         let written = self.store().db.execute(sql, (user.0, f64::from(volume)));
         written.map_err(StoreError::from)?;

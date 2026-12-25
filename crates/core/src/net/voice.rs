@@ -24,8 +24,9 @@ const STILL_TYPING: Duration = Duration::from_secs(5);
 pub(crate) struct Voices {
     pub sound: Arc<dyn Sound>,
     state: Mutex<State>,
-    /// Held while going in or out, which takes the devices some time.
-    door: tokio::sync::Mutex<()>,
+    /// Held while going in or out, and while a screen is being shown or
+    /// hidden: it takes the devices some time.
+    pub(super) door: tokio::sync::Mutex<()>,
     /// Until when we are writing a message.
     typing: Mutex<Option<Instant>>,
 }
@@ -42,10 +43,18 @@ struct State {
 struct Room {
     channel: ChannelId,
     take: u32,
-    call: Call<DeviceId>,
+    call: Call<Heard>,
     settings: VoiceSettings,
     /// The key to talk is held down.
     held: bool,
+}
+
+/// Whom we hear.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Heard {
+    Voice(DeviceId),
+    /// What the computer plays whose screen we watch.
+    Screen(DeviceId),
 }
 
 impl Voices {
@@ -63,10 +72,16 @@ impl Voices {
         state.room.as_ref().map(|room| room.channel)
     }
 
-    /// The friend is not here any more.
-    pub fn forget(&self, device: &DeviceId) {
+    /// Nothing more comes from there.
+    pub fn forget(&self, whom: &Heard) {
         if let Some(room) = &self.state.lock().unwrap().room {
-            room.call.forget(device);
+            room.call.forget(whom);
+        }
+    }
+
+    pub fn set_volume(&self, whom: &Heard, volume: f32) {
+        if let Some(room) = &self.state.lock().unwrap().room {
+            room.call.set_volume(whom, volume);
         }
     }
 
@@ -85,7 +100,11 @@ impl Voices {
             return vec![];
         };
         let mut loudness = vec![(own, room.call.loudness())];
-        loudness.extend(room.call.loudness_of());
+        let voices = room.call.loudness_of().into_iter();
+        loudness.extend(voices.filter_map(|(whom, loud)| match whom {
+            Heard::Voice(device) => Some((device, loud)),
+            Heard::Screen(_) => None,
+        }));
         loudness
     }
 }
@@ -111,16 +130,13 @@ impl Hub {
         volumes: HashMap<UserId, f32>,
     ) -> Result<(), IdentityError> {
         let _door = self.voices.door.lock().await;
+        let take = random_take()?;
+        // Another microphone is no reason to stop.
+        if self.voices.room() != Some(channel) {
+            self.close_show().await;
+        }
         self.close_room().await;
-        let [a, b, c, d, ..] = random()?;
-        let take = u32::from_le_bytes([a, b, c, d]);
-        let mut mouth = Mouth {
-            hub: Arc::downgrade(self),
-            channel,
-            take,
-            recent: VecDeque::new(),
-            losses: HashMap::new(),
-        };
+        let mut mouth = Mouth::new(self, take, move |hub| hub.listeners(channel));
         let (sound, events) = (self.voices.sound.clone(), self.events.clone());
         let (choice, how) = (settings.choice(), settings.sound());
         let out = move |frame| mouth.say(frame);
@@ -141,6 +157,7 @@ impl Hub {
             });
             state.set_microphone();
         }
+        self.shows.set_volumes(&self.voices);
         self.set_volumes().await;
         self.show_seat();
         Ok(())
@@ -148,6 +165,7 @@ impl Hub {
 
     pub async fn leave_room(&self) {
         let _door = self.voices.door.lock().await;
+        self.close_show().await;
         self.close_room().await;
         self.show_seat();
     }
@@ -235,23 +253,26 @@ impl Hub {
         let state = self.voices.state.lock().unwrap();
         for (device, user) in owners {
             if let (Some(room), Some(volume)) = (&state.room, state.volumes.get(&user)) {
-                room.call.set_volume(&device, *volume);
+                room.call.set_volume(&Heard::Voice(device), *volume);
             }
         }
     }
 
     /// Tells everyone where we are.
-    fn show_seat(&self) {
-        let state = self.voices.state.lock().unwrap();
-        let seat = state.room.as_ref().map(|room| Seat {
-            channel: room.channel,
-            take: room.take,
-            muted: state.muted || state.deaf,
-            deaf: state.deaf,
-            screen: None,
+    pub(super) fn show_seat(&self) {
+        // Looks at it inside, or two at the same time could end with the
+        // older one.
+        self.show(|presence| {
+            let state = self.voices.state.lock().unwrap();
+            presence.room = state.room.as_ref().map(|room| Seat {
+                channel: room.channel,
+                take: room.take,
+                muted: state.muted || state.deaf,
+                deaf: state.deaf,
+                screen: self.shows.screen(),
+            });
         });
-        drop(state);
-        self.show(|presence| presence.room = seat);
+        self.moved();
     }
 
     fn show(&self, change: impl FnOnce(&mut Presence)) {
@@ -299,15 +320,20 @@ impl Hub {
         let Some(seat) = self.seat(&device) else {
             return;
         };
+        let whom = match voice.take {
+            take if take == seat.take => Heard::Voice(device),
+            take if self.shows.watches(&device, take) => Heard::Screen(device),
+            _ => return,
+        };
         let state = self.voices.state.lock().unwrap();
         let Some(room) = &state.room else { return };
-        if (seat.channel, seat.take) != (room.channel, voice.take) {
+        if seat.channel != room.channel {
             return;
         }
         // From the oldest to the newest.
         for VoiceFrame { number, at, sound } in voice.frames.into_iter().rev() {
             let frame = Frame { number, at, sound };
-            room.call.take(&device, voice.take, &frame);
+            room.call.take(&whom, voice.take, &frame);
         }
     }
 }
@@ -322,28 +348,50 @@ pub(super) async fn listen(hub: Arc<Hub>, device: DeviceId, connection: Connecti
     }
 }
 
-/// Sends what we say.
-struct Mouth {
+/// Tells the frames of one microphone from those of another.
+pub(crate) fn random_take() -> Result<u32, IdentityError> {
+    let [a, b, c, d, ..] = random()?;
+    Ok(u32::from_le_bytes([a, b, c, d]))
+}
+
+/// Sends what we say, or what our computer plays.
+pub(super) struct Mouth {
     hub: Weak<Hub>,
-    channel: ChannelId,
+    listeners: Listeners,
     take: u32,
     /// The newest one is the first.
     recent: VecDeque<VoiceFrame>,
     losses: HashMap<DeviceId, Losses>,
 }
 
+type Listeners = Box<dyn Fn(&Hub) -> Vec<(DeviceId, Connection)> + Send>;
+
 /// Each of them makes the voice larger by its whole size.
 const MAX_REPEATS: usize = 2;
 
 impl Mouth {
-    fn say(&mut self, frame: Frame) {
+    pub fn new(
+        hub: &Arc<Hub>,
+        take: u32,
+        listeners: impl Fn(&Hub) -> Vec<(DeviceId, Connection)> + Send + 'static,
+    ) -> Mouth {
+        Mouth {
+            hub: Arc::downgrade(hub),
+            listeners: Box::new(listeners),
+            take,
+            recent: VecDeque::new(),
+            losses: HashMap::new(),
+        }
+    }
+
+    pub fn say(&mut self, frame: Frame) {
         let Some(hub) = self.hub.upgrade() else {
             return;
         };
         let Frame { number, at, sound } = frame;
         self.recent.truncate(MAX_REPEATS);
         self.recent.push_front(VoiceFrame { number, at, sound });
-        for (device, connection) in hub.listeners(self.channel) {
+        for (device, connection) in (self.listeners)(&hub) {
             let losses = self.losses.entry(device).or_default();
             losses.look_at(&connection);
             let Some(limit) = connection.max_datagram_size() else {

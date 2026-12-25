@@ -51,3 +51,7 @@ call:
 # How long a picture goes from one screen to another; also for docs/measurements.md
 show:
     cargo run --release -p aravan-media --features devices --example screen
+
+# The same from friend to friend, over a line of so many megabits if you like
+cinema MEGABITS="":
+    cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }}

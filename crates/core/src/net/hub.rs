@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
     Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, VerifiedEvent,
@@ -17,8 +18,9 @@ use tokio::time::timeout;
 
 use super::desk::Desk;
 use super::files::Files;
+use super::screen::Shows;
 use super::session::FAREWELL;
-use super::voice::Voices;
+use super::voice::{Heard, Voices};
 use super::{NetConfig, NodeError, PathInfo, SessionEnd};
 use crate::CoreEvent;
 use crate::identity::Identity;
@@ -30,6 +32,7 @@ pub(crate) struct Hub {
     pub desk: Desk,
     pub files: Files,
     pub voices: Voices,
+    pub shows: Shows,
     /// What our person is doing, for the friends.
     pub presence: watch::Sender<Presence>,
     pub identity: Identity,
@@ -39,6 +42,8 @@ pub(crate) struct Hub {
     pub news: watch::Sender<u64>,
     /// Changes when names, avatars or rights may have changed.
     pub people: watch::Sender<u64>,
+    /// Changes when someone, also we, has come, gone or taken another seat.
+    pub moves: watch::Sender<u64>,
     /// Held by whoever is fetching avatars.
     pub pictures: tokio::sync::Mutex<()>,
     /// Old events are asked from one peer at a time, or everyone would send
@@ -59,8 +64,8 @@ struct Live {
     dialer: DeviceId,
     connection: Connection,
     guest: Option<Guest>,
-    /// What the friend is doing.
-    presence: Presence,
+    /// What the friend is doing. `None` until they have told it.
+    presence: Option<Presence>,
 }
 
 /// Why we talk to a device that is not in the group, while it is getting in.
@@ -86,11 +91,13 @@ impl Hub {
         identity: Identity,
         folder: PathBuf,
         sound: Arc<dyn Sound>,
+        screens: Screens,
         config: NetConfig,
     ) -> io::Result<Hub> {
         Ok(Hub {
             files: Files::new(folder)?,
             voices: Voices::new(sound),
+            shows: Shows::new(screens),
             presence: watch::Sender::default(),
             desk: Desk::new(journal),
             identity,
@@ -98,6 +105,7 @@ impl Hub {
             events: broadcast::channel(1024).0,
             news: watch::channel(0).0,
             people: watch::channel(0).0,
+            moves: watch::channel(0).0,
             pictures: tokio::sync::Mutex::default(),
             catch_up: Arc::new(Semaphore::new(1)),
             caught_up: watch::channel(0).0,
@@ -111,6 +119,10 @@ impl Hub {
     pub fn emit(&self, event: CoreEvent) {
         // Nobody listens while the window is closed.
         let _ = self.events.send(event);
+    }
+
+    pub fn moved(&self) {
+        self.moves.send_modify(|count| *count += 1);
     }
 
     pub fn now_ms(&self) -> u64 {
@@ -276,17 +288,21 @@ impl Hub {
             let Some(live) = live.filter(|live| live.session == session) else {
                 return;
             };
-            std::mem::replace(&mut live.presence, presence.clone())
+            live.presence.replace(presence.clone())
         };
+        self.moved();
+        let was_in = was_in.unwrap_or_default();
         if was_in == presence {
             return;
         }
         let room = |presence: &Presence| presence.room.as_ref().map(|seat| seat.channel);
         let ours = self.voices.room();
-        if ours.is_some() && room(&presence) != room(&was_in) {
-            match room(&presence) == ours {
-                true => self.set_volumes().await,
-                false => self.voices.forget(&device),
+        if room(&presence) != room(&was_in) {
+            self.dismiss_viewer(&device);
+            if ours.is_some() && room(&presence) == ours {
+                self.set_volumes().await;
+            } else {
+                self.voices.forget(&Heard::Voice(device));
             }
         }
         self.emit(CoreEvent::Presence);
@@ -294,7 +310,29 @@ impl Hub {
 
     pub fn seat(&self, device: &DeviceId) -> Option<Seat> {
         let sessions = self.sessions.lock().unwrap();
-        sessions.get(device)?.presence.room.clone()
+        sessions.get(device)?.presence.as_ref()?.room.clone()
+    }
+
+    /// Whether we are in the room where the friend shows this screen. `None`
+    /// if we cannot know it, because the friend is offline.
+    pub fn shows_us(&self, device: &DeviceId, take: u32) -> Option<bool> {
+        let ours = self
+            .presence
+            .borrow()
+            .room
+            .as_ref()
+            .map(|seat| seat.channel);
+        let sessions = self.sessions.lock().unwrap();
+        let seat = sessions.get(device)?.presence.as_ref()?.room.as_ref();
+        Some(seat.is_some_and(|seat| {
+            let shown = seat.screen.as_ref().map(|screen| screen.take);
+            Some(seat.channel) == ours && shown == Some(take)
+        }))
+    }
+
+    pub fn connection(&self, device: &DeviceId) -> Option<Connection> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.get(device).map(|live| live.connection.clone())
     }
 
     /// Everyone in the rooms, ourselves too.
@@ -303,8 +341,8 @@ impl Hub {
         let own = own.map(|seat| (self.identity.device.id(), seat));
         let sessions = self.sessions.lock().unwrap();
         let theirs = sessions.iter();
-        let theirs =
-            theirs.filter_map(|(device, live)| Some((*device, live.presence.room.clone()?)));
+        let theirs = theirs
+            .filter_map(|(device, live)| Some((*device, live.presence.as_ref()?.room.clone()?)));
         own.into_iter().chain(theirs).collect()
     }
 
@@ -312,7 +350,8 @@ impl Hub {
     pub fn listeners(&self, channel: ChannelId) -> Vec<(DeviceId, Connection)> {
         let sessions = self.sessions.lock().unwrap();
         let listens = |live: &Live| {
-            let seat = live.presence.room.as_ref();
+            let presence = live.presence.as_ref();
+            let seat = presence.and_then(|presence| presence.room.as_ref());
             seat.is_some_and(|seat| seat.channel == channel && !seat.deaf)
         };
         let listeners = sessions.iter().filter(|(_, live)| listens(live));
@@ -325,7 +364,7 @@ impl Hub {
         let sessions = self.sessions.lock().unwrap();
         let types = sessions.iter();
         types
-            .filter_map(|(device, live)| Some((*device, live.presence.typing?)))
+            .filter_map(|(device, live)| Some((*device, live.presence.as_ref()?.typing?)))
             .collect()
     }
 
@@ -388,7 +427,7 @@ impl Hub {
         let session = self.next_session.fetch_add(1, Ordering::Relaxed);
         let mut sessions = self.sessions.lock().unwrap();
         // Goes on until the friend tells more over the new connection.
-        let mut presence = Presence::default();
+        let mut presence = None;
         if let Some(live) = sessions.get(&device) {
             if live.dialer < dialer {
                 return Err(SessionEnd::Duplicate);
@@ -412,6 +451,7 @@ impl Hub {
         if is_new {
             self.emit(CoreEvent::PeerConnected(device));
         }
+        self.moved();
         self.open.send_modify(|open| *open += 1);
         Ok(Registered {
             hub: self.clone(),
@@ -432,7 +472,8 @@ impl Drop for Registered {
         {
             sessions.remove(&self.device);
             drop(sessions);
-            self.hub.voices.forget(&self.device);
+            self.hub.voices.forget(&Heard::Voice(self.device));
+            self.hub.moved();
             self.hub.emit(CoreEvent::PeerDisconnected(self.device));
         }
     }
@@ -525,6 +566,7 @@ mod tests {
             identity,
             "no files".into(),
             Arc::new(NoSound),
+            Screens::none(),
             config,
         )
         .unwrap();
@@ -570,6 +612,7 @@ mod tests {
                 identity.clone(),
                 "no files".into(),
                 Arc::new(NoSound),
+                Screens::none(),
                 config,
             )
             .unwrap();

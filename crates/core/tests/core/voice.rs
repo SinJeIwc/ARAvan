@@ -7,9 +7,10 @@ use std::time::Instant;
 use aravan_core::net::SYNC_ALPN;
 use aravan_core::room::{Seated, VoiceSettings};
 use aravan_core::sound::{Choice, Devices, Line, Sound, Trouble};
-use aravan_media::voice::{Frame, Settings, Speaker, loudness};
-use aravan_protocol::{PROTOCOL_VERSION, Presence, Seat, SyncMsg, Voice, VoiceFrame};
+use aravan_media::voice::{Frame, Settings, Speaker, Tick, loudness};
+use aravan_protocol::{PROTOCOL_VERSION, Presence, Screen, Seat, SyncMsg, Voice, VoiceFrame};
 
+use super::board::Board;
 use super::*;
 
 #[path = "../../../media/tests/common/mod.rs"]
@@ -17,24 +18,53 @@ mod speech;
 
 /// Someone who talks all the time, and what they hear.
 #[derive(Clone, Default)]
-struct Booth {
-    open: Arc<AtomicUsize>,
+pub struct Booth {
+    pub open: Arc<AtomicUsize>,
     /// When there was a sound for the last time.
-    heard: Arc<Mutex<Option<Instant>>>,
+    pub heard: Arc<Mutex<Option<Instant>>>,
+    /// How many listen to what this computer plays.
+    pub overhearing: Arc<AtomicUsize>,
     choice: Arc<Mutex<Choice>>,
 }
 
 struct Humming {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    open: Arc<AtomicUsize>,
+    /// How many of these there are.
+    count: Arc<AtomicUsize>,
 }
 
 impl Drop for Humming {
     fn drop(&mut self) {
         self.stop.store(true, SeqCst);
         self.thread.take().unwrap().join().unwrap();
-        self.open.fetch_sub(1, SeqCst);
+        self.count.fetch_sub(1, SeqCst);
+    }
+}
+
+impl Humming {
+    /// Calls it 100 times in a second.
+    fn start(count: &Arc<AtomicUsize>, mut tick: impl FnMut(&Tick) + Send + 'static) -> Humming {
+        count.fetch_add(1, SeqCst);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let start = Instant::now();
+            let mut voice = speech::Voice::new(150.0);
+            let mut ticks = 0;
+            while !stopped.load(SeqCst) {
+                while start.elapsed().as_millis() / 10 > ticks {
+                    tick(&voice.tick());
+                    ticks += 1;
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        Humming {
+            stop,
+            thread: Some(thread),
+            count: count.clone(),
+        }
     }
 }
 
@@ -48,37 +78,26 @@ impl Sound for Booth {
 
     fn open(&self, choice: Choice, mut line: Line) -> Box<dyn Send + Sync> {
         *self.choice.lock().unwrap() = choice;
-        self.open.fetch_add(1, SeqCst);
         (line.trouble)(Trouble::Speakers("нет колонок".into()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (stopped, heard) = (stop.clone(), self.heard.clone());
-        let thread = std::thread::spawn(move || {
-            let start = Instant::now();
-            let mut voice = speech::Voice::new(150.0);
-            let mut ticks = 0;
-            while !stopped.load(SeqCst) {
-                while start.elapsed().as_millis() / 10 > ticks {
-                    (line.heard)(&voice.tick());
-                    if loudness(&(line.next)()) > LOUD {
-                        *heard.lock().unwrap() = Some(Instant::now());
-                    }
-                    ticks += 1;
-                }
-                std::thread::sleep(Duration::from_millis(3));
+        let heard = self.heard.clone();
+        Box::new(Humming::start(&self.open, move |tick| {
+            (line.heard)(tick);
+            if loudness(&(line.next)()) > LOUD {
+                *heard.lock().unwrap() = Some(Instant::now());
             }
-        });
-        Box::new(Humming {
-            stop,
-            thread: Some(thread),
-            open: self.open.clone(),
-        })
+        }))
+    }
+
+    fn overhear(&self, mut heard: Box<dyn FnMut(&Tick) + Send>) -> Option<Box<dyn Send + Sync>> {
+        let humming = Humming::start(&self.overhearing, move |tick| heard(tick));
+        Some(Box::new(humming))
     }
 }
 
 const LOUD: f32 = 0.4;
 
 impl Booth {
-    async fn starts_to_hear(&self) {
+    pub async fn starts_to_hear(&self) {
         let start = Instant::now();
         let hears = || {
             self.heard
@@ -89,7 +108,7 @@ impl Booth {
         eventually("sound", || async { hears() }).await;
     }
 
-    async fn stops_hearing(&self) {
+    pub async fn stops_hearing(&self) {
         // Longer than a pause between the words.
         let pause = Duration::from_millis(800);
         let start = Instant::now();
@@ -101,33 +120,46 @@ impl Booth {
     }
 }
 
-struct Friend {
-    core: Core,
-    booth: Booth,
-    home: Home,
+pub struct Friend {
+    pub core: Core,
+    pub booth: Booth,
+    pub board: Board,
+    pub home: Home,
 }
 
-fn config(home: &Home, booth: &Booth, known: &[&Core]) -> Config {
+fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Config {
     Config {
         sound: Arc::new(booth.clone()),
+        screens: Screens::over(Arc::new(board.clone())),
         ..home.config(known)
     }
 }
 
 /// Everyone is connected with everyone.
-async fn friends(names: &[&str]) -> Vec<Friend> {
-    let (home, booth) = (Home::new(), Booth::default());
-    let config_of_first = config(&home, &booth, &[]);
+pub async fn friends(names: &[&str]) -> Vec<Friend> {
+    let computer = || (Home::new(), Booth::default(), Board::new(640, 360));
+    let (home, booth, board) = computer();
+    let config_of_first = config(&home, &booth, &board, &[]);
     let core = Core::create(config_of_first, "Друзья", names[0]).await;
     let core = core.unwrap();
-    let mut friends = vec![Friend { core, booth, home }];
+    let mut friends = vec![Friend {
+        core,
+        booth,
+        board,
+        home,
+    }];
     for name in &names[1..] {
-        let (home, booth) = (Home::new(), Booth::default());
+        let (home, booth, board) = computer();
         let link = friends[0].core.invite().await.unwrap();
         let known: Vec<&Core> = friends.iter().map(|friend| &friend.core).collect();
-        let core = Core::join(config(&home, &booth, &known), &link, name).await;
+        let core = Core::join(config(&home, &booth, &board, &known), &link, name).await;
         let core = core.unwrap();
-        friends.push(Friend { core, booth, home });
+        friends.push(Friend {
+            core,
+            booth,
+            board,
+            home,
+        });
     }
     let count = names.len() - 1;
     for friend in &friends {
@@ -139,7 +171,7 @@ async fn friends(names: &[&str]) -> Vec<Friend> {
     friends
 }
 
-async fn room(friends: &[Friend]) -> ChannelId {
+pub async fn room(friends: &[Friend]) -> ChannelId {
     let id = friends[0].core.add_channel("болталка", ChannelKind::Voice);
     let id = id.await.unwrap();
     for friend in friends {
@@ -152,7 +184,7 @@ async fn room(friends: &[Friend]) -> ChannelId {
     id
 }
 
-async fn sees(friend: &Friend, expected: &[&Friend]) {
+pub async fn sees(friend: &Friend, expected: &[&Friend]) {
     let mut expected: Vec<_> = expected.iter().map(|friend| friend.core.user()).collect();
     expected.sort();
     eventually("who is in the room", || async {
@@ -164,12 +196,12 @@ async fn sees(friend: &Friend, expected: &[&Friend]) {
     .await;
 }
 
-async fn seat(at: &Friend, of: &Friend) -> Option<Seated> {
+pub async fn seat(at: &Friend, of: &Friend) -> Option<Seated> {
     let mut rooms = at.core.rooms().await.unwrap().into_iter();
     rooms.find(|seated| seated.user == of.core.user())
 }
 
-async fn heard<T>(
+pub async fn heard<T>(
     events: &mut Receiver<CoreEvent>,
     mut is: impl FnMut(&CoreEvent) -> Option<T>,
 ) -> T {
@@ -325,7 +357,7 @@ async fn settings_and_volumes_are_remembered() {
     borya.core.stop().await;
 
     let booth = Booth::default();
-    let core = Core::open(config(&borya.home, &booth, &[&anya.core])).await;
+    let core = Core::open(config(&borya.home, &booth, &borya.board, &[&anya.core])).await;
     let core = core.unwrap().unwrap();
     assert_eq!(core.voice_settings().await.unwrap(), settings);
     let mut events = core.subscribe();
@@ -411,15 +443,15 @@ async fn typing_is_seen_until_the_message_comes() {
 }
 
 /// Boris, but written by someone who does not follow the rules.
-struct Stranger {
-    connection: iroh::endpoint::Connection,
+pub struct Stranger {
+    pub connection: iroh::endpoint::Connection,
     send: iroh::endpoint::SendStream,
     recv: iroh::endpoint::RecvStream,
     _endpoint: iroh::Endpoint,
 }
 
 impl Stranger {
-    async fn instead_of(friend: Friend, to: &Core) -> Stranger {
+    pub async fn instead_of(friend: Friend, to: &Core) -> Stranger {
         let Friend { core, home, .. } = friend;
         core.stop().await;
         let identity = Identity::load(&*home.keys).unwrap().unwrap();
@@ -470,13 +502,21 @@ impl Stranger {
         SyncMsg::decode(&bytes).unwrap()
     }
 
-    async fn sit(&mut self, channel: ChannelId, take: u32) {
+    pub async fn sit(&mut self, channel: ChannelId, take: u32) {
+        self.take_seat(channel, take, None).await;
+    }
+
+    pub async fn sit_and_show(&mut self, channel: ChannelId, take: u32, screen: Screen) {
+        self.take_seat(channel, take, Some(screen)).await;
+    }
+
+    async fn take_seat(&mut self, channel: ChannelId, take: u32, screen: Option<Screen>) {
         let room = Some(Seat {
             channel,
             take,
             muted: false,
             deaf: false,
-            screen: None,
+            screen,
         });
         let presence = Presence { typing: None, room };
         self.say(&SyncMsg::Presence(presence)).await;
@@ -484,7 +524,7 @@ impl Stranger {
     }
 
     /// Says something for a second.
-    async fn talk(&self, take: u32) {
+    pub async fn talk(&self, take: u32) {
         let mut voice = speech::Voice::new(150.0);
         let mut speaker = Speaker::new(Settings::default());
         for _ in 0..100 {

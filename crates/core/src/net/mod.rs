@@ -8,6 +8,7 @@ mod frame;
 mod hub;
 mod join;
 mod pictures;
+mod screen;
 mod session;
 mod voice;
 
@@ -16,6 +17,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
     Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, VerifiedEvent,
@@ -35,6 +37,8 @@ pub(crate) use dialer::keep_connected;
 pub(crate) use files::Files;
 use hub::Hub;
 pub use join::{How, JoinError};
+pub use screen::Watching;
+pub(crate) use voice::random_take;
 
 /// The version is not a part of it: peers with different versions have to
 /// connect to find out who needs an update.
@@ -181,6 +185,7 @@ impl Node {
         identity: Identity,
         folder: PathBuf,
         sound: Arc<dyn Sound>,
+        screens: Screens,
         config: NetConfig,
     ) -> Result<Node, NodeError> {
         let network = |e: &dyn fmt::Display| NodeError::Network(e.to_string());
@@ -211,7 +216,7 @@ impl Node {
             .bind()
             .await
             .map_err(|e| network(&e))?;
-        let hub = Arc::new(Hub::new(journal, identity, folder, sound, config)?);
+        let hub = Arc::new(Hub::new(journal, identity, folder, sound, screens, config)?);
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
@@ -317,6 +322,8 @@ impl Node {
 impl Drop for Node {
     fn drop(&mut self) {
         self.librarian.abort();
+        self.hub.shows.close();
+        self.hub.moved();
     }
 }
 

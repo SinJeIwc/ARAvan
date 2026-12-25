@@ -47,6 +47,7 @@ impl Core {
                         device,
                         muted: seat.muted,
                         deaf: seat.deaf,
+                        screen: seat.screen,
                     });
                 }
             }

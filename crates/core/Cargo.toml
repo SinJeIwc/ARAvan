@@ -21,8 +21,10 @@ tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [dev-dependencies]
+aravan-media = { path = "../media", features = ["devices"] }
 aravan-protocol = { path = "../protocol", features = ["testkit"] }
 data-encoding = "2"
+kessel-video = { path = "../../vendor/kessel-video", default-features = false }
 iroh-relay = { version = "1.7", default-features = false, features = ["server", "test-utils"] }
 proptest = "1"
 rusqlite = { version = "0.44", features = ["hooks"] }
@@ -46,6 +48,10 @@ required-features = ["testkit"]
 
 [[example]]
 name = "years"
+required-features = ["testkit"]
+
+[[example]]
+name = "cinema"
 required-features = ["testkit"]
 
 [[example]]

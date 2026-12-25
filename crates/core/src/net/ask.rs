@@ -4,13 +4,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use aravan_protocol::{Ask, BlobHash, MAX_ASK_BYTES, Pieces, Stock};
+use aravan_protocol::{Ask, BlobHash, DeviceId, MAX_ASK_BYTES, Pieces, Stock};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
 
 use super::hub::Hub;
-use super::{SessionEnd, blocking, frame};
+use super::{SessionEnd, blocking, frame, screen};
 use crate::journal::Journal;
 
 /// Questions of one peer that we answer at the same time. An honest one does
@@ -43,26 +43,35 @@ pub(super) async fn ask(
     Ok(answer.unwrap_or_default())
 }
 
-pub(super) async fn answer(hub: Arc<Hub>, connection: Connection) {
+pub(super) async fn answer(hub: Arc<Hub>, device: DeviceId, connection: Connection) {
     let turns = Arc::new(Semaphore::new(ANSWERS));
     loop {
         let turn = turns.clone().acquire_owned().await;
-        let Ok((send, recv)) = connection.accept_bi().await else {
+        let (Ok(turn), Ok((send, recv))) = (turn, connection.accept_bi().await) else {
             return;
         };
-        let hub = hub.clone();
-        tokio::spawn(async move {
-            let _turn = turn;
-            // The peer may stop reading in the middle.
-            let limit = hub.config.patience * 60;
-            let _ = timeout(limit, answer_one(&hub, send, recv)).await;
-        });
+        tokio::spawn(answer_one(hub.clone(), device, (send, recv), turn));
     }
 }
 
-async fn answer_one(hub: &Hub, mut send: SendStream, mut recv: RecvStream) -> Option<()> {
+async fn answer_one(
+    hub: Arc<Hub>,
+    device: DeviceId,
+    (send, mut recv): (SendStream, RecvStream),
+    turn: OwnedSemaphorePermit,
+) -> Option<()> {
     let question = timeout(hub.config.patience, frame::read(&mut recv, MAX_ASK_BYTES));
     let question = Ask::decode(&question.await.ok()?.ok()??)?;
+    if let Ask::Screen { take, codecs } = question {
+        screen::perform(hub, device, (send, recv), (take, codecs), turn).await;
+        return Some(());
+    }
+    // The peer may stop reading in the middle.
+    let limit = hub.config.patience * 60;
+    timeout(limit, give(&hub, question, send)).await.ok()?
+}
+
+async fn give(hub: &Hub, question: Ask, mut send: SendStream) -> Option<()> {
     let found = match question {
         Ask::Picture(hash) => {
             let find = move |journal: &mut Journal| journal.picture(&hash);
@@ -74,6 +83,7 @@ async fn answer_one(hub: &Hub, mut send: SendStream, mut recv: RecvStream) -> Op
             let _ = send.set_priority(FILE_PRIORITY);
             piece(hub, file, number).await
         }
+        // It is not one answer, but a whole conversation.
         Ask::Screen { .. } => return None,
     };
     let answer = found.unwrap_or_default();

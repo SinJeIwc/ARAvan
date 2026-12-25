@@ -8,6 +8,7 @@ pub mod journal;
 pub mod local;
 pub mod net;
 pub mod room;
+pub mod screen;
 pub mod search;
 pub mod store;
 #[cfg(test)]
@@ -41,6 +42,10 @@ pub enum CoreEvent {
     /// We are in a room, but something is wrong with a device. The other one
     /// works.
     SoundTrouble(sound::Trouble),
+    /// Someone has begun or stopped to watch our screen.
+    Viewers,
+    /// Our screen is not shown any more: the window has been closed.
+    ScreenEnded,
     PeerConnected(DeviceId),
     PeerDisconnected(DeviceId),
     /// This device does not count us as a member. Perhaps we were removed.

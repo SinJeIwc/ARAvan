@@ -15,6 +15,7 @@ use aravan_core::journal::Journal;
 use aravan_core::net::{
     How, JOIN_ALPN, JoinError, NetConfig, Network, Node, SYNC_ALPN, SessionEnd,
 };
+use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_core::store::{Store, Stored};
 use aravan_protocol::*;
@@ -60,6 +61,7 @@ impl Member {
             self.identity,
             "no files".into(),
             Arc::new(NoSound),
+            Screens::none(),
             config,
         )
         .await

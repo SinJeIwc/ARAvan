@@ -84,6 +84,7 @@ async fn group_with(file: Attachment, folder: &Path) -> (Node, Vec<Member>) {
         first.identity,
         folder.into(),
         Arc::new(NoSound),
+        Screens::none(),
         config,
     );
     (node.await.unwrap(), members)

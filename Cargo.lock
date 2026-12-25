@@ -412,6 +412,7 @@ dependencies = [
  "image",
  "iroh",
  "iroh-relay",
+ "kessel-video",
  "keyring",
  "proptest",
  "rusqlite",

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aravan-cli"));
@@ -62,6 +62,21 @@ impl Terminal {
         panic!("no «{text}» in {seen:#?}");
     }
 
+    /// Asks again and again, because news from friends takes a while to come.
+    fn asks_until(&mut self, question: &str, text: &str) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            self.enter(question);
+            let next = Duration::from_millis(300);
+            while let Ok(line) = self.lines.recv_timeout(next) {
+                if line.contains(text) {
+                    return;
+                }
+            }
+        }
+        panic!("no «{text}» after {question}");
+    }
+
     fn quit(mut self) {
         self.enter("/quit");
         assert!(self.process.wait().unwrap().success());
@@ -104,8 +119,7 @@ fn two_profiles_chat() {
     borya.wait_for("Аня: и тебе");
     borya.enter("/people");
     borya.wait_for("Аня, админ");
-    borya.enter("/peers");
-    borya.wait_for("Аня: напрямую");
+    borya.asks_until("/peers", "Аня: напрямую");
     borya.enter("/invite");
     borya.wait_for("только админ");
     borya.enter("/find ТЕБ");
@@ -203,18 +217,15 @@ fn friends_meet_in_a_voice_room() {
     borya.wait_for("Аня теперь в «болталка»");
     borya.enter("/mute");
     borya.wait_for("Тебя не слышно");
-    anya.enter("/rooms");
-    anya.wait_for("болталка: Аня, Боря (без микрофона)");
+    anya.asks_until("/rooms", "болталка: Аня, Боря (без микрофона)");
     borya.enter("/deaf");
     borya.wait_for("Ты никого не слышишь");
-    anya.enter("/rooms");
-    anya.wait_for("Боря (не слушает)");
+    anya.asks_until("/rooms", "Боря (не слушает)");
     borya.enter("/deaf");
     borya.wait_for("Ты снова слышишь");
     borya.enter("/mute");
     borya.wait_for("Тебя снова слышно");
-    anya.enter("/rooms");
-    anya.wait_for("болталка: Аня, Боря");
+    anya.asks_until("/rooms", "болталка: Аня, Боря");
 
     anya.enter("/volume Боря 50");
     anya.wait_for("Громкость Боря: 50%");

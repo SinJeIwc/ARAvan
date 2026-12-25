@@ -100,7 +100,8 @@ impl Files {
 pub(super) async fn tend(hub: Arc<Hub>) {
     let mut changed = hub.files.changed.subscribe();
     let mut sessions = hub.count_sessions();
-    let mut online = *sessions.borrow_and_update();
+    // Not just how many there are: one may have taken the place of another.
+    let mut online = hub.online();
     let mut downloads: JoinSet<Done> = JoinSet::new();
     let mut running: HashMap<BlobHash, (Wanted, AbortHandle)> = HashMap::new();
     // Until when not to try again.
@@ -140,7 +141,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         queue.retain(|file| !running.contains_key(&file.hash));
 
         loop {
-            if online > 0 {
+            if !online.is_empty() {
                 start(&hub, &mut queue, &paused, &mut running, &mut downloads);
             }
             let wake = paused.values().min().copied();
@@ -158,7 +159,11 @@ pub(super) async fn tend(hub: Arc<Hub>) {
                     let pause = match end {
                         Ok(End::Whole) => None,
                         Ok(End::More) => Some(patience / 2),
-                        Ok(End::Nobody) => Some(patience * 60),
+                        // Someone has come in the meantime.
+                        Ok(End::Nobody(asked)) if !hub.online().is_subset(&asked) => {
+                            Some(Duration::ZERO)
+                        }
+                        Ok(End::Nobody(_)) => Some(patience * 60),
                         // The disk is full, for example.
                         Err(e) => {
                             tracing::warn!("cannot keep a file: {e}");
@@ -173,9 +178,8 @@ pub(super) async fn tend(hub: Arc<Hub>) {
                     hub.emit(CoreEvent::File(file.hash));
                 }
                 Ok(()) = sessions.changed() => {
-                    let before = online;
-                    online = *sessions.borrow_and_update();
-                    if online > before {
+                    let before = std::mem::replace(&mut online, hub.online());
+                    if !online.is_subset(&before) {
                         // The new one may have everything.
                         paused.clear();
                     }

@@ -5,8 +5,12 @@ use std::path::{Path, PathBuf};
 use aravan_core::files::{Attached, Choice, Danger, FileState, MAX_AUTOMATIC};
 use image::{ImageFormat, RgbImage};
 
+use aravan_protocol::Ask;
 use sha2::Digest;
 
+use iroh::endpoint::SendStream;
+
+use super::voice::Stranger;
 use super::*;
 
 const MIB: usize = 1024 * 1024;
@@ -336,4 +340,80 @@ async fn empty_file_comes_too() {
     send(&anya, vec![write(dir.path(), "пусто.txt", b"")]).await;
     eventually("the message", || async { files(&borya).await.len() == 1 }).await;
     arrives(&borya, files(&borya).await[0].hash).await;
+}
+
+/// Waits until she asks what he has of a file.
+async fn question(borya: &Stranger) -> SendStream {
+    let asked = async {
+        loop {
+            let (send, mut recv) = borya.connection.accept_bi().await.unwrap();
+            let mut len = [0; 4];
+            recv.read_exact(&mut len).await.unwrap();
+            let mut ask = vec![0; u32::from_le_bytes(len) as usize];
+            recv.read_exact(&mut ask).await.unwrap();
+            if let Some(Ask::Stock(_)) = Ask::decode(&ask) {
+                return send;
+            }
+        }
+    };
+    let asked = tokio::time::timeout(Duration::from_secs(5), asked).await;
+    asked.expect("she does not ask")
+}
+
+async fn has_nothing(mut question: SendStream) {
+    question.write_all(&0u32.to_le_bytes()).await.unwrap();
+    question.finish().unwrap();
+}
+
+/// A film that Anya wants to have, and Boris, who has lost it.
+async fn lost_film() -> (Vec<super::voice::Friend>, Stranger, BlobHash) {
+    let mut all = super::voice::friends(&["Аня", "Боря"]).await;
+    let borya = all.pop().unwrap();
+    let anya = &all[0].core;
+    let dir = tempfile::tempdir().unwrap();
+    let film = write(dir.path(), "кино.mkv", &noise(26 * MIB, 3));
+    send(&borya.core, vec![film]).await;
+    eventually("the message", || async { files(anya).await.len() == 1 }).await;
+    let film = files(anya).await[0].hash;
+    let borya = Stranger::instead_of(borya, anya).await;
+    anya.choose_file(film, Choice::Keep).await.unwrap();
+    (all, borya, film)
+}
+
+/// She looks through all files again, and for a moment sees nothing else.
+async fn keep_busy(anya: &Core, film: BlobHash) {
+    for _ in 0..2 {
+        anya.choose_file(film, Choice::Keep).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// The number of friends stays the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_calls_again_is_asked_again() {
+    let (all, mut borya, film) = lost_film().await;
+    let anya = &all[0].core;
+    for _ in 0..3 {
+        has_nothing(question(&borya).await).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        keep_busy(anya, film).await;
+        borya = borya.calls_again(anya).await;
+    }
+    question(&borya).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_comes_when_the_others_had_nothing_is_asked() {
+    let (all, mut borya, film) = lost_film().await;
+    let anya = &all[0].core;
+    // What she sees first is chance.
+    for _ in 0..8 {
+        let question = question(&borya).await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        keep_busy(anya, film).await;
+        has_nothing(question).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        borya = borya.calls_again(anya).await;
+    }
+    question(&borya).await;
 }

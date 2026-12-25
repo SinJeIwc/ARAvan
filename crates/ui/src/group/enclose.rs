@@ -25,10 +25,17 @@ use crate::words::files as say;
 
 #[derive(Clone)]
 pub struct Attachment {
-    pub what: Enclosure,
+    what: What,
     name: SharedString,
     /// For those pictures that are not too large to look into.
     picture: Option<Arc<RenderImage>>,
+}
+
+#[derive(Clone)]
+enum What {
+    Ready(Enclosure),
+    /// A picture of this number, which is still being made.
+    Coming(u64),
 }
 
 impl Attachment {
@@ -36,16 +43,27 @@ impl Attachment {
         let name = path.file_name().unwrap_or(path.as_os_str());
         Attachment {
             name: name.to_string_lossy().into_owned().into(),
-            what: Enclosure::File(path),
+            what: What::Ready(Enclosure::File(path)),
             picture: None,
         }
     }
 
     fn path(&self) -> Option<&Path> {
         match &self.what {
-            Enclosure::File(path) => Some(path),
-            Enclosure::Snapshot { .. } => None,
+            What::Ready(Enclosure::File(path)) => Some(path),
+            _ => None,
         }
+    }
+
+    pub fn ready(&self) -> Option<Enclosure> {
+        match &self.what {
+            What::Ready(what) => Some(what.clone()),
+            What::Coming(_) => None,
+        }
+    }
+
+    pub fn is_coming(&self, picture: u64) -> bool {
+        matches!(self.what, What::Coming(number) if number == picture)
     }
 }
 
@@ -138,7 +156,7 @@ impl GroupScreen {
                     continue;
                 };
                 let told = screen.update(cx, |screen, cx| {
-                    for file in screen.composer.all_files() {
+                    for file in screen.composer.all_files().flatten() {
                         if file.path() == Some(&path) {
                             file.picture = Some(picture.clone());
                         }
@@ -211,31 +229,67 @@ impl GroupScreen {
             _ => None,
         });
         let Some(image) = image else { return false };
-        let name = say::snapshot(&ZonedDateTime::now());
+        let number = self.composer.number();
+        let coming = Attachment {
+            what: What::Coming(number),
+            name: say::snapshot(&ZonedDateTime::now()).into(),
+            picture: None,
+        };
+        // It may be sent before it is ready.
+        self.attach(channel, vec![coming], window, cx);
         let reading = cx
             .background_executor()
             .spawn(async move { snapshot(&image) });
         cx.spawn_in(window, async move |screen, cx| {
             let read = reading.await;
             let _ = screen.update_in(cx, |screen, window, cx| match read {
-                Ok((png, picture)) => {
-                    let snapshot = Attachment {
-                        name: name.clone().into(),
-                        what: Enclosure::Snapshot {
-                            name,
-                            png: png.into(),
-                        },
-                        picture: Some(picture),
-                    };
-                    screen.attach(channel, vec![snapshot], window, cx);
-                }
-                Err(why) => {
-                    window.push_notification(Notification::error(files::sorry(why)), cx);
-                }
+                Ok((png, picture)) => screen.snapshot_is_ready(number, &png.into(), &picture, cx),
+                Err(why) => screen.lose_snapshot(number, files::sorry(why), window, cx),
             });
         })
         .detach();
         true
+    }
+
+    fn snapshot_is_ready(
+        &mut self,
+        number: u64,
+        png: &Arc<[u8]>,
+        picture: &Arc<RenderImage>,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self.composer.waits_for(number);
+        for file in self.composer.all_files().flatten() {
+            if file.is_coming(number) {
+                file.what = What::Ready(Enclosure::Snapshot {
+                    name: file.name.to_string(),
+                    png: png.clone(),
+                });
+                file.picture = Some(picture.clone());
+            }
+        }
+        if let Some(draft) = waiting {
+            self.send_when_ready(draft);
+        }
+        cx.notify();
+    }
+
+    fn lose_snapshot(
+        &mut self,
+        number: u64,
+        why: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = self.composer.waits_for(number);
+        for files in self.composer.all_files() {
+            files.retain(|file| !file.is_coming(number));
+        }
+        match waiting {
+            Some(draft) => self.not_sent(draft, why.into(), window, cx),
+            None => window.push_notification(Notification::error(why), cx),
+        }
+        cx.notify();
     }
 
     /// What is attached already, over the field.

@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use aravan_protocol::ChannelId;
 use aravan_ui::link::{Command, Enclosure, Update};
-use common::{Desk, channel_id, id, open_group, said};
+use common::{Desk, channel_id, id, notices, open_group, said};
 use gpui_kit::component::input::Paste;
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     ClipboardEntry, ClipboardItem, ElementId, ExternalPaths, FileDropEvent, Image, ImageFormat,
     TestAppContext, VisualTestContext,
@@ -73,13 +74,6 @@ fn files(names: &[&str]) -> ClipboardEntry {
 
 fn nth(kind: &'static str, at: usize) -> ElementId {
     (kind, at).into()
-}
-
-fn notices(desk: &mut Desk) -> usize {
-    desk.at(|window, cx| {
-        use gpui_kit::component::WindowExt as _;
-        window.notifications(cx).len()
-    })
 }
 
 /// The names over the field.
@@ -171,6 +165,99 @@ fn refused_files_come_back(cx: &mut TestAppContext) {
     assert!(waiting(&mut desk).is_empty());
 }
 
+fn fail(desk: &mut Desk, draft: u64) {
+    desk.hear(Update::Failed {
+        draft: Some(draft),
+        text: "На диске нет места".into(),
+    });
+}
+
+/// The film fails while an old message is being corrected.
+fn fail_while_correcting(cx: &mut TestAppContext, is_elsewhere: bool) {
+    let mut desk = open_group(cx);
+    let old = said(common::ME, 0, "превет");
+    let film = said(common::BORYA, 5, "а фильм?");
+    desk.page(1, vec![old.clone(), film.clone()], true);
+    desk.hover(id("message", film.id.0));
+    desk.click(id("reply", film.id.0));
+    desk.write("смотри");
+    drop_on_the_talk(&mut desk, &["C:/фильм.mkv"]);
+    desk.press("enter");
+    let (_, draft, ..) = sent(&mut desk);
+    desk.press("up");
+    desk.write("!");
+    assert_eq!(desk.field(), "превет!");
+    if is_elsewhere {
+        desk.click(id("channel", [2; 32]));
+    }
+    fail(&mut desk, draft);
+    assert_eq!(notices(&mut desk), 1);
+    if is_elsewhere {
+        desk.click(id("channel", [1; 32]));
+        desk.page(1, vec![old.clone(), film.clone()], true);
+        desk.orders();
+    }
+    assert_eq!(desk.field(), "превет!");
+    assert!(desk.sees_label("Исправляешь сообщение"));
+    desk.press("enter");
+    let corrected = desk.orders().into_iter().find_map(|order| match order {
+        Command::Edit { id, text, .. } => Some((id, text)),
+        Command::Send { .. } => panic!("a new message instead"),
+        _ => None,
+    });
+    assert!(corrected == Some((old.id, "превет!".into())));
+    assert_eq!(desk.field(), "смотри");
+    assert!(desk.sees_label("Отвечаешь: Боря"));
+    assert_eq!(waiting(&mut desk), ["фильм.mkv"]);
+}
+
+#[gpui_kit::test]
+fn correction_and_draft_survive_a_failure(cx: &mut TestAppContext) {
+    fail_while_correcting(cx, false);
+}
+
+#[gpui_kit::test]
+fn correction_left_in_a_channel_survives_a_failure(cx: &mut TestAppContext) {
+    fail_while_correcting(cx, true);
+}
+
+#[gpui_kit::test]
+fn failed_correction_does_not_push_out_the_next_one(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let messages = vec![said(common::ME, 0, "раз"), said(common::ME, 5, "два")];
+    desk.page(1, messages.clone(), true);
+    desk.click_label("Сообщение");
+    desk.write("черновик");
+    let edit = |desk: &mut Desk, n: usize| {
+        let message = messages[n].id.0;
+        desk.hover(id("message", message));
+        desk.click(id("more", message));
+        desk.click_label("Исправить");
+        desk.write("!");
+    };
+    edit(&mut desk, 0);
+    desk.press("enter");
+    let draft = desk.orders().into_iter().find_map(|order| match order {
+        Command::Edit { draft, .. } => Some(draft),
+        _ => None,
+    });
+    edit(&mut desk, 1);
+    fail(&mut desk, draft.unwrap());
+    let mut corrected = vec![];
+    for _ in 0..2 {
+        corrected.push(desk.field());
+        desk.press("enter");
+    }
+    corrected.sort();
+    assert_eq!(corrected, ["два!", "раз!"]);
+    let is_edit = |order: &Command| matches!(order, Command::Edit { .. });
+    assert_eq!(
+        desk.orders().iter().filter(|order| is_edit(order)).count(),
+        2
+    );
+    assert_eq!(desk.field(), "черновик");
+}
+
 #[gpui_kit::test]
 fn eleventh_file_is_refused(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
@@ -232,6 +319,51 @@ fn pasted_picture_becomes_a_snapshot(cx: &mut TestAppContext) {
     paste(&mut desk, copied(ImageFormat::Png, b"not a picture".into()));
     assert!(waiting(&mut desk).is_empty());
     assert_eq!(notices(&mut desk), 1);
+}
+
+/// A picture of a large screen is not ready at once.
+fn paste_and_send_at_once(desk: &mut Desk, bytes: Vec<u8>) {
+    let image = Image::from_bytes(ImageFormat::Png, bytes);
+    desk.at(|window, cx| {
+        window.input("смотри", cx);
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(image)],
+        });
+    });
+    desk.meanwhile(|window, cx| window.dispatch_action(Box::new(Paste), cx));
+    desk.meanwhile(|window, cx| window.press("enter", cx));
+}
+
+#[gpui_kit::test]
+fn message_waits_for_its_snapshot(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    paste_and_send_at_once(&mut desk, picture(image::ImageFormat::Png));
+    let (channel, draft, text, files) = sent(&mut desk);
+    assert!(channel == channel_id(1));
+    assert_eq!(text, "смотри");
+    let [Enclosure::Snapshot { png, .. }] = &files[..] else {
+        panic!("without the picture");
+    };
+    assert!(image::load_from_memory(png).is_ok());
+    assert!(desk.field().is_empty() && waiting(&mut desk).is_empty());
+    assert!(desk.orders().is_empty(), "sent once");
+    // It can still come back.
+    fail(&mut desk, draft);
+    assert_eq!(desk.field(), "смотри");
+    assert_eq!(waiting(&mut desk).len(), 1);
+}
+
+#[gpui_kit::test]
+fn message_comes_back_without_a_broken_snapshot(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click_label("Сообщение");
+    paste_and_send_at_once(&mut desk, b"not a picture".into());
+    desk.settle();
+    assert!(desk.orders().is_empty(), "the words alone make no sense");
+    assert_eq!(desk.field(), "смотри");
+    assert!(waiting(&mut desk).is_empty());
+    assert!(!desk.sees_label("Готовлю файлы"));
 }
 
 #[gpui_kit::test]

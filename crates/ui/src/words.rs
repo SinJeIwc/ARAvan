@@ -369,6 +369,16 @@ pub fn write_to(channel: &str) -> String {
     format!("Написать в «{channel}»")
 }
 
+/// `why` is a sentence.
+pub fn waits_in(channel: &str, why: &str) -> String {
+    format!("Сообщение не ушло и ждёт тебя в канале «{channel}». {why}")
+}
+
+/// The same while another one is being corrected.
+pub fn waits_for_the_end(why: &str) -> String {
+    format!("Сообщение не ушло. Оно вернётся, когда закончишь исправлять это. {why}")
+}
+
 pub fn replying_to(name: &str) -> String {
     format!("Отвечаешь: {name}")
 }

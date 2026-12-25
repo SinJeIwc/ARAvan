@@ -8,8 +8,8 @@ use aravan_protocol::EventId;
 use aravan_ui::link::{Avatar, Command, Group, Message, Part, Question, Update};
 use aravan_ui::look::{self, Talk};
 use common::{
-    BORYA, Desk, ME, channel_id, group, id, many, open, open_group, person, row, said, scroll, top,
-    unread, user,
+    BORYA, Desk, ME, channel_id, group, id, many, notices, open, open_group, person, row, said,
+    scroll, top, unread, user,
 };
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{TestAppContext, point, px};
@@ -123,6 +123,7 @@ fn failed_message_waits_in_its_channel(cx: &mut TestAppContext) {
         text: "Диск заполнен".into(),
     });
     assert_eq!(desk.field(), "");
+    assert_eq!(notices(&mut desk), 1, "somebody has to tell");
     desk.click(id("channel", [1; 32]));
     assert_eq!(desk.field(), "важное");
 }

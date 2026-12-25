@@ -3,7 +3,7 @@
 //! computer only.
 
 use std::fs::{self, File};
-use std::io::{self, Read as _};
+use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -47,7 +47,11 @@ fn replace(file: &Path, with: &[u8]) -> io::Result<()> {
         fs::create_dir_all(folder)?;
     }
     let new = file.with_added_extension("new");
-    fs::write(&new, with)?;
+    let mut written = File::create(&new)?;
+    written.write_all(with)?;
+    // Otherwise the name may reach the disk before what is in the file.
+    written.sync_all()?;
+    drop(written);
     fs::rename(new, file)
 }
 

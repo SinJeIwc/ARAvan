@@ -14,6 +14,7 @@ mod place;
 mod scenery;
 mod veil;
 mod view;
+mod vista;
 mod weather;
 
 use gpui_kit::{Hsla, Rgba, rgb};
@@ -25,6 +26,7 @@ pub use caravan::{Walker, rug};
 pub use hour::Hour;
 pub use place::{Place, Weather};
 pub use view::Landscape;
+pub use vista::{Vista, round_corners};
 
 /// From the farthest hills to the ground under the feet.
 pub const LAYERS: usize = 5;

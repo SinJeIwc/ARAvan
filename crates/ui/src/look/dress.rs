@@ -79,6 +79,17 @@ pub fn overlook(place: Place, hour: Hour, cx: &mut App) {
     }
 }
 
+pub fn outside(cx: &App) -> (Place, Hour) {
+    cx.global::<Wardrobe>().outside
+}
+
+/// What a main colour looks like, and `None` is the one of the sky.
+pub fn painted(accent: Option<u32>, cx: &App) -> Hsla {
+    let (place, hour) = outside(cx);
+    let own = accent.map(|accent| rgb(accent).into());
+    own.unwrap_or_else(|| Scene::new(place, hour).accents()[usize::from(is_light(cx))])
+}
+
 /// The person has switched the whole computer to light or to dark.
 pub fn system_is(appearance: WindowAppearance, cx: &mut App) {
     let before = is_light(cx);

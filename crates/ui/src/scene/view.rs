@@ -282,7 +282,8 @@ impl Render for Landscape {
                 };
                 let this = this.read(cx);
                 let veil = Veil::over(&this.scene, this.words(rem, &easel));
-                paint::sky(&this.scene, &veil, this.time, &mut easel);
+                paint::sky(&this.scene, this.time, &mut easel);
+                paint::sun(&this.scene.sun(), &this.scene, &veil, &mut easel);
                 for fall in &this.falls {
                     if fall.weather() == Weather::Rain {
                         paint::clouds(fall.strength(), &this.scene, &mut easel);

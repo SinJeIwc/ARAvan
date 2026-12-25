@@ -9,6 +9,7 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     Extra,
     [
+        Download,
         ImageOff,
         ImagePlus,
         KeyRound,

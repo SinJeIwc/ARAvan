@@ -70,6 +70,12 @@ impl Desk<'_> {
         done.unwrap()
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        self.cx
+            .simulate_window_resize(self.window, size(px(width), px(height)));
+        self.at(|_, _| ());
+    }
+
     pub fn hear(&mut self, update: Update) {
         assert!(self.updates.send(update).is_ok());
         self.at(|_, _| ());

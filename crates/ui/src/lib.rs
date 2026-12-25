@@ -8,6 +8,7 @@ pub mod look;
 pub mod motion;
 pub mod scene;
 mod secret;
+mod tune;
 mod welcome;
 mod window;
 pub mod words;

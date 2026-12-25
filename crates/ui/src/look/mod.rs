@@ -7,12 +7,12 @@ pub mod face;
 mod icons;
 mod taste;
 
-use gpui_kit::component::Theme;
-use gpui_kit::{App, Hsla, Rems, rems};
+use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::{App, BoxShadow, Hsla, Rems, black, point, px, rems};
 
-pub use dress::{Air, air, mine, overlook, system_is};
+pub use dress::{Air, air, mine, outside, overlook, painted, system_is};
 pub use icons::Icons;
-pub use taste::{GLASS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
+pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
 
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {
@@ -37,6 +37,18 @@ impl Look for Theme {
 
     fn faint(&self) -> Hsla {
         self.foreground.opacity(dress::faint(self.is_dark()))
+    }
+}
+
+/// Under what lies over the sheet.
+pub fn shade(cx: &App) -> BoxShadow {
+    let dark = if cx.theme().is_dark() { 0.6 } else { 0.22 };
+    BoxShadow {
+        color: black().opacity(dark),
+        offset: point(px(0.), px(4.)),
+        blur_radius: px(28.),
+        spread_radius: px(0.),
+        inset: false,
     }
 }
 

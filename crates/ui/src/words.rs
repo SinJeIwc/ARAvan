@@ -80,7 +80,6 @@ pub mod group {
     pub const REMOVE_PICTURE: &str = "Убрать аву";
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
-    pub const THEME: &str = "Тема…";
     pub const DEVICE: &str = "Войти на другом компьютере";
     pub const PHRASE: &str = "Мои 24 слова";
 
@@ -93,18 +92,112 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
-pub mod theme {
-    pub const TITLE: &str = "Тема";
-    pub const GLOW: &str = "Сияние";
-    pub const DAY: &str = "День";
-    pub const MIDNIGHT: &str = "Полночь";
-    pub const HEARTH: &str = "Камин";
-    pub const SYSTEM: &str = "Как в системе";
-    pub const SYSTEM_ABOUT: &str = "Светлая или тёмная, как настроен компьютер";
-}
-
+/// The panel where a person makes the window their own.
 pub mod look {
-    pub const NOT_KEPT: &str = "ÐÐµ Ð¿Ð¾Ð»ÑÑÐ¸Ð»Ð¾ÑÑ Ð·Ð°Ð¿Ð¾Ð¼Ð½Ð¸ÑÑ Ð²Ð¸Ð´ Ð¾ÐºÐ½Ð°.";
+    use crate::look::{Sheet, Talk};
+    use crate::motion::Motion;
+    use crate::scene::{Hour, Place, Weather};
+
+    pub const TITLE: &str = "Вид";
+    pub const CLOSE: &str = "Закрыть";
+    pub const MY_WINDOW: &str = "Моё окно";
+    pub const MOTION: &str = "Движение";
+
+    pub const PLACE: &str = "Место за окном";
+    pub const HOUR: &str = "Который там час";
+    pub const WEATHER: &str = "Погода";
+    pub const SHEET: &str = "Лист";
+    pub const DENSE: &str = "Плотность";
+    pub const ROUND: &str = "Скругление";
+    pub const TEXT: &str = "Размер текста";
+    pub const ACCENT: &str = "Главный цвет";
+    pub const OWN_COLOUR: &str = "Свой цвет";
+    pub const TALK: &str = "Сообщения";
+    pub const HOW_MUCH: &str = "Сколько движения";
+    pub const RESTS: &str =
+        "Когда ты смотришь в другое окно, всё замирает само и не тратит компьютер.";
+    pub const SYSTEM_STILL: &str =
+        "В настройках компьютера анимации выключены, поэтому и здесь всё стоит на месте.";
+
+    pub const THEME: &str = "Своя тема";
+    pub const THEME_ABOUT: &str = "Всё, что выбрано здесь, можно сохранить в файл и отдать другу. Он откроет его и увидит \
+         такое же окно.";
+    pub const SAVE: &str = "Сохранить";
+    pub const OPEN: &str = "Открыть";
+    pub const FILE: &str = "моё окно";
+    pub const NOT_A_LOOK: &str = "Это не похоже на вид окна.";
+    pub const NOT_SAVED: &str = "Не получилось сохранить файл.";
+    pub const NOT_KEPT: &str = "Не получилось запомнить вид окна.";
+
+    pub fn place(place: Option<Place>) -> &'static str {
+        match place {
+            None => "У каждого канала своё",
+            Some(Place::Dunes) => "Барханы",
+            Some(Place::Peaks) => "Горы",
+            Some(Place::Forest) => "Лес",
+            Some(Place::Sea) => "Море",
+            Some(Place::Steppe) => "Степь",
+        }
+    }
+
+    pub fn hour(hour: Option<Hour>) -> &'static str {
+        match hour {
+            None => "По часам",
+            Some(Hour::Morning) => "Утро",
+            Some(Hour::Day) => "День",
+            Some(Hour::Evening) => "Вечер",
+            Some(Hour::Night) => "Ночь",
+        }
+    }
+
+    pub fn weather(weather: Option<Weather>) -> &'static str {
+        match weather {
+            None => "Как у места",
+            Some(Weather::Clear) => "Ясно",
+            Some(Weather::Snow) => "Снег",
+            Some(Weather::Rain) => "Дождь",
+            Some(Weather::Fireflies) => "Светлячки",
+            Some(Weather::Petals) => "Лепестки",
+            Some(Weather::Embers) => "Искры",
+        }
+    }
+
+    pub fn sheet(sheet: Sheet) -> &'static str {
+        match sheet {
+            Sheet::Dark => "Тёмный",
+            Sheet::Light => "Светлый",
+            Sheet::System => "Как в системе",
+        }
+    }
+
+    pub fn talk(talk: Talk) -> &'static str {
+        match talk {
+            Talk::Roomy => "Просторно",
+            Talk::Dense => "Плотно",
+            Talk::Bubbles => "Пузыри",
+        }
+    }
+
+    pub fn motion(motion: Motion) -> &'static str {
+        match motion {
+            Motion::All => "Всё",
+            Motion::Calm => "Спокойно",
+            Motion::Still => "Без него",
+        }
+    }
+
+    pub fn motion_about(motion: Motion) -> &'static str {
+        match motion {
+            Motion::All => "Караван идёт, погода летит, а новое появляется с прыжком.",
+            Motion::Calm => "Караван едва идёт, и ничего не прыгает.",
+            Motion::Still => "Пейзаж стоит, как картина.",
+        }
+    }
+
+    /// `None` is the one of the sky.
+    pub fn paint(accent: Option<u32>) -> String {
+        accent.map_or_else(|| "Взять с неба".into(), |accent| format!("#{accent:06x}"))
+    }
 }
 
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";

@@ -16,6 +16,11 @@ pub const GLASS: RangeInclusive<u8> = 70..=100;
 pub const RADIUS: RangeInclusive<u8> = 0..=24;
 pub const TEXT: RangeInclusive<u8> = 13..=18;
 
+/// Main colours to begin with. Any other one will do as well.
+pub const PAINTS: [u32; 7] = [
+    0xff7a59, 0xffc145, 0x5fd38d, 0x3fc1c9, 0x5b8cff, 0xa97bff, 0xff7eb6,
+];
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Taste {
@@ -80,18 +85,28 @@ impl Default for Taste {
 impl Taste {
     /// Whatever is not clear stays as it is by default, the rest is taken.
     pub fn from_json(text: &str) -> Taste {
+        Taste::shared(text).unwrap_or_default()
+    }
+
+    /// The same, but `None` if it is not a taste at all.
+    pub fn shared(text: &str) -> Option<Taste> {
         let text = text.trim_start_matches('\u{feff}');
-        let Ok(Value::Object(saved)) = serde_json::from_str(text) else {
-            return Taste::default();
+        let saved: Map<String, Value> = serde_json::from_str(text).ok()?;
+        let Ok(Value::Object(known)) = serde_json::to_value(Taste::default()) else {
+            return None;
         };
         let mut clear = Map::new();
-        for (name, value) in saved {
+        for (name, value) in saved
+            .into_iter()
+            .filter(|(name, _)| known.contains_key(name))
+        {
             clear.insert(name.clone(), value);
             if Taste::deserialize(&clear).is_err() {
                 clear.remove(&name);
             }
         }
-        Taste::deserialize(&clear).unwrap_or_default().fitted()
+        let taste = Taste::deserialize(&clear).ok()?.fitted();
+        (!clear.is_empty()).then_some(taste)
     }
 
     pub fn to_json(&self) -> String {

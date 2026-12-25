@@ -138,7 +138,7 @@ fn is_read(on: Hsla) -> bool {
 }
 
 /// Of the same colour, but as dark as a night.
-fn deep(colour: Hsla) -> Hsla {
+pub(super) fn deep(colour: Hsla) -> Hsla {
     let mut deep = Hsla {
         s: colour.s.max(0.5),
         l: 0.6,

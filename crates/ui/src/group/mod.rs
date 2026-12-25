@@ -11,22 +11,31 @@ mod text;
 use std::collections::HashMap;
 
 use aravan_protocol::{ChannelId, UserId};
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, ElementId, Entity, ListAlignment, SharedString, Subscription, Window, px};
+use gpui_kit::{
+    Context, ElementId, Entity, Focusable as _, ListAlignment, Rems, SharedString, StyleRefinement,
+    Subscription, Window, div, px,
+};
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::composer::Composer;
 use self::faces::Faces;
 use self::feed::{Change, Feed};
 use crate::link::{Channel, Command, Group, Person, Update};
-use crate::look::{GAP, Look, dp};
+use crate::look::{self, GAP, Look, dp};
 use crate::scene::{Landscape, Walker, rug};
 use crate::secret::Secret;
+use crate::tune::{self, Tune};
 use crate::words;
+
+/// In a narrower window the panel lies over the messages.
+const ROOMY: Rems = Rems(1080. / 15.);
 
 pub struct GroupScreen {
     commands: UnboundedSender<Command>,
@@ -41,6 +50,7 @@ pub struct GroupScreen {
     /// The channel whose end the person has before their eyes.
     seen: Option<ChannelId>,
     secret: Option<Entity<Secret>>,
+    tune: Option<Entity<Tune>>,
     /// `None` where it cannot be changed.
     autostart: Option<bool>,
     _watching: Vec<Subscription>,
@@ -86,6 +96,7 @@ impl GroupScreen {
             composer,
             seen: None,
             secret: None,
+            tune: None,
             autostart: None,
             _watching: watching,
             #[cfg(test)]
@@ -109,6 +120,28 @@ impl GroupScreen {
         let all = &self.group.channels;
         let at = all.iter().position(|channel| channel.id == id)?;
         Some((id, at))
+    }
+
+    fn toggle_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tune.is_some() {
+            return self.close_tune(window, cx);
+        }
+        let tune = cx.new(|cx| Tune::new(window, cx));
+        cx.subscribe_in(&tune, window, |this, _, _: &tune::Close, window, cx| {
+            this.close_tune(window, cx);
+        })
+        .detach();
+        window.focus(&tune.focus_handle(cx), cx);
+        self.tune = Some(tune);
+        cx.notify();
+    }
+
+    fn close_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tune = None;
+        self.composer
+            .field()
+            .update(cx, |field, cx| field.focus(window, cx));
+        cx.notify();
     }
 
     fn send(&self, command: Command) {
@@ -290,6 +323,8 @@ impl Render for GroupScreen {
         self.load_older(cx);
         let round = cx.theme().radius_lg;
         let chat = v_flex()
+            .id("chat")
+            .test_support()
             .flex_1()
             .min_w_0()
             .rounded_t(round)
@@ -298,13 +333,38 @@ impl Render for GroupScreen {
             .child(self.header(cx))
             .child(self.messages(window, cx))
             .child(self.composer(cx));
+        let wide = window.viewport_size().width > ROOMY.to_pixels(window.rem_size());
+        let tune = self.tune.clone().map(|tune| {
+            let panel = div().h_full().w(dp(tune::WIDTH)).flex_none();
+            // The cursor in the field blinks, and the pictures in the panel
+            // need not be drawn anew for that.
+            let panel = panel.child(tune.cached(StyleRefinement::default().size_full()));
+            match wide {
+                true => panel,
+                false => panel
+                    .absolute()
+                    .right(GAP)
+                    .top_0()
+                    .bottom_0()
+                    .rounded_t(round)
+                    .shadow(vec![look::shade(cx)]),
+            }
+        });
         h_flex()
+            .relative()
+            .on_action(
+                cx.listener(|this, _: &Escape, window, cx| match this.tune.is_some() {
+                    true => this.close_tune(window, cx),
+                    false => cx.propagate(),
+                }),
+            )
             .size_full()
             .items_stretch()
             .gap(GAP)
             .px(GAP)
             .child(self.sidebar(cx).w(dp(232.)).flex_none())
             .child(chat)
+            .children(tune)
     }
 }
 

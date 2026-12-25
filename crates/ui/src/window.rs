@@ -62,7 +62,10 @@ impl AppWindow {
             look::system_is(window.appearance(), cx);
         });
         let taste = look::taste(cx).clone();
-        let (place, hour) = (taste.place.unwrap_or(START), taste.hour.unwrap_or(hour()));
+        let (place, hour) = (
+            taste.place.unwrap_or(START),
+            taste.hour.unwrap_or_else(Hour::now),
+        );
         look::overlook(place, hour, cx);
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
         landscape.update(cx, |landscape, cx| {
@@ -180,7 +183,10 @@ impl AppWindow {
         let forward = stop >= self.stop;
         self.stop = stop;
         let place = channel.map_or(START, |(channel, _)| Place::of(&channel));
-        let (place, hour) = (taste.place.unwrap_or(place), taste.hour.unwrap_or(hour()));
+        let (place, hour) = (
+            taste.place.unwrap_or(place),
+            taste.hour.unwrap_or_else(Hour::now),
+        );
         look::overlook(place, hour, cx);
         self.landscape.update(cx, |landscape, cx| {
             landscape.go(place, forward, cx);
@@ -276,10 +282,6 @@ impl Render for AppWindow {
     }
 }
 
-fn hour() -> Hour {
-    Hour::at(jiff::ZonedDateTime::now().hour())
-}
-
 #[cfg(test)]
 mod tests {
     use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
@@ -317,7 +319,7 @@ mod tests {
         let landscape = |cx: &mut TestAppContext| {
             root.read_with(cx, |root, cx| root.landscape.read(cx).order(cx))
         };
-        let clock = hour();
+        let clock = Hour::now();
         assert_eq!(
             landscape(cx),
             (Place::Forest, clock, Weather::Fireflies, Motion::All)

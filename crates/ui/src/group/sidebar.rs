@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, App, Bounds, Context, Div, ExternalPaths, FontWeight, Pixels, SharedString, Window,
@@ -209,6 +209,13 @@ impl GroupScreen {
         let screen = cx.weak_entity();
         let label: SharedString = format!("{}: {name}", say::ME).into();
         let air = look::air(cx);
+        let gear = Button::new("tune")
+            .custom(air.button(cx))
+            .icon(IconName::Settings)
+            .tooltip(words::look::TITLE)
+            .selected(self.tune.is_some())
+            .size(dp(38.))
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_tune(window, cx)));
         let button = Button::new("myself")
             .custom(air.button(cx).foreground(air.text))
             .accessibility_label(label)
@@ -228,8 +235,7 @@ impl GroupScreen {
                             .truncate()
                             .font_weight(FontWeight(600.))
                             .child(name),
-                    )
-                    .child(Icon::from(IconName::Settings).text_color(air.faint)),
+                    ),
             )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let item = |label: &'static str,
@@ -275,10 +281,12 @@ impl GroupScreen {
                     menu.separator().item(item)
                 })
             });
-        div()
+        h_flex()
             .id("drop-picture")
             .flex_none()
             .w_full()
+            .gap(dp(4.))
+            .pr(dp(4.))
             .rounded(cx.theme().radius)
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(air.accent.opacity(0.25)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
@@ -286,6 +294,7 @@ impl GroupScreen {
                     this.set_picture(file.clone(), window, cx);
                 }
             }))
-            .child(button)
+            .child(div().flex_1().min_w_0().child(button))
+            .child(gear)
     }
 }

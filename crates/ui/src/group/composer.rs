@@ -310,9 +310,10 @@ impl GroupScreen {
             .child(send);
         v_flex()
             .flex_none()
-            .mx(dp(14.))
-            .mb(dp(14.))
-            .rounded(dp(12.))
+            .mx(dp(16.))
+            .mb(dp(16.))
+            .mt(dp(4.))
+            .rounded(cx.theme().radius)
             .bg(cx.theme().faint().opacity(0.07))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
                 if this.edit_last(window, cx) {

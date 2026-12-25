@@ -24,6 +24,10 @@ impl Hour {
         }
     }
 
+    pub fn now() -> Hour {
+        Hour::at(jiff::ZonedDateTime::now().hour())
+    }
+
     pub(super) fn light(self) -> &'static Light {
         &LIGHT[self as usize]
     }

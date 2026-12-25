@@ -217,6 +217,11 @@ pub(crate) fn decode(
     if decoder.total_bytes() > MAX_FILE_MEMORY {
         return Err(Unfit::TooLarge);
     }
+    // A GIF may have no width, and there is no way to cut or scale that.
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return Err(Unfit::NotAPicture);
+    }
     // Phones store photos lying on their side and say how to turn them.
     let orientation = decoder.orientation().map_err(unfit)?;
     let mut picture = DynamicImage::from_decoder(decoder).map_err(unfit)?;
@@ -407,6 +412,29 @@ pub(crate) mod tests {
         assert_eq!(size(1, 1), (1, 1));
         assert!(in_chat(&bomb(9_000), [1. / 3., 4.]).is_none());
         assert!(super::film(&bomb(9_000)).is_none());
+    }
+
+    /// Its only frame has a dot, but the picture itself has no width or height.
+    fn empty_gif(width: u8, height: u8) -> Vec<u8> {
+        let mut gif = b"GIF89a".to_vec();
+        gif.extend([width, 0, height, 0, 0x80, 0, 0]);
+        gif.extend([200, 90, 40, 0, 0, 0]);
+        gif.extend([0x2c, 0, 0, 0, 0, 1, 0, 1, 0, 0]);
+        gif.extend([2, 2, 0x44, 1, 0, 0x3b]);
+        gif
+    }
+
+    #[test]
+    fn picture_without_a_side_is_not_a_picture() {
+        assert!(open(&empty_gif(1, 1)).is_ok());
+        for (width, height) in [(0, 0), (0, 5), (5, 0)] {
+            let gif = empty_gif(width, height);
+            assert!(in_chat(&gif, [1. / 3., 4.]).is_none());
+            assert!(super::film(&gif).is_none());
+            assert_eq!(small(&gif).err(), Some(Unfit::NotAPicture));
+            assert_eq!(snapshot(&gif).err(), Some(Unfit::NotAPicture));
+            assert_eq!(prepare(&gif), Err(Unfit::NotAPicture));
+        }
     }
 
     #[test]

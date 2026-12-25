@@ -858,3 +858,16 @@ fn newcomer_does_not_get_a_deleted_text() {
     assert_eq!(new.have(), old.have());
     assert!(!has_text(&new, &said));
 }
+
+#[test]
+fn text_that_cannot_be_read_counts_as_erased() {
+    let (group, _, mut borya, mut events) = two_member_group();
+    let good = borya.emit(group, CHANNEL, message("?"), 5_000);
+    let broken = borya.alter(&good, |_, body| body.truncate(18));
+    events.push(broken.clone());
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    assert_eq!(status(&journal, &broken), Some(Stored::Accepted));
+    let shown = journal.shown(&broken).unwrap().unwrap();
+    assert_eq!(shown.text, None);
+}

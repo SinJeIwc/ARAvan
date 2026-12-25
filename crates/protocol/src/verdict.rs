@@ -314,7 +314,7 @@ mod tests {
     #[test]
     fn undecodable_body_is_rejected() {
         let (g, _, mut borya, events) = two_member_group();
-        let event = borya.emit(g, CHANNEL, message(), 4_000);
+        let event = borya.emit(g, None, profile(), 4_000);
         let broken = borya.alter(&event, |_, body| body.truncate(3));
         let t = Timeline::build(g, &events);
         let verdict = t.verdict(&broken, None);
@@ -336,8 +336,12 @@ mod tests {
             anya.emit(g, CHANNEL, edited, 4_000),
             vasya.emit(g, CHANNEL, said, 4_000),
         ];
+        // Those who have erased it do not know that it made no sense.
+        let by_borya = all[..3].iter();
+        let broken = by_borya.map(|event| borya.alter(event, |_, body| body.truncate(18)));
+        let broken: Vec<_> = broken.collect();
         let mut verdicts = vec![];
-        for event in all {
+        for event in all.into_iter().chain(broken) {
             let raw = SignedEvent {
                 body: None,
                 ..event.raw.clone()

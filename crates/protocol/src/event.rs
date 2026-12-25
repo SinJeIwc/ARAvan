@@ -214,11 +214,17 @@ impl VerifiedEvent {
         }
     }
 
+    /// A text that makes no sense counts as erased. Those who have erased it
+    /// cannot know, and everyone has to come to the same conclusion.
     pub fn body(&self) -> Result<Body, BodyError> {
         let EventContent {
             v, kind, target, ..
         } = &self.content;
-        Body::open(kind, *v, *target, self.raw.body.as_deref())
+        let open = |bytes| Body::open(kind, *v, *target, bytes);
+        match open(self.raw.body.as_deref()) {
+            Err(_) if is_erasable(kind) => open(None),
+            body => body,
+        }
     }
 }
 

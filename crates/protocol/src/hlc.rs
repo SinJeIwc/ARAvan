@@ -44,9 +44,9 @@ impl HlcClock {
                     ms: self.last.ms,
                     c,
                 },
-                None => Hlc {
-                    ms: self.last.ms + 1,
-                    c: 0,
+                None => match self.last.ms.checked_add(1) {
+                    Some(ms) => Hlc { ms, c: 0 },
+                    None => self.last,
                 },
             }
         };
@@ -143,5 +143,16 @@ mod tests {
         };
         c.observe(remote, 1_000);
         assert_eq!(c.tick(1_000), Hlc { ms: 1_001, c: 0 });
+    }
+
+    #[test]
+    fn clock_stops_at_the_end_of_time() {
+        let mut clock = HlcClock::new();
+        let last = Hlc {
+            ms: u64::MAX,
+            c: u32::MAX,
+        };
+        clock.follow(last);
+        assert_eq!(clock.tick(1_000), last);
     }
 }

@@ -3,6 +3,7 @@
 mod ask;
 mod desk;
 mod dialer;
+mod download;
 mod files;
 mod frame;
 mod hub;

@@ -110,12 +110,22 @@ fn whole_files(folder: &Path) -> Vec<Vec<u8>> {
     whole.map(|path| std::fs::read(path).unwrap()).collect()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn two_friends_with_half_a_file_each_are_enough() {
-    let film: Vec<u8> = (0..PIECE_BYTES * 4 - 9).map(|i| (i / 999) as u8).collect();
+fn film_of(pieces: usize) -> (Vec<u8>, Pieces) {
+    let bytes = 0..PIECE_BYTES * pieces - 9;
+    let film: Vec<u8> = bytes.map(|i| (i / 999) as u8).collect();
     let mut hasher = PieceHasher::default();
     hasher.update(&film);
-    let pieces = hasher.finish();
+    (film, hasher.finish())
+}
+
+fn all_pieces(film: &[u8]) -> HashMap<u64, Vec<u8>> {
+    let pieces = film.chunks(PIECE_BYTES).map(<[u8]>::to_vec);
+    (0..).zip(pieces).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_friends_with_half_a_file_each_are_enough() {
+    let (film, pieces) = film_of(4);
     let dir = tempfile::tempdir().unwrap();
     let file = attachment(pieces.file(), pieces.size());
     let (anya, friends) = group_with(file, dir.path()).await;
@@ -162,4 +172,153 @@ async fn file_larger_than_promised_is_not_taken() {
     eventually("a conversation", || async { !anya.connected().is_empty() }).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// Another size would mean another last piece, and whoever says so cannot have
+/// it.
+#[tokio::test(flavor = "multi_thread")]
+async fn friend_who_lies_about_the_size_is_in_nobodys_way() {
+    let (film, pieces) = film_of(4);
+    for size in [5, pieces.size() - 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = attachment(pieces.file(), pieces.size());
+        let (anya, friends) = group_with(file, dir.path()).await;
+        let liar = greet(&anya, &friends[0]).await;
+        let stock = Stock::new(size, 0..size.div_ceil(PIECE_BYTES as u64));
+        serve(liar, stock, pieces.to_bytes(), all_pieces(&film));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let honest = greet(&anya, &friends[1]).await;
+        let stock = Stock::new(pieces.size(), 0..4);
+        serve(honest, stock, pieces.to_bytes(), all_pieces(&film));
+        eventually("the whole film", || async {
+            whole_files(dir.path()).contains(&film)
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_has_come_survives_a_lie_about_the_size() {
+    let (film, pieces) = film_of(4);
+    let dir = tempfile::tempdir().unwrap();
+    let file = attachment(pieces.file(), pieces.size());
+    let (anya, friends) = group_with(file, dir.path()).await;
+    let honest = greet(&anya, &friends[1]).await;
+    let mut there = all_pieces(&film);
+    there.remove(&1);
+    let stock = Stock::new(pieces.size(), [0, 2, 3]);
+    serve(honest.clone(), stock, pieces.to_bytes(), there);
+    let has_come = || {
+        let mut folder = std::fs::read_dir(dir.path()).ok()?;
+        let part = folder.find_map(|entry| {
+            let path = entry.unwrap().path();
+            (path.extension()? == "part").then_some(path)
+        });
+        let part = std::fs::read(part?).ok()?;
+        let mut good = part.chunks(PIECE_BYTES).zip(film.chunks(PIECE_BYTES));
+        Some(good.by_ref().filter(|(come, piece)| come == piece).count())
+    };
+    eventually("three pieces", || async { has_come() == Some(3) }).await;
+    honest.close(0u32.into(), b"");
+    eventually("he is gone", || async { anya.connected().is_empty() }).await;
+    let liar = greet(&anya, &friends[0]).await;
+    serve(liar, Stock::new(5, 0..1), vec![], HashMap::new());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(has_come(), Some(3));
+}
+
+/// Says that it has everything, but sends only these pieces. Of the others a
+/// byte comes now and then.
+fn trickle(connection: Connection, stock: Stock, hashes: Vec<u8>, there: HashMap<u64, Vec<u8>>) {
+    tokio::spawn(async move {
+        while let Ok((mut send, mut recv)) = connection.accept_bi().await {
+            let question = recv.read_to_end(100).await.unwrap();
+            let answer = match Ask::decode(&question[4..]).unwrap() {
+                Ask::Stock(_) => stock.encode(),
+                Ask::Hashes(_) => hashes.clone(),
+                Ask::Piece { number, .. } if there.contains_key(&number) => there[&number].clone(),
+                Ask::Picture(_) | Ask::Piece { .. } | Ask::Screen { .. } => {
+                    tokio::spawn(async move {
+                        let len = (200 * 1024u32).to_le_bytes();
+                        let _ = send.write_all(&len).await;
+                        while send.write_all(&[1]).await.is_ok() {
+                            tokio::time::sleep(Duration::from_millis(200)).await;
+                        }
+                    });
+                    continue;
+                }
+            };
+            let len = (answer.len() as u32).to_le_bytes();
+            let _ = send.write_all(&[&len, &answer[..]].concat()).await;
+            let _ = send.finish();
+        }
+    });
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn slow_friend_does_not_hold_up_a_fast_one() {
+    for count in [1, 12] {
+        let (film, pieces) = film_of(count);
+        let dir = tempfile::tempdir().unwrap();
+        let file = attachment(pieces.file(), pieces.size());
+        let (anya, friends) = group_with(file, dir.path()).await;
+        let stock = Stock::new(pieces.size(), 0..count as u64);
+        let slow = greet(&anya, &friends[0]).await;
+        let mut last = all_pieces(&film);
+        last.retain(|number, _| *number > 0 && *number + 1 == pieces.count());
+        trickle(slow, stock.clone(), pieces.to_bytes(), last);
+        // It has been asked for everything that may be asked for.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let fast = greet(&anya, &friends[1]).await;
+        serve(fast, stock, pieces.to_bytes(), all_pieces(&film));
+        let start = Instant::now();
+        eventually("the whole film", || async {
+            whole_files(dir.path()).contains(&film)
+        })
+        .await;
+        // We would give up waiting for the slow one after six seconds.
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+}
+
+/// Borya has a new avatar. Two friends have it, and one of them is slow.
+#[tokio::test(flavor = "multi_thread")]
+async fn avatar_comes_from_whoever_is_faster() {
+    let mut members = group_of(4);
+    let picture = vec![3; 50_000];
+    let hash = BlobHash::of(&picture);
+    let profile = Body::ProfileUpdate {
+        name: "Боря".into(),
+        avatar: Some(hash),
+    };
+    let mut borya = members.pop().unwrap();
+    let journal = &mut borya.journal;
+    journal
+        .write(&borya.identity, None, profile, now_ms())
+        .unwrap();
+    for member in &mut members {
+        copy(&borya.journal, &mut member.journal);
+    }
+    let config = NetConfig {
+        patience: Duration::from_millis(500),
+        ..config()
+    };
+    let anya = members.remove(0).start_with(config).await;
+    let slow = greet(&anya, &members[0]).await;
+    trickle(slow, Stock::new(1, 0..1), vec![], HashMap::new());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let fast = greet(&anya, &members[1]).await;
+    tokio::spawn(async move {
+        while let Ok((mut send, mut recv)) = fast.accept_bi().await {
+            let _ = recv.read_to_end(100).await;
+            let len = (picture.len() as u32).to_le_bytes();
+            let _ = send.write_all(&[&len, &picture[..]].concat()).await;
+            let _ = send.finish();
+        }
+    });
+    eventually("the picture", || async {
+        let find = anya.journal(move |journal| journal.picture(&hash).unwrap());
+        find.await.unwrap().is_some()
+    })
+    .await;
 }

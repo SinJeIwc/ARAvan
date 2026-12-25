@@ -36,11 +36,18 @@ pub fn plan(mut candidates: Vec<Candidate>, limit: u64) -> Vec<(BlobHash, u64)> 
     candidates.dedup_by(|other, file| {
         let is_same = other.hash == file.hash;
         if is_same {
-            file.size = file.size.max(other.size);
-            file.automatic &= other.automatic;
             if file.choice == Choice::Nothing {
                 file.choice = other.choice;
             }
+            // Only one of them can be right about the size. Whoever has asked
+            // for the file agrees to any, but by itself it must not be large.
+            let is_chosen = file.choice == Choice::Keep;
+            file.size = match (file.automatic, other.automatic) {
+                (true, false) if !is_chosen => file.size,
+                (false, true) if !is_chosen => other.size,
+                _ => file.size.max(other.size),
+            };
+            file.automatic |= other.automatic;
         }
         is_same
     });
@@ -119,5 +126,22 @@ mod tests {
         // Two senders disagree about the size, and one of them lies.
         let files = [file(1, u64::MAX, 9), file(1, 60, 1), file(2, u64::MAX, 3)];
         assert_eq!(planned(&files, 100), [0; 0]);
+    }
+
+    /// Anyone can send the same hash with a bad name or a size that is not true.
+    #[test]
+    fn another_message_does_not_take_a_file_away() {
+        let good = file(1, 40, 1);
+        for size in [40, u64::MAX] {
+            let mut other = file(1, size, 2);
+            other.automatic = false;
+            let mut files = [good.clone(), other];
+            assert_eq!(plan(files.to_vec(), 100), [(good.hash, 40)]);
+            // The person has seen the larger one and asked for it.
+            for file in &mut files {
+                file.choice = Choice::Keep;
+            }
+            assert_eq!(plan(files.to_vec(), 100), [(good.hash, size)]);
+        }
     }
 }

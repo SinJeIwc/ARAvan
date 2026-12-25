@@ -1,6 +1,7 @@
 //! Pictures and files go beside the history. Every question has a stream of
 //! its own, and an empty answer means "I do not have it".
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,11 +19,15 @@ use crate::journal::Journal;
 /// small questions.
 const ANSWERS: usize = 16;
 
+/// How many times longer than one part the whole answer may take. A piece of a
+/// file comes in two minutes even if four of them share 300 kbit/s.
+const WHOLE: u32 = 12;
+
 /// Messages go first, files take what is left of the connection.
 const FILE_PRIORITY: i32 = -1;
 
-/// `patience` is for each part of the answer, not for the whole of it: the
-/// connection may be slow.
+/// `patience` is for each part of the answer. The whole of it may take much
+/// longer, because the connection may be slow, but not for ever.
 pub(super) async fn ask(
     connection: &Connection,
     question: Ask,
@@ -39,8 +44,26 @@ pub(super) async fn ask(
     let mut recv = timeout(patience, begin)
         .await
         .map_err(|_| SessionEnd::Silent)??;
-    let answer = frame::read_slowly(&mut recv, max, patience).await?;
+    let answer = frame::read_slowly(&mut recv, max, patience);
+    let answer = timeout(patience * WHOLE, answer).await;
+    let answer = answer.map_err(|_| SessionEnd::Silent)??;
     Ok(answer.unwrap_or_default())
+}
+
+/// The others wait until it is done, but not for someone who is slow: after
+/// `hurry` the next one may begin as well.
+pub(super) async fn in_turn<T>(
+    turn: &Semaphore,
+    hurry: Duration,
+    work: impl Future<Output = T>,
+) -> T {
+    let permit = turn.acquire().await;
+    let mut work = pin!(work);
+    if let Ok(done) = timeout(hurry, &mut work).await {
+        return done;
+    }
+    drop(permit);
+    work.await
 }
 
 pub(super) async fn answer(hub: Arc<Hub>, device: DeviceId, connection: Connection) {

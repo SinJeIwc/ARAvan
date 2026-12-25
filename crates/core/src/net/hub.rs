@@ -45,7 +45,7 @@ pub(crate) struct Hub {
     /// Changes when someone, also we, has come, gone or taken another seat.
     pub moves: watch::Sender<u64>,
     /// Held by whoever is fetching avatars.
-    pub pictures: tokio::sync::Mutex<()>,
+    pub pictures: Semaphore,
     /// Old events are asked from one peer at a time, or everyone would send
     /// the same history to someone who comes back after a month.
     pub catch_up: Arc<Semaphore>,
@@ -59,13 +59,26 @@ pub(crate) struct Hub {
     next_session: AtomicU64,
 }
 
+/// Pieces of files at the same time from one friend. All of them are in the
+/// memory.
+pub(crate) const LANES: usize = 4;
+
 struct Live {
     session: u64,
     dialer: DeviceId,
     connection: Connection,
+    pieces: Arc<Semaphore>,
     guest: Option<Guest>,
     /// What the friend is doing. `None` until they have told it.
     presence: Option<Presence>,
+}
+
+/// Someone who can be asked for files.
+#[derive(Clone)]
+pub(crate) struct Friend {
+    pub connection: Connection,
+    /// Room for the pieces that come from them.
+    pub pieces: Arc<Semaphore>,
 }
 
 /// Why we talk to a device that is not in the group, while it is getting in.
@@ -106,7 +119,7 @@ impl Hub {
             news: watch::channel(0).0,
             people: watch::channel(0).0,
             moves: watch::channel(0).0,
-            pictures: tokio::sync::Mutex::default(),
+            pictures: Semaphore::new(1),
             catch_up: Arc::new(Semaphore::new(1)),
             caught_up: watch::channel(0).0,
             sessions: Mutex::default(),
@@ -272,12 +285,13 @@ impl Hub {
         self.sessions.lock().unwrap().keys().copied().collect()
     }
 
-    pub fn connections(&self) -> Vec<Connection> {
+    pub fn friends(&self) -> Vec<Friend> {
         let sessions = self.sessions.lock().unwrap();
-        sessions
-            .values()
-            .map(|live| live.connection.clone())
-            .collect()
+        let friends = sessions.values().map(|live| Friend {
+            connection: live.connection.clone(),
+            pieces: live.pieces.clone(),
+        });
+        friends.collect()
     }
 
     /// Remembers what a friend is doing now.
@@ -442,6 +456,7 @@ impl Hub {
                     session,
                     dialer,
                     connection,
+                    pieces: Arc::new(Semaphore::new(LANES)),
                     guest,
                     presence,
                 },

@@ -7,7 +7,7 @@ use iroh::endpoint::Connection;
 use tokio::time::timeout;
 
 use super::SessionEnd;
-use super::ask::ask;
+use super::ask::{ask, in_turn};
 use super::hub::Hub;
 use crate::CoreEvent;
 
@@ -17,7 +17,9 @@ pub(super) async fn take(hub: Arc<Hub>, connection: Connection) {
     let mut people = hub.people.subscribe();
     loop {
         people.mark_unchanged();
-        let Ok(complete) = take_missing(&hub, &connection).await else {
+        // Otherwise every friend would send us the same picture.
+        let taking = take_missing(&hub, &connection);
+        let Ok(complete) = in_turn(&hub.pictures, hub.config.patience / 5, taking).await else {
             return;
         };
         let changed = if complete {
@@ -35,8 +37,6 @@ pub(super) async fn take(hub: Arc<Hub>, connection: Connection) {
 
 /// Returns whether nothing is missing any more.
 async fn take_missing(hub: &Hub, connection: &Connection) -> Result<bool, SessionEnd> {
-    // Otherwise every friend would send us the same picture.
-    let _turn = hub.pictures.lock().await;
     let missing = hub.try_journal(|journal| journal.missing_pictures()).await;
     let missing = missing.map_err(|_| SessionEnd::Stopped)?;
     let mut complete = true;

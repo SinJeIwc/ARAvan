@@ -7,7 +7,7 @@ mod sync;
 
 use std::future::Future;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aravan_core::CoreEvent;
 use aravan_core::identity::{Identity, MemoryKeyStore};

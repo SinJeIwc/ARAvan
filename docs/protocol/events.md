@@ -60,12 +60,13 @@
 |---|---|---|
 | `group.create` | `nonce: [u8; 16]`, `name`, `cert: DeviceCert` | нет |
 | `device.add` | `cert: DeviceCert` | нет |
-| `device.revoke` | `device: DeviceId`, `last_valid_seq: u64`, `owner_sig: Option<Signature>` | нет |
+| `device.revoke` | `device: DeviceId`, `last_valid_seq: u64`, `guests: Guests`, `owner_sig: Option<Signature>` | нет |
 | `member.add` | `user: UserId`, `via: Admission` | нет |
-| `member.remove` | `user: UserId`, `seen: Seen` | нет |
-| `member.role` | `user: UserId`, `role: Role`, `seen: Seen` | нет |
+| `member.remove` | `user: UserId`, `seen: Seen`, `owner_sig: Option<Signature>` | нет |
+| `member.role` | `user: UserId`, `role: Role`, `seen: Seen`, `owner_sig: Option<Signature>` | нет |
 | `member.suspend` | `user: UserId`, `suspended: bool`, `seen: Seen` | нет |
-| `invite.revoke` | `invite: InviteId` | нет |
+| `invite.create` | `key: [u8; 32]`, `expires_ms: u64` | нет |
+| `invite.revoke` | `invite: EventId` | нет |
 | `channel.create` | `name`, `kind: ChannelKind` | нет |
 | `channel.rename` | `name` | да |
 | `channel.delete` | пусто | да |
@@ -79,7 +80,9 @@
 
 Перечисления кодируются числом: `Role` — `Member` 0, `Admin` 1; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite(Pass)` 1. Что такое `Pass`, написано в [рассказе о вступлении](joining.md).
 
-`Seen` — это список пар «устройство, номер последнего события», которое админ видел от этого человека. Зачем он нужен, объясняется [здесь](group.md#почему-одного-времени-мало). Когда человека делают админом или возвращают после приостановки, список ни на что не влияет.
+`Seen` — это то, что админ знал о человеке, когда решал: `devices`, пары «устройство, номер последнего события», и `guests`, пары «приглашение, кто по нему вошёл». Зачем нужны первые, объясняется [здесь](group.md#почему-одного-времени-мало), а вторые [здесь](group.md#приглашения). `Guests` в `device.revoke` — такой же список, только по приглашениям, созданным на этом устройстве. Когда человека делают админом или возвращают после приостановки, `seen` ни на что не влияет.
+
+`owner_sig` — подпись [ключом человека](keys.md). Она нужна, когда человек решает что-то о себе.
 
 Файл едет вместе с сообщением, это поля `Attachment`: `hash: BlobHash`, `name`, `size: u64`, `mime`, `preview: Option<BlobHash>` и `pixels: Option<(u32, u32)>`, ширина и высота картинки. Отдельного события для файла нет, поэтому вместе с текстом стирается и всё, что было сказано о файлах.
 
@@ -95,6 +98,7 @@
 | упоминаний в сообщении | 50 |
 | вложений в сообщении | 10 |
 | устройств в `seen` | 64 |
+| гостей в `guests` | 256 |
 
 Если программа встретила незнакомый вид события или `v` не равно 1, она хранит событие и передаёт дальше, но не показывает. Когда у обычного события меняются поля, увеличиваем `v`. С событиями о составе группы так нельзя, для них нужна новая старшая версия протокола.
 

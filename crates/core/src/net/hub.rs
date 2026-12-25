@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, VerifiedEvent,
-    VersionVector,
+    Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, UserKey,
+    VerifiedEvent, VersionVector,
 };
 use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -189,17 +189,53 @@ impl Hub {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
             let event = journal.write(&identity, channel, body, now_ms)?;
-            let mut news = News::of(journal, std::slice::from_ref(&event), false)?;
-            news.files = journal.files_changed();
-            Ok((event, news))
+            let mut events = vec![event.clone()];
+            events.extend(journal.confirm_guests(&identity, now_ms)?);
+            Ok((event, News::of_own(journal, &events)?))
         };
         let (event, news) = self.try_journal(write).await?;
         self.announce(news).await;
         Ok(event)
     }
 
+    /// Decisions about the group, all of them or none. They depend on the
+    /// history, so nothing comes in between. See [`Journal::write_all`].
+    pub async fn decide(
+        &self,
+        owner: Option<UserKey>,
+        decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
+    ) -> Result<(), NodeError> {
+        let (identity, now_ms) = (self.identity.clone(), self.now_ms());
+        let write = move |journal: &mut Journal| {
+            let bodies = decisions(journal);
+            let mut events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            events.extend(journal.confirm_guests(&identity, now_ms)?);
+            News::of_own(journal, &events)
+        };
+        let news = self.try_journal(write).await?;
+        self.announce(news).await;
+        Ok(())
+    }
+
+    /// If we are an admin: from now on whoever has a link that was used cannot
+    /// let in someone else with it. Called when we know as much as our friends,
+    /// because they may have said it already.
+    pub async fn confirm_guests(&self) -> Result<(), SessionEnd> {
+        let (identity, now_ms) = (self.identity.clone(), self.now_ms());
+        let confirm = move |journal: &mut Journal| {
+            let events = journal.confirm_guests(&identity, now_ms)?;
+            let news = News::of_own(journal, &events)?;
+            Ok((!events.is_empty()).then_some(news))
+        };
+        let news = self.try_journal(confirm).await;
+        if let Some(news) = news.map_err(|_| SessionEnd::Stopped)? {
+            self.announce(news).await;
+        }
+        Ok(())
+    }
+
     pub async fn receive(&self, events: Vec<SignedEvent>) -> Result<Received, SessionEnd> {
-        let (me, now_ms) = (self.identity.user.id(), self.now_ms());
+        let (me, now_ms) = (self.identity.user(), self.now_ms());
         let receive = move |journal: &mut Journal| {
             let received = journal.receive(events, now_ms)?;
             let mut news = News::of(journal, &received.new, received.group_changed)?;
@@ -302,7 +338,7 @@ impl Hub {
     }
 
     /// We have the whole history now, so our host is judged like anyone else.
-    pub async fn caught_up(&self, device: DeviceId) {
+    pub async fn caught_up(&self, device: DeviceId) -> Result<(), SessionEnd> {
         if let Some(live) = self.sessions.lock().unwrap().get_mut(&device)
             && live.guest == Some(Guest::Host)
         {
@@ -310,6 +346,7 @@ impl Hub {
         }
         self.close_unwelcome().await;
         self.caught_up.send_modify(|count| *count += 1);
+        self.confirm_guests().await
     }
 
     pub fn connected(&self) -> Vec<DeviceId> {
@@ -572,6 +609,12 @@ struct News {
 }
 
 impl News {
+    fn of_own(journal: &mut Journal, events: &[VerifiedEvent]) -> Result<News, JournalError> {
+        let mut news = News::of(journal, events, false)?;
+        news.files = journal.files_changed();
+        Ok(news)
+    }
+
     fn of(
         journal: &Journal,
         events: &[VerifiedEvent],
@@ -608,7 +651,7 @@ impl News {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::MemoryKeyStore;
+    use crate::identity::Founding;
     use crate::sound::NoSound;
     use crate::store::Store;
 
@@ -623,14 +666,14 @@ mod tests {
 
     #[tokio::test]
     async fn reaction_is_about_a_message_and_not_about_the_group() {
-        let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
         let config = NetConfig::default();
+        let founding = Founding::new((config.now_ms)()).unwrap();
         let store = Store::open_in_memory().unwrap();
-        let journal = Journal::create(store, &identity, "g", (config.now_ms)()).unwrap();
+        let journal = Journal::create(store, &founding, "g").unwrap();
         let channel = Some(journal.channels().unwrap()[0].id);
         let hub = Hub::new(
             journal,
-            identity,
+            founding.keys.identity,
             "no files".into(),
             Arc::new(NoSound),
             Screens::none(),
@@ -661,11 +704,10 @@ mod tests {
         for room in 0..4 {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("history.db");
-            let identity = Identity::create(&MemoryKeyStore::default()).unwrap();
             let store = Store::open(&path).unwrap();
             let config = NetConfig::default();
-            let now = (config.now_ms)();
-            let journal = Journal::create(store, &identity, "g", now).unwrap();
+            let founding = Founding::new((config.now_ms)()).unwrap();
+            let journal = Journal::create(store, &founding, "g").unwrap();
             let channel = Some(journal.channels().unwrap()[0].id);
             let db = &journal.store().db;
             let pages: i64 = db
@@ -676,7 +718,7 @@ mod tests {
 
             let hub = Hub::new(
                 journal,
-                identity.clone(),
+                founding.keys.identity,
                 "no files".into(),
                 Arc::new(NoSound),
                 Screens::none(),

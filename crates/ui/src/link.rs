@@ -60,6 +60,11 @@ pub enum Command {
     Avatar(Option<Vec<u8>>),
     /// Answered with [`Update::Secret`].
     Ask(Question),
+    /// The person has seen the 24 words. If they are written down, they have to
+    /// be erased from this computer.
+    WordsSeen {
+        written: bool,
+    },
     Autostart(bool),
     /// The window wears it already, it only has to be remembered.
     Taste(Taste),
@@ -73,7 +78,6 @@ pub enum Command {
 pub enum Question {
     Invite,
     DeviceLink,
-    Phrase,
 }
 
 pub enum Update {
@@ -111,6 +115,8 @@ pub enum Update {
         text: String,
     },
     Secret(Question, String),
+    /// The 24 words, which are not written down yet.
+    Words(String),
     /// Something a person should know about, but can go on.
     Trouble(String),
     /// Whether the program starts together with the computer.

@@ -22,7 +22,6 @@ impl GroupScreen {
         let (title, about) = match question {
             Question::Invite => (say::INVITE, say::INVITE_ABOUT),
             Question::DeviceLink => (say::DEVICE, say::DEVICE_ABOUT),
-            Question::Phrase => (say::PHRASE, say::PHRASE_ABOUT),
         };
         let secret = cx.new(|_| Secret::new(question));
         self.secret = Some(secret.clone());

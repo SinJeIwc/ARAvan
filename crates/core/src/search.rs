@@ -168,15 +168,13 @@ mod tests {
         assert!(found(&chat, "встреча").is_empty());
 
         // After that nobody listens to Borya.
-        let user = chat.borya.user.id();
-        chat.emit(
-            true,
-            None,
-            Body::MemberSuspend {
-                user,
-                suspended: true,
-            },
-        );
+        let (user, seen) = (chat.borya.user.id(), chat.borya.seen());
+        let suspend = Body::MemberSuspend {
+            user,
+            suspended: true,
+            seen,
+        };
+        chat.emit(true, None, suspend);
         chat.say(false, "меня слышно");
         assert!(found(&chat, "слышно").is_empty());
     }

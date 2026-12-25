@@ -1,7 +1,8 @@
 //! The window with made-up friends, for working on how it looks: `just look`.
 //! Everything that is typed is really shown and even answered, but goes
 //! nowhere. With `--first` it is the first screen, as someone without a group
-//! sees it, and with `--look FILE` it wears what is written there.
+//! sees it, with `--words` there are 24 words to write down, and with
+//! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window.
 
 use std::collections::HashMap;
@@ -26,6 +27,10 @@ const PEOPLE: [(&str, bool); 8] = [
     ("Мира", true),
     ("Лёша", false),
 ];
+/// Not anybody's key, only words of the usual length.
+const WORDS: &str = "camel desert ocean ladder velvet bamboo window castle honey pepper \
+    tunnel garden silver rocket basket winter orange puzzle lizard market copper island \
+    summer blanket";
 const CHANNELS: [&str; 5] = ["Общий", "Игры", "Кино", "Музыка", "Поездка"];
 
 /// Who, how many minutes ago, what, and which message from the top it answers.
@@ -280,6 +285,9 @@ fn main() {
     if std::env::args().any(|arg| arg == "--first") {
         let _ = updates.send(Update::Outside { trouble: None });
     } else {
+        if std::env::args().any(|arg| arg == "--words") {
+            let _ = updates.send(Update::Words(WORDS.into()));
+        }
         let _ = updates.send(Update::Group(group()));
         let _ = updates.send(Update::Unread(HashMap::from([(channel(1), 3)])));
     }

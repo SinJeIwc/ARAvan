@@ -3,15 +3,15 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, InviteId, OrderKey, ProtocolVersion, SeqRange,
-    SignedEvent, SignedInvite, UserId, VerifiedEvent, VersionVector,
+    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion, SeqRange,
+    SignedEvent, UserId, VerifiedEvent, VersionVector,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 4;
-/// The first one of protocol 2. In the older ones the text is a part of what is
-/// signed, so there is no way to turn them into new ones.
-const OLDEST_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+/// The first one of protocol 3. In the older ones the decisions about people
+/// lack something that is signed, so there is no way to turn them into new ones.
+const OLDEST_VERSION: i64 = 5;
 
 /// `raw` is the event without its body, which can be erased. `pos` sorts like
 /// `(hlc, id)`, see [`pos`].
@@ -19,8 +19,7 @@ const OLDEST_VERSION: i64 = 4;
 /// `reads` is how far the person has read a channel, on this computer only. `seen` is the
 /// rowid of an event: rowids grow in the order of arrival, so a message that
 /// was written long ago but came just now is still new. (`VACUUM` would
-/// renumber them, do not run it.) `pictures` are avatars. `invites` are those
-/// made on this computer, without their secrets.
+/// renumber them, do not run it.) `pictures` are avatars.
 ///
 /// `voice` holds the settings of calls, and `volumes` how loud the person wants
 /// to hear their friends.
@@ -83,11 +82,6 @@ const SCHEMA: &str = "
         text, columnsize = 0, tokenize = 'unicode61 remove_diacritics 0'
     );
     INSERT INTO words (words, rank) VALUES ('secure-delete', 1);
-    CREATE TABLE invites (
-        id      BLOB PRIMARY KEY,
-        issued  INTEGER NOT NULL,
-        expires INTEGER NOT NULL
-    ) STRICT;
 ";
 
 /// The beginning of a query for anything but messages and what is said about
@@ -100,7 +94,7 @@ pub(crate) const RARE: &str =
 pub enum StoreError {
     #[error("the history was written by a newer version of ARAvan")]
     NewerSchema,
-    #[error("the history was written by a version of ARAvan before protocol 2")]
+    #[error("the history was written by a version of ARAvan before protocol 3")]
     OlderFormat,
     #[error("another event of this device already has this number")]
     NumberTaken,
@@ -428,17 +422,18 @@ impl Store {
         // Two queries, because SQLite does not jump over a log if it is asked
         // for `(author, device) < (?1, ?2)`.
         let mut same_author = self.db.prepare_cached(
-            "SELECT author, device, seq, id FROM events WHERE author = ?1 AND device < ?2
+            "SELECT author, device, seq, id, pos FROM events WHERE author = ?1 AND device < ?2
              ORDER BY device DESC, seq DESC LIMIT 1",
         )?;
         let mut author_before = self.db.prepare_cached(
-            "SELECT author, device, seq, id FROM events WHERE author < ?1
+            "SELECT author, device, seq, id, pos FROM events WHERE author < ?1
              ORDER BY author DESC, device DESC, seq DESC LIMIT 1",
         )?;
         let read = |row: &Row<'_>| {
             let head = Head {
                 seq: row.get::<_, i64>(2)?.unsigned_abs(),
                 id: EventId(row.get(3)?),
+                hlc: time_of(&row.get::<_, [u8; 44]>(4)?),
             };
             Ok(((UserId(row.get(0)?), DeviceId(row.get(1)?)), head))
         };
@@ -454,33 +449,6 @@ impl Store {
             }
         }
         Ok(logs)
-    }
-
-    pub fn keep_invite(&self, invite: &SignedInvite) -> Result<(), StoreError> {
-        let sql = "INSERT INTO invites (id, issued, expires) VALUES (?1, ?2, ?3)";
-        let (issued, expires) = (invite.invite.issued.ms, invite.invite.expires_ms);
-        let id = invite.id();
-        self.db
-            .execute(sql, params![&id.0[..], clamp(issued), clamp(expires)])?;
-        Ok(())
-    }
-
-    /// From the oldest to the newest: when each was made and until when it is
-    /// good.
-    pub fn invites(&self) -> Result<Vec<(InviteId, u64, u64)>, StoreError> {
-        let sql = "SELECT id, issued, expires FROM invites ORDER BY rowid";
-        let mut query = self.db.prepare_cached(sql)?;
-        let rows = query.query_map([], |row| {
-            let time = |i| row.get::<_, i64>(i).map(i64::unsigned_abs);
-            Ok((InviteId(row.get(0)?), time(1)?, time(2)?))
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    pub fn forget_invite(&self, id: &InviteId) -> Result<(), StoreError> {
-        let sql = "DELETE FROM invites WHERE id = ?1";
-        self.db.execute(sql, [&id.0[..]])?;
-        Ok(())
     }
 
     pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, StoreError> {
@@ -535,6 +503,15 @@ impl Store {
 /// Bytes that sort like the order of events: time, counter, id.
 pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
     [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
+}
+
+fn time_of(pos: &[u8; 44]) -> Hlc {
+    let (ms, rest) = pos.split_first_chunk().expect("44 bytes");
+    let (c, _) = rest.split_first_chunk().expect("36 bytes");
+    Hlc {
+        ms: u64::from_be_bytes(*ms),
+        c: u32::from_be_bytes(*c),
+    }
 }
 
 pub(crate) fn clamp(x: u64) -> i64 {

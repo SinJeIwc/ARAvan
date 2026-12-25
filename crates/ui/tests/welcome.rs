@@ -2,9 +2,10 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Question, Update};
+use aravan_ui::link::{Command, Update};
 use common::{Desk, group, open};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
 
 fn outside(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open(cx);
@@ -92,23 +93,63 @@ fn error_is_shown_and_the_text_stays(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn phrase_is_shown_after_creating(cx: &mut TestAppContext) {
+fn words_are_erased_only_when_the_person_is_sure(cx: &mut TestAppContext) {
     let mut desk = outside(cx);
-    fill_create(&mut desk);
-    desk.click("go");
-    desk.orders();
-    desk.hear(Update::Group(group()));
-    let orders = desk.orders();
-    let asked = |order: &Command| matches!(order, Command::Ask(Question::Phrase));
-    assert!(orders.iter().any(asked));
-    assert_eq!(desk.see("written").unwrap().disabled(), Some(true));
-    let words: Vec<_> = (1..=24).map(|n| format!("слово{n}")).collect();
-    let words = words.join(" ");
-    desk.hear(Update::Secret(Question::Phrase, words.clone()));
-    assert_eq!(desk.label("words").unwrap(), words);
+    let words = shown_words(&mut desk);
     desk.click("written");
     assert!(desk.see("words").is_none());
+    desk.click("again");
+    assert_eq!(desk.label("words").unwrap(), words);
+    assert_eq!(erased(&mut desk), None, "nobody has said it for sure");
+    desk.click("written");
+    desk.click("erase");
+    assert_eq!(erased(&mut desk), Some(true));
     assert_eq!(desk.label("channel-name").unwrap(), "общий");
+}
+
+#[gpui_kit::test]
+fn words_can_wait_for_paper(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    shown_words(&mut desk);
+    desk.click("later");
+    assert_eq!(erased(&mut desk), Some(false));
+    assert!(desk.see("words").is_none());
+    assert_eq!(desk.label("channel-name").unwrap(), "общий");
+}
+
+#[gpui_kit::test]
+fn small_window_scrolls_to_what_does_not_fit(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    desk.resize(720., 480.);
+    shown_words(&mut desk);
+    let top = desk.see("words").unwrap().bounds().top();
+    assert!(top > px(0.), "the first words are cut off");
+    desk.at(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+        window.scroll("middle", down, cx);
+    });
+    let last = desk.see("later").unwrap().bounds().bottom();
+    assert!(last < px(480.), "the last button is at {last:?}");
+}
+
+/// The words come before the group does.
+fn shown_words(desk: &mut Desk) -> String {
+    let words: Vec<_> = (1..=24).map(|n| format!("слово{n}")).collect();
+    let words = words.join(" ");
+    desk.hear(Update::Words(words.clone()));
+    desk.hear(Update::Group(group()));
+    assert_eq!(desk.label("words").unwrap(), words);
+    words
+}
+
+/// What the person has said about the words, if anything.
+fn erased(desk: &mut Desk) -> Option<bool> {
+    let orders = desk.orders().into_iter();
+    let mut said = orders.filter_map(|order| match order {
+        Command::WordsSeen { written } => Some(written),
+        _ => None,
+    });
+    said.next()
 }
 
 #[gpui_kit::test]

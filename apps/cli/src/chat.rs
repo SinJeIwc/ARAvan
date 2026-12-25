@@ -4,13 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use aravan_core::files::{Attached, Choice, FileState};
+use aravan_core::identity::IdentityError;
 use aravan_core::room::Seated;
 use aravan_core::screen::Source;
-use aravan_core::view::{Message, clean, short_id};
+use aravan_core::view::{Decision, Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{
-    BlobHash, ChannelId, ChannelKind, DeviceId, EventId, InviteId, Role, Ticket, UserId,
-};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -41,10 +40,18 @@ const HELP: &str = "\
   /stop    перестать показывать
   /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
-  /phrase  твои 24 слова
+  /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
+  /stolen  что решали с других твоих компьютеров, если какой-то украли
+           а если украли у друга, админ наберёт /stolen Боря
   /people  кто в группе
   /peers   кто сейчас на связи и как
   /quit    выйти";
+
+const ENTER_WORDS: &str = "Введи свои 24 слова в одну строку. Если передумал, просто нажми Enter.";
+const SAY_YES: &str = "Набери «да», если уверен. Если передумал, просто нажми Enter.";
+
+const DISOWNED: &str =
+    "Готово. Всё, что тот компьютер написал начиная с этого, больше не считается.";
 
 /// How many messages to look through for news and to show at the start.
 const RECENT: usize = 50;
@@ -91,6 +98,13 @@ pub struct Chat<'a> {
     /// Friends who watch our screen.
     pub viewers: BTreeSet<UserId>,
     pub cinema: Option<Cinema>,
+    /// The 24 words are on the screen or were there. Until then there is nothing
+    /// to erase.
+    has_shown_words: bool,
+    /// Waits for the 24 words, or for a yes if it was a friend who decided this.
+    /// Until the words are right or the person has changed their mind, no line
+    /// goes into the chat: it may be a part of them.
+    disowned: Option<Decision>,
 }
 
 pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
@@ -113,14 +127,19 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         sources: vec![],
         viewers: BTreeSet::new(),
         cinema: None,
+        has_shown_words: false,
+        disowned: None,
     };
     println!("Ты в группе. Команды покажет /help.");
+    if core.phrase()?.is_some() {
+        println!("Запиши свои 24 слова, их покажет /phrase. Без них сюда не вернуться.");
+    }
     chat.show_new(AT_START).await?;
     loop {
         tokio::select! {
             line = input.line() => match line.as_deref().map(str::trim) {
                 None | Some("/quit") => return Ok(()),
-                Some("") => {}
+                Some("") if chat.disowned.is_none() => {}
                 Some(line) => {
                     if let Err(e) = chat.enter(line).await {
                         println!("{}", text::explain(&e));
@@ -142,6 +161,21 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
 
 impl Chat<'_> {
     async fn enter(&mut self, line: &str) -> Result<(), CoreError> {
+        if let Some(decision) = self.disowned.take() {
+            if line.is_empty() {
+                println!("Хорошо, забыли. Ничего не отменено.");
+                return Ok(());
+            }
+            if line.starts_with('/') {
+                // They have changed their mind.
+            } else if decision.author == self.core.user() {
+                return self.disown(decision, Some(line)).await;
+            } else if line.to_lowercase() == "да" {
+                return self.disown(decision, None).await;
+            } else {
+                println!("Ничего не отменено.");
+            }
+        }
         match line {
             "/invite" => {
                 println!("Отправь эту ссылку другу лично. Она на одного и живёт семь дней:");
@@ -169,9 +203,27 @@ impl Chat<'_> {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
             }
-            "/phrase" => {
-                println!("Запиши эти слова на бумагу. Кто их знает, тот и есть ты:");
-                println!("{}", self.core.phrase());
+            "/phrase" => match self.core.phrase()? {
+                Some(words) => {
+                    self.has_shown_words = true;
+                    println!("Запиши эти слова на бумагу. Кто их знает, тот и есть ты:");
+                    println!("{words}");
+                    println!("Когда запишешь, набери /phrase done, и программа их сотрёт.");
+                }
+                None => println!("Слов здесь уже нет, они только там, где ты их записал."),
+            },
+            "/phrase done" if !self.has_shown_words && self.core.phrase()?.is_some() => {
+                println!("Ты их ещё не видел. Сначала набери /phrase и запиши слова.");
+            }
+            "/phrase done" => {
+                self.core.forget_phrase()?;
+                println!("Слова стёрты с этого компьютера. Береги бумагу.");
+                println!("Выше в этом окне они ещё видны, поэтому потом закрой его.");
+            }
+            "/stolen" => self.show_own_decisions().await?,
+            command if command.starts_with("/stolen ") => {
+                self.stolen(command.trim_start_matches("/stolen ").trim())
+                    .await?;
             }
             "/people" => {
                 for person in self.core.people().await? {
@@ -259,10 +311,88 @@ impl Chat<'_> {
         Ok(())
     }
 
+    /// A number from our own list, or a friend and maybe a number from theirs.
+    async fn stolen(&mut self, what: &str) -> Result<(), CoreError> {
+        let me = self.core.user();
+        let everyone = self.core.everyone().await?;
+        let find = |name: &str| {
+            let person = everyone.iter().find(|(_, known)| known == name);
+            person.map(|(user, _)| *user)
+        };
+        let of_friend = what.rsplit_once(' ').and_then(|(name, number)| {
+            let user = find(name.trim())?;
+            Some((user, number.parse().ok()?))
+        });
+        // A name may end with a number too.
+        let (user, number): (_, usize) = match (what.parse(), find(what), of_friend) {
+            (Ok(number), _, _) => (me, number),
+            (_, Some(user), _) if user == me => return self.show_own_decisions().await,
+            (_, Some(user), _) => return self.show_decisions_of(user, what).await,
+            (_, _, Some(chosen)) => chosen,
+            _ => {
+                println!("Такого человека нет. Все имена покажет /people.");
+                return Ok(());
+            }
+        };
+        let mut decisions = self.core.decisions_of(user).await?.into_iter();
+        let index = number.checked_sub(1);
+        let Some(decision) = index.and_then(|index| decisions.nth(index)) else {
+            println!("Такого решения нет. Посмотри номера в том же списке.");
+            return Ok(());
+        };
+        let what = aravan_words::decision(&decision);
+        println!("Отменю «{what}» и всё, что тот компьютер написал после.");
+        println!("{}", if user == me { ENTER_WORDS } else { SAY_YES });
+        self.disowned = Some(decision);
+        Ok(())
+    }
+
+    async fn disown(&mut self, decision: Decision, words: Option<&str>) -> Result<(), CoreError> {
+        let disowned = self.core.disown(&decision, words).await;
+        if let Err(CoreError::Identity(IdentityError::BadPhrase)) = &disowned {
+            self.disowned = Some(decision);
+        }
+        disowned?;
+        println!("{DISOWNED}");
+        Ok(())
+    }
+
+    async fn show_own_decisions(&self) -> Result<(), CoreError> {
+        let decisions = self.core.decisions_of(self.core.user()).await?;
+        if decisions.is_empty() {
+            println!("С других твоих компьютеров группу никто не менял.");
+            return Ok(());
+        }
+        println!("Вот что решали с других твоих компьютеров:");
+        self.show_decisions(&decisions);
+        println!("Если что-то из этого не ты, набери номер первого такого: /stolen 1.");
+        Ok(())
+    }
+
+    async fn show_decisions_of(&self, user: UserId, name: &str) -> Result<(), CoreError> {
+        let decisions = self.core.decisions_of(user).await?;
+        if decisions.is_empty() {
+            println!("От имени «{name}» группу никто не менял.");
+            return Ok(());
+        }
+        println!("Вот что решали от имени «{name}»:");
+        self.show_decisions(&decisions);
+        println!("Если что-то из этого решил вор, набери номер первого такого: /stolen {name} 1.");
+        Ok(())
+    }
+
+    fn show_decisions(&self, decisions: &[Decision]) {
+        for (number, decision) in (1..).zip(decisions) {
+            let ago = self.core.node().now_ms().saturating_sub(decision.at_ms);
+            let what = aravan_words::decision(decision);
+            println!("  {number}. {} назад, {what}", text::duration(ago));
+        }
+    }
+
     /// By its number in `/invites` or by the link itself.
-    async fn find_invite(&self, which: &str) -> Result<Option<InviteId>, CoreError> {
+    async fn find_invite(&self, which: &str) -> Result<Option<EventId>, CoreError> {
         let Ok(number) = which.parse::<usize>() else {
-            return Ok(Some(Ticket::from_link(which)?.invite.id()));
+            return Ok(Some(Ticket::from_link(which)?.invite));
         };
         let open = self.core.invites().await?;
         let found = number.checked_sub(1).and_then(|i| open.get(i));

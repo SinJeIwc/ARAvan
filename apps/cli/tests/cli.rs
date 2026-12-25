@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aravan-cli"));
@@ -62,6 +62,31 @@ impl Terminal {
         panic!("no «{text}» in {seen:#?}");
     }
 
+    /// The 24 words, after `/phrase`.
+    fn words(&self) -> String {
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(15)).unwrap();
+            if line.split_whitespace().count() == 24 && line.is_ascii() {
+                return line;
+            }
+        }
+    }
+
+    /// Asks again and again, because news from friends takes a while to come.
+    fn asks_until(&mut self, question: &str, text: &str) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(15) {
+            self.enter(question);
+            let next = Duration::from_millis(300);
+            while let Ok(line) = self.lines.recv_timeout(next) {
+                if line.contains(text) {
+                    return;
+                }
+            }
+        }
+        panic!("no «{text}» after {question}");
+    }
+
     fn quit(mut self) {
         self.enter("/quit");
         assert!(self.process.wait().unwrap().success());
@@ -104,8 +129,7 @@ fn two_profiles_chat() {
     borya.wait_for("Аня: и тебе");
     borya.enter("/people");
     borya.wait_for("Аня, админ");
-    borya.enter("/peers");
-    borya.wait_for("Аня: напрямую");
+    borya.asks_until("/peers", "Аня: напрямую");
     borya.enter("/invite");
     borya.wait_for("только админ");
     borya.enter("/find ТЕБ");
@@ -203,18 +227,15 @@ fn friends_meet_in_a_voice_room() {
     borya.wait_for("Аня теперь в «болталка»");
     borya.enter("/mute");
     borya.wait_for("Тебя не слышно");
-    anya.enter("/rooms");
-    anya.wait_for("болталка: Аня, Боря (без микрофона)");
+    anya.asks_until("/rooms", "болталка: Аня, Боря (без микрофона)");
     borya.enter("/deaf");
     borya.wait_for("Ты никого не слышишь");
-    anya.enter("/rooms");
-    anya.wait_for("Боря (не слушает)");
+    anya.asks_until("/rooms", "Боря (не слушает)");
     borya.enter("/deaf");
     borya.wait_for("Ты снова слышишь");
     borya.enter("/mute");
     borya.wait_for("Тебя снова слышно");
-    anya.enter("/rooms");
-    anya.wait_for("болталка: Аня, Боря");
+    anya.asks_until("/rooms", "болталка: Аня, Боря");
 
     anya.enter("/volume Боря 50");
     anya.wait_for("Громкость Боря: 50%");
@@ -259,12 +280,11 @@ fn person_comes_back_with_the_phrase() {
     let mut borya = Terminal::open(at_borya.path(), &args);
     borya.wait_for("Ты в группе");
     borya.enter("/phrase");
-    let phrase = loop {
-        let line = borya.lines.recv_timeout(Duration::from_secs(15)).unwrap();
-        if line.split_whitespace().count() == 24 && line.is_ascii() {
-            break line;
-        }
-    };
+    let phrase = borya.words();
+    borya.enter("/phrase done");
+    borya.wait_for("Слова стёрты");
+    borya.enter("/phrase");
+    borya.wait_for("Слов здесь уже нет");
     borya.quit();
 
     anya.enter("/device");
@@ -313,6 +333,121 @@ fn phrase_is_not_an_argument() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
 }
+
+/// The thief of Borya's computer has let in Vasya, and Borya is not there to undo
+/// it.
+#[test]
+fn admin_undoes_what_the_thief_of_a_friend_has_done() {
+    let homes: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let create = ["create", "Друзья", "--name", "Аня"];
+    let mut anya = Terminal::open(homes[0].path(), &create);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut stolen = Terminal::open(homes[1].path(), &args);
+    let address = stolen.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("привет");
+    anya.wait_for("Боря: привет");
+    anya.enter("/stolen Боря");
+    anya.wait_for("От имени «Боря» группу никто не менял");
+
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    stolen.asks_until("/invites", "1. ");
+    let args = ["--known", &address, "join", &invite, "--name", "Вася"];
+    let vasya = Terminal::open(homes[2].path(), &args);
+    vasya.wait_for("Ты в группе");
+    anya.asks_until("/people", "Вася");
+    anya.enter("/stolen Боря");
+    anya.wait_for("1. ");
+    anya.enter("/stolen Боря 2");
+    anya.wait_for("Такого решения нет");
+    stolen.enter("/stolen Аня 1");
+    stolen.wait_for("Набери «да»");
+    stolen.enter("да");
+    stolen.wait_for("только админ");
+    anya.enter("/stolen Боря 1");
+    anya.wait_for("Отменю «новый человек в группе: Вася»");
+    anya.enter("");
+    anya.wait_for("Ничего не отменено");
+    anya.enter("/stolen Боря 1");
+    anya.wait_for("Набери «да»");
+    anya.enter("подожди");
+    anya.wait_for("Ничего не отменено");
+    vasya.wait_for("Аня: подожди");
+    anya.enter("/stolen Боря 1");
+    anya.wait_for("Набери «да»");
+    anya.enter("Да");
+    anya.wait_for("больше не считается");
+    anya.enter("/stolen Вася");
+    anya.wait_for("Такого человека нет");
+}
+
+/// Somebody has made a link on the stolen computer of Anya.
+#[test]
+fn owner_of_a_stolen_computer_undoes_what_the_thief_has_done() {
+    let homes: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let create = ["create", "Друзья", "--name", "Аня"];
+    let mut stolen = Terminal::open(homes[0].path(), &create);
+    let address = stolen.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("/phrase done");
+    stolen.wait_for("ещё не видел");
+    stolen.enter("/phrase");
+    stolen.wait_for("Запиши эти слова");
+    let words = stolen.words();
+    stolen.enter("/invite");
+    let invite = link(&stolen.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(homes[1].path(), &args);
+    let address = borya.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("/invite");
+    let bad = link(&stolen.wait_for("aravan://join/"));
+    borya.asks_until("/invites", "1. ");
+    stolen.quit();
+
+    borya.enter("/device");
+    let device = link(&borya.wait_for("aravan://device/"));
+    let args = ["--known", &address, "recover", &device];
+    let mut anya = Terminal::open(homes[2].path(), &args);
+    anya.enter(&words);
+    anya.wait_for("Ты в группе");
+    anya.enter("/stolen");
+    anya.wait_for("новый человек в группе: Боря");
+    let last = anya.wait_for("новое приглашение");
+    let number = last.trim().split('.').next().unwrap().to_string();
+    let ask = format!("/stolen {number}");
+    anya.enter(&ask);
+    anya.wait_for("24 слова");
+    let (first, second) = words.split_at(words.len() / 2);
+    for wrong in [words.replacen(' ', " x", 1).as_str(), first, second] {
+        anya.enter(wrong);
+        anya.wait_for("Фраза не подходит");
+    }
+    anya.enter("");
+    anya.wait_for("Ничего не отменено");
+    anya.enter(&words);
+    anya.wait_for("не отправлено");
+    anya.enter(&ask);
+    anya.wait_for("24 слова");
+    // A command is not a phrase.
+    anya.enter("/people");
+    anya.wait_for("Аня, админ");
+    anya.enter("привет");
+    borya.wait_for("привет");
+    anya.enter(&ask);
+    anya.wait_for("24 слова");
+    anya.enter(&words);
+    anya.wait_for("больше не считается");
+    anya.enter(&format!("/cancel {bad}"));
+    anya.wait_for("Такого приглашения нет");
+    borya.asks_until("/invites", "Открытых приглашений нет");
+    // The greeting is the only thing that has come from there.
+    let start = words.split(' ').next().unwrap();
+    borya.enter(&format!("/find {start}"));
+    borya.wait_for("Ничего не нашлось");
+}
+
 #[test]
 fn invite_can_be_cancelled() {
     let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

@@ -48,7 +48,7 @@
 
 Есть одно ограничение. Если чужое время впереди нашего больше чем на минуту, часы мы не трогаем, иначе один компьютер со сбитой датой утащил бы в будущее всех. Само событие при этом принимаем: если каждый начнёт отказываться по своим часам, истории разойдутся.
 
-После перезапуска часы продолжают с последнего своего события, даже если человек перевёл время назад.
+После перезапуска часы продолжают с последнего своего события, даже если человек перевёл время назад. Поэтому у одного устройства каждое следующее событие всегда позже предыдущего. Если это не так, событие написала изменённая программа, и [его не принимают](sync.md).
 
 Все события упорядочены по паре «время, `EventId`». Дальше слова «раньше» и «позже» означают именно этот порядок.
 
@@ -60,12 +60,14 @@
 |---|---|---|
 | `group.create` | `nonce: [u8; 16]`, `name`, `cert: DeviceCert` | нет |
 | `device.add` | `cert: DeviceCert` | нет |
-| `device.revoke` | `device: DeviceId`, `last_valid_seq: u64`, `owner_sig: Option<Signature>` | нет |
+| `device.revoke` | `user: UserId`, `device: DeviceId`, `last_valid_seq: u64`, `owner_sig: Option<Signature>` | нет |
 | `member.add` | `user: UserId`, `via: Admission` | нет |
-| `member.remove` | `user: UserId` | нет |
-| `member.role` | `user: UserId`, `role: Role` | нет |
-| `member.suspend` | `user: UserId`, `suspended: bool` | нет |
-| `invite.revoke` | `invite: InviteId` | нет |
+| `member.remove` | `user: UserId`, `seen: Seen`, `owner_sig: Option<Signature>` | нет |
+| `member.role` | `user: UserId`, `role: Role`, `seen: Seen`, `owner_sig: Option<Signature>` | нет |
+| `member.suspend` | `user: UserId`, `suspended: bool`, `seen: Seen` | нет |
+| `invite.create` | `key: [u8; 32]`, `expires_ms: u64` | нет |
+| `invite.seen` | `invites: Vec<(EventId, Option<EventId>)>` | нет |
+| `invite.close` | `invites: Vec<(EventId, Option<EventId>)>` | нет |
 | `channel.create` | `name`, `kind: ChannelKind` | нет |
 | `channel.rename` | `name` | да |
 | `channel.delete` | пусто | да |
@@ -77,7 +79,13 @@
 | `profile.update` | `name`, `avatar: Option<BlobHash>` | нет |
 | `file.block` | `hash: BlobHash` | нет |
 
-Перечисления кодируются числом: `Role` — `Member` 0, `Admin` 1; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite { invite: SignedInvite, secret: [u8; 32] }` 1.
+Перечисления кодируются числом: `Role` — `Member` 0, `Admin` 1; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite(Pass)` 1. Что такое `Pass`, написано в [рассказе о вступлении](joining.md).
+
+`Seen` — это то, что админ знал о человеке, когда решал. В нём одно поле `devices`, пары «устройство, номер последнего события». Зачем оно нужно, объясняется [здесь](group.md#почему-одного-времени-мало). Когда человека делают админом или возвращают после приостановки, `seen` ни на что не влияет.
+
+В `invite.seen` и `invite.close` лежат пары «приглашение, событие `member.add`, которое по нему впустило». Вместо события может быть пусто: по этому приглашению никто не вошёл. Чем они отличаются, написано [здесь](group.md#приглашения).
+
+`owner_sig` — подпись [ключом человека](keys.md). Она нужна, когда человек решает что-то о себе.
 
 Файл едет вместе с сообщением, это поля `Attachment`: `hash: BlobHash`, `name`, `size: u64`, `mime`, `preview: Option<BlobHash>` и `pixels: Option<(u32, u32)>`, ширина и высота картинки. Отдельного события для файла нет, поэтому вместе с текстом стирается и всё, что было сказано о файлах.
 
@@ -92,6 +100,8 @@
 | эмодзи | 32 байта |
 | упоминаний в сообщении | 50 |
 | вложений в сообщении | 10 |
+| устройств в `seen` | 64 |
+| приглашений в `invite.seen` и `invite.close` | 128 |
 
 Если программа встретила незнакомый вид события или `v` не равно 1, она хранит событие и передаёт дальше, но не показывает. Когда у обычного события меняются поля, увеличиваем `v`. С событиями о составе группы так нельзя, для них нужна новая старшая версия протокола.
 

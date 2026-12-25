@@ -311,9 +311,6 @@ impl GroupScreen {
                     IconName::MonitorSmartphone,
                     |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
                 ))
-                .item(item(say::PHRASE, IconName::KeyRound, |this, window, cx| {
-                    this.show_secret(Question::Phrase, window, cx);
-                }))
                 .when_some(autostart, |menu, on| {
                     let screen = screen.clone();
                     let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(

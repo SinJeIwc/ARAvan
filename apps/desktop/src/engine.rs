@@ -76,6 +76,7 @@ impl Engine {
             entering: JoinSet::new(),
             seen: None,
             show: None,
+            words_wait: false,
             unread: HashMap::new(),
             avatars: HashMap::new(),
         };
@@ -130,6 +131,8 @@ struct Worker {
     seen: Option<ChannelId>,
     /// The channel to open as soon as there is a window.
     show: Option<ChannelId>,
+    /// The person has asked to be shown the 24 words another time.
+    words_wait: bool,
     unread: HashMap<ChannelId, usize>,
     avatars: HashMap<BlobHash, Arc<[u8]>>,
 }
@@ -266,11 +269,24 @@ impl Worker {
             State::Entering => self.tell(Update::Busy),
             State::Broken(why) => self.tell(Update::Broken(why.clone())),
             State::Inside(_) => {
+                self.tell_words();
                 self.tell_group().await;
                 self.tell(Update::Unread(self.unread.clone()));
                 self.tell_autostart();
                 self.tell_what_to_show();
             }
+        }
+    }
+
+    /// Comes before the group, or the person would see the group for a moment.
+    fn tell_words(&self) {
+        let Some(core) = self.core().filter(|_| !self.words_wait) else {
+            return;
+        };
+        match core.phrase() {
+            Ok(Some(words)) => self.tell(Update::Words(words)),
+            Ok(None) => {}
+            Err(e) => self.tell(Update::Trouble(explain(&e))),
         }
     }
 
@@ -419,10 +435,11 @@ impl Worker {
                 let answer = match question {
                     Question::Invite => core.invite().await?,
                     Question::DeviceLink => core.device_link().await?,
-                    Question::Phrase => core.phrase(),
                 };
                 self.tell(Update::Secret(question, answer));
             }
+            Command::WordsSeen { written: true } => core.forget_phrase()?,
+            Command::WordsSeen { written: false } => self.words_wait = true,
         }
         Ok(())
     }
@@ -864,6 +881,7 @@ mod tests {
         let program = start(&home, &[]);
         let mut link = program.engine.attach();
         create(&link);
+        assert_eq!(words(&mut link).await.unwrap().split(' ').count(), 24);
         let created = group(&mut link).await;
         assert_eq!(created.name, "Наши");
         assert_eq!(created.channels[0].name, "общий");
@@ -872,12 +890,6 @@ mod tests {
         let channel = created.channels[0].id;
         send(&link, channel, "привет");
         assert_eq!(message(&mut link).await.text.unwrap(), "привет");
-        order(&link, Command::Ask(Question::Phrase));
-        let words = hear(&mut link, |update| match update {
-            Update::Secret(Question::Phrase, words) => Some(words),
-            _ => None,
-        });
-        assert_eq!(words.await.split(' ').count(), 24);
         program.engine.stop();
 
         let program = start(&home, &[]);
@@ -887,6 +899,44 @@ mod tests {
         let (messages, whole) = page(&mut link).await;
         assert_eq!(messages[0].text.as_deref(), Some("привет"));
         assert!(whole);
+    }
+
+    /// The words if they come before the group.
+    async fn words(link: &mut Link) -> Option<String> {
+        hear(link, |update| match update {
+            Update::Words(words) => Some(Some(words)),
+            Update::Group(_) => Some(None),
+            _ => None,
+        })
+        .await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn words_are_shown_at_every_start_until_they_are_written_down() {
+        let home = Home::new();
+        let program = start(&home, &[]);
+        let mut link = program.engine.attach();
+        create(&link);
+        let first = words(&mut link).await.unwrap();
+        // Closed without an answer.
+        let mut link = program.engine.attach();
+        assert_eq!(words(&mut link).await.as_ref(), Some(&first));
+        order(&link, Command::WordsSeen { written: false });
+        let mut link = program.engine.attach();
+        assert_eq!(words(&mut link).await, None, "asked to wait");
+        program.engine.stop();
+
+        let program = start(&home, &[]);
+        let mut link = program.engine.attach();
+        assert_eq!(words(&mut link).await, Some(first));
+        order(&link, Command::WordsSeen { written: true });
+        let mut link = program.engine.attach();
+        assert_eq!(words(&mut link).await, None);
+        program.engine.stop();
+        let program = start(&home, &[]);
+        let mut link = program.engine.attach();
+        assert_eq!(words(&mut link).await, None, "still on the computer");
+        program.engine.stop();
     }
 
     #[tokio::test(flavor = "multi_thread")]

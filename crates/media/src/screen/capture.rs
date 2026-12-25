@@ -34,6 +34,9 @@ struct Bell {
 struct Orders {
     has_rung: bool,
     is_watched: bool,
+    /// How many times somebody has begun to watch. One may leave and another
+    /// come before the thread wakes up.
+    begun: u64,
     is_over: bool,
 }
 
@@ -74,7 +77,10 @@ impl Capture {
     }
 
     pub fn set_watched(&self, is_watched: bool) {
-        self.bell.order(|orders| orders.is_watched = is_watched);
+        self.bell.order(|orders| {
+            orders.is_watched = is_watched;
+            orders.begun += u64::from(is_watched);
+        });
     }
 }
 
@@ -149,7 +155,7 @@ impl Camera {
 
     /// Ends well only when it is told to.
     fn run(&mut self, mut out: impl FnMut(Picture)) -> Result<(), ScreenError> {
-        let mut is_watched = false;
+        let mut watched = None;
         let mut waiting = None;
         // The last picture, when it was, and how often it is to be repeated.
         let mut last: Option<(Picture, Instant, u32)> = None;
@@ -166,10 +172,11 @@ impl Camera {
             if orders.is_over {
                 return Ok(());
             }
-            if orders.is_watched != is_watched {
-                is_watched = orders.is_watched;
+            let begun = orders.is_watched.then_some(orders.begun);
+            if begun != watched {
+                watched = begun;
                 (waiting, last) = (None, None);
-                match is_watched {
+                match orders.is_watched {
                     // If the screen does not change, a paused source would
                     // wait. A new one has the first picture at once.
                     true => self.open()?,
@@ -183,7 +190,7 @@ impl Camera {
                 }
             }
             while let Some(frame) = frames.try_recv() {
-                waiting = is_watched.then_some(frame);
+                waiting = orders.is_watched.then_some(frame);
             }
             let now = Instant::now();
             if let Some(frame) = waiting.take_if(|_| now >= beat.next()) {

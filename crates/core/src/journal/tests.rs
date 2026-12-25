@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{
-    Admission, ChannelKind, EventId, Hlc, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
+    Admission, ChannelKind, EventId, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
     VerifiedEvent,
 };
 use proptest::prelude::*;
@@ -21,11 +21,23 @@ fn message(text: &str) -> Body {
     }
 }
 
-fn identity(actor: &Actor) -> Identity {
-    Identity {
-        user: actor.user.clone(),
-        device: actor.device.clone(),
+fn remove(user: UserId, seen: Seen) -> Body {
+    Body::MemberRemove {
+        user,
+        seen,
+        owner_sig: None,
     }
+}
+
+fn identity(actor: &Actor, group: GroupId) -> Identity {
+    Identity::new(&actor.user, actor.device.clone(), group)
+}
+
+/// A group and its founder.
+fn founded(store: Store) -> (Journal, Identity) {
+    let founding = Founding::new(NOW).unwrap();
+    let journal = Journal::create(store, &founding, "Друзья").unwrap();
+    (journal, founding.keys.identity)
 }
 
 fn watcher(group: GroupId) -> Journal {
@@ -85,11 +97,9 @@ fn sync(from: &Journal, to: &mut Journal) {
 
 #[test]
 fn new_group_has_a_founder_and_a_channel() {
-    let anya = identity(&Actor::new(1, 1));
-    let store = Store::open_in_memory().unwrap();
-    let journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let (journal, anya) = founded(Store::open_in_memory().unwrap());
     let members = journal.timeline().members();
-    assert_eq!(members[&anya.user.id()].role, Role::Admin);
+    assert_eq!(members[&anya.user()].role, Role::Admin);
     assert!(journal.is_welcome(&anya.device.id()));
     let kinds: Vec<String> = statuses(&journal)
         .iter()
@@ -105,8 +115,7 @@ fn new_group_has_a_founder_and_a_channel() {
 fn event_is_on_disk_before_it_is_returned() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("history.db");
-    let anya = identity(&Actor::new(1, 1));
-    let mut journal = Journal::create(Store::open(&path).unwrap(), &anya, "Друзья", NOW).unwrap();
+    let (mut journal, anya) = founded(Store::open(&path).unwrap());
     let first = journal.write(&anya, CHANNEL, message("раз"), NOW).unwrap();
     // A second connection sees only what is committed.
     let copy = Store::open(&path).unwrap();
@@ -135,7 +144,7 @@ fn answer_after_a_restart_comes_after_the_question() {
     drop(journal);
     let store = Store::open(&path).unwrap();
     let mut journal = Journal::open(store, own, NOW).unwrap().unwrap();
-    let answer = journal.write(&identity(&anya), CHANNEL, message("!"), NOW);
+    let answer = journal.write(&identity(&anya, group), CHANNEL, message("!"), NOW);
     assert!(answer.unwrap().order_key() > question.order_key());
 }
 
@@ -152,13 +161,14 @@ fn write_refuses_what_others_would_reject() {
     let suspend = Body::MemberSuspend {
         user: borya.user.id(),
         suspended: true,
+        seen: borya.seen(),
     };
     events.push(anya.emit(group, None, suspend, 4_000));
     let store = Store::open_in_memory().unwrap();
     let mut journal = Journal::empty(store, group, borya.device.id()).unwrap();
     give(&mut journal, &events);
     let before = statuses(&journal);
-    let borya = identity(&borya);
+    let borya = identity(&borya, group);
     let refused = |r: Result<_, JournalError>| match r {
         Err(JournalError::Rejected(reason)) => reason,
         _ => panic!("not refused"),
@@ -166,7 +176,8 @@ fn write_refuses_what_others_would_reject() {
     let said = journal.write(&borya, CHANNEL, message("эй"), NOW);
     assert_eq!(refused(said), Reject::Suspended);
     let user = anya.user.id();
-    let removed = journal.write(&borya, None, Body::MemberRemove { user }, NOW);
+    let seen = anya.seen();
+    let removed = journal.write(&borya, None, remove(user, seen), NOW);
     assert_eq!(refused(removed), Reject::Suspended);
     assert_eq!(statuses(&journal), before);
     assert_eq!(journal.have(), &journal.store().heads().unwrap());
@@ -195,27 +206,82 @@ fn events_of_a_newcomer_wait_for_their_admission() {
     assert_eq!(status(&journal, &said), Some(Stored::Accepted));
 }
 
-/// Gena lost the race for an invite: their first event is refused for good,
-/// but it is a link in the chain of the later ones.
+/// Gena lost the race for an invite and is let in later. Their first events are
+/// links in the chain of the later ones.
 #[test]
-fn refused_device_is_stored_once_it_registers() {
+fn loser_of_an_invite_race_goes_on_with_the_same_log() {
     let (group, mut anya, _, mut events) = two_member_group();
     let mut gena = Actor::new(4, 4);
-    let refused = gena.add_device(group, 4_000);
+    let device = gena.add_device(group, 4_000);
+    let early = gena.emit(group, CHANNEL, message("я тут?"), 4_100);
     let (user, via) = (gena.user.id(), Admission::ByAdmin);
     events.push(anya.emit(group, None, Body::MemberAdd { user, via }, 5_000));
-    let device = gena.add_device(group, 6_000);
+    let later = gena.emit(group, CHANNEL, message("я тут"), 6_000);
     let mut journal = watcher(group);
-    give(&mut journal, std::slice::from_ref(&refused));
-    assert_eq!(status(&journal, &refused), None);
-    // Now Gena is known, and what they wrote belongs in the history.
+    give(&mut journal, &[device.clone(), early.clone()]);
+    assert_eq!(status(&journal, &device), None);
     give(&mut journal, &events);
-    assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
-    assert!(!journal.is_welcome(&gena.device.id()));
-    give(&mut journal, std::slice::from_ref(&device));
-    assert_eq!(status(&journal, &refused), Some(Stored::Rejected));
-    assert_eq!(status(&journal, &device), Some(Stored::Accepted));
     assert!(journal.is_welcome(&gena.device.id()));
+    give(&mut journal, std::slice::from_ref(&later));
+    assert_eq!(status(&journal, &device), Some(Stored::Accepted));
+    assert_eq!(status(&journal, &early), Some(Stored::Rejected));
+    assert_eq!(status(&journal, &later), Some(Stored::Accepted));
+}
+
+/// A member sends an event of a computer that does not exist, with something in
+/// it that they have seen in the history.
+#[test]
+fn events_of_a_made_up_computer_keep_nobody_waiting() {
+    let mut anya = Actor::new(1, 1);
+    let (group, created) = anya.create_group(1_000);
+    let mut borya = Actor::new(2, 2);
+    let (user, via) = (borya.user.id(), Admission::ByAdmin);
+    let added = anya.emit(group, None, Body::MemberAdd { user, via }, 2_000);
+    let mut home = Actor::new(1, 11);
+    let revoke = Body::DeviceRevoke {
+        user: anya.user.id(),
+        device: anya.device.id(),
+        last_valid_seq: anya.seq(),
+        owner_sig: None,
+    };
+    let recovery = [
+        home.add_device(group, 3_000),
+        home.declare(group, revoke, 3_001),
+    ];
+    let mut journal = watcher(group);
+    give(&mut journal, &[created, added]);
+    give(&mut journal, &[borya.add_device(group, 2_100)]);
+    give(&mut journal, &recovery);
+
+    let mut made_up = Actor {
+        user: anya.user.clone(),
+        ..Actor::new(99, 99)
+    };
+    let copied = recovery[1].body().unwrap();
+    let fakes = [
+        made_up.emit(group, None, copied, 1),
+        made_up.emit(
+            group,
+            None,
+            Body::MemberAdd {
+                user,
+                via: Admission::ByAdmin,
+            },
+            2,
+        ),
+    ];
+    give(&mut journal, &fakes);
+    assert_eq!(journal.waiting(), 2);
+
+    let mut vasya = Actor::new(3, 3);
+    let (ticket, invite) = home.invite(group, 4_000, 5);
+    let user = vasya.user.id();
+    let via = Admission::Invite(ticket.pass(user, borya.device.id()));
+    let door = borya.emit(group, None, Body::MemberAdd { user, via }, 4_100);
+    let device = vasya.add_device(group, 4_200);
+    let hello = vasya.emit(group, CHANNEL, message("привет"), 4_300);
+    give(&mut journal, &[invite, door, device, hello.clone()]);
+    assert_eq!(status(&journal, &hello), Some(Stored::Accepted));
 }
 
 /// Anya removes Borya while he restores himself through someone who has not
@@ -228,18 +294,18 @@ fn revocation_from_a_refused_device_counts_for_everyone() {
     let thief = borya.emit(group, CHANNEL, message("а это вор"), 4_500);
     events.extend([kept.clone(), thief.clone()]);
     let user = borya.user.id();
-    let removed = anya.emit(group, None, Body::MemberRemove { user }, 5_000);
+    let seen = borya.seen();
+    let removed = anya.emit(group, None, remove(user, seen), 5_000);
     let mut new = Actor::new(2, 5);
-    let (device, last_valid_seq) = (borya.device.id(), kept.content.seq);
-    let sig = new.user.sign_revocation(group, device, last_valid_seq);
     let revoke = Body::DeviceRevoke {
-        device,
-        last_valid_seq,
-        owner_sig: Some(sig),
+        user,
+        device: borya.device.id(),
+        last_valid_seq: kept.content.seq,
+        owner_sig: None,
     };
     let recovery = [
         new.add_device(group, 5_100),
-        new.emit(group, None, revoke, 5_200),
+        new.declare(group, revoke, 5_200),
     ];
 
     let (mut a, mut b) = (watcher(group), watcher(group));
@@ -259,13 +325,12 @@ fn revocation_from_a_refused_device_counts_for_everyone() {
 /// stranger again, and nobody spreads what they wrote.
 #[test]
 fn events_of_the_loser_of_an_invite_race_are_not_offered() {
-    let (group, mut anya, mut borya, events) = two_member_group();
-    let issued = Hlc { ms: 3_500, c: 0 };
-    let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
+    let (group, mut anya, mut borya, mut events) = two_member_group();
+    let (ticket, created) = anya.invite(group, 3_500, 5);
+    events.push(created);
     let join = |admits: &mut Actor, who: &Actor, now| {
-        let (user, invite) = (who.user.id(), ticket.invite.clone());
-        let secret = ticket.secret;
-        let via = Admission::Invite { invite, secret };
+        let user = who.user.id();
+        let via = Admission::Invite(ticket.pass(user, admits.device.id()));
         admits.emit(group, None, Body::MemberAdd { user, via }, now)
     };
     let (vasya, mut gena) = (Actor::new(3, 3), Actor::new(4, 4));
@@ -324,6 +389,7 @@ fn late_control_event_changes_old_verdicts() {
     let body = Body::MemberSuspend {
         user: borya.user.id(),
         suspended: true,
+        seen: borya.seen(),
     };
     let suspended = anya.emit(group, None, body, 5_000);
     let said = borya.emit(group, CHANNEL, message("эй"), 6_000);
@@ -375,6 +441,236 @@ fn reused_number_is_reported_as_a_fork() {
     assert_eq!(status(&journal, &second), None);
 }
 
+/// The clock of an honest program only goes forward, whatever the computer
+/// says. Whoever sends this wants to change the past.
+#[test]
+fn device_that_goes_back_in_time_is_not_believed() {
+    let (group, _, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let now = borya.emit(group, CHANNEL, message("сейчас"), 5_000);
+    let before = Hlc { ms: 4_000, c: 0 };
+    let before = borya.emit_at(group, CHANNEL, message("раньше"), before);
+    let received = give(&mut journal, &[now.clone(), before.clone()]);
+    assert!(received.invalid);
+    assert_eq!(ids(&received.new), [now.id]);
+    assert_eq!(status(&journal, &before), None);
+}
+
+/// Anya removes Borya, but he keeps the program running, sets the date back and
+/// writes as if it was before that.
+#[test]
+fn removed_person_does_not_speak_from_the_past() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let kept = borya.emit(group, CHANNEL, message("я тут был"), 4_000);
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, group, anya.device.id()).unwrap();
+    give(&mut journal, &events);
+    give(&mut journal, std::slice::from_ref(&kept));
+    let user = borya.user.id();
+    assert_eq!(journal.seen(&user), borya.seen());
+    let seen = journal.seen(&user);
+    let removed = anya.emit(group, None, remove(user, seen), 6_000);
+    let lie = borya.emit(group, CHANNEL, message("и вот ещё что"), 5_000);
+    give(&mut journal, &[removed, lie.clone()]);
+    assert_eq!(status(&journal, &kept), Some(Stored::Accepted));
+    assert_eq!(status(&journal, &lie), Some(Stored::Rejected));
+    assert_judged(&journal);
+}
+
+/// More devices than a decision may name. Those that count come first.
+#[test]
+fn decision_names_the_devices_that_count() {
+    let (group, _, borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let head = borya.head.unwrap();
+    let user = borya.user.id();
+    let strange = (0..MAX_DEVICES as u8).map(|n| ((user, DeviceId([n; 32])), head));
+    let own = ((user, borya.device.id()), head);
+    journal.have = VersionVector::from_heads(strange.chain([own]));
+    let seen = journal.seen(&user).devices;
+    assert_eq!(seen.len(), MAX_DEVICES);
+    assert_eq!(seen[0], (borya.device.id(), head.seq));
+}
+
+/// What the thief has written on a revoked computer does not count again when
+/// its owner is removed.
+#[test]
+fn decision_does_not_reach_behind_a_revocation() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let (user, device) = (borya.user.id(), borya.device.id());
+    let last = borya.seq();
+    let thief = borya.emit(group, CHANNEL, message("это вор"), 4_000);
+    let revoke = Body::DeviceRevoke {
+        user,
+        device,
+        last_valid_seq: last,
+        owner_sig: None,
+    };
+    give(
+        &mut journal,
+        &[thief, anya.emit(group, None, revoke, 5_000)],
+    );
+    assert_eq!(journal.last_seq(&user, &device), last + 1);
+    assert_eq!(journal.seen(&user).devices, [(device, last)]);
+}
+
+/// Those who have come in with the invites of a person stay when that person is
+/// removed, and the others lose the way in.
+#[test]
+fn removal_closes_the_invites_of_the_person() {
+    let (group, mut anya, mut borya, mut events) = two_member_group();
+    let promote = Body::MemberRole {
+        user: borya.user.id(),
+        role: Role::Admin,
+        seen: borya.seen(),
+        owner_sig: None,
+    };
+    events.push(anya.emit(group, None, promote, 3_500));
+    let (used, first) = borya.invite(group, 4_000, 5);
+    let (open, second) = borya.invite(group, 4_001, 6);
+    let home = anya.device.id();
+    let door = |ticket: &Ticket, who: &Actor| {
+        let user = who.user.id();
+        let via = Admission::Invite(ticket.pass(user, home));
+        Body::MemberAdd { user, via }
+    };
+    let vasya = Actor::new(3, 3);
+    let came = anya.emit(group, None, door(&used, &vasya), 5_000);
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, group, home).unwrap();
+    events.extend([first, second, came.clone()]);
+    give(&mut journal, &events);
+
+    let me = identity(&anya, group);
+    let removal = remove(borya.user.id(), journal.seen(&borya.user.id()));
+    let removal = journal.write(&me, None, removal, NOW).unwrap();
+    assert_eq!(removal.content.kind, "member.remove");
+    let mut said = journal
+        .control
+        .iter()
+        .rev()
+        .map(|event| event.body().unwrap());
+    said.next();
+    let invites = vec![(used.invite, Some(came.id)), (open.invite, None)];
+    assert_eq!(said.next(), Some(Body::InviteSeen { invites }));
+    assert_eq!(journal.confirm_guests(&me, NOW).unwrap(), []);
+    let refused = journal.timeline().check_invite(&open.invite);
+    assert_eq!(refused, Err(Reject::InviteRevoked));
+    let members: Vec<_> = journal.timeline().members().keys().copied().collect();
+    let mut expected = [anya.user.id(), vasya.user.id()];
+    expected.sort();
+    assert_eq!(members, expected);
+}
+
+/// Anya was away while Borya let Vasya in with a link of hers.
+#[test]
+fn only_an_admin_confirms_guests_and_only_once() {
+    let (group, mut anya, mut borya, mut events) = two_member_group();
+    let (ticket, created) = anya.invite(group, 3_500, 5);
+    let user = Actor::new(3, 3).user.id();
+    let via = Admission::Invite(ticket.pass(user, borya.device.id()));
+    let door = borya.emit(group, None, Body::MemberAdd { user, via }, 4_000);
+    events.extend([created, door.clone()]);
+    let invites = vec![(ticket.invite, Some(door.id))];
+    for (who, said) in [
+        (&borya, vec![]),
+        (&anya, vec![Body::InviteSeen { invites }]),
+    ] {
+        let store = Store::open_in_memory().unwrap();
+        let mut journal = Journal::empty(store, group, who.device.id()).unwrap();
+        give(&mut journal, &events);
+        let me = identity(who, group);
+        let written = journal.confirm_guests(&me, NOW).unwrap();
+        let written: Vec<_> = written.iter().map(|e| e.body().unwrap()).collect();
+        assert_eq!(written, said);
+        assert_eq!(journal.confirm_guests(&me, NOW).unwrap(), []);
+    }
+}
+
+/// The others would believe that Borya had let Vasya in while he still could.
+/// His own program knows better.
+#[test]
+fn nobody_opens_the_door_after_losing_the_right() {
+    let (group, mut anya, borya, mut events) = two_member_group();
+    let (ticket, created) = anya.invite(group, 3_500, 5);
+    events.push(created);
+    let (user, vasya) = (borya.user.id(), Actor::new(3, 3).user.id());
+    let suspended = Body::MemberSuspend {
+        user,
+        suspended: true,
+        seen: borya.seen(),
+    };
+    let own_device = Body::DeviceRevoke {
+        user,
+        device: borya.device.id(),
+        last_valid_seq: borya.seq(),
+        owner_sig: None,
+    };
+    let head = anya.head;
+    for (change, reason) in [
+        (remove(user, borya.seen()), Reject::NotMember),
+        (suspended, Reject::Suspended),
+        (own_device, Reject::BadDevice),
+    ] {
+        anya.head = head;
+        let store = Store::open_in_memory().unwrap();
+        let mut journal = Journal::empty(store, group, borya.device.id()).unwrap();
+        give(&mut journal, &events);
+        give(&mut journal, &[anya.emit(group, None, change, 4_000)]);
+        let via = Admission::Invite(ticket.pass(vasya, borya.device.id()));
+        let door = Body::MemberAdd { user: vasya, via };
+        let opened = journal.write(&identity(&borya, group), None, door, NOW);
+        let refused = matches!(&opened, Err(JournalError::Rejected(r)) if *r == reason);
+        assert!(refused, "{reason:?}: {opened:?}");
+    }
+}
+
+/// The power goes out in the middle of a recovery, or one of the steps is not
+/// allowed.
+#[test]
+fn several_events_are_written_together_or_not_at_all() {
+    let (mut journal, anya) = founded(Store::open_in_memory().unwrap());
+    let before = (statuses(&journal), journal.have().clone());
+    let name = |name: &str| Body::ProfileUpdate {
+        name: name.into(),
+        avatar: None,
+    };
+    let stranger = Body::MemberRemove {
+        user: UserId([9; 32]),
+        seen: Seen::default(),
+        owner_sig: None,
+    };
+    let refused = journal.write_all(&anya, None, None, vec![name("Аня"), stranger], NOW);
+    assert!(matches!(
+        refused,
+        Err(JournalError::Rejected(Reject::NotMember))
+    ));
+    assert_eq!((statuses(&journal), journal.have().clone()), before);
+
+    let two = vec![name("Аня"), name("Анна")];
+    let written = journal.write_all(&anya, None, None, two, NOW).unwrap();
+    assert_eq!(written.len(), 2);
+    assert_eq!(statuses(&journal).len(), before.0.len() + 2);
+}
+
+/// The rules allow it: two admins may leave at the same moment. The program of
+/// each of them does not, if it knows that nobody else is left.
+#[test]
+fn last_admin_does_not_leave() {
+    let founding = Founding::new(NOW).unwrap();
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::create(store, &founding, "Друзья").unwrap();
+    let anya = founding.keys.identity;
+    let owner = founding.keys.user.unwrap();
+    let leave = remove(anya.user(), Seen::default());
+    let left = journal.write_all(&anya, Some(&owner), None, vec![leave], NOW);
+    assert!(matches!(left, Err(JournalError::LastAdmin)));
+}
+
 #[test]
 fn gaps_duplicates_and_garbage() {
     let (group, _, mut borya, events) = two_member_group();
@@ -409,6 +705,7 @@ fn removed_and_revoked_devices_are_not_welcome() {
     give(&mut other, &events);
 
     let body = Body::DeviceRevoke {
+        user: borya.user.id(),
         device,
         last_valid_seq: 1,
         owner_sig: None,
@@ -418,28 +715,26 @@ fn removed_and_revoked_devices_are_not_welcome() {
     assert!(!journal.is_welcome(&device));
     anya.head = saved;
     let user = borya.user.id();
-    let removed = anya.emit(group, None, Body::MemberRemove { user }, 4_000);
+    let seen = borya.seen();
+    let removed = anya.emit(group, None, remove(user, seen), 4_000);
     give(&mut other, &[removed]);
     assert!(!other.is_welcome(&device));
 }
 
-/// 5 people, 40 events: joins, an invite, roles, a suspension, a revoked
+/// 5 people, 41 events: joins, an invite, roles, a suspension, a revoked
 /// device, messages with edits and deletions, a wrong clock.
 fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
     let (group, mut anya, mut borya, mut all) = two_member_group();
     let mut others: Vec<Actor> = (3..6).map(|i| Actor::new(i, i)).collect();
-    let issued = Hlc { ms: 3_500, c: 0 };
-    let ticket = Ticket::new(&anya.user, group, issued, vec![], [5; 32]).unwrap();
+    let (ticket, created) = anya.invite(group, 3_500, 5);
+    all.push(created);
     let mut now = 4_000;
     for (i, other) in others.iter_mut().enumerate() {
+        let user = other.user.id();
         let via = match i {
-            0 => Admission::Invite {
-                invite: ticket.invite.clone(),
-                secret: ticket.secret,
-            },
+            0 => Admission::Invite(ticket.pass(user, borya.device.id())),
             _ => Admission::ByAdmin,
         };
-        let user = other.user.id();
         let admits = if i == 0 { &mut borya } else { &mut anya };
         all.push(admits.emit(group, None, Body::MemberAdd { user, via }, now));
         all.push(other.add_device(group, now + 10));
@@ -463,12 +758,16 @@ fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
             1 => Body::MemberSuspend {
                 user: others[1].user.id(),
                 suspended: true,
+                seen: others[1].seen(),
             },
             2 => Body::MemberRole {
                 user: borya.user.id(),
                 role: Role::Admin,
+                seen: borya.seen(),
+                owner_sig: None,
             },
             3 => Body::DeviceRevoke {
+                user: others[0].user.id(),
                 device: others[0].device.id(),
                 last_valid_seq: 4,
                 owner_sig: None,
@@ -476,10 +775,9 @@ fn busy_group() -> (GroupId, Vec<VerifiedEvent>) {
             4 => Body::MemberSuspend {
                 user: others[1].user.id(),
                 suspended: false,
+                seen: others[1].seen(),
             },
-            _ => Body::MemberRemove {
-                user: others[2].user.id(),
-            },
+            _ => remove(others[2].user.id(), others[2].seen()),
         };
         let channel = matches!(body, Body::MessageDelete { .. })
             .then_some(CHANNEL)
@@ -681,9 +979,8 @@ fn has_text(journal: &Journal, event: &VerifiedEvent) -> bool {
 #[test]
 fn deleted_text_is_not_in_the_files() {
     let dir = tempfile::tempdir().unwrap();
-    let anya = identity(&Actor::new(1, 1));
     let store = Store::open(&dir.path().join("history.db")).unwrap();
-    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let (mut journal, anya) = founded(store);
     let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
     let is_in_files = |text: &str| {
         let files = std::fs::read_dir(dir.path()).unwrap();
@@ -792,6 +1089,8 @@ fn only_a_deletion_that_counts_erases() {
         Body::MemberRole {
             user,
             role: Role::Admin,
+            seen: borya.seen(),
+            owner_sig: None,
         },
         5_000,
     );
@@ -820,7 +1119,12 @@ fn search_follows_what_an_edit_is_worth() {
     // The news that nobody listens to Borya any more has come late.
     let user = borya.user.id();
     let suspended = true;
-    let body = Body::MemberSuspend { user, suspended };
+    let seen = borya.seen();
+    let body = Body::MemberSuspend {
+        user,
+        suspended,
+        seen,
+    };
     let late = anya.emit(group, None, body, 5_000);
     give(&mut journal, &[late]);
     assert_eq!(
@@ -831,9 +1135,7 @@ fn search_follows_what_an_edit_is_worth() {
 
 #[test]
 fn edit_of_a_deleted_message_is_erased_before_it_is_sent() {
-    let anya = identity(&Actor::new(1, 1));
-    let store = Store::open_in_memory().unwrap();
-    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let (mut journal, anya) = founded(Store::open_in_memory().unwrap());
     let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
     let said = write(message("раз"));
     write(delete(&said));

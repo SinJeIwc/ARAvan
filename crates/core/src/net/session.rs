@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{
-    Compat, DeviceId, EventId, MAX_CLOCK_SKEW_MS, MAX_SYNC_MSG_BYTES, SignedEvent, SyncMsg,
-    VersionVector, compat,
+    Compat, DeviceId, EventId, MAX_CLOCK_SKEW_MS, MAX_SYNC_MSG_BYTES, MAX_WANT_RANGES, SignedEvent,
+    SyncMsg, VersionVector, compat,
 };
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
@@ -210,7 +210,7 @@ struct Session {
 enum Out {
     Want(Vec<aravan_protocol::SeqRange>),
     Events(VecDeque<EventId>),
-    Batch(SyncMsg),
+    Message(SyncMsg),
     /// What our person is doing.
     Presence,
     /// Also ends an answer to `Want`: this is all we have.
@@ -320,15 +320,18 @@ impl Session {
         let mut presence = self.hub.presence.subscribe();
         // What we have told the peer about; anything after that is news.
         let mut announced = self.hub.offer().await?;
-        self.say(&SyncMsg::Have(announced.clone())).await?;
-        // What the peer has, as far as we know.
+        let have = SyncMsg::have(&announced).into_iter().map(Out::Message);
+        let mut outbox: VecDeque<_> = have.chain([Out::Presence]).collect();
+        // What the peer has, as far as we know, and the parts of the next list.
         let mut theirs = VersionVector::default();
-        let mut outbox = VecDeque::from([Out::Presence]);
+        let mut coming = VersionVector::default();
         // Something is missing; the turn to ask for it; what we had when we
         // asked the last time.
         let mut hungry = false;
         let mut turn: Option<OwnedSemaphorePermit> = None;
         let mut asked: Option<VersionVector> = None;
+        // How many of the missing ranges not to ask for: it has brought nothing.
+        let mut skipped = 0;
         // Until when the peer has to answer, if it owes us an answer. It gets
         // more time while it is still reading what we sent before the question.
         let mut deadline = Some(Instant::now() + patience);
@@ -345,16 +348,27 @@ impl Session {
                 message = self.from_peer.recv() => {
                     let message = message.ok_or(SessionEnd::Closed)??;
                     match message {
-                        SyncMsg::Have(have) => {
-                            theirs = have;
+                        SyncMsg::Have { known, is_last } => {
+                            let added = coming.append(known);
+                            added.map_err(|_| SessionEnd::BadPeer("an endless list"))?;
+                            if !is_last {
+                                deadline = deadline.map(|_| Instant::now() + patience);
+                                continue;
+                            }
+                            theirs = std::mem::take(&mut coming);
                             deadline = None;
                             turn = None;
                             let (ours, missing) = self.compare(&theirs).await?;
                             // If the last answer brought nothing, asking again
                             // will not help.
-                            hungry = missing && asked.as_ref() != Some(&ours);
+                            skipped = match asked.as_ref() == Some(&ours) {
+                                true => skipped + MAX_WANT_RANGES,
+                                false => 0,
+                            };
+                            hungry = missing > skipped;
                             if !hungry {
-                                self.hub.caught_up(self.device).await;
+                                skipped = 0;
+                                self.hub.caught_up(self.device).await?;
                             }
                         }
                         SyncMsg::Want(ranges) => {
@@ -385,6 +399,9 @@ impl Session {
                                 return Err(SessionEnd::BadPeer("an invalid event"));
                             }
                             hungry |= received.incomplete && deadline.is_none();
+                            if received.group_changed && deadline.is_none() && !hungry {
+                                self.hub.confirm_guests().await?;
+                            }
                         }
                         SyncMsg::Presence(presence) => {
                             self.hub.see(self.device, session, presence).await;
@@ -397,7 +414,11 @@ impl Session {
                 got = self.hub.catch_up.clone().acquire_owned(), if waits_for_turn => {
                     hungry = false;
                     let ours = self.hub.have().await?;
-                    let missing = ours.missing_from(&theirs);
+                    if asked.as_ref() != Some(&ours) {
+                        skipped = 0;
+                    }
+                    let missing = ours.missing_from(&theirs).into_iter().skip(skipped);
+                    let missing: Vec<_> = missing.take(MAX_WANT_RANGES).collect();
                     if !missing.is_empty() {
                         turn = got.ok();
                         turn_ends = Instant::now() + patience * 6;
@@ -409,13 +430,10 @@ impl Session {
                 }
                 slot = self.to_peer.clone().reserve_owned(), if !outbox.is_empty() => {
                     let slot = slot.map_err(|_| SessionEnd::Closed)?;
-                    if let Some(message) = self.next(&mut outbox).await? {
+                    if let Some(message) = self.next(&mut outbox, &mut announced).await? {
                         self.sent += 1;
                         match &message {
-                            SyncMsg::Have(have) => {
-                                announced = have.clone();
-                                answering = false;
-                            }
+                            SyncMsg::Have { is_last: true, .. } => answering = false,
                             SyncMsg::Want(_) => {
                                 question = self.sent;
                                 deadline = Some(Instant::now() + patience);
@@ -473,28 +491,43 @@ impl Session {
         }
     }
 
-    /// Our own vector, and whether the peer has something we lack. Reports
-    /// logs that have split.
-    async fn compare(&self, theirs: &VersionVector) -> Result<(VersionVector, bool), SessionEnd> {
+    /// Our own vector, and from how many devices the peer has something we lack.
+    /// Reports logs that have split.
+    async fn compare(&self, theirs: &VersionVector) -> Result<(VersionVector, usize), SessionEnd> {
         let ours = self.hub.have().await?;
         for (user, device) in ours.forks(theirs) {
             self.hub.emit(CoreEvent::LogForked { user, device });
         }
-        let missing = !ours.missing_from(theirs).is_empty();
+        let missing = ours.missing_from(theirs).len();
         Ok((ours, missing))
     }
 
     /// The next message to send.
-    async fn next(&self, outbox: &mut VecDeque<Out>) -> Result<Option<SyncMsg>, SessionEnd> {
+    async fn next(
+        &self,
+        outbox: &mut VecDeque<Out>,
+        announced: &mut VersionVector,
+    ) -> Result<Option<SyncMsg>, SessionEnd> {
+        let first_of = |messages: Vec<SyncMsg>, outbox: &mut VecDeque<Out>| {
+            let mut messages = messages.into_iter();
+            let first = messages.next();
+            for message in messages.rev() {
+                outbox.push_front(Out::Message(message));
+            }
+            first
+        };
         match outbox.pop_front() {
             None => Ok(None),
-            Some(Out::Batch(message)) => Ok(Some(message)),
+            Some(Out::Message(message)) => Ok(Some(message)),
             Some(Out::Presence) => {
                 let presence = self.hub.presence.borrow().clone();
                 Ok(Some(SyncMsg::Presence(presence)))
             }
             Some(Out::Want(ranges)) => Ok(Some(SyncMsg::Want(ranges))),
-            Some(Out::Have) => Ok(Some(SyncMsg::Have(self.hub.offer().await?))),
+            Some(Out::Have) => {
+                *announced = self.hub.offer().await?;
+                Ok(first_of(SyncMsg::have(announced), outbox))
+            }
             Some(Out::Events(mut ids)) => {
                 let chunk: Vec<EventId> = ids.drain(..ids.len().min(CHUNK)).collect();
                 if !ids.is_empty() {
@@ -506,12 +539,7 @@ impl Session {
                     .try_journal(load)
                     .await
                     .map_err(|_| SessionEnd::Stopped)?;
-                let mut batches = SyncMsg::event_batches(events).into_iter();
-                let first = batches.next();
-                for batch in batches.rev() {
-                    outbox.push_front(Out::Batch(batch));
-                }
-                Ok(first)
+                Ok(first_of(SyncMsg::event_batches(events), outbox))
             }
         }
     }

@@ -21,7 +21,7 @@ use std::time::Duration;
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, VerifiedEvent,
+    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey, VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
@@ -218,6 +218,8 @@ impl Node {
             .await
             .map_err(|e| network(&e))?;
         let hub = Arc::new(Hub::new(journal, identity, folder, sound, screens, config)?);
+        // The program may have been closed before it had the time.
+        hub.confirm_guests().await.map_err(|_| Stopped)?;
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
@@ -276,6 +278,15 @@ impl Node {
         body: Body,
     ) -> Result<VerifiedEvent, NodeError> {
         self.hub.write(channel, body).await
+    }
+
+    /// See [`Hub::decide`].
+    pub(crate) async fn decide(
+        &self,
+        owner: Option<UserKey>,
+        decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
+    ) -> Result<(), NodeError> {
+        self.hub.decide(owner, decisions).await
     }
 
     /// Connects to a device. Returns when both sides have agreed to talk; the

@@ -7,6 +7,7 @@ mod group;
 pub mod link;
 pub mod look;
 pub mod motion;
+mod paper;
 pub mod scene;
 mod secret;
 mod tune;

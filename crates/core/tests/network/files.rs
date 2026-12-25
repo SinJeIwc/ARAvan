@@ -36,7 +36,7 @@ async fn greet(to: &Node, member: &Member) -> Connection {
         app: "x".into(),
         now_ms: now_ms(),
     };
-    for message in [hello, SyncMsg::Have(member.journal.have().clone())] {
+    for message in [hello, have(member.journal.have().clone())] {
         let bytes = message.encode().unwrap();
         let len = (bytes.len() as u32).to_le_bytes();
         send.write_all(&[&len, &bytes[..]].concat()).await.unwrap();

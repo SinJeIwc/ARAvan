@@ -33,11 +33,21 @@ pub mod welcome {
     pub const DO_JOIN: &str = "Войти";
     pub const DO_RECOVER: &str = "Вернуться";
     pub const SEARCHING: &str = "Ищу, кто сейчас в сети…";
+}
 
-    pub const WORDS: &str = "Запиши эти слова";
-    pub const WORDS_ABOUT: &str = "Они вернут тебя в группу, если компьютер сломается. Лучше на \
+/// About the 24 words.
+pub mod paper {
+    pub const TITLE: &str = "Запиши эти слова";
+    pub const ABOUT: &str = "Они вернут тебя в группу, если компьютер сломается. Лучше на \
          бумагу: кто знает слова, тот может писать от твоего имени.";
     pub const WRITTEN: &str = "Всё записано";
+    pub const LATER: &str = "Напомни в другой раз";
+
+    pub const SURE: &str = "Точно записано?";
+    pub const SURE_ABOUT: &str = "Сейчас слова сотрутся с этого компьютера, чтобы их никто не \
+         украл. Посмотреть их ещё раз не получится, даже тебе.";
+    pub const ERASE: &str = "Стереть слова";
+    pub const AGAIN: &str = "Показать ещё раз";
 }
 
 pub mod group {
@@ -82,14 +92,11 @@ pub mod group {
     pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
     pub const DEVICE: &str = "Войти на другом компьютере";
-    pub const PHRASE: &str = "Мои 24 слова";
 
     pub const INVITE_ABOUT: &str = "Отправь эту ссылку другу лично. По ней войдёт один человек, \
          и живёт она семь дней.";
     pub const DEVICE_ABOUT: &str = "Открой ARAvan на том компьютере, выбери «Вернуться по 24 \
          словам» и вставь туда эту ссылку.";
-    pub const PHRASE_ABOUT: &str = "Не показывай их никому: кто знает слова, тот может писать от \
-         твоего имени.";
     pub const COPIED: &str = "Скопировано";
 }
 

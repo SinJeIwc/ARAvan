@@ -11,8 +11,11 @@ use aravan_core::net::{JoinError, NodeError};
 use aravan_core::screen::ScreenError;
 use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
+use aravan_core::view::Decision;
 use aravan_core::{CoreError, CoreEvent};
-use aravan_protocol::{BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject};
+use aravan_protocol::{
+    Body, BodyError, Closings, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
+};
 
 pub fn explain(error: &CoreError) -> String {
     match error {
@@ -21,7 +24,11 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::KeysLost => {
             "История на месте, а ключей от неё нет. Вернись по своим 24 словам.".into()
         }
-        CoreError::NotAdmin => "Это может только админ.".into(),
+        CoreError::PhraseInText => {
+            "Это похоже на твои 24 слова, поэтому сообщение не отправлено. Кто их узнает, \
+             сможет стать тобой."
+                .into()
+        }
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
         CoreError::TooManyFiles => {
@@ -37,7 +44,17 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::FileBlocked => "Админ заблокировал этот файл.".into(),
         CoreError::NoFile => "Этот файл ещё не скачан.".into(),
         CoreError::Link(_) => {
-            "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
+            "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы. Если она \
+             целая, то у вас с другом разные версии ARAvan."
+                .into()
+        }
+        CoreError::PhraseNeeded => {
+            "Для этого нужны твои 24 слова. Одного компьютера мало, его могли и украсть.".into()
+        }
+        CoreError::StillStands => {
+            "Тот компьютер отключён, но само решение осталось в силе. Отменить его может только \
+             админ, который получил права раньше."
+                .into()
         }
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
         CoreError::Screen(e) => screen(e),
@@ -46,6 +63,41 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::Join(e) => join(e),
         CoreError::Node(e) => node(e),
     }
+}
+
+/// What was decided about the group: "удаление: Вася".
+pub fn decision(decision: &Decision) -> String {
+    let what = match &decision.what {
+        Body::MemberAdd { .. } => "новый человек в группе",
+        Body::MemberRemove { .. } => "удаление",
+        Body::MemberRole { role, .. } => match role {
+            Role::Admin => "назначение админом",
+            Role::Member => "больше не админ",
+        },
+        Body::MemberSuspend { suspended, .. } => match suspended {
+            true => "приостановка",
+            false => "конец приостановки",
+        },
+        Body::DeviceRevoke { .. } => "отключение компьютера",
+        Body::InviteCreate { .. } => "новое приглашение",
+        Body::InviteSeen { invites } => match names_nobody(invites) {
+            true => "закрыты приглашения, по которым никто не вошёл",
+            false => "кто вошёл по приглашению",
+        },
+        Body::InviteClose { invites } => match names_nobody(invites) {
+            true => "отмена приглашения",
+            false => "решение, кто вошёл по приглашению",
+        },
+        _ => "изменение в группе",
+    };
+    match decision.about.join(", ") {
+        names if names.is_empty() => what.into(),
+        names => format!("{what}: {names}"),
+    }
+}
+
+fn names_nobody(invites: &Closings) -> bool {
+    invites.iter().all(|(_, door)| door.is_none())
 }
 
 fn screen(error: &ScreenError) -> String {
@@ -61,7 +113,6 @@ fn screen(error: &ScreenError) -> String {
 
 fn identity(error: &IdentityError) -> String {
     match error {
-        IdentityError::AlreadyExists => "Здесь уже есть другой человек.".into(),
         IdentityError::Damaged => {
             "Сохранённые ключи повреждены. Вернись по своим 24 словам.".into()
         }
@@ -105,6 +156,11 @@ fn join(error: &JoinError) -> String {
             JoinRefusal::NotMember => {
                 "В этой группе такого человека нет. Проверь фразу и ссылку.".into()
             }
+            JoinRefusal::UnknownInvite => {
+                "Друзья, которые сейчас в сети, про это приглашение ещё не слышали. Попроси того, \
+                 кто его сделал, открыть ARAvan и повтори с той же ссылкой."
+                    .into()
+            }
         },
         JoinError::Node(e) => node(e),
     }
@@ -116,12 +172,34 @@ fn node(error: &NodeError) -> String {
             Reject::Suspended => "Тебя приостановили, писать пока нельзя.".into(),
             Reject::NotMember | Reject::BadDevice => "Ты больше не в этой группе.".into(),
             Reject::NotAdmin => "Это может только админ.".into(),
+            Reject::NotSenior => {
+                "Этот человек стал админом раньше тебя, решать за него ты не можешь.".into()
+            }
             Reject::NotAuthor => "Это не твоё сообщение.".into(),
             Reject::InviteUsed => "По этому приглашению уже вошли, отменять поздно.".into(),
             Reject::InviteRevoked => "Это приглашение уже отменено.".into(),
-            Reject::LastAdmin => "Ты последний админ. Сначала назначь ещё одного.".into(),
+            Reject::UnknownInvite => "Такого приглашения нет.".into(),
+            Reject::InviteExpired => "Приглашение уже устарело.".into(),
+            Reject::BadInvite => {
+                "Это приглашение и так не действует: тот, кто его сделал, больше не админ.".into()
+            }
+            Reject::AlreadyMember => "Этот человек уже в группе.".into(),
+            Reject::NotConfirmed => {
+                "Пока непонятно, как этот человек попал в группу. Удали его и пригласи заново."
+                    .into()
+            }
+            Reject::NeedsOwnerKey => {
+                "Это человек решает за себя сам, для этого нужны его 24 слова.".into()
+            }
+            Reject::AdminCannotBeSuspended => {
+                "Приостановить себя нельзя. И нельзя сделать админом того, кто приостановлен."
+                    .into()
+            }
             other => format!("Так нельзя: {other}"),
         },
+        NodeError::Journal(JournalError::LastAdmin) => {
+            "Ты последний админ. Сначала назначь ещё одного.".into()
+        }
         NodeError::Journal(JournalError::Body(BodyError::Limit(_)) | JournalError::TooLarge) => {
             "Слишком длинно. Раздели на несколько сообщений.".into()
         }
@@ -233,9 +311,38 @@ mod tests {
     use aravan_core::journal::JournalError;
     use aravan_core::net::{JoinError, NodeError};
     use aravan_core::store::StoreError;
-    use aravan_protocol::{JoinRefusal, Reject};
+    use aravan_core::view::Decision;
+    use aravan_protocol::{Body, DeviceId, EventId, JoinRefusal, Reject, UserId};
 
-    use super::{clock, explain, size};
+    use super::{clock, decision, explain, size};
+
+    #[test]
+    fn words_about_invites_in_words() {
+        let id = EventId([1; 32]);
+        let say = |what: Body, about: &[&str]| {
+            decision(&Decision {
+                id,
+                author: UserId([2; 32]),
+                about: about.iter().map(|name| name.to_string()).collect(),
+                device: DeviceId([3; 32]),
+                seq: 4,
+                at_ms: 5,
+                what,
+            })
+        };
+        let seen = |doors: &[Option<EventId>]| Body::InviteSeen {
+            invites: doors.iter().map(|door| (id, *door)).collect(),
+        };
+        let used = say(seen(&[None, Some(id)]), &["Гена"]);
+        assert_eq!(used, "кто вошёл по приглашению: Гена");
+        assert_eq!(
+            say(seen(&[None]), &[]),
+            "закрыты приглашения, по которым никто не вошёл"
+        );
+        let invites = vec![(id, None)];
+        let cancelled = say(Body::InviteClose { invites }, &[]);
+        assert_eq!(cancelled, "отмена приглашения");
+    }
 
     #[test]
     fn clock_error_in_words() {
@@ -265,6 +372,7 @@ mod tests {
             JoinRefusal::InviteUsed,
             JoinRefusal::InviteRevoked,
             JoinRefusal::NotMember,
+            JoinRefusal::UnknownInvite,
         ];
         let refusals = refusals.map(|reason| JoinError::Refused(reason).into());
         let journal = [
@@ -273,7 +381,10 @@ mod tests {
             JournalError::Store(StoreError::OlderFormat),
             JournalError::Store(StoreError::NewerSchema),
             JournalError::Rejected(Reject::Suspended),
-            JournalError::Rejected(Reject::LastAdmin),
+            JournalError::LastAdmin,
+            JournalError::Rejected(Reject::UnknownInvite),
+            JournalError::Rejected(Reject::NotSenior),
+            JournalError::Rejected(Reject::NotConfirmed),
             JournalError::Rejected(Reject::InviteUsed),
             JournalError::Rejected(Reject::InviteRevoked),
         ];
@@ -282,13 +393,13 @@ mod tests {
             CoreError::AlreadyRunning,
             CoreError::AlreadyInGroup,
             CoreError::KeysLost,
-            CoreError::NotAdmin,
             CoreError::Unknown,
             CoreError::PictureTooLarge,
             CoreError::TooManyFiles,
             CoreError::FileBlocked,
             CoreError::NoFile,
-            IdentityError::AlreadyExists.into(),
+            CoreError::PhraseNeeded,
+            CoreError::StillStands,
             IdentityError::Damaged.into(),
             IdentityError::BadPhrase.into(),
             JoinError::Unreachable.into(),

@@ -464,7 +464,7 @@ impl Stranger {
     pub async fn instead_of(friend: Friend, to: &Core) -> Stranger {
         let Friend { core, home, .. } = friend;
         core.stop().await;
-        let identity = Identity::load(&*home.keys).unwrap().unwrap();
+        let identity = Keys::load(&*home.keys).unwrap().unwrap().identity;
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
             .relay_mode(iroh::RelayMode::Disabled)
             .clear_ip_transports()
@@ -490,7 +490,7 @@ impl Stranger {
         stranger.say(&hello).await;
         // Has everything that she has.
         loop {
-            if let have @ SyncMsg::Have(_) = stranger.hear().await {
+            if let have @ SyncMsg::Have { .. } = stranger.hear().await {
                 stranger.say(&have).await;
                 return stranger;
             }

@@ -59,6 +59,7 @@ pub struct EventContent {
 pub struct Head {
     pub seq: u64,
     pub id: EventId,
+    pub hlc: Hlc,
 }
 
 /// What goes over the network and into storage. Untrusted until [`verify`].
@@ -211,6 +212,7 @@ impl VerifiedEvent {
         Head {
             seq: self.content.seq,
             id: self.id,
+            hlc: self.content.hlc,
         }
     }
 
@@ -334,7 +336,7 @@ mod tests {
             ("poll.create", true),
             ("message.delete", false),
             ("member.add", false),
-            ("invite.revoke", false),
+            ("invite.close", false),
             ("profile.update", false),
         ] {
             let mut c = sample(&user, &dev);

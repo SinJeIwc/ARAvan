@@ -6,12 +6,13 @@ mod waiting;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
-    Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
-    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SALT_BYTES, SeqRange, SignedEvent,
-    TargetInfo, Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
+    Admission, Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Head,
+    Hlc, HlcClock, MAX_CLOCK_SKEW_MS, MAX_DEVICES, PROTOCOL_VERSION, Reject, Rejudge, Role,
+    SALT_BYTES, Seen, SeqRange, SignedEvent, TargetInfo, Timeline, UserId, UserKey, Verdict,
+    VerifiedEvent, VersionVector, is_control_kind,
 };
 
-use crate::identity::{Identity, IdentityError, random};
+use crate::identity::{Founding, Identity, IdentityError, random};
 use crate::store::{Store, StoreError, Stored};
 use waiting::WaitingRoom;
 pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
@@ -28,6 +29,9 @@ pub enum JournalError {
     Identity(#[from] IdentityError),
     #[error("not allowed: {0}")]
     Rejected(Reject),
+    /// Two of them may leave at the same moment, so the rules do not forbid it.
+    #[error("the group would be left without an admin")]
+    LastAdmin,
     #[error(transparent)]
     Body(#[from] BodyError),
     #[error("the event is larger than the protocol allows")]
@@ -76,31 +80,26 @@ impl Journal {
     /// A new group with the first channel.
     pub fn create(
         mut store: Store,
-        identity: &Identity,
+        founding: &Founding,
         name: &str,
-        now_ms: u64,
     ) -> Result<Journal, JournalError> {
-        let mut nonce = [0; 16];
-        nonce.copy_from_slice(&random()?[..16]);
-        let mut clock = HlcClock::new();
-        let founded = clock.tick(now_ms);
-        let device = identity.device.id();
-        let group = GroupId::derive(identity.user.id(), device, founded, nonce);
+        let (identity, at) = (&founding.keys.identity, founding.at);
         let create = Body::GroupCreate {
-            nonce,
+            nonce: founding.nonce,
             name: name.into(),
-            cert: identity.user.certify(group, device),
+            cert: identity.cert.clone(),
         };
         // One step, so that a power loss does not leave a group half founded.
         store.begin()?;
-        let mut journal = Journal::empty(store, group, device)?;
-        journal.clock = clock;
-        journal.write_at(identity, None, create, founded)?;
+        let mut journal = Journal::empty(store, identity.group(), identity.device.id())?;
+        journal.clock.follow(at);
+        let create = journal.sign(identity, None, create, at, None)?;
+        journal.save(vec![create])?;
         let general = Body::ChannelCreate {
             name: "общий".into(),
             kind: aravan_protocol::ChannelKind::Text,
         };
-        journal.write(identity, None, general, now_ms)?;
+        journal.write(identity, None, general, at.ms)?;
         journal.store.commit()?;
         Ok(journal)
     }
@@ -169,8 +168,47 @@ impl Journal {
     /// stays on our disk, but we do not spread its events.
     pub fn offer(&self) -> VersionVector {
         let mut offer = self.have.clone();
-        offer.retain(|user, device| *device == self.own || self.timeline.belongs(user, device));
+        offer.retain(|user, device| *device == self.own || self.timeline.has_device(user, device));
         offer
+    }
+
+    /// What a decision about this person rests on: the last event of each of
+    /// their devices that counts for us.
+    pub fn seen(&self, user: &UserId) -> Seen {
+        let mut devices: Vec<_> = self.have.devices_of(user).collect();
+        devices.sort_by_key(|(device, _)| !self.timeline.is_registered(user, device));
+        devices.truncate(MAX_DEVICES);
+        let last = |(device, head): (DeviceId, Head)| {
+            let last_valid_seq = self.timeline.last_valid_seq(user, &device);
+            (device, head.seq.min(last_valid_seq.unwrap_or(u64::MAX)))
+        };
+        Seen {
+            devices: devices.into_iter().map(last).collect(),
+        }
+    }
+
+    /// Whom this event has let into the group.
+    pub(crate) fn guest_of(&self, door: &EventId) -> Option<UserId> {
+        let event = self.control.iter().find(|event| event.id == *door)?;
+        match event.body() {
+            Ok(Body::MemberAdd { user, .. }) => Some(user),
+            _ => None,
+        }
+    }
+
+    /// What this person has decided on other computers than this one, as far as
+    /// it counts.
+    pub(crate) fn control_elsewhere(&self, user: &UserId) -> impl Iterator<Item = &VerifiedEvent> {
+        self.control.iter().filter(|event| {
+            let EventContent { author, device, .. } = event.content;
+            let counts = || self.timeline.control_verdict(&event.id) == Some(Ok(()));
+            author == *user && device != self.own && counts()
+        })
+    }
+
+    /// The number of the last event that we have from this device.
+    pub fn last_seq(&self, user: &UserId, device: &DeviceId) -> u64 {
+        self.have.head(user, device).map_or(0, |head| head.seq)
     }
 
     pub fn store(&self) -> &Store {
@@ -243,51 +281,163 @@ impl Journal {
         body: Body,
         now_ms: u64,
     ) -> Result<VerifiedEvent, JournalError> {
-        let hlc = self.clock.tick(now_ms);
-        self.write_at(identity, channel, body, hlc)
+        let mut written = self.write_all(identity, None, channel, vec![body], now_ms)?;
+        Ok(written.pop().expect("the event was written"))
     }
 
-    fn write_at(
+    /// Writes all of these events or none. With the key of the person, what they
+    /// decide about themselves is signed with it. Before a decision of an admin
+    /// comes what it takes to say about invites, see
+    /// [`Timeline::about_invites`].
+    pub fn write_all(
         &mut self,
+        identity: &Identity,
+        owner: Option<&UserKey>,
+        channel: Option<ChannelId>,
+        bodies: Vec<Body>,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let me = identity.user();
+        let mut all: Vec<Body> = vec![];
+        for body in bodies {
+            self.check_sense(&me, &body)?;
+            let about = self.timeline.about_invites(&self.control, &me, Some(&body));
+            let new = about.into_iter().filter(|about| !all.contains(about));
+            let new: Vec<_> = new.collect();
+            all.extend(new);
+            all.push(body);
+        }
+        self.write_exactly(identity, owner, channel, all, now_ms)
+    }
+
+    /// If we are an admin, says who has come in with the invites, unless we have
+    /// said it already. Nobody has asked for this, so a refusal is no reason to
+    /// stop whatever else is going on.
+    pub fn confirm_guests(
+        &mut self,
+        identity: &Identity,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        if !self.is_welcome(&self.own) {
+            return Ok(vec![]);
+        }
+        let me = identity.user();
+        let about = self.timeline.about_invites(&self.control, &me, None);
+        if about.is_empty() {
+            return Ok(vec![]);
+        }
+        match self.write_exactly(identity, None, None, about, now_ms) {
+            Err(JournalError::Rejected(reason)) => {
+                tracing::warn!("cannot say who has come in: {reason}");
+                Ok(vec![])
+            }
+            written => written,
+        }
+    }
+
+    fn write_exactly(
+        &mut self,
+        identity: &Identity,
+        owner: Option<&UserKey>,
+        channel: Option<ChannelId>,
+        bodies: Vec<Body>,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let mut last = self.have.head(&identity.user(), &identity.device.id());
+        let mut events = vec![];
+        for body in bodies {
+            let hlc = self.clock.tick(now_ms);
+            let body = match owner {
+                Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
+                None => body,
+            };
+            let event = self.sign(identity, channel, body, hlc, last)?;
+            last = Some(event.head());
+            events.push(event);
+        }
+        self.check_own(&events)?;
+        self.save(events)
+    }
+
+    fn sign(
+        &self,
         identity: &Identity,
         channel: Option<ChannelId>,
         body: Body,
         hlc: Hlc,
+        last: Option<Head>,
     ) -> Result<VerifiedEvent, JournalError> {
-        let (user, device) = (identity.user.id(), identity.device.id());
+        let (user, device) = (identity.user(), identity.device.id());
         debug_assert_eq!(device, self.own);
-        let last = self.have.head(&user, &device);
         let mut salt = [0; SALT_BYTES];
         salt.copy_from_slice(&random()?[..SALT_BYTES]);
         let body = body.seal(salt)?;
         let content = EventContent::new(self.group, user, device, last, hlc, channel, &body);
-        let event = SignedEvent::sign(&content, body.bytes, &identity.device)
+        SignedEvent::sign(&content, body.bytes, &identity.device)
             .and_then(SignedEvent::trusted)
-            .map_err(|_| JournalError::TooLarge)?;
-        self.check_own(&event)?;
-
-        self.store.begin()?;
-        let mut out = Received::default();
-        self.append(event, &mut out)?;
-        self.refresh(&mut out)?;
-        self.finish(&mut out)?;
-        Ok(out.new.swap_remove(0))
+            .map_err(|_| JournalError::TooLarge)
     }
 
-    /// Refuses an event that the other members would reject.
-    fn check_own(&self, event: &VerifiedEvent) -> Result<(), JournalError> {
-        let verdict = if is_control_kind(&event.content.kind) {
-            let mut control = self.control.clone();
-            control.push(event.clone());
-            Timeline::build(self.group, &control).verdict(event, None)
-        } else {
-            self.verdict(event)?
-        };
-        match verdict {
-            Verdict::Accept | Verdict::AcceptHidden => Ok(()),
-            Verdict::NeedTarget(_) => Err(JournalError::UnknownTarget),
-            Verdict::Reject(reason) => Err(JournalError::Rejected(reason)),
+    /// Our own events, in one step.
+    fn save(&mut self, events: Vec<VerifiedEvent>) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let count = events.len();
+        self.store.begin()?;
+        let mut out = Received::default();
+        for event in events {
+            self.append(event, &mut out)?;
         }
+        self.refresh(&mut out)?;
+        self.finish(&mut out)?;
+        out.new.truncate(count);
+        Ok(out.new)
+    }
+
+    /// Refuses events that the other members would reject.
+    fn check_own(&self, events: &[VerifiedEvent]) -> Result<(), JournalError> {
+        let new = events.iter().filter(|e| is_control_kind(&e.content.kind));
+        let new: Vec<_> = new.cloned().collect();
+        let trial;
+        let timeline = match new.is_empty() {
+            true => &self.timeline,
+            false => {
+                trial = Timeline::build(self.group, &[&self.control[..], &new].concat());
+                &trial
+            }
+        };
+        for event in events {
+            match self.verdict(timeline, event)? {
+                Verdict::Accept | Verdict::AcceptHidden => {}
+                Verdict::NeedTarget(_) => return Err(JournalError::UnknownTarget),
+                Verdict::Reject(reason) => return Err(JournalError::Rejected(reason)),
+            }
+        }
+        if has_admin(&self.timeline) && !has_admin(timeline) {
+            return Err(JournalError::LastAdmin);
+        }
+        Ok(())
+    }
+
+    /// Refuses what the others would have to accept, because they cannot tell
+    /// whether we should have known better.
+    fn check_sense(&self, me: &UserId, body: &Body) -> Result<(), JournalError> {
+        let is_wrong = match body {
+            Body::InviteClose { invites } => {
+                let cancelled = invites.iter().filter(|(_, door)| door.is_none());
+                let mut checks = cancelled.map(|(id, _)| self.timeline.check_invite(id));
+                checks.find(Result::is_err).unwrap_or(Ok(()))
+            }
+            Body::MemberAdd {
+                via: Admission::Invite(_),
+                ..
+            } => match self.timeline.members().get(me) {
+                None => Err(Reject::NotMember),
+                Some(member) if member.suspended => Err(Reject::Suspended),
+                Some(_) if !self.is_welcome(&self.own) => Err(Reject::BadDevice),
+                Some(_) => Ok(()),
+            },
+            _ => Ok(()),
+        };
+        is_wrong.map_err(JournalError::Rejected)
     }
 
     /// Whether other files may be needed than the last time this was asked.
@@ -317,10 +467,10 @@ impl Journal {
             let is_control = is_control_kind(&event.content.kind);
             // Finding out who is in the group is slow, so a row of control
             // events is looked at together.
-            if !is_control && !self.timeline.belongs(&log.0, &log.1) {
+            if !is_control && !self.timeline.has_device(&log.0, &log.1) {
                 self.refresh(&mut out)?;
             }
-            if self.timeline.belongs(&log.0, &log.1) {
+            if self.timeline.has_device(&log.0, &log.1) {
                 self.append(event, &mut out)?;
             } else {
                 self.stale |= is_control;
@@ -347,6 +497,10 @@ impl Journal {
             Advance::Fork => {
                 out.forks
                     .insert((event.content.author, event.content.device));
+                return Ok(());
+            }
+            Advance::BackInTime => {
+                out.invalid = true;
                 return Ok(());
             }
         }
@@ -419,7 +573,7 @@ impl Journal {
             ready.insert(*log, run);
         }
         let trial = Timeline::build(self.group, &control);
-        ready.retain(|log, run| !run.is_empty() && trial.belongs(&log.0, &log.1));
+        ready.retain(|log, run| !run.is_empty() && trial.has_device(&log.0, &log.1));
         if ready.is_empty() {
             return Ok(());
         }
@@ -521,7 +675,7 @@ impl Journal {
     }
 
     fn stored(&self, event: &VerifiedEvent) -> Result<Stored, JournalError> {
-        Ok(match self.verdict(event)? {
+        Ok(match self.verdict(&self.timeline, event)? {
             Verdict::Accept => Stored::Accepted,
             Verdict::AcceptHidden => Stored::Hidden,
             Verdict::NeedTarget(_) => Stored::Waiting,
@@ -529,17 +683,22 @@ impl Journal {
         })
     }
 
-    fn verdict(&self, event: &VerifiedEvent) -> Result<Verdict, JournalError> {
-        match self.timeline.verdict(event, None) {
+    fn verdict(&self, timeline: &Timeline, event: &VerifiedEvent) -> Result<Verdict, JournalError> {
+        match timeline.verdict(event, None) {
             Verdict::NeedTarget(target) => {
                 let target = self.store.event(&target)?.map(|(target, _)| TargetInfo {
                     author: target.content.author,
                 });
-                Ok(self.timeline.verdict(event, target.as_ref()))
+                Ok(timeline.verdict(event, target.as_ref()))
             }
             verdict => Ok(verdict),
         }
     }
+}
+
+fn has_admin(timeline: &Timeline) -> bool {
+    let mut members = timeline.members().values();
+    members.any(|member| member.role == Role::Admin)
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aravan_core::CoreEvent;
-use aravan_core::identity::{Identity, MemoryKeyStore};
+use aravan_core::identity::{Founding, Identity, Keys};
 use aravan_core::journal::Journal;
 use aravan_core::net::{
     How, JOIN_ALPN, JoinError, NetConfig, Network, Node, SYNC_ALPN, SessionEnd,
@@ -46,27 +46,33 @@ fn config() -> NetConfig {
 }
 
 struct Member {
+    person: UserKey,
     identity: Identity,
     journal: Journal,
 }
 
 impl Member {
+    fn new(keys: Keys, journal: Journal) -> Member {
+        Member {
+            person: keys.user.unwrap(),
+            identity: keys.identity,
+            journal,
+        }
+    }
+
     async fn start(self) -> Node {
         self.start_with(config()).await
     }
 
     async fn start_with(self, config: NetConfig) -> Node {
-        Node::start(
-            self.journal,
-            self.identity,
-            "no files".into(),
-            Arc::new(NoSound),
-            Screens::none(),
-            config,
-        )
-        .await
-        .unwrap()
+        start(self.identity, self.journal, config).await
     }
+}
+
+async fn start(identity: Identity, journal: Journal, config: NetConfig) -> Node {
+    let (sound, screens) = (Arc::new(NoSound), Screens::none());
+    let node = Node::start(journal, identity, "no files".into(), sound, screens, config);
+    node.await.unwrap()
 }
 
 fn copy(from: &Journal, to: &mut Journal) {
@@ -77,18 +83,15 @@ fn copy(from: &Journal, to: &mut Journal) {
 
 /// A group whose members all know each other. The first one is the admin.
 fn group_of(count: usize) -> Vec<Member> {
-    let identity = || Identity::create(&MemoryKeyStore::default()).unwrap();
     let store = || Store::open_in_memory().unwrap();
-    let admin = identity();
-    let journal = Journal::create(store(), &admin, "Друзья", now_ms()).unwrap();
-    let mut members = vec![Member {
-        identity: admin,
-        journal,
-    }];
+    let founding = Founding::new(now_ms()).unwrap();
+    let journal = Journal::create(store(), &founding, "Друзья").unwrap();
+    let mut members = vec![Member::new(founding.keys, journal)];
     for _ in 1..count {
-        let identity = identity();
-        let (user, via) = (identity.user.id(), Admission::ByAdmin);
         let admin = &mut members[0];
+        let keys = Keys::of_newcomer(admin.journal.group()).unwrap();
+        let identity = &keys.identity;
+        let (user, via) = (identity.user(), Admission::ByAdmin);
         let add = Body::MemberAdd { user, via };
         admin
             .journal
@@ -97,18 +100,28 @@ fn group_of(count: usize) -> Vec<Member> {
         let group = admin.journal.group();
         let mut journal = Journal::empty(store(), group, identity.device.id()).unwrap();
         copy(&admin.journal, &mut journal);
-        let cert = identity.user.certify(group, identity.device.id());
+        let cert = identity.cert.clone();
         journal
-            .write(&identity, None, Body::DeviceAdd { cert }, now_ms())
+            .write(identity, None, Body::DeviceAdd { cert }, now_ms())
             .unwrap();
         copy(&journal, &mut admin.journal);
-        members.push(Member { identity, journal });
+        members.push(Member::new(keys, journal));
     }
     for i in 1..count {
         let (admin, others) = members.split_at_mut(1);
         copy(&admin[0].journal, &mut others[i - 1].journal);
     }
     members
+}
+
+async fn remove(node: &Node, user: UserId) {
+    let seen = node.journal(move |j| j.seen(&user)).await.unwrap();
+    let remove = Body::MemberRemove {
+        user,
+        seen,
+        owner_sig: None,
+    };
+    node.write(None, remove).await.unwrap();
 }
 
 /// Everything in the history with its verdict.
@@ -154,6 +167,12 @@ async fn wait_for<T>(
     };
     let found = tokio::time::timeout(Duration::from_secs(10), wait).await;
     found.expect("the event did not come")
+}
+
+/// All that a device has, in one message.
+fn have(known: VersionVector) -> SyncMsg {
+    let is_last = true;
+    SyncMsg::Have { known, is_last }
 }
 
 /// Speaks the wire format by hand, with the key of a real member.

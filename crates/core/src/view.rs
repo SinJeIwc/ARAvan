@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, InviteId, OrderKey, Role, UserId,
+    BlobHash, Body, ChannelId, ChannelKind, DeviceId, EventId, Hlc, OrderKey, Role, UserId,
     VerifiedEvent,
 };
 use rusqlite::params;
@@ -77,12 +77,28 @@ impl Message {
     }
 }
 
-/// An invite made on this computer that somebody can still come in with.
+/// An invite that somebody can still come in with.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OpenInvite {
-    pub id: InviteId,
+    pub id: EventId,
+    /// The admin who has made it.
+    pub author: UserId,
     pub issued_ms: u64,
     pub expires_ms: u64,
+}
+
+/// Something that was decided about the group.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Decision {
+    pub id: EventId,
+    pub author: UserId,
+    pub device: DeviceId,
+    /// The place in the log of that computer: it can be cut off before this.
+    pub seq: u64,
+    pub at_ms: u64,
+    pub what: Body,
+    /// The names of those it is about.
+    pub about: Vec<String>,
 }
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
@@ -144,29 +160,50 @@ impl Journal {
 
     /// The members of the group.
     pub fn people(&self) -> Result<Vec<Person>, JournalError> {
+        let mut profiles = self.profiles()?;
+        let members = self.timeline().members().iter();
+        let people = members.map(|(&user, member)| {
+            let (name, avatar) = profiles
+                .remove(&user)
+                .unwrap_or_else(|| (short_id(&user), None));
+            Person {
+                user,
+                name,
+                avatar,
+                role: member.role,
+                suspended: member.suspended,
+            }
+        });
+        Ok(people.collect())
+    }
+
+    /// The names of the members and then of those who have left the group: what
+    /// they decided still counts, and one may want to look at it.
+    pub fn everyone(&self) -> Result<Vec<(UserId, String)>, JournalError> {
+        let people = self.people()?.into_iter();
+        let mut everyone: Vec<_> = people.map(|person| (person.user, person.name)).collect();
+        let is_member = |user: &UserId| self.timeline().members().contains_key(user);
+        let profiles = self.profiles()?.into_iter();
+        let left = profiles.filter(|(user, _)| !is_member(user));
+        let mut left: Vec<_> = left.map(|(user, (name, _))| (user, name)).collect();
+        left.sort();
+        everyone.extend(left);
+        Ok(everyone)
+    }
+
+    /// Names and avatars, also of those who are not in the group any more.
+    fn profiles(&self) -> Result<HashMap<UserId, (String, Option<BlobHash>)>, JournalError> {
         let updated = format!("{RARE} AND kind = 'profile.update' AND status = ?1 ORDER BY pos");
         let mut profiles = HashMap::new();
         for (event, _) in self.store().select(&updated, [ACCEPTED])? {
             if let Ok(Body::ProfileUpdate { name, avatar }) = event.body() {
-                profiles.insert(event.content.author, (clean_line(&name), avatar));
+                let user = event.content.author;
+                let name = Some(clean_line(&name)).filter(|name| !name.is_empty());
+                let name = name.unwrap_or_else(|| short_id(&user));
+                profiles.insert(user, (name, avatar));
             }
         }
-        let mut people = vec![];
-        for (&user, member) in self.timeline().members() {
-            let (name, avatar) = profiles.remove(&user).unwrap_or_default();
-            people.push(Person {
-                user,
-                name: if name.is_empty() {
-                    short_id(&user)
-                } else {
-                    name
-                },
-                avatar,
-                role: member.role,
-                suspended: member.suspended,
-            });
-        }
-        Ok(people)
+        Ok(profiles)
     }
 
     fn avatars(&self) -> Result<Vec<BlobHash>, JournalError> {
@@ -200,21 +237,60 @@ impl Journal {
         Ok(self.store().keep_only(&self.avatars()?)?)
     }
 
-    /// From the oldest to the newest. Those that are over are forgotten.
-    pub fn open_invites(&self, now_ms: u64) -> Result<Vec<OpenInvite>, JournalError> {
-        let mut open = vec![];
-        for (id, issued_ms, expires_ms) in self.store().invites()? {
-            if now_ms > expires_ms || !self.timeline().is_invite_open(&id) {
-                self.store().forget_invite(&id)?;
-                continue;
-            }
-            open.push(OpenInvite {
-                id,
-                issued_ms,
-                expires_ms,
-            });
-        }
-        Ok(open)
+    /// See [`Core::decisions_of`](crate::Core::decisions_of).
+    pub fn decisions_of(&self, author: &UserId) -> Result<Vec<Decision>, JournalError> {
+        let profiles = self.profiles()?;
+        let name = |user: &UserId| match profiles.get(user) {
+            Some((name, _)) => name.clone(),
+            None => short_id(user),
+        };
+        let decisions = self.control_elsewhere(author).filter_map(|event| {
+            let what = event.body().ok()?;
+            let about: Vec<UserId> = match &what {
+                Body::MemberAdd { user, .. }
+                | Body::MemberRemove { user, .. }
+                | Body::MemberRole { user, .. }
+                | Body::MemberSuspend { user, .. }
+                | Body::DeviceRevoke { user, .. } => vec![*user],
+                Body::InviteSeen { invites } | Body::InviteClose { invites } => {
+                    let doors = invites.iter().filter_map(|(_, door)| door.as_ref());
+                    doors.filter_map(|door| self.guest_of(door)).collect()
+                }
+                _ => vec![],
+            };
+            Some(Decision {
+                id: event.id,
+                author: *author,
+                about: about.iter().map(name).collect(),
+                device: event.content.device,
+                seq: event.content.seq,
+                at_ms: event.content.hlc.ms,
+                what,
+            })
+        });
+        let mut decisions: Vec<_> = decisions
+            .filter(|d| !matches!(d.what, Body::GroupCreate { .. } | Body::DeviceAdd { .. }))
+            .collect();
+        decisions.sort_by_key(|decision| (decision.at_ms, decision.device, decision.seq));
+        Ok(decisions)
+    }
+
+    /// From the oldest to the newest.
+    pub fn open_invites(&self, now_ms: u64) -> Vec<OpenInvite> {
+        let timeline = self.timeline();
+        let invites = timeline.invites().iter();
+        let is_open = |id, expires_ms| now_ms <= expires_ms && timeline.check_invite(id).is_ok();
+        let open = invites.filter(|(id, invite)| is_open(id, invite.expires_ms));
+        let mut open: Vec<_> = open
+            .map(|(id, invite)| OpenInvite {
+                id: *id,
+                author: invite.author,
+                issued_ms: invite.issued_ms,
+                expires_ms: invite.expires_ms,
+            })
+            .collect();
+        open.sort_by_key(|invite| (invite.issued_ms, invite.id));
+        open
     }
 
     /// Up to `limit` last messages of a channel, from old to new. For the page
@@ -420,8 +496,13 @@ mod tests {
         let text = "чужая правка".into();
         chat.emit(false, Some(CHANNEL), Body::MessageEdit { target, text });
         chat.emit(false, Some(CHANNEL), Body::ChannelDelete);
-        let user = chat.borya.user.id();
-        chat.emit(true, None, Body::MemberRemove { user });
+        let (user, seen) = (chat.borya.user.id(), chat.borya.seen());
+        let removed = Body::MemberRemove {
+            user,
+            seen,
+            owner_sig: None,
+        };
+        chat.emit(true, None, removed);
         chat.say(false, "я ещё тут");
         assert_eq!(chat.texts(), some(&["моё"]));
     }
@@ -558,6 +639,26 @@ mod tests {
         let people = chat.journal.people().unwrap();
         let borya = people.iter().find(|p| p.role == Role::Member).unwrap();
         assert_eq!(borya.name, "8139770e", "a name must not be empty");
+    }
+
+    #[test]
+    fn those_who_have_left_still_have_a_name() {
+        let mut chat = Chat::new();
+        let (name, avatar) = ("Боря".to_string(), None);
+        chat.emit(false, None, Body::ProfileUpdate { name, avatar });
+        let (anya, borya) = (chat.anya.user.id(), chat.borya.user.id());
+        let everyone = [(anya, "8a88e3dd".into()), (borya, "Боря".into())];
+        let mut names = chat.journal.everyone().unwrap();
+        names.sort_by_key(|(user, _)| *user != anya);
+        assert_eq!(names, everyone);
+        let removal = Body::MemberRemove {
+            user: borya,
+            seen: chat.borya.seen(),
+            owner_sig: None,
+        };
+        chat.emit(true, None, removal);
+        assert_eq!(chat.journal.people().unwrap().len(), 1);
+        assert_eq!(chat.journal.everyone().unwrap(), everyone);
     }
 
     /// U+202E makes `fdp.exe` look like `exe.pdf`.

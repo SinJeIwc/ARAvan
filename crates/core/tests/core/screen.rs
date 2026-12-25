@@ -22,12 +22,18 @@ async fn cinema(names: &[&str], sound: bool) -> (Vec<Friend>, ChannelId) {
     }
     show(&all[0], sound).await;
     for friend in &all[1..] {
-        eventually("the screen", || async {
-            screen(friend, &all[0]).await.is_some()
-        })
-        .await;
+        hears_of_screen(friend, &all[0], None).await;
     }
     (all, room)
+}
+
+/// Watching works only after that: the news takes a while to come.
+async fn hears_of_screen(friend: &Friend, of: &Friend, old: Option<Screen>) {
+    eventually("the screen", || async {
+        let screen = screen(friend, of).await;
+        screen.is_some() && screen != old
+    })
+    .await;
 }
 
 async fn show(friend: &Friend, sound: bool) {
@@ -127,10 +133,7 @@ async fn screen_is_only_for_the_room() {
     anya.core.join_room(room).await.unwrap();
     show(anya, false).await;
     borya.core.join_room(other).await.unwrap();
-    eventually("the screen", || async {
-        screen(borya, anya).await.is_some()
-    })
-    .await;
+    hears_of_screen(borya, anya, None).await;
     assert!(borya.core.watch(device).await.is_err());
     borya.core.join_room(room).await.unwrap();
     let mut watching = borya.core.watch(device).await.unwrap();
@@ -197,8 +200,10 @@ async fn another_microphone_does_not_end_the_show() {
     anya.board.draw(5);
     sees_number(&mut watching, 5).await;
     // Another plan does, because it is another show.
+    let old = screen(borya, anya).await;
     show(anya, false).await;
     ends(&mut watching).await;
+    hears_of_screen(borya, anya, old).await;
     let mut watching = borya.core.watch(anya.core.node().device()).await.unwrap();
     sees_number(&mut watching, 5).await;
 }
@@ -352,6 +357,7 @@ async fn strange_viewers_get_nothing_more_than_the_others() {
     let start = Instant::now();
     let mut count = 0;
     while start.elapsed() < Duration::from_millis(500) {
+        write(&mut second.0, &Viewing::Broken.encode()).await;
         let shot = shot(&mut second.1).await;
         assert!(shot.is_some());
         count += 1;
@@ -536,6 +542,7 @@ async fn suspended_friend_neither_watches_nor_shows() {
         unreachable!()
     };
     show(borya, false).await;
+    hears_of_screen(gena, borya, None).await;
     let mut his = gena.core.watch(borya.core.node().device()).await.unwrap();
     sees_number(&mut his, 0).await;
     let mut ours = borya.core.watch(anya.core.node().device()).await.unwrap();

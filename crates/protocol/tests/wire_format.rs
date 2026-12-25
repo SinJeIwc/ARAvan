@@ -15,7 +15,8 @@ fn lines() -> Vec<String> {
         lines.push(line.trim_end().to_string());
     };
     let user = UserKey::from_seed([1; 32]);
-    let device = DeviceKey::from_seed([2; 32]).id();
+    let key = DeviceKey::from_seed([2; 32]);
+    let device = key.id();
     let hlc = Hlc { ms: 300, c: 2 };
     let group = GroupId::derive(user.id(), device, hlc, [7; 16]);
     add("group", &group.0);
@@ -29,6 +30,7 @@ fn lines() -> Vec<String> {
     actor.head = Some(Head {
         seq: 199,
         id: EventId([3; 32]),
+        hlc: Hlc { ms: 299, c: 1 },
     });
     let channel = Some(ChannelId(EventId([4; 32])));
     let event = actor.emit_at(group, channel, Body::ChannelDelete, hlc);
@@ -41,8 +43,14 @@ fn lines() -> Vec<String> {
     edit.raw.body = None;
     add("event.erased", &edit.raw.to_bytes());
 
-    let ticket = Ticket::new(&user, group, hlc, vec![device], [5; 32]).unwrap();
-    add("invite.id", &ticket.invite.id().0);
+    let leave = Body::MemberRemove {
+        user: user.id(),
+        seen: Seen::default(),
+        owner_sig: None,
+    };
+    let signed = leave.sign_by_owner(&user, group, device, hlc);
+    add("owner", &signed.seal([8; SALT_BYTES]).unwrap().bytes);
+    let ticket = Ticket::new(group, event.id, [5; 32], vec![device]).unwrap();
 
     let mut vector = VersionVector::default();
     let first = Actor::new(1, 2).emit_at(group, None, Body::ChannelDelete, hlc);
@@ -53,7 +61,7 @@ fn lines() -> Vec<String> {
         from: 4,
         to: 300,
     };
-    let version = ProtocolVersion { major: 2, minor: 0 };
+    let version = ProtocolVersion { major: 3, minor: 0 };
     let seat = Seat {
         channel: ChannelId(event.id),
         take: 5,
@@ -79,7 +87,13 @@ fn lines() -> Vec<String> {
             },
         ),
         ("sync.incompatible", SyncMsg::Incompatible { version }),
-        ("sync.have", SyncMsg::Have(vector)),
+        (
+            "sync.have",
+            SyncMsg::Have {
+                known: vector,
+                is_last: true,
+            },
+        ),
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
         ("sync.presence", SyncMsg::Presence(presence)),
@@ -119,11 +133,11 @@ fn lines() -> Vec<String> {
     add("viewing.seen", &Viewing::Seen(300).encode());
     add("viewing.broken", &Viewing::Broken.encode());
     let cert = user.certify(group, device);
-    let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
+    let (version, now_ms) = (ProtocolVersion { major: 3, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {
         version,
         now_ms,
-        ticket: ticket.clone(),
+        pass: ticket.pass(user.id(), device),
         cert: cert.clone(),
     };
     let known = JoinRequest::Device {

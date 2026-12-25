@@ -12,9 +12,9 @@ pub use ed25519_dalek::Signature;
 /// Every signature covers `domain ‖ 0x00 ‖ msg`, so a signature made for one
 /// purpose cannot be replayed for another.
 pub const DOMAIN_DEVICE_CERT: &[u8] = b"aravan/device-cert/v1";
-pub const DOMAIN_DEVICE_REVOKE: &[u8] = b"aravan/device-revoke/v1";
 pub const DOMAIN_EVENT: &[u8] = b"aravan/event/v1";
-pub const DOMAIN_INVITE: &[u8] = b"aravan/invite/v1";
+pub const DOMAIN_OWNER: &[u8] = b"aravan/owner/v1";
+pub const DOMAIN_PASS: &[u8] = b"aravan/pass/v2";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum KeyError {
@@ -22,8 +22,9 @@ pub enum KeyError {
     BadPhrase,
 }
 
-/// The key that is the person. Lives in the OS keychain and in the recovery
-/// phrase, and certifies device keys.
+/// The key that is the person. Certifies the devices and revokes them. It is
+/// the recovery phrase, and once the person has written that down, it is
+/// nowhere else.
 #[derive(Clone)]
 pub struct UserKey(SigningKey);
 
@@ -72,18 +73,6 @@ impl UserKey {
             device,
             sig,
         }
-    }
-
-    /// Revokes a device of this person: its events after `last_valid_seq` do
-    /// not count. The thief of a device does not have this key.
-    pub fn sign_revocation(
-        &self,
-        group: GroupId,
-        device: DeviceId,
-        last_valid_seq: u64,
-    ) -> Signature {
-        let msg = revocation_message(group, self.id(), device, last_valid_seq);
-        self.sign(DOMAIN_DEVICE_REVOKE, &msg)
     }
 
     pub fn sign(&self, domain: &[u8], msg: &[u8]) -> Signature {
@@ -137,16 +126,35 @@ impl DeviceCert {
     }
 }
 
-/// Checks a signature made by [`UserKey::sign_revocation`].
-pub fn verify_revocation(
-    group: GroupId,
-    user: UserId,
-    device: DeviceId,
-    last_valid_seq: u64,
-    sig: &Signature,
-) -> bool {
-    let msg = revocation_message(group, user, device, last_valid_seq);
-    verify_sig(&user.0, DOMAIN_DEVICE_REVOKE, &msg, sig)
+/// The key of an invite. Whoever has the link has the seed.
+pub(crate) struct InviteKey(SigningKey);
+
+impl InviteKey {
+    pub fn from_seed(seed: &[u8; 32]) -> InviteKey {
+        InviteKey(SigningKey::from_bytes(seed))
+    }
+
+    pub fn public(&self) -> [u8; 32] {
+        self.0.verifying_key().to_bytes()
+    }
+
+    pub fn sign(&self, domain: &[u8], msg: &[u8]) -> Signature {
+        self.0.sign(&signed_bytes(domain, msg))
+    }
+}
+
+/// Whether the text has a recovery phrase in it, or half of one, or one with a
+/// typo. Whoever writes that into a chat did not mean to. In a sentence so many
+/// words of the list do not come in a row: it has no "the", "to" or "and".
+pub fn has_phrase(text: &str) -> bool {
+    const IN_A_ROW: usize = 12;
+    let mut row = 0;
+    let words = text.split(|c: char| !c.is_alphabetic());
+    words.filter(|word| !word.is_empty()).any(|word| {
+        let is_listed = bip39::Language::English.find_word(&word.to_lowercase());
+        row = is_listed.map_or(0, |_| row + 1);
+        row == IN_A_ROW
+    })
 }
 
 /// `false` for a wrong signature and for bytes that are not a public key.
@@ -165,17 +173,6 @@ fn cert_message(group: GroupId, user: UserId, device: DeviceId) -> Vec<u8> {
     [group.0, user.0, device.0].concat()
 }
 
-fn revocation_message(
-    group: GroupId,
-    user: UserId,
-    device: DeviceId,
-    last_valid_seq: u64,
-) -> Vec<u8> {
-    let mut msg = cert_message(group, user, device);
-    msg.extend(last_valid_seq.to_le_bytes());
-    msg
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +185,18 @@ mod tests {
         assert_eq!(UserKey::from_phrase(&phrase).unwrap().id(), k.id());
         let messy = format!("  {}  ", phrase.to_uppercase().replace(' ', "   "));
         assert_eq!(UserKey::from_phrase(&messy).unwrap().id(), k.id());
+    }
+
+    /// The examples of BIP39. A paper from years ago has to work.
+    #[test]
+    fn words_never_change() {
+        let zoo = format!("{}vote", "zoo ".repeat(23));
+        let abandon = format!("{}art", "abandon ".repeat(23));
+        for (byte, phrase) in [(0, abandon), (0xff, zoo)] {
+            let key = UserKey::from_seed([byte; 32]);
+            assert_eq!(key.to_phrase(), phrase);
+            assert_eq!(UserKey::from_phrase(&phrase).unwrap().id(), key.id());
+        }
     }
 
     #[test]
@@ -220,6 +229,35 @@ mod tests {
     }
 
     #[test]
+    fn words_are_noticed_in_a_text() {
+        let phrase = UserKey::from_seed([7; 32]).to_phrase();
+        let words: Vec<&str> = phrase.split(' ').collect();
+        let numbered: Vec<_> = (1..)
+            .zip(&words)
+            .map(|(n, w)| format!("{n}. {w}"))
+            .collect();
+        let mut typo = words.clone();
+        typo[11] = "abuot";
+        for text in [
+            phrase.clone(),
+            phrase.to_uppercase(),
+            format!("мои слова:\n{phrase}"),
+            numbered.join("\n"),
+            words.join(", "),
+            typo.join(" "),
+            words[..12].join(" "),
+            words[12..].join(" "),
+        ] {
+            assert!(has_phrase(&text), "{text}");
+        }
+        let story = "I will be there in about an hour, wait for me near the old station \
+                     and bring the red umbrella, it is going to rain all day long";
+        for text in ["", "привет", story, &words[..11].join(" ")] {
+            assert!(!has_phrase(text), "{text}");
+        }
+    }
+
+    #[test]
     fn device_cert_verifies_and_detects_tampering() {
         let user = UserKey::from_seed([1; 32]);
         let cert = user.certify(GroupId([9; 32]), DeviceKey::from_seed([2; 32]).id());
@@ -237,20 +275,8 @@ mod tests {
         let dev = DeviceKey::from_seed([2; 32]);
         let sig = dev.sign(DOMAIN_EVENT, b"msg");
         assert!(verify_sig(&dev.id().0, DOMAIN_EVENT, b"msg", &sig));
-        assert!(!verify_sig(&dev.id().0, DOMAIN_INVITE, b"msg", &sig));
+        assert!(!verify_sig(&dev.id().0, DOMAIN_PASS, b"msg", &sig));
         assert!(!verify_sig(&dev.id().0, DOMAIN_EVENT, b"other", &sig));
-    }
-
-    #[test]
-    fn revocation_is_bound_to_everything_it_names() {
-        let (user, other) = (UserKey::from_seed([1; 32]), UserKey::from_seed([2; 32]));
-        let (g, d) = (GroupId([9; 32]), DeviceId([3; 32]));
-        let sig = user.sign_revocation(g, d, 7);
-        assert!(verify_revocation(g, user.id(), d, 7, &sig));
-        assert!(!verify_revocation(GroupId([0; 32]), user.id(), d, 7, &sig));
-        assert!(!verify_revocation(g, other.id(), d, 7, &sig));
-        assert!(!verify_revocation(g, user.id(), DeviceId([4; 32]), 7, &sig));
-        assert!(!verify_revocation(g, user.id(), d, 8, &sig));
     }
 
     /// Anyone can make signatures for a key of small order that a lenient

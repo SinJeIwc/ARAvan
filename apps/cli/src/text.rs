@@ -4,10 +4,12 @@ use aravan_core::CoreError;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
+use aravan_core::store::StoreError;
 use aravan_protocol::JoinRefusal;
 
 pub const NO_GROUP: &str = "Ты пока не в группе. Создай свою (create) или войди по ссылке (join).";
 
+const COME_BACK: &str = "Попроси у друга ссылку командой /device и запусти recover.";
 const NEW_PROFILE: &str = "Возьми новый профиль: --profile ИМЯ.";
 
 pub fn explain(error: &CoreError) -> String {
@@ -36,10 +38,14 @@ fn advice(error: &CoreError) -> Option<&'static str> {
         CoreError::AlreadyInGroup => {
             "Открой чат командой run или возьми новый профиль: --profile ИМЯ."
         }
-        CoreError::KeysLost => "Попроси у друга ссылку командой /device и запусти recover.",
-        CoreError::Identity(IdentityError::AlreadyExists | IdentityError::Damaged)
-        | CoreError::Join(JoinError::Refused(JoinRefusal::BadCertificate))
-        | CoreError::Node(NodeError::Journal(JournalError::OtherGroup)) => NEW_PROFILE,
+        CoreError::KeysLost | CoreError::Identity(IdentityError::Damaged) => COME_BACK,
+        CoreError::Join(JoinError::Refused(JoinRefusal::BadCertificate)) => {
+            "Попроси у друга ссылку командой /device и запусти recover. А если тебя удаляли, \
+             возьми новый профиль: --profile ИМЯ."
+        }
+        CoreError::Node(NodeError::Journal(
+            JournalError::OtherGroup | JournalError::Store(StoreError::OlderFormat),
+        )) => NEW_PROFILE,
         _ => return None,
     })
 }
@@ -63,6 +69,6 @@ mod tests {
             text.contains("24 словам") && text.contains("recover"),
             "{text}"
         );
-        assert_eq!(explain(&CoreError::NotAdmin), "Это может только админ.");
+        assert_eq!(explain(&CoreError::NoFile), "Этот файл ещё не скачан.");
     }
 }

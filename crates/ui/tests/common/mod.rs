@@ -126,7 +126,11 @@ impl Desk<'_> {
 
     pub fn message(&mut self, message: Message) {
         let channel = channel_id(1);
-        self.hear(Update::Message { channel, message });
+        self.hear(Update::Message {
+            channel,
+            message,
+            new: true,
+        });
     }
 
     /// Everything the window has asked for since the last time.
@@ -236,5 +240,9 @@ pub fn said(author: u8, minute: u64, text: &str) -> Message {
         text: Some(text.into()),
         edited: false,
         reply: None,
+        files: vec![],
+        reactions: vec![],
+        names: vec![],
+        to_me: false,
     }
 }

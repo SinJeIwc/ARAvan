@@ -229,9 +229,9 @@ impl GroupScreen {
     }
 
     pub fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        if let Update::Message { message, .. } = &update
-            && !message.edited
-            && message.text.is_some()
+        if let Update::Message {
+            message, new: true, ..
+        } = &update
         {
             let author = message.author;
             self.landscape
@@ -258,7 +258,9 @@ impl GroupScreen {
                 }
                 self.look(window, cx);
             }
-            Update::Message { channel, message } if Some(channel) == self.channel => {
+            Update::Message {
+                channel, message, ..
+            } if Some(channel) == self.channel => {
                 let (id, deleted) = (message.id, message.text.is_none());
                 let old = self.feed.get(id).and_then(|old| old.text.as_ref());
                 let had_text = old.is_some();

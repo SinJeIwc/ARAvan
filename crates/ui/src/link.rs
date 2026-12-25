@@ -4,6 +4,7 @@
 //! and the recovery phrase, and those must not end up in a log.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
@@ -55,6 +56,15 @@ pub enum Command {
         text: String,
     },
     Delete(EventId),
+    React {
+        message: EventId,
+        emoji: String,
+        put: bool,
+    },
+    /// Get this file from friends, however large or strange it is.
+    Fetch(BlobHash),
+    /// Answered with [`Update::Seen`] as soon as the picture is here.
+    See(BlobHash),
     AddChannel(String),
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
@@ -80,6 +90,8 @@ pub enum Question {
     DeviceLink,
 }
 
+// They are told one by one, so their size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Update {
     /// Not in a group yet, perhaps because something went wrong.
     Outside {
@@ -102,10 +114,19 @@ pub enum Update {
         whole: bool,
         older: bool,
     },
-    /// New or changed.
     Message {
         channel: ChannelId,
         message: Message,
+        /// Otherwise something in it has changed.
+        new: bool,
+    },
+    /// What has become of these files. Comes before the messages they are in.
+    Files(Vec<(BlobHash, Delivery)>),
+    /// The bytes of a picture, or nothing if it is not one. Friends have sent
+    /// it, so it may be anything.
+    Seen {
+        picture: BlobHash,
+        bytes: Option<Arc<[u8]>>,
     },
     Sent {
         draft: u64,
@@ -167,6 +188,54 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply: Option<Reply>,
+    pub files: Vec<File>,
+    /// In the order they have appeared.
+    pub reactions: Vec<Reaction>,
+    /// Where in the text friends are called by name, with the `@`.
+    pub names: Vec<Range<usize>>,
+    /// It calls the person or answers them.
+    pub to_me: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct File {
+    pub hash: BlobHash,
+    /// Safe to save it with.
+    pub name: String,
+    pub size: u64,
+    /// Only for what can be shown in the chat.
+    pub picture: Option<Shape>,
+    /// Why it has to be opened with care.
+    pub danger: Option<&'static str>,
+    /// By an admin: nobody keeps it any more.
+    pub blocked: bool,
+}
+
+/// A picture that is not here yet.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shape {
+    /// The smaller one, which comes by itself.
+    pub preview: BlobHash,
+    /// By the word of the sender.
+    pub pixels: (u32, u32),
+}
+
+/// Where a file is right now.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Delivery {
+    /// Only comes if the person asks for it.
+    Absent,
+    /// Comes as soon as someone who has it is online.
+    Waiting,
+    /// So many bytes are here already.
+    Coming(u64),
+    Here,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<UserId>,
 }
 
 #[derive(Clone, PartialEq)]

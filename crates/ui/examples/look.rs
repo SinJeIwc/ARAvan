@@ -138,6 +138,10 @@ fn talk(n: usize) -> Vec<Message> {
                 author: Some(user(TALKS[n][to].0)),
                 text: Some(TALKS[n][to].2.into()),
             }),
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
         })
         .collect()
 }
@@ -250,11 +254,16 @@ impl History {
             text: Some(text),
             edited: false,
             reply,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
         };
         talk.push(message.clone());
         self.tell(Update::Message {
             channel: self::channel(channel),
             message,
+            new: true,
         });
     }
 
@@ -267,6 +276,7 @@ impl History {
                 self.tell(Update::Message {
                     channel: self::channel(n),
                     message,
+                    new: false,
                 });
                 return;
             }

@@ -30,6 +30,7 @@ fn come(desk: &mut Desk, message: &Message) {
     let update = Update::Message {
         channel: channel_id(1),
         message: message.clone(),
+        new: true,
     };
     assert!(desk.updates.send(update).is_ok());
     desk.wait(0);
@@ -90,6 +91,7 @@ fn flood_does_not_dance(cx: &mut TestAppContext) {
         let update = Update::Message {
             channel: channel_id(1),
             message: message.clone(),
+            new: true,
         };
         assert!(desk.updates.send(update).is_ok());
     }
@@ -116,6 +118,7 @@ fn nothing_moves_when_asked_not_to(cx: &mut TestAppContext) {
     let message = |message| Update::Message {
         channel: channel_id(1),
         message,
+        new: true,
     };
     let page = Update::Page {
         channel: channel_id(2),
@@ -156,6 +159,7 @@ fn every_event_moves_and_comes_to_rest(cx: &mut TestAppContext) {
     let message = |message| Update::Message {
         channel: channel_id(1),
         message,
+        new: true,
     };
     for update in [unread(2), message(own), message(gone)] {
         assert!(desk.updates.send(update).is_ok());

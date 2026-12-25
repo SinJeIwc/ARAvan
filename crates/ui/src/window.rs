@@ -515,9 +515,19 @@ mod tests {
             text: Some("привет".into()),
             edited: false,
             reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
         };
         let channel = channel(1).id;
-        updates.send(Update::Message { channel, message }).unwrap();
+        updates
+            .send(Update::Message {
+                channel,
+                message,
+                new: true,
+            })
+            .unwrap();
         cx.run_until_parked();
         assert_eq!(caravan(cx), [(1, false), (3, true)]);
 

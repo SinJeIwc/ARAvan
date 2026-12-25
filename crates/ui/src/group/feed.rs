@@ -154,6 +154,10 @@ mod tests {
             text: Some(ms.to_string()),
             edited: false,
             reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
         }
     }
 

@@ -29,7 +29,8 @@ jobs:
           libssl-dev libzstd-dev libvulkan1 libasound2-dev
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-      - run: cargo test --workspace --all-features
+      # A round takes long, so learn about everything that is broken at once.
+      - run: cargo test --workspace --all-features --no-fail-fast
       - run: cargo build -p aravan-protocol --target wasm32-unknown-unknown
   deny:
     runs-on: ubuntu-latest

@@ -87,7 +87,13 @@ fn lines() -> Vec<String> {
             },
         ),
         ("sync.incompatible", SyncMsg::Incompatible { version }),
-        ("sync.have", SyncMsg::Have(vector)),
+        (
+            "sync.have",
+            SyncMsg::Have {
+                known: vector,
+                is_last: true,
+            },
+        ),
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
         ("sync.presence", SyncMsg::Presence(presence)),

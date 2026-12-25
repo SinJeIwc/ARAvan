@@ -25,6 +25,52 @@ async fn histories_become_equal_after_connecting() {
     assert!(history(&anya).await.len() >= 305);
 }
 
+/// More devices than fit into one message.
+#[tokio::test(flavor = "multi_thread")]
+async fn crowd_of_devices_does_not_stop_the_sync() {
+    let mut members = group_of(2);
+    let mut borya = members.pop().unwrap();
+    let mut anya = members.pop().unwrap();
+    let group = anya.journal.group();
+    let mut events = vec![];
+    for _ in 0..17 {
+        let person = Keys::of_newcomer(group).unwrap().user.unwrap();
+        let user = person.id();
+        let via = Admission::ByAdmin;
+        let add = Body::MemberAdd { user, via };
+        anya.journal
+            .write(&anya.identity, None, add, now_ms())
+            .unwrap();
+        for _ in 0..MAX_DEVICES {
+            let device = Keys::of_newcomer(group).unwrap().identity.device;
+            let cert = person.certify(group, device.id());
+            let body = Body::DeviceAdd { cert }.seal([0; SALT_BYTES]).unwrap();
+            let at = Hlc { ms: now_ms(), c: 0 };
+            let content = EventContent::new(group, user, device.id(), None, at, None, &body);
+            events.push(SignedEvent::sign(&content, body.bytes, &device).unwrap());
+        }
+    }
+    assert!(events.len() > MAX_WANT_RANGES);
+    for batch in events.chunks(MAX_EVENTS_PER_BATCH) {
+        anya.journal.receive(batch.to_vec(), now_ms()).unwrap();
+    }
+    let hello = message("привет");
+    borya
+        .journal
+        .write(&borya.identity, CHANNEL, hello, now_ms())
+        .unwrap();
+    let (anya, borya) = (anya.start().await, borya.start().await);
+    borya.dial(anya.addr()).await.unwrap();
+    become_equal(&anya, &borya).await;
+    let count = history(&borya).await.len();
+    assert!(count > MAX_WANT_RANGES, "{count}");
+    let news = anya.write(CHANNEL, message("и тебе")).await.unwrap();
+    eventually("the news", || async {
+        history(&borya).await.iter().any(|(id, _)| *id == news.id)
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn new_message_arrives_without_reconnecting() {
     let mut members = group_of(2);

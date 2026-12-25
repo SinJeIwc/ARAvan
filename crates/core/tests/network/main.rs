@@ -169,6 +169,12 @@ async fn wait_for<T>(
     found.expect("the event did not come")
 }
 
+/// All that a device has, in one message.
+fn have(known: VersionVector) -> SyncMsg {
+    let is_last = true;
+    SyncMsg::Have { known, is_last }
+}
+
 /// Speaks the wire format by hand, with the key of a real member.
 async fn raw_connection(to: &Node, identity: &Identity) -> iroh::endpoint::Connection {
     raw_connection_to(to, identity, SYNC_ALPN).await

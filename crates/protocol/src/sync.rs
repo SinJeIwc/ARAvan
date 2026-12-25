@@ -10,9 +10,10 @@ use crate::version::ProtocolVersion;
 
 pub const MAX_SYNC_MSG_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_EVENTS_PER_BATCH: usize = 512;
-/// Limit on the ranges in `Want` and on the devices in `Have`, so everything
-/// missing always fits in one `Want`.
+/// Limit on the ranges in `Want` and on the devices in one part of `Have`.
 pub const MAX_WANT_RANGES: usize = 1024;
+/// Limit on the devices in all parts of `Have` together.
+pub const MAX_KNOWN_DEVICES: usize = 64 * 1024;
 pub const MAX_APP_BYTES: usize = 64;
 
 /// More than the message number and the event count take.
@@ -72,7 +73,12 @@ pub enum SyncMsg {
     Incompatible {
         version: ProtocolVersion,
     },
-    Have(VersionVector),
+    /// Everything the sender has, in one or several parts. The devices go in
+    /// ascending order.
+    Have {
+        known: VersionVector,
+        is_last: bool,
+    },
     Want(Vec<SeqRange>),
     /// The signatures are not checked yet: see [`SignedEvent::verify`].
     Events(Vec<SignedEvent>),
@@ -132,6 +138,24 @@ impl VersionVector {
         self.0
             .range(all)
             .map(|((_, device), head)| (*device, *head))
+    }
+
+    /// Adds the next part of a long `Have`. Fails if the devices are not in
+    /// order or if there are too many of them, so it cannot go on for ever.
+    pub fn append(&mut self, mut part: VersionVector) -> Result<(), SyncError> {
+        let last = self.0.last_key_value();
+        let first = part.0.first_key_value();
+        if last
+            .zip(first)
+            .is_some_and(|((last, _), (first, _))| last >= first)
+        {
+            return Err(SyncError::Malformed);
+        }
+        if self.0.len() + part.0.len() > MAX_KNOWN_DEVICES {
+            return Err(SyncError::TooMany);
+        }
+        self.0.append(&mut part.0);
+        Ok(())
     }
 
     /// Records an event, if it is the next one from its device.
@@ -219,6 +243,23 @@ impl SyncMsg {
         Ok(msg)
     }
 
+    /// At least one message, even if we have nothing.
+    pub fn have(ours: &VersionVector) -> Vec<SyncMsg> {
+        let heads: Vec<_> = ours
+            .0
+            .iter()
+            .map(|(device, head)| (*device, *head))
+            .collect();
+        let heads = &heads[..heads.len().min(MAX_KNOWN_DEVICES)];
+        let count = heads.len().div_ceil(MAX_WANT_RANGES).max(1);
+        let part = |n: usize| heads.iter().skip(n * MAX_WANT_RANGES).take(MAX_WANT_RANGES);
+        let message = |n| SyncMsg::Have {
+            known: VersionVector::from_heads(part(n).copied()),
+            is_last: n + 1 == count,
+        };
+        (0..count).map(message).collect()
+    }
+
     /// Splits events, in their order, into messages within the limits.
     pub fn event_batches(events: Vec<SignedEvent>) -> Vec<SyncMsg> {
         let mut batches = vec![];
@@ -246,11 +287,12 @@ impl SyncMsg {
                 return Err(SyncError::TooLarge);
             }
             SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } | SyncMsg::Presence(_) => false,
-            SyncMsg::Have(vector) => {
-                if vector.0.values().any(|head| head.seq == 0) {
+            SyncMsg::Have { known, is_last } => {
+                let is_empty = known.0.is_empty() && !is_last;
+                if is_empty || known.0.values().any(|head| head.seq == 0) {
                     return Err(SyncError::Malformed);
                 }
-                vector.0.len() > MAX_WANT_RANGES
+                known.0.len() > MAX_WANT_RANGES
             }
             SyncMsg::Want(ranges) => {
                 if ranges.iter().any(|r| r.from == 0 || r.from > r.to) {
@@ -315,6 +357,13 @@ mod tests {
         }
     }
 
+    fn last_have(known: VersionVector) -> SyncMsg {
+        SyncMsg::Have {
+            known,
+            is_last: true,
+        }
+    }
+
     fn range(from: u64, to: u64) -> SeqRange {
         SeqRange {
             author: UserId([1; 32]),
@@ -324,10 +373,10 @@ mod tests {
         }
     }
 
-    fn vector_of(count: u16) -> VersionVector {
-        let entry = |i: u16| {
+    fn vector_of(count: usize) -> VersionVector {
+        let entry = |i: usize| {
             let mut device = [0; 32];
-            device[..2].copy_from_slice(&i.to_be_bytes());
+            device[..8].copy_from_slice(&i.to_be_bytes());
             ((UserId([1; 32]), DeviceId(device)), head(1))
         };
         VersionVector((0..count).map(entry).collect())
@@ -443,7 +492,7 @@ mod tests {
     fn sync_messages_round_trip() {
         for msg in [
             hello("0.1.0"),
-            SyncMsg::Have(vector_of(3)),
+            last_have(vector_of(3)),
             SyncMsg::Want(vec![range(4, 7)]),
             SyncMsg::Events(vec![small_event()]),
             SyncMsg::Incompatible {
@@ -480,8 +529,8 @@ mod tests {
                 SyncError::TooLarge,
             ),
             (
-                SyncMsg::Have(vector_of(MAX_WANT_RANGES as u16)),
-                SyncMsg::Have(vector_of(MAX_WANT_RANGES as u16 + 1)),
+                last_have(vector_of(MAX_WANT_RANGES)),
+                last_have(vector_of(MAX_WANT_RANGES + 1)),
                 SyncError::TooMany,
             ),
             (
@@ -513,8 +562,49 @@ mod tests {
     #[test]
     fn vector_entry_without_events_is_malformed() {
         let (a, d) = (UserId([1; 32]), DeviceId([2; 32]));
-        let bytes = postcard::to_stdvec(&SyncMsg::Have(vv(&[((a, d), 0)]))).unwrap();
+        let bytes = postcard::to_stdvec(&last_have(vv(&[((a, d), 0)]))).unwrap();
         assert_eq!(SyncMsg::decode(&bytes).unwrap_err(), SyncError::Malformed);
+    }
+
+    #[test]
+    fn long_vector_goes_in_parts() {
+        for (count, parts) in [
+            (0, 1),
+            (1, 1),
+            (MAX_WANT_RANGES, 1),
+            (MAX_WANT_RANGES + 1, 2),
+            (3 * MAX_WANT_RANGES, 3),
+        ] {
+            let ours = vector_of(count);
+            let messages = SyncMsg::have(&ours);
+            assert_eq!(messages.len(), parts);
+            let mut theirs = VersionVector::default();
+            for (n, message) in messages.iter().enumerate() {
+                let bytes = message.encode().unwrap();
+                let Ok(SyncMsg::Have { known, is_last }) = SyncMsg::decode(&bytes) else {
+                    panic!("not Have");
+                };
+                assert_eq!(is_last, n + 1 == parts);
+                theirs.append(known).unwrap();
+            }
+            assert_eq!(theirs, ours);
+        }
+    }
+
+    /// A peer could keep us listening to its list for ever.
+    #[test]
+    fn vector_in_parts_has_an_end() {
+        let empty = SyncMsg::Have {
+            known: VersionVector::default(),
+            is_last: false,
+        };
+        assert_eq!(empty.encode().unwrap_err(), SyncError::Malformed);
+        let mut theirs = vector_of(5);
+        assert_eq!(theirs.append(vector_of(5)), Err(SyncError::Malformed));
+        let mut all = vector_of(MAX_KNOWN_DEVICES);
+        let one_more = vv(&[((UserId([2; 32]), DeviceId([0; 32])), 1)]);
+        assert_eq!(all.append(one_more.clone()), Err(SyncError::TooMany));
+        assert_eq!(theirs.append(one_more), Ok(()));
     }
 
     #[test]

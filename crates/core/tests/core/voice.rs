@@ -490,7 +490,7 @@ impl Stranger {
         stranger.say(&hello).await;
         // Has everything that she has.
         loop {
-            if let have @ SyncMsg::Have(_) = stranger.hear().await {
+            if let have @ SyncMsg::Have { .. } = stranger.hear().await {
                 stranger.say(&have).await;
                 return stranger;
             }

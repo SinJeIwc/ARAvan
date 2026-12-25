@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Reply, Update};
+use aravan_ui::link::{
+    Channel, Command, Group, Link, Message, Part, Person, Reply, Unread, Update,
+};
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
@@ -154,6 +156,7 @@ fn group() -> Group {
             .map(|n| Channel {
                 id: channel(n),
                 name: CHANNELS[n].into(),
+                muted: false,
             })
             .collect(),
         people: (1..)
@@ -199,7 +202,7 @@ impl History {
                     channel,
                     messages: self.talks[number(channel)].clone(),
                     whole: true,
-                    older: false,
+                    part: Part::Last,
                 };
                 self.tell(page);
             }
@@ -299,7 +302,13 @@ fn main() {
             let _ = updates.send(Update::Words(WORDS.into()));
         }
         let _ = updates.send(Update::Group(group()));
-        let _ = updates.send(Update::Unread(HashMap::from([(channel(1), 3)])));
+        let _ = updates.send(Update::Unread(HashMap::from([(
+            channel(1),
+            Unread {
+                messages: 3,
+                mentions: 0,
+            },
+        )])));
     }
     if let Some(file) = after("--picture") {
         let photo = std::fs::read(file).expect("there is no such file");

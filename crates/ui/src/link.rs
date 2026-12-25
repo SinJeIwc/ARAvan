@@ -43,6 +43,16 @@ pub enum Command {
         channel: ChannelId,
         before: OrderKey,
     },
+    /// The page after this message.
+    Newer {
+        channel: ChannelId,
+        after: OrderKey,
+    },
+    /// This message among its neighbours.
+    Around {
+        channel: ChannelId,
+        message: EventId,
+    },
     /// `draft` comes back in [`Update::Sent`] or [`Update::Failed`].
     Send {
         draft: u64,
@@ -65,6 +75,20 @@ pub enum Command {
     Fetch(BlobHash),
     /// Answered with [`Update::Seen`] as soon as the picture is here.
     See(BlobHash),
+    /// Messages with all these words, answered with [`Update::Found`]. `None`
+    /// is every channel, and `before` is the last one that is known already.
+    Search {
+        words: String,
+        channel: Option<ChannelId>,
+        before: Option<OrderKey>,
+    },
+    /// The person is writing something here right now.
+    Typing(ChannelId),
+    /// Only calls are told about in a muted channel.
+    Mute {
+        channel: ChannelId,
+        muted: bool,
+    },
     AddChannel(String),
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
@@ -103,17 +127,28 @@ pub enum Update {
     Broken(String),
     Group(Group),
     /// By channel. Channels without news are not here.
-    Unread(HashMap<ChannelId, usize>),
+    Unread(HashMap<ChannelId, Unread>),
     /// Messages may have appeared or disappeared, load them again.
     Stale,
-    /// Replaces what is known about the channel, or goes before it.
     Page {
         channel: ChannelId,
         messages: Vec<Message>,
         /// There is nothing before these.
         whole: bool,
-        older: bool,
+        part: Part,
     },
+    /// From new to old.
+    Found {
+        words: String,
+        channel: Option<ChannelId>,
+        messages: Vec<(ChannelId, Message)>,
+        /// There are others before these.
+        more: bool,
+        /// Not the continuation of what was found before.
+        first: bool,
+    },
+    /// Who is writing and where, without the person themselves.
+    Typing(Vec<(ChannelId, UserId)>),
     Message {
         channel: ChannelId,
         message: Message,
@@ -148,6 +183,27 @@ pub enum Update {
     Picture(Arc<[u8]>),
 }
 
+/// Which messages of a channel these are.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Part {
+    /// The end of the channel.
+    Last,
+    /// They go before those that are here.
+    Older,
+    /// They go after those that are here. `last` if nothing is newer.
+    Newer { last: bool },
+    /// They are instead of those that are here.
+    Around { message: EventId, last: bool },
+}
+
+/// What has come to a channel since it was read.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Unread {
+    pub messages: usize,
+    /// How many of them call the person or answer them.
+    pub mentions: usize,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Group {
     pub name: String,
@@ -160,6 +216,7 @@ pub struct Group {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    pub muted: bool,
 }
 
 #[derive(Clone, PartialEq)]

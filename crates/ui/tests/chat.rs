@@ -5,9 +5,11 @@ mod common;
 use std::collections::HashMap;
 
 use aravan_protocol::EventId;
-use aravan_ui::link::{Avatar, Command, Group, Message, Question, Update};
+use aravan_ui::link::{Avatar, Command, Group, Message, Part, Question, Update};
 use aravan_ui::look::{self, Talk};
-use common::{BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, user};
+use common::{
+    BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, unread, user,
+};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
@@ -304,7 +306,7 @@ fn older_page_is_asked_for_once(cx: &mut TestAppContext) {
         channel: channel_id(1),
         messages,
         whole: true,
-        older: true,
+        part: Part::Older,
     });
     let moved = top(&mut desk, &first) - before;
     // The date above it is gone, the message itself is where it was.
@@ -411,7 +413,10 @@ fn links_open_in_the_browser(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn unread_messages_are_counted(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.hear(Update::Unread(HashMap::from([(channel_id(2), 120)])));
+    desk.hear(Update::Unread(HashMap::from([(
+        channel_id(2),
+        unread(120),
+    )])));
     assert_eq!(desk.label(id("unread", [2; 32])).unwrap(), "99+");
     desk.hear(Update::Unread(HashMap::new()));
     assert!(desk.see(id("unread", [2; 32])).is_none());

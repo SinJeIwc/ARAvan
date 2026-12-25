@@ -18,6 +18,8 @@ impl Gather {
     pub fn add(&mut self, mut notice: Notice) {
         let known = self.0.iter_mut().find(|n| n.channel == notice.channel);
         match known {
+            // A call is worth more than whatever was said after it.
+            Some(known) if known.called && !notice.called => known.count += notice.count,
             Some(known) => {
                 notice.count += known.count;
                 *known = notice;
@@ -33,12 +35,15 @@ impl Gather {
 
 /// The title and the text of a notice.
 pub fn say(notice: &Notice) -> (SharedString, SharedString) {
-    let title = words::news(&notice.author, &notice.channel_name, notice.count);
+    let title = match notice.called {
+        true => words::calls(&notice.author, &notice.channel_name),
+        false => words::news(&notice.author, &notice.channel_name, notice.count),
+    };
     let mut text: String = notice.text.chars().take(MAX_LETTERS).collect();
     if text.len() < notice.text.len() {
         text.push('…');
     }
-    if notice.count > 1 {
+    if notice.count > 1 && !notice.called {
         text = format!("{}: {text}", notice.author);
     }
     (title.into(), text.into())
@@ -57,6 +62,7 @@ mod tests {
             author: "Боря".into(),
             text: text.into(),
             count,
+            called: false,
         }
     }
 
@@ -74,6 +80,23 @@ mod tests {
         assert_eq!(told[1].0, "Боря в «общий»");
         assert_eq!(told[1].1, "а тут одно");
         assert!(gather.take().is_empty());
+    }
+
+    #[test]
+    fn call_is_not_lost_in_a_flood() {
+        let mut gather = Gather::default();
+        gather.add(notice(1, "привет", 1));
+        gather.add(Notice {
+            author: "Вера".into(),
+            called: true,
+            ..notice(1, "@Аня, ты где?", 1)
+        });
+        gather.add(notice(1, "и вот ещё", 9));
+        let told = gather.take();
+        assert_eq!((told.len(), told[0].count), (1, 11));
+        let (title, text) = say(&told[0]);
+        assert_eq!(title, "Вера зовёт тебя в «общий»");
+        assert_eq!(text, "@Аня, ты где?");
     }
 
     #[test]

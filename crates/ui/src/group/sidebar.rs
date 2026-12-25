@@ -141,8 +141,8 @@ impl GroupScreen {
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.channel == Some(channel.id);
         let unread = self.unread.as_ref();
-        let unread = unread.and_then(|unread| unread.get(&channel.id).copied());
-        let unread = unread.unwrap_or(0);
+        let unread = unread.and_then(|unread| unread.get(&channel.id));
+        let unread = unread.map_or(0, |unread| unread.messages);
         let (air, theme) = (look::air(cx), cx.theme());
         let count = (unread > 0).then(|| {
             let count = if unread > 99 {

@@ -7,6 +7,7 @@ use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
 use aravan_ui::link::{Delivery, File, Shape, Update};
+use aravan_ui::words;
 use aravan_words::danger;
 
 use super::{Worker, shown};
@@ -112,6 +113,17 @@ impl Worker {
 
     pub(super) async fn fetch(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
         core.choose_file(file, Choice::Keep).await
+    }
+}
+
+/// What a notice says about a message.
+pub(super) fn in_words(message: &Said) -> String {
+    let text = message.text.clone().unwrap_or_default();
+    match &message.files[..] {
+        files if files.is_empty() || !text.trim().is_empty() => text,
+        [file] if told(file.clone()).picture.is_some() => words::files::PICTURE.into(),
+        [file] => words::files::named(&file.name),
+        files => words::files::several(files.len()),
     }
 }
 

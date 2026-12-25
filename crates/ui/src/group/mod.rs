@@ -29,7 +29,7 @@ use self::composer::Composer;
 use self::faces::Faces;
 use self::feed::{Change, Feed};
 use self::moments::Moment;
-use crate::link::{Channel, Command, Group, Person, Update};
+use crate::link::{Channel, Command, Group, Part, Person, Unread, Update};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::scene::{Landscape, Walker, rug};
@@ -45,7 +45,7 @@ pub struct GroupScreen {
     landscape: Entity<Landscape>,
     group: Group,
     /// `None` until the program has told.
-    unread: Option<HashMap<ChannelId, usize>>,
+    unread: Option<HashMap<ChannelId, Unread>>,
     faces: Faces,
     channel: Option<ChannelId>,
     feed: Feed,
@@ -244,14 +244,14 @@ impl GroupScreen {
                 channel,
                 messages,
                 whole,
-                older,
+                part,
             } if Some(channel) == self.channel => {
                 if !self.feed.loaded && self.side != 0. {
                     self.moments.begin(Moment::Turned, cx);
                 }
-                let changes = match older {
-                    true => vec![self.feed.load_older(messages, whole)],
-                    false => self.feed.load(messages, whole),
+                let changes = match part {
+                    Part::Older => vec![self.feed.load_older(messages, whole)],
+                    _ => self.feed.load(messages, whole),
                 };
                 for change in changes {
                     self.apply(change, cx);
@@ -297,11 +297,11 @@ impl GroupScreen {
         cx.notify();
     }
 
-    fn count(&mut self, unread: HashMap<ChannelId, usize>, cx: &App) {
+    fn count(&mut self, unread: HashMap<ChannelId, Unread>, cx: &App) {
         // What was there before the window is no news.
         if let Some(old) = &self.unread {
             for (channel, count) in &unread {
-                if *count > old.get(channel).copied().unwrap_or(0) {
+                if count.messages > old.get(channel).map_or(0, |old| old.messages) {
                     self.moments.begin(Moment::Counted(*channel), cx);
                 }
             }

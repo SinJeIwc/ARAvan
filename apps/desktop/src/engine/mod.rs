@@ -2,6 +2,7 @@
 //! comes, it is told everything it has to show.
 
 mod files;
+mod pages;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -12,7 +13,8 @@ use aravan_core::view::{self, Message as Said};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
 use aravan_ui::link::{
-    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Update,
+    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Unread,
+    Update,
 };
 use aravan_ui::words;
 use aravan_words::{explain, trouble};
@@ -27,9 +29,6 @@ use crate::taste::Keeper;
 /// How many events to handle at once: after a month away there are thousands,
 /// and the window needs only the outcome.
 const BATCH: usize = 500;
-/// Even one-line messages fill the tallest screen.
-const PAGE: usize = 100;
-
 /// Friends have written, and the person does not see it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notice {
@@ -37,8 +36,11 @@ pub struct Notice {
     pub channel_name: String,
     pub author: String,
     pub text: String,
-    /// How many messages have come, this one being the last.
+    /// How many messages have come, this one being the last, or the last of
+    /// those that call the person.
     pub count: usize,
+    /// It calls the person by name or answers them.
+    pub called: bool,
 }
 
 pub struct Engine {
@@ -82,6 +84,7 @@ impl Engine {
             show: None,
             words_wait: false,
             unread: HashMap::new(),
+            typing: vec![],
             avatars: HashMap::new(),
             people: vec![],
             cargo: Cargo::default(),
@@ -139,7 +142,9 @@ struct Worker {
     show: Option<ChannelId>,
     /// The person has asked to be shown the 24 words another time.
     words_wait: bool,
-    unread: HashMap<ChannelId, usize>,
+    unread: HashMap<ChannelId, Unread>,
+    /// Who is writing, as the window knows it.
+    typing: Vec<(ChannelId, UserId)>,
     avatars: HashMap<BlobHash, Arc<[u8]>>,
     /// Everybody in the group, to find their names in texts.
     people: Vec<view::Person>,
@@ -194,6 +199,7 @@ impl Worker {
                     self.finish_commands().await;
                     self.seen = None;
                     self.cargo = Cargo::default();
+                    self.typing = vec![];
                     self.window = Some(window);
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
@@ -276,18 +282,29 @@ impl Worker {
 
     async fn tell_everything(&mut self) {
         match &self.state {
-            State::Outside(trouble) => self.tell(Update::Outside {
-                trouble: trouble.clone(),
-            }),
-            State::Entering => self.tell(Update::Busy),
-            State::Broken(why) => self.tell(Update::Broken(why.clone())),
-            State::Inside(_) => {
+            State::Inside(core) => {
+                let core = core.clone();
                 self.tell_words();
                 self.tell_group().await;
                 self.tell(Update::Unread(self.unread.clone()));
                 self.tell_autostart();
                 self.tell_what_to_show();
+                self.tell_who_types(&core).await;
             }
+            State::Outside(trouble) => self.tell(Update::Outside {
+                trouble: trouble.clone(),
+            }),
+            State::Entering => self.tell(Update::Busy),
+            State::Broken(why) => self.tell(Update::Broken(why.clone())),
+        }
+    }
+
+    async fn tell_who_types(&mut self, core: &Core) {
+        // It is not worth a complaint.
+        let typing = core.who_types().await.unwrap_or_default();
+        if typing != self.typing {
+            self.tell(Update::Typing(typing.clone()));
+            self.typing = typing;
         }
     }
 
@@ -348,6 +365,7 @@ impl Worker {
         let channels = core.channels().await?.into_iter().map(|channel| Channel {
             id: channel.id,
             name: channel.name,
+            muted: channel.muted,
         });
         Ok(Group {
             name: core.group_name().await?,
@@ -422,12 +440,21 @@ impl Worker {
                     self.count_unread(&core).await?;
                 }
             }
-            Command::Load { channel, count } => {
-                self.tell_page(&core, channel, None, count.max(PAGE))
-                    .await?;
+            Command::Load { channel, count } => self.last_page(&core, channel, count).await?,
+            Command::Older { channel, before } => self.older_page(&core, channel, before).await?,
+            Command::Newer { channel, after } => self.newer_page(&core, channel, after).await?,
+            Command::Around { channel, message } => {
+                self.page_around(&core, channel, message).await?;
             }
-            Command::Older { channel, before } => {
-                self.tell_page(&core, channel, Some(before), PAGE).await?;
+            Command::Search {
+                words,
+                channel,
+                before,
+            } => self.search(&core, words, channel, before).await?,
+            Command::Typing(channel) => core.typing(channel),
+            Command::Mute { channel, muted } => {
+                core.mute(channel, muted).await?;
+                self.tell_group().await;
             }
             Command::Send {
                 channel,
@@ -490,33 +517,6 @@ impl Worker {
         self.tell(Update::Busy);
     }
 
-    async fn tell_page(
-        &mut self,
-        core: &Core,
-        channel: ChannelId,
-        before: Option<aravan_protocol::OrderKey>,
-        count: usize,
-    ) -> Result<(), CoreError> {
-        // One more than needed tells whether there is anything before.
-        let mut said = core.messages(channel, before, count + 1).await?;
-        let whole = said.len() <= count;
-        if !whole {
-            said.remove(0);
-        }
-        self.tell_files_of(core, &said);
-        let mut messages = vec![];
-        for message in said {
-            messages.push(shown(core, &self.people, message).await?);
-        }
-        self.tell(Update::Page {
-            channel,
-            messages,
-            whole,
-            older: before.is_some(),
-        });
-        Ok(())
-    }
-
     // ---------- news ----------
 
     async fn react(&mut self, first: Result<CoreEvent, RecvError>) {
@@ -525,7 +525,7 @@ impl Worker {
         };
         let mut next = Some(first);
         let mut said = vec![];
-        let (mut people, mut everything) = (false, false);
+        let (mut people, mut presence, mut everything) = (false, false, false);
         let (mut files, mut all_files) = (HashSet::new(), false);
         for _ in 0..BATCH {
             let Some(event) = next else { break };
@@ -534,6 +534,7 @@ impl Worker {
                 Ok(CoreEvent::MessageChanged(id)) => remember(&mut said, id, false),
                 Ok(CoreEvent::GroupChanged) => everything = true,
                 Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
+                Ok(CoreEvent::Presence) => presence = true,
                 Ok(CoreEvent::File(file)) => {
                     files.insert(file);
                 }
@@ -568,6 +569,10 @@ impl Worker {
         if self.window.is_none() {
             return;
         }
+        // Whoever has just written is not writing any more.
+        if presence || people || everything {
+            self.tell_who_types(&core).await;
+        }
         // After the messages, or the window would not know what they are.
         let mut told = self.files_moved(&core, files).await;
         if all_files || everything {
@@ -586,8 +591,12 @@ impl Worker {
         said: Vec<Heard>,
         everything: bool,
     ) -> Result<(), CoreError> {
-        let mut news: HashMap<ChannelId, (Said, usize)> = HashMap::new();
+        let mut news: HashMap<ChannelId, News> = HashMap::new();
         let mut last_seen = None;
+        let channels = match said.is_empty() {
+            true => vec![],
+            false => core.channels().await?,
+        };
         for Heard { id, is_new } in said {
             let Some((channel, message)) = core.message(id).await? else {
                 continue;
@@ -606,13 +615,23 @@ impl Worker {
             }
             if self.seen == Some(channel) {
                 last_seen = Some(id);
-            } else if message.author != core.user() && message.text.is_some() {
-                let (last, count) = news.entry(channel).or_insert_with(|| (message.clone(), 0));
-                *count += 1;
-                if last.at < message.at {
-                    *last = message;
-                }
+                continue;
             }
+            // The core has the same rule for its own notices.
+            let called = message.mentions.contains(&core.user());
+            let is_muted = channels.iter().any(|c| c.id == channel && c.muted);
+            if message.author == core.user() || message.text.is_none() || is_muted && !called {
+                continue;
+            }
+            let new = News {
+                last: message,
+                count: 1,
+                called,
+            };
+            match news.remove(&channel) {
+                None => news.insert(channel, new),
+                Some(known) => news.insert(channel, known.and(new)),
+            };
         }
         match (self.seen, last_seen) {
             // The window shows the whole channel anew.
@@ -620,8 +639,16 @@ impl Worker {
             (_, Some(message)) => core.mark_read_up_to(message).await?,
             _ => {}
         }
-        for (channel, (last, count)) in news {
-            self.notify(core, channel, &last, count).await?;
+        for (id, news) in news {
+            let name = channels.iter().find(|channel| channel.id == id);
+            let _ = self.notices.send(Notice {
+                channel: id,
+                channel_name: name.map(|channel| channel.name.clone()).unwrap_or_default(),
+                author: name_of(core, news.last.author).await?,
+                text: files::in_words(&news.last),
+                count: news.count,
+                called: news.called,
+            });
         }
         self.count_unread(core).await
     }
@@ -632,25 +659,6 @@ impl Worker {
             self.unread = unread;
             self.tell(Update::Unread(self.unread.clone()));
         }
-        Ok(())
-    }
-
-    async fn notify(
-        &self,
-        core: &Core,
-        channel: ChannelId,
-        message: &Said,
-        count: usize,
-    ) -> Result<(), CoreError> {
-        let channels = core.channels().await?;
-        let name = channels.into_iter().find(|c| c.id == channel);
-        let _ = self.notices.send(Notice {
-            channel,
-            channel_name: name.map(|c| c.name).unwrap_or_default(),
-            author: name_of(core, message.author).await?,
-            text: message.text.clone().unwrap_or_default(),
-            count,
-        });
         Ok(())
     }
 
@@ -673,6 +681,31 @@ struct Heard {
     is_new: bool,
 }
 
+/// What to tell a person about one channel.
+struct News {
+    last: Said,
+    count: usize,
+    called: bool,
+}
+
+impl News {
+    /// A call is worth more than whatever was said after it.
+    fn and(self, other: News) -> News {
+        let count = self.count + other.count;
+        let called = self.called || other.called;
+        let value = |news: &News| (news.called, news.last.at);
+        let last = match value(&self) < value(&other) {
+            true => other.last,
+            false => self.last,
+        };
+        News {
+            last,
+            count,
+            called,
+        }
+    }
+}
+
 /// Remembers every message once, even if it was changed right away.
 fn remember(said: &mut Vec<Heard>, id: EventId, is_new: bool) {
     match said.iter_mut().find(|heard| heard.id == id) {
@@ -681,9 +714,16 @@ fn remember(said: &mut Vec<Heard>, id: EventId, is_new: bool) {
     }
 }
 
-async fn unread(core: &Core) -> Result<HashMap<ChannelId, usize>, CoreError> {
+async fn unread(core: &Core) -> Result<HashMap<ChannelId, Unread>, CoreError> {
     let unread = core.unread().await?.into_iter();
-    Ok(unread.map(|(id, unread)| (id, unread.messages)).collect())
+    let told = unread.map(|(id, unread)| {
+        let unread = Unread {
+            messages: unread.messages,
+            mentions: unread.mentions,
+        };
+        (id, unread)
+    });
+    Ok(told.collect())
 }
 
 async fn name_of(core: &Core, user: UserId) -> Result<String, CoreError> {

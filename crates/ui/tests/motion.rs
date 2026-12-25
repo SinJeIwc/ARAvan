@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use aravan_ui::link::{Channel, Message, Update};
+use aravan_ui::link::{Channel, Message, Part, Update};
 use aravan_ui::look;
 use aravan_ui::motion::Motion;
 use common::{BORYA, Desk, ME, channel_id, group, id, open_group, said};
@@ -49,7 +49,7 @@ fn only_new_messages_arrive_with_a_sweep(cx: &mut TestAppContext) {
         channel: channel_id(1),
         messages: older.clone(),
         whole: true,
-        older: true,
+        part: Part::Older,
     });
     assert_eq!(desk.wait(100), 0);
     assert!(desk.see(sweep(&older[0])).is_none());
@@ -114,7 +114,7 @@ fn nothing_moves_when_asked_not_to(cx: &mut TestAppContext) {
         text: None,
         ..new.clone()
     };
-    let unread = |count| Update::Unread(HashMap::from([(channel_id(2), count)]));
+    let unread = |count| Update::Unread(HashMap::from([(channel_id(2), common::unread(count))]));
     let message = |message| Update::Message {
         channel: channel_id(1),
         message,
@@ -124,7 +124,7 @@ fn nothing_moves_when_asked_not_to(cx: &mut TestAppContext) {
         channel: channel_id(2),
         messages: vec![said(BORYA, 0, "в играх")],
         whole: true,
-        older: false,
+        part: Part::Last,
     };
     for update in [unread(1), message(new), unread(2), message(gone)] {
         assert!(desk.updates.send(update).is_ok());
@@ -148,7 +148,7 @@ fn nothing_moves_when_asked_not_to(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_event_moves_and_comes_to_rest(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    let unread = |count| Update::Unread(HashMap::from([(channel_id(2), count)]));
+    let unread = |count| Update::Unread(HashMap::from([(channel_id(2), common::unread(count))]));
     desk.hear(unread(1));
     assert_eq!(desk.wait(100), 0, "it was there before the window");
     let own = said(ME, 300, "только что");
@@ -183,6 +183,7 @@ fn channel_mark_slides_to_the_chosen_channel(cx: &mut TestAppContext) {
     group.channels.push(Channel {
         id: channel_id(3),
         name: "кино".into(),
+        muted: false,
     });
     desk.hear(Update::Group(group));
     let under = |desk: &mut Desk, n| {
@@ -214,7 +215,7 @@ fn channel_comes_from_where_it_is(cx: &mut TestAppContext) {
                     channel: channel_id(n),
                     messages: vec![old.clone()],
                     whole: true,
-                    older: false,
+                    part: Part::Last,
                 })
                 .is_ok()
         );

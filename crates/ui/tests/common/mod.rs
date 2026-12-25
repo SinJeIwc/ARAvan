@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Update};
+use aravan_ui::link::{Channel, Command, Group, Link, Message, Part, Person, Unread, Update};
 use aravan_ui::{AppWindow, look};
 use gpui_kit::base::Root;
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -120,7 +120,7 @@ impl Desk<'_> {
             channel: channel_id(channel),
             messages,
             whole,
-            older: false,
+            part: Part::Last,
         });
     }
 
@@ -217,6 +217,7 @@ pub fn group() -> Group {
     let channel = |n, name: &str| Channel {
         id: channel_id(n),
         name: name.into(),
+        muted: false,
     };
     Group {
         name: "Наши".into(),
@@ -244,5 +245,12 @@ pub fn said(author: u8, minute: u64, text: &str) -> Message {
         reactions: vec![],
         names: vec![],
         to_me: false,
+    }
+}
+
+pub fn unread(messages: usize) -> Unread {
+    Unread {
+        messages,
+        mentions: 0,
     }
 }

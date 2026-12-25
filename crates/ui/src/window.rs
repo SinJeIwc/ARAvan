@@ -321,6 +321,7 @@ mod tests {
         Channel {
             id: ChannelId(EventId([n; 32])),
             name: format!("{n}"),
+            muted: false,
         }
     }
 

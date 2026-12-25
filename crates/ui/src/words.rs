@@ -100,6 +100,18 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+pub mod files {
+    pub const PICTURE: &str = "Картинка";
+
+    pub fn named(name: &str) -> String {
+        format!("Файл «{name}»")
+    }
+
+    pub fn several(count: usize) -> String {
+        format!("Файлы: {count}")
+    }
+}
+
 /// The panel where a person makes the window their own.
 pub mod look {
     use crate::look::{Sheet, Talk};
@@ -243,6 +255,10 @@ pub fn news(author: &str, channel: &str, count: usize) -> String {
         0 | 1 => format!("{author} в «{channel}»"),
         n => format!("«{channel}»: {n} {}", new_messages(n)),
     }
+}
+
+pub fn calls(author: &str, channel: &str) -> String {
+    format!("{author} зовёт тебя в «{channel}»")
 }
 
 fn new_messages(n: usize) -> &'static str {

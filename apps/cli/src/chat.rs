@@ -42,11 +42,15 @@ const HELP: &str = "\
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
   /stolen  что решали с других твоих компьютеров, если какой-то украли
+           а если украли у друга, админ наберёт /stolen Боря
   /people  кто в группе
   /peers   кто сейчас на связи и как
   /quit    выйти";
 
 const ENTER_WORDS: &str = "Введи свои 24 слова в одну строку. Если передумал, просто нажми Enter.";
+
+const DISOWNED: &str =
+    "Готово. Всё, что тот компьютер написал начиная с этого, больше не считается.";
 
 /// How many messages to look through for news and to show at the start.
 const RECENT: usize = 50;
@@ -208,22 +212,10 @@ impl Chat<'_> {
                 println!("Слова стёрты с этого компьютера. Береги бумагу.");
                 println!("Выше в этом окне они ещё видны, поэтому потом закрой его.");
             }
-            "/stolen" => self.show_decisions().await?,
+            "/stolen" => self.show_own_decisions().await?,
             command if command.starts_with("/stolen ") => {
-                let number = command
-                    .trim_start_matches("/stolen ")
-                    .trim()
-                    .parse::<usize>();
-                let mut decisions = self.core.decisions_of(self.core.user()).await?.into_iter();
-                let index = number.ok().and_then(|number| number.checked_sub(1));
-                self.disowned = index.and_then(|index| decisions.nth(index));
-                match &self.disowned {
-                    Some(decision) => {
-                        println!("Отменю «{}» и всё после.", aravan_words::decision(decision));
-                        println!("{ENTER_WORDS}");
-                    }
-                    None => println!("Такого решения нет. Посмотри номера в /stolen."),
-                }
+                self.stolen(command.trim_start_matches("/stolen ").trim())
+                    .await?;
             }
             "/people" => {
                 for person in self.core.people().await? {
@@ -311,30 +303,89 @@ impl Chat<'_> {
         Ok(())
     }
 
+    /// A number from our own list, or a friend and maybe a number from theirs.
+    async fn stolen(&mut self, what: &str) -> Result<(), CoreError> {
+        let (name, number) = match what.rsplit_once(' ') {
+            Some((name, last)) if last.parse::<usize>().is_ok() => (name.trim(), last.parse().ok()),
+            _ => match what.parse::<usize>() {
+                Ok(number) => ("", Some(number)),
+                Err(_) => (what, None),
+            },
+        };
+        let me = self.core.user();
+        let user = match name {
+            "" => me,
+            name => match self.find_person(name).await? {
+                Some(user) => user,
+                None => return Ok(()),
+            },
+        };
+        let Some(number) = number else {
+            return match user == me {
+                true => self.show_own_decisions().await,
+                false => self.show_decisions_of(user, name).await,
+            };
+        };
+        let mut decisions = self.core.decisions_of(user).await?.into_iter();
+        let index = number.checked_sub(1);
+        let Some(decision) = index.and_then(|index| decisions.nth(index)) else {
+            println!("Такого решения нет. Посмотри номера в том же списке.");
+            return Ok(());
+        };
+        if user == me {
+            println!(
+                "Отменю «{}» и всё после.",
+                aravan_words::decision(&decision)
+            );
+            println!("{ENTER_WORDS}");
+            self.disowned = Some(decision);
+            return Ok(());
+        }
+        self.core.disown(&decision, None).await?;
+        println!("{DISOWNED}");
+        Ok(())
+    }
+
     async fn disown(&mut self, decision: Decision, words: &str) -> Result<(), CoreError> {
         let disowned = self.core.disown(&decision, Some(words)).await;
         if let Err(CoreError::Identity(IdentityError::BadPhrase)) = &disowned {
             self.disowned = Some(decision);
         }
         disowned?;
-        println!("Готово. Всё, что тот компьютер написал начиная с этого, больше не считается.");
+        println!("{DISOWNED}");
         Ok(())
     }
 
-    async fn show_decisions(&self) -> Result<(), CoreError> {
+    async fn show_own_decisions(&self) -> Result<(), CoreError> {
         let decisions = self.core.decisions_of(self.core.user()).await?;
         if decisions.is_empty() {
             println!("С других твоих компьютеров группу никто не менял.");
             return Ok(());
         }
         println!("Вот что решали с других твоих компьютеров:");
-        for (number, decision) in (1..).zip(&decisions) {
+        self.show_decisions(&decisions);
+        println!("Если что-то из этого не ты, набери номер первого такого: /stolen 1.");
+        Ok(())
+    }
+
+    async fn show_decisions_of(&self, user: UserId, name: &str) -> Result<(), CoreError> {
+        let decisions = self.core.decisions_of(user).await?;
+        if decisions.is_empty() {
+            println!("От имени «{name}» группу никто не менял.");
+            return Ok(());
+        }
+        println!("Вот что решали от имени «{name}»:");
+        self.show_decisions(&decisions);
+        println!("Если что-то из этого решил вор, набери номер первого такого: /stolen {name} 1.");
+        Ok(())
+    }
+
+    fn show_decisions(&self, decisions: &[Decision]) {
+        for (number, decision) in (1..).zip(decisions) {
             let ago = self.core.node().now_ms().saturating_sub(decision.at_ms);
             let what = aravan_words::decision(decision);
             println!("  {number}. {} назад, {what}", text::duration(ago));
         }
-        println!("Если что-то из этого не ты, набери номер первого такого: /stolen 1.");
-        Ok(())
     }
 
     /// By its number in `/invites` or by the link itself.

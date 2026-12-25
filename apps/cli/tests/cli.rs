@@ -333,6 +333,44 @@ fn phrase_is_not_an_argument() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
 }
+
+/// The thief of Borya's computer has let in Vasya, and Borya is not there to undo
+/// it.
+#[test]
+fn admin_undoes_what_the_thief_of_a_friend_has_done() {
+    let homes: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let create = ["create", "Друзья", "--name", "Аня"];
+    let mut anya = Terminal::open(homes[0].path(), &create);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut stolen = Terminal::open(homes[1].path(), &args);
+    let address = stolen.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("привет");
+    anya.wait_for("Боря: привет");
+    anya.enter("/stolen Боря");
+    anya.wait_for("От имени «Боря» группу никто не менял");
+
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    stolen.asks_until("/invites", "1. ");
+    let args = ["--known", &address, "join", &invite, "--name", "Вася"];
+    let vasya = Terminal::open(homes[2].path(), &args);
+    vasya.wait_for("Ты в группе");
+    anya.asks_until("/people", "Вася");
+    anya.enter("/stolen Боря");
+    anya.wait_for("1. ");
+    anya.enter("/stolen Боря 2");
+    anya.wait_for("Такого решения нет");
+    stolen.enter("/stolen Аня 1");
+    stolen.wait_for("только админ");
+    anya.enter("/stolen Боря 1");
+    anya.wait_for("больше не считается");
+    anya.enter("/stolen Вася");
+    anya.wait_for("Такого человека нет");
+}
+
 /// Somebody has made a link on the stolen computer of Anya.
 #[test]
 fn owner_of_a_stolen_computer_undoes_what_the_thief_has_done() {

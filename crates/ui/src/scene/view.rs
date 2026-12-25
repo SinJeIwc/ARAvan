@@ -129,8 +129,16 @@ impl Landscape {
         self.scene.accent()
     }
 
-    pub fn place(&self) -> Place {
-        self.scene.place()
+    /// The place, the hour, the weather and the pace that have been asked for.
+    #[cfg(test)]
+    pub(crate) fn order(&self, cx: &App) -> (Place, Hour, Weather, Motion) {
+        let weather = self.weather.unwrap_or(self.scene.place().weather());
+        (
+            self.scene.place(),
+            self.scene.hour(),
+            weather,
+            self.motion(cx),
+        )
     }
 
     pub fn pace(&mut self, motion: Motion, cx: &mut Context<Self>) {

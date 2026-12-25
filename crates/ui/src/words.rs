@@ -101,7 +101,10 @@ pub mod theme {
     pub const HEARTH: &str = "Камин";
     pub const SYSTEM: &str = "Как в системе";
     pub const SYSTEM_ABOUT: &str = "Светлая или тёмная, как настроен компьютер";
-    pub const NOT_KEPT: &str = "Не получилось запомнить тему.";
+}
+
+pub mod look {
+    pub const NOT_KEPT: &str = "ÐÐµ Ð¿Ð¾Ð»ÑÑÐ¸Ð»Ð¾ÑÑ Ð·Ð°Ð¿Ð¾Ð¼Ð½Ð¸ÑÑ Ð²Ð¸Ð´ Ð¾ÐºÐ½Ð°.";
 }
 
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";

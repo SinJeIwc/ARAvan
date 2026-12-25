@@ -97,6 +97,11 @@ impl Scene {
         Place::ALL[self.places.to]
     }
 
+    /// The hour it is or is about to be.
+    pub fn hour(&self) -> Hour {
+        Hour::ALL[self.hours.to]
+    }
+
     pub fn is_travelling(&self) -> bool {
         self.places.done < 1.
     }

@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use aravan_protocol::EventId;
 use aravan_ui::link::{Avatar, Command, Group, Message, Question, Update};
-use aravan_ui::look::Scheme;
+use aravan_ui::look::Taste;
 use common::{BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, user};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -466,14 +466,15 @@ fn theme_is_chosen_by_its_picture(cx: &mut TestAppContext) {
     desk.click("myself");
     desk.click_label("Тема…");
     assert_eq!(desk.is_chosen("theme-glow"), Some(true));
-    for (id, scheme, dark) in [
-        ("theme-day", Scheme::Day, false),
-        ("theme-midnight", Scheme::Midnight, true),
-        ("theme-hearth", Scheme::Hearth, true),
-        ("theme-system", Scheme::System, false),
+    for (id, dark) in [
+        ("theme-day", false),
+        ("theme-midnight", true),
+        ("theme-hearth", true),
+        ("theme-system", false),
     ] {
         desk.click(id);
-        assert!(matches!(desk.orders()[..], [Command::Theme(theme)] if theme == scheme));
+        let expected = Taste::from_theme(id.trim_start_matches("theme-"));
+        assert!(matches!(&desk.orders()[..], [Command::Taste(taste)] if *taste == expected));
         assert_eq!(desk.at(|_, cx| cx.theme().is_dark()), dark, "{id}");
         assert_eq!(desk.is_chosen(id), Some(true));
         assert_eq!(desk.is_chosen("theme-glow"), Some(false));

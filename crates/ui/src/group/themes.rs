@@ -4,15 +4,13 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Div, FontWeight, SharedString, Window, div, px};
-use tokio::sync::mpsc::UnboundedSender;
 
-use crate::link::Command;
-use crate::look::{self, Scheme, dp, preview};
+use crate::look::{self, Scheme, Taste, dp, preview};
 use crate::words::theme as say;
 
-pub fn choose(commands: UnboundedSender<Command>, window: &mut Window, cx: &mut App) {
+pub fn choose(window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, cx| {
-        let card = |scheme| card(scheme, commands.clone(), cx);
+        let card = |scheme| card(scheme, cx);
         let pair = |left, right| h_flex().gap(dp(12.)).child(card(left)).child(card(right));
         dialog
             .title(say::TITLE)
@@ -26,7 +24,7 @@ pub fn choose(commands: UnboundedSender<Command>, window: &mut Window, cx: &mut 
                     .gap(dp(12.))
                     .child(pair(Scheme::Glow, Scheme::Day))
                     .child(pair(Scheme::Midnight, Scheme::Hearth))
-                    .child(system(commands.clone(), cx)),
+                    .child(system(cx)),
             )
     });
 }
@@ -41,16 +39,16 @@ fn words(scheme: Scheme) -> &'static str {
     }
 }
 
-fn card(scheme: Scheme, commands: UnboundedSender<Command>, cx: &App) -> Div {
+fn card(scheme: Scheme, cx: &App) -> Div {
     let inside = v_flex()
         .size_full()
         .gap(dp(10.))
         .child(div().w_full().h(dp(112.)).child(preview(scheme, cx)))
         .child(name(scheme, cx).px(dp(4.)));
-    option(scheme, inside, commands, cx).flex_1().h(dp(164.))
+    option(scheme, inside, cx).flex_1().h(dp(164.))
 }
 
-fn system(commands: UnboundedSender<Command>, cx: &App) -> Div {
+fn system(cx: &App) -> Div {
     let about = div()
         .text_size(dp(13.))
         .text_color(cx.theme().muted_foreground)
@@ -69,16 +67,11 @@ fn system(commands: UnboundedSender<Command>, cx: &App) -> Div {
         .pr(dp(4.))
         .child(picture.child(preview(Scheme::System, cx)))
         .child(words);
-    option(Scheme::System, inside, commands, cx).h(dp(86.))
+    option(Scheme::System, inside, cx).h(dp(86.))
 }
 
-fn option(
-    scheme: Scheme,
-    inside: impl IntoElement,
-    commands: UnboundedSender<Command>,
-    cx: &App,
-) -> Div {
-    let chosen = look::chosen(cx) == scheme;
+fn option(scheme: Scheme, inside: impl IntoElement, cx: &App) -> Div {
+    let chosen = *look::taste(cx) == Taste::from_theme(scheme.name());
     let button = Button::new(SharedString::from(format!("theme-{}", scheme.name())))
         .ghost()
         .accessibility_label(words(scheme))
@@ -87,8 +80,7 @@ fn option(
         .p(dp(7.))
         .rounded(cx.theme().radius_lg)
         .on_click(move |_, _, cx| {
-            look::wear(scheme, cx);
-            let _ = commands.send(Command::Theme(scheme));
+            look::change(cx, |taste| *taste = Taste::from_theme(scheme.name()));
         })
         .child(inside);
     // A button under the mouse has no border, and this one must be seen.
@@ -103,7 +95,7 @@ fn option(
 }
 
 fn name(scheme: Scheme, cx: &App) -> Div {
-    let chosen = look::chosen(cx) == scheme;
+    let chosen = *look::taste(cx) == Taste::from_theme(scheme.name());
     h_flex()
         .w_full()
         .justify_between()

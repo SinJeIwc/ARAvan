@@ -6,6 +6,7 @@ mod icons;
 mod light;
 mod preview;
 mod scheme;
+mod taste;
 
 use gpui_kit::component::Theme;
 use gpui_kit::{App, Hsla, Rems, rems};
@@ -13,13 +14,24 @@ use gpui_kit::{App, Hsla, Rems, rems};
 pub use icons::Icons;
 pub use light::Light;
 pub use preview::preview;
-pub use scheme::{Scheme, chosen, system_is, wear, worn};
+pub use scheme::{Scheme, chosen, system_is, worn};
+pub use taste::{GLASS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
 
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {
     gpui_kit::init(cx);
     gpui_kit::component::set_locale("ru");
+    taste::init(cx);
     scheme::init(cx);
+}
+
+fn dress(cx: &mut App) {
+    let scheme = match taste(cx).sheet {
+        Sheet::Dark => Scheme::Glow,
+        Sheet::Light => Scheme::Day,
+        Sheet::System => Scheme::System,
+    };
+    scheme::wear(scheme, cx);
 }
 
 /// What the kit calls by other names.
@@ -52,6 +64,7 @@ mod tests {
 
     use gpui_kit::{Rgba, TestAppContext, WindowAppearance};
 
+    use super::scheme::wear;
     use super::*;
 
     fn blend(over: Rgba, under: [f32; 3]) -> [f32; 3] {

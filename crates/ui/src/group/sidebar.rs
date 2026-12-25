@@ -247,8 +247,8 @@ impl GroupScreen {
                         Self::remove_picture,
                     ))
                 })
-                .item(item(say::THEME, IconName::Palette, |this, window, cx| {
-                    themes::choose(this.commands.clone(), window, cx);
+                .item(item(say::THEME, IconName::Palette, |_, window, cx| {
+                    themes::choose(window, cx);
                 }))
                 .separator()
                 .item(item(

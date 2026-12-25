@@ -18,7 +18,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
 use crate::autostart::Autostart;
-use crate::theme;
+use crate::taste::Keeper;
 
 /// How many events to handle at once: after a month away there are thousands,
 /// and the window needs only the outcome.
@@ -66,6 +66,7 @@ impl Engine {
             .build()?;
         let (requests, inbox) = mpsc::unbounded_channel();
         let worker = Worker {
+            taste: Keeper::new(&config.data_dir),
             config,
             autostart,
             notices,
@@ -118,6 +119,7 @@ enum State {
 
 struct Worker {
     config: Config,
+    taste: Keeper,
     autostart: Autostart,
     notices: UnboundedSender<Notice>,
     window: Option<Window>,
@@ -137,6 +139,8 @@ enum Next {
     Command(Option<Command>),
     Event(Result<CoreEvent, RecvError>),
     Entered(Box<Result<Core, CoreError>>),
+    /// It is time to write down how the person likes the window.
+    Taste,
 }
 
 impl Worker {
@@ -164,6 +168,7 @@ impl Worker {
                 request = requests.recv() => Next::Request(request),
                 command = commands => Next::Command(command),
                 event = events => Next::Event(event),
+                () = self.taste.due() => Next::Taste,
                 Some(result) = self.entering.join_next() => match result {
                     Ok(result) => Next::Entered(Box::new(result)),
                     Err(_) => continue,
@@ -188,6 +193,7 @@ impl Worker {
                     self.seen = None;
                 }
                 Next::Event(event) => self.react(event).await,
+                Next::Taste => self.keep_the_taste(),
                 Next::Entered(result) => {
                     match *result {
                         Ok(core) => self.enter(core).await,
@@ -198,8 +204,15 @@ impl Worker {
             }
         }
         self.finish_commands().await;
+        self.keep_the_taste();
         self.entering.shutdown().await;
         self.leave().await;
+    }
+
+    fn keep_the_taste(&mut self) {
+        if self.taste.write().is_err() {
+            self.tell(Update::Trouble(words::look::NOT_KEPT.into()));
+        }
     }
 
     /// The last message may still be on its way when the window closes.
@@ -332,12 +345,7 @@ impl Worker {
                 }
                 return self.tell_autostart();
             }
-            Command::Theme(scheme) => {
-                if theme::write(&self.config.data_dir, scheme).is_err() {
-                    self.tell(Update::Trouble(words::theme::NOT_KEPT.into()));
-                }
-                return;
-            }
+            Command::Taste(taste) => return self.taste.put(taste),
             _ => {}
         }
         let draft = match &command {
@@ -367,7 +375,7 @@ impl Worker {
                 return Err(CoreError::AlreadyInGroup);
             }
             // Work outside of a group too, so they have been done already.
-            Command::Autostart(_) | Command::Theme(_) => {}
+            Command::Autostart(_) | Command::Taste(_) => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {
@@ -634,8 +642,10 @@ mod tests {
     use aravan_core::net::{NetConfig, Network};
     use aravan_core::screen::Screens;
     use aravan_core::sound::NoSound;
-    use aravan_ui::look::Scheme;
+    use aravan_ui::look::{Sheet, Taste};
     use tokio::time::timeout;
+
+    use crate::taste;
 
     use super::*;
 
@@ -778,14 +788,39 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn theme_is_remembered_even_without_a_group() {
+    async fn closing_the_window_keeps_the_last_change() {
         let home = Home::new();
         let program = start(&home, &[]);
         let link = program.engine.attach();
-        order(&link, Command::Theme(Scheme::Day));
-        order(&link, Command::Theme(Scheme::Midnight));
+        let dense = |glass| Taste {
+            glass,
+            ..Taste::default()
+        };
+        order(&link, Command::Taste(dense(72)));
+        order(&link, Command::Taste(dense(90)));
+        drop(link);
         program.engine.stop();
-        assert_eq!(theme::read(home.dir.path()), Scheme::Midnight);
+        assert_eq!(taste::read(home.dir.path()), dense(90));
+    }
+
+    /// The program may stay for days, or the light may go out in a minute.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn taste_is_written_while_the_program_works() {
+        let home = Home::new();
+        let program = start(&home, &[]);
+        let link = program.engine.attach();
+        let light = Taste {
+            sheet: Sheet::Light,
+            ..Taste::default()
+        };
+        order(&link, Command::Taste(light.clone()));
+        let written = async {
+            while taste::read(home.dir.path()) != light {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(Duration::from_secs(10), written).await.unwrap();
+        program.engine.stop();
     }
 
     #[tokio::test(flavor = "multi_thread")]

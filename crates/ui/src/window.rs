@@ -29,6 +29,9 @@ pub fn window_options(cx: &App) -> WindowOptions {
     }
 }
 
+/// Where the road begins, before there is any channel.
+const START: Place = Place::Dunes;
+
 pub struct AppWindow {
     commands: UnboundedSender<Command>,
     screen: Screen,
@@ -42,6 +45,7 @@ pub struct AppWindow {
     _listening: Task<()>,
     _clock: Task<()>,
     _system: Subscription,
+    _taste: Subscription,
 }
 
 enum Screen {
@@ -58,7 +62,13 @@ impl AppWindow {
         let system = cx.observe_window_appearance(window, |_, window, cx| {
             look::system_is(window.appearance(), cx);
         });
-        let landscape = cx.new(|cx| Landscape::new(Place::Dunes, hour(), window, cx));
+        let taste = look::taste(cx).clone();
+        let (place, hour) = (taste.place.unwrap_or(START), taste.hour.unwrap_or(hour()));
+        let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
+        landscape.update(cx, |landscape, cx| {
+            landscape.weather(taste.weather, cx);
+            landscape.pace(taste.motion, cx);
+        });
         AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,
@@ -70,6 +80,10 @@ impl AppWindow {
             _listening: Self::listen(link.updates, window, cx),
             _clock: Self::watch_the_clock(cx),
             _system: system,
+            _taste: look::on_change(cx, |this, cx| {
+                let _ = this.commands.send(Command::Taste(look::taste(cx).clone()));
+                this.look_around(cx);
+            }),
         }
     }
 
@@ -92,11 +106,7 @@ impl AppWindow {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(MINUTE).await;
-                let turned = this.update(cx, |this, cx| {
-                    this.landscape
-                        .update(cx, |landscape, cx| landscape.turn_to(hour(), cx));
-                });
-                if turned.is_err() {
+                if this.update(cx, Self::look_around).is_err() {
                     return;
                 }
             }
@@ -173,13 +183,16 @@ impl AppWindow {
             self.light = light;
             light.shine(cx);
         }
-        let Some((channel, stop)) = channel else {
-            return;
-        };
+        let taste = look::taste(cx).clone();
+        let stop = channel.map_or(self.stop, |(_, stop)| stop);
         let forward = stop >= self.stop;
         self.stop = stop;
+        let place = channel.map_or(START, |(channel, _)| Place::of(&channel));
         self.landscape.update(cx, |landscape, cx| {
-            landscape.go(Place::of(&channel), forward, cx);
+            landscape.go(taste.place.unwrap_or(place), forward, cx);
+            landscape.turn_to(taste.hour.unwrap_or(hour()), cx);
+            landscape.weather(taste.weather, cx);
+            landscape.pace(taste.motion, cx);
         });
     }
 
@@ -275,12 +288,62 @@ mod tests {
 
     use super::*;
     use crate::link::{Channel, Group, Message, Person};
+    use crate::motion::Motion;
+    use crate::scene::Weather;
 
     fn channel(n: u8) -> Channel {
         Channel {
             id: ChannelId(EventId([n; 32])),
             name: format!("{n}"),
         }
+    }
+
+    /// Every setting of the window goes the same way.
+    #[gpui_kit::test]
+    fn window_follows_the_taste(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            look::init(cx);
+            look::change(cx, |taste| taste.place = Some(Place::Forest));
+        });
+        let ((commands, mut orders), (_updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(900.), px(600.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        let landscape = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| root.landscape.read(cx).order(cx))
+        };
+        let clock = hour();
+        assert_eq!(
+            landscape(cx),
+            (Place::Forest, clock, Weather::Fireflies, Motion::All)
+        );
+        assert!(orders.try_recv().is_err(), "the program knows it already");
+
+        cx.update(|cx| {
+            look::change(cx, |taste| {
+                taste.place = None;
+                taste.hour = Some(Hour::Night);
+                taste.weather = Some(Weather::Rain);
+                taste.motion = Motion::Calm;
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            landscape(cx),
+            (Place::Dunes, Hour::Night, Weather::Rain, Motion::Calm)
+        );
+        let Ok(Command::Taste(kept)) = orders.try_recv() else {
+            panic!("nobody has told the program");
+        };
+        assert_eq!(kept, cx.update(|cx| look::taste(cx).clone()));
+        cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Calm));
+        cx.run_until_parked();
+        assert!(orders.try_recv().is_err(), "nothing has changed");
     }
 
     #[gpui_kit::test]
@@ -345,7 +408,7 @@ mod tests {
         );
 
         let place = |cx: &mut TestAppContext| {
-            root.read_with(cx, |root, cx| root.landscape.read(cx).place())
+            root.read_with(cx, |root, cx| root.landscape.read(cx).order(cx).0)
         };
         assert_eq!(place(cx), Place::of(&channel(1).id));
         updates.send(Update::Show(channel(2).id)).unwrap();

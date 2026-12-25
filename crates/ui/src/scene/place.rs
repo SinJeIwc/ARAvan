@@ -5,10 +5,12 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::LazyLock;
 
 use aravan_protocol::ChannelId;
+use serde::{Deserialize, Serialize};
 
 use super::LAYERS;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Place {
     Dunes,
     Peaks,
@@ -17,7 +19,8 @@ pub enum Place {
     Steppe,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Weather {
     Clear,
     Snow,

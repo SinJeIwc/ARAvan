@@ -79,6 +79,8 @@ struct Live {
 /// Someone who can be asked for files.
 #[derive(Clone)]
 pub(crate) struct Friend {
+    /// Never comes again, unlike the id that a connection has itself.
+    pub session: u64,
     pub connection: Connection,
     /// Room for the pieces that come from them.
     pub pieces: Arc<Semaphore>,
@@ -353,9 +355,16 @@ impl Hub {
         self.sessions.lock().unwrap().keys().copied().collect()
     }
 
+    /// Those whom [`Hub::friends`] gives, by their sessions.
+    pub fn online(&self) -> HashSet<u64> {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.values().map(|live| live.session).collect()
+    }
+
     pub fn friends(&self) -> Vec<Friend> {
         let sessions = self.sessions.lock().unwrap();
         let friends = sessions.values().map(|live| Friend {
+            session: live.session,
             connection: live.connection.clone(),
             pieces: live.pieces.clone(),
         });
@@ -567,15 +576,17 @@ impl Hub {
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        self.hub.open.send_modify(|open| *open -= 1);
         let mut sessions = self.hub.sessions.lock().unwrap();
         // It may have been replaced by a newer connection.
-        if sessions
+        let is_last = sessions
             .get(&self.device)
-            .is_some_and(|live| live.session == self.session)
-        {
+            .is_some_and(|live| live.session == self.session);
+        if is_last {
             sessions.remove(&self.device);
-            drop(sessions);
+        }
+        drop(sessions);
+        self.hub.open.send_modify(|open| *open -= 1);
+        if is_last {
             self.hub.voices.forget(&Heard::Voice(self.device));
             self.hub.moved();
             self.hub.emit(CoreEvent::PeerDisconnected(self.device));

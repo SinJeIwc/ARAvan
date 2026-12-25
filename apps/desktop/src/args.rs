@@ -66,6 +66,8 @@ impl Args {
             data_dir,
             keys,
             sound,
+            // Nobody sees them until the person shows one.
+            screens: aravan_media::screen::Screens::system(),
             net: NetConfig {
                 network: match self.local {
                     true => Network::Local,

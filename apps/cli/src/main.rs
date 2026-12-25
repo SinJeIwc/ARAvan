@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod chat;
+mod screen;
 mod text;
 mod voice;
 
@@ -159,6 +160,8 @@ fn config(args: &Args) -> Result<Config, String> {
         data_dir,
         keys,
         sound,
+        // Nobody sees them until the person shows one.
+        screens: aravan_media::screen::Screens::system(),
         net: NetConfig {
             network: match args.local {
                 true => Network::Local,

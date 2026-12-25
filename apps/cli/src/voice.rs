@@ -70,10 +70,18 @@ impl Chat<'_> {
             let mut people = vec![];
             for seated in seated.iter().filter(|seated| seated.channel == room.id) {
                 let name = self.name(seated.user).await?;
-                people.push(match (seated.muted, seated.deaf) {
-                    (_, true) => format!("{name} (не слушает)"),
-                    (true, false) => format!("{name} (без микрофона)"),
-                    (false, false) => name,
+                let mut notes = vec![];
+                match (seated.muted, seated.deaf) {
+                    (_, true) => notes.push("не слушает"),
+                    (true, false) => notes.push("без микрофона"),
+                    (false, false) => {}
+                }
+                if seated.screen.is_some() {
+                    notes.push("показывает экран");
+                }
+                people.push(match notes.is_empty() {
+                    true => name,
+                    false => format!("{name} ({})", notes.join(", ")),
                 });
             }
             people.sort();
@@ -117,18 +125,25 @@ impl Chat<'_> {
             println!("Напиши имя и число: /volume Боря 50. Обычная громкость — 100.");
             return Ok(());
         };
-        let people = self.core.people().await?;
-        let Some(person) = people.iter().find(|person| person.name == name) else {
-            println!("Такого человека нет. Все имена покажет /people.");
+        let Some(user) = self.find_person(name).await? else {
             return Ok(());
         };
         let percent: u16 = percent;
         let volume = f32::from(percent) / 100.0;
-        self.core.set_volume(person.user, volume).await?;
+        self.core.set_volume(user, volume).await?;
         let volumes = self.core.volumes().await?;
-        let volume = volumes.get(&person.user).copied().unwrap_or(1.0);
+        let volume = volumes.get(&user).copied().unwrap_or(1.0);
         println!("Громкость {name}: {:.0}%", volume * 100.0);
         Ok(())
+    }
+
+    pub async fn find_person(&self, name: &str) -> Result<Option<UserId>, CoreError> {
+        let people = self.core.people().await?;
+        let person = people.iter().find(|person| person.name == name);
+        if person.is_none() {
+            println!("Такого человека нет. Все имена покажет /people.");
+        }
+        Ok(person.map(|person| person.user))
     }
 
     async fn set_sound(&self, what: &str) -> Result<(), CoreError> {
@@ -197,6 +212,15 @@ impl Chat<'_> {
             let was_in = before.get(user).map(|seated| seated.channel);
             if was_in != Some(seated.channel) {
                 println!("* {} теперь в «{}»", self.name(*user).await?, room(seated));
+            }
+            let screen = |seated: &Seated| seated.screen.as_ref().map(|screen| screen.take);
+            let shown = before.get(user).and_then(screen);
+            if screen(seated) != shown {
+                let name = self.name(*user).await?;
+                match seated.screen {
+                    Some(_) => println!("* {name} показывает экран. Смотреть: /watch {name}"),
+                    None => println!("* {name} больше не показывает экран"),
+                }
             }
         }
         for (user, seated) in &before {

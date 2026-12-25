@@ -229,6 +229,18 @@ fn friends_meet_in_a_voice_room() {
     anya.enter("/sound mic 5");
     anya.wait_for("Такого микрофона нет");
 
+    // Nothing is really shown: that would be the screen of whoever runs this.
+    anya.enter("/show");
+    anya.wait_for("Напиши номер");
+    anya.enter("/show 1000000");
+    anya.wait_for("Такого экрана нет");
+    anya.enter("/stop");
+    anya.wait_for("Ты ничего не показываешь");
+    borya.enter("/watch Аня");
+    borya.wait_for("Аня ничего не показывает");
+    borya.enter("/watch Кеша");
+    borya.wait_for("Такого человека нет");
+
     borya.enter("/leave");
     borya.wait_for("Ты больше не в комнате");
     anya.wait_for("Боря больше не в «болталка»");

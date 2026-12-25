@@ -1,10 +1,11 @@
 //! The chat itself: reads lines, prints what friends write.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use aravan_core::files::{Attached, Choice, FileState};
 use aravan_core::room::Seated;
+use aravan_core::screen::Source;
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
 use aravan_protocol::{
@@ -13,6 +14,7 @@ use aravan_protocol::{
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::screen::Cinema;
 use crate::text;
 
 const HELP: &str = "\
@@ -33,6 +35,11 @@ const HELP: &str = "\
   /deaf    никого не слышать и снова слышать
   /volume  сделать друга громче или тише: /volume Боря 50
   /sound   выбрать микрофон и колонки
+  /screens какие экраны и окна можно показать
+  /show    показать: /show 1, а с текстом чётче: /show 1 text
+           со звуком компьютера: /show 1 sound
+  /stop    перестать показывать
+  /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
   /people  кто в группе
@@ -79,6 +86,11 @@ pub struct Chat<'a> {
     pub deaf: bool,
     /// Friends in the voice rooms, as the person has seen them last.
     pub seats: BTreeMap<UserId, Seated>,
+    /// What can be shown. People see numbers from one.
+    pub sources: Vec<Source>,
+    /// Friends who watch our screen.
+    pub viewers: BTreeSet<UserId>,
+    pub cinema: Option<Cinema>,
 }
 
 pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
@@ -98,6 +110,9 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         muted: false,
         deaf: false,
         seats: BTreeMap::new(),
+        sources: vec![],
+        viewers: BTreeSet::new(),
+        cinema: None,
     };
     println!("Ты в группе. Команды покажет /help.");
     chat.show_new(AT_START).await?;
@@ -186,6 +201,7 @@ impl Chat<'_> {
                     let name = self.name(peer.user).await?;
                     println!("  {name}: {way}{}", rtt.unwrap_or_default());
                 }
+                self.show_quality().await?;
             }
             command if command.starts_with("/cancel ") => {
                 let which = command.trim_start_matches("/cancel ").trim();
@@ -231,7 +247,7 @@ impl Chat<'_> {
                 }
             }
             command if command.starts_with('/') => {
-                if !self.enter_voice(command).await? {
+                if !self.enter_voice(command).await? && !self.enter_screen(command).await? {
                     println!("{HELP}");
                 }
             }
@@ -323,12 +339,14 @@ impl Chat<'_> {
                 }
             }
             CoreEvent::Presence => self.show_seats().await?,
+            CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) => {}
             CoreEvent::NotWelcome(_)
             | CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
-            | CoreEvent::SoundTrouble(_) => self.warn(&event, ""),
+            | CoreEvent::SoundTrouble(_)
+            | CoreEvent::ScreenEnded => self.warn(&event, ""),
         }
         Ok(())
     }

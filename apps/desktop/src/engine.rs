@@ -621,6 +621,7 @@ fn copy(config: &Config) -> Config {
         data_dir: config.data_dir.clone(),
         keys: config.keys.clone(),
         sound: config.sound.clone(),
+        screens: config.screens.clone(),
         net: config.net.clone(),
     }
 }
@@ -631,6 +632,7 @@ mod tests {
 
     use aravan_core::identity::MemoryKeyStore;
     use aravan_core::net::{NetConfig, Network};
+    use aravan_core::screen::Screens;
     use aravan_core::sound::NoSound;
     use aravan_ui::look::Scheme;
     use tokio::time::timeout;
@@ -655,6 +657,7 @@ mod tests {
                 data_dir: self.dir.path().into(),
                 keys: self.keys.clone(),
                 sound: Arc::new(NoSound),
+                screens: Screens::none(),
                 net: NetConfig {
                     network: Network::Local,
                     known: known.iter().map(|core| core.node().addr()).collect(),

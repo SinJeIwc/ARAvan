@@ -49,6 +49,7 @@ async fn revoked_device_that_came_through_the_side_door_is_cut_off() {
     let revoke = Body::DeviceRevoke {
         device,
         last_valid_seq: 1,
+        guests: vec![],
         owner_sig: None,
     };
     anya.write(None, revoke).await.unwrap();

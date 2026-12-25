@@ -19,14 +19,26 @@ pub async fn newcomer(identity: Identity, config: NetConfig) -> Node {
     start(identity, journal, config).await
 }
 
-fn invite(admin: &Member, secret: u8, issued_ms: u64) -> Ticket {
-    let issued = Hlc {
-        ms: issued_ms,
-        c: 0,
-    };
-    let (user, group) = (admin.identity.user(), admin.identity.group());
-    let device = &admin.identity.device;
-    Ticket::new(user, device, group, issued, vec![], [secret; 32]).unwrap()
+fn invite(admin: &mut Member, secret: u8, expires_ms: u64) -> Ticket {
+    let key = invite_key(&[secret; 32]);
+    let body = Body::InviteCreate { key, expires_ms };
+    let created = admin.journal.write(&admin.identity, None, body, now_ms());
+    let group = admin.identity.group();
+    Ticket::new(group, created.unwrap().id, [secret; 32], vec![]).unwrap()
+}
+
+fn good_invite(admin: &mut Member, secret: u8) -> Ticket {
+    invite(admin, secret, now_ms() + INVITE_TTL_MS)
+}
+
+/// Everyone in the group has heard about it.
+fn known_invite(members: &mut [Member], secret: u8) -> Ticket {
+    let (admin, others) = members.split_at_mut(1);
+    let ticket = good_invite(&mut admin[0], secret);
+    for other in others {
+        copy(&admin[0].journal, &mut other.journal);
+    }
+    ticket
 }
 
 async fn members_of(node: &Node) -> Vec<UserId> {
@@ -55,7 +67,7 @@ async fn newcomer_joins_by_link_and_sees_history() {
             .write(identity, CHANNEL, message(&text), now_ms())
             .unwrap();
     }
-    let ticket = invite(&anya, 5, now_ms());
+    let ticket = good_invite(&mut anya, 5);
     let group = anya.journal.group();
     let anya = anya.start().await;
     let vasya = stranger(group);
@@ -82,7 +94,7 @@ async fn newcomer_joins_by_link_and_sees_history() {
 #[tokio::test(flavor = "multi_thread")]
 async fn member_admits_while_the_admin_is_offline() {
     let mut members = group_of(2);
-    let ticket = invite(&members[0], 5, now_ms());
+    let ticket = known_invite(&mut members, 5);
     let group = members[0].journal.group();
     let offline = DeviceId([0x42; 32]);
     let borya = members.pop().unwrap().start().await;
@@ -101,8 +113,8 @@ async fn member_admits_while_the_admin_is_offline() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn newcomer_waits_for_someone_who_has_just_come_online() {
-    let anya = group_of(1).pop().unwrap();
-    let ticket = invite(&anya, 5, now_ms());
+    let mut anya = group_of(1).pop().unwrap();
+    let ticket = good_invite(&mut anya, 5);
     let group = anya.journal.group();
     let anya = anya.start().await;
     let vasya = newcomer(stranger(group), config()).await;
@@ -118,8 +130,8 @@ async fn newcomer_waits_for_someone_who_has_just_come_online() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn newcomer_learns_that_nobody_answers() {
-    let anya = group_of(1).pop().unwrap();
-    let ticket = invite(&anya, 5, now_ms());
+    let mut anya = group_of(1).pop().unwrap();
+    let ticket = good_invite(&mut anya, 5);
     let patience = Duration::from_millis(500);
     let hasty = NetConfig {
         patience,
@@ -134,12 +146,11 @@ async fn newcomer_learns_that_nobody_answers() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn used_and_expired_links_are_refused_with_a_reason() {
-    const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
-    let anya = group_of(1).pop().unwrap();
+    let mut anya = group_of(1).pop().unwrap();
     let group = anya.journal.group();
-    let ticket = invite(&anya, 5, now_ms());
-    let expired = invite(&anya, 6, now_ms() - WEEK - 1_000);
-    let mut forged = invite(&anya, 7, now_ms());
+    let ticket = good_invite(&mut anya, 5);
+    let expired = invite(&mut anya, 6, now_ms() - 1);
+    let mut forged = good_invite(&mut anya, 7);
     forged.secret = [8; 32];
     let anya = anya.start().await;
     let first = newcomer(stranger(group), config()).await;
@@ -162,14 +173,58 @@ async fn used_and_expired_links_are_refused_with_a_reason() {
     assert_eq!(members_of(&anya).await.len(), 2);
 }
 
+/// Anya has made the link while Borya was offline. The program goes on asking
+/// until it finds somebody who has heard of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn newcomer_looks_for_someone_who_knows_the_invite() {
+    let mut members = group_of(2);
+    let group = members[0].journal.group();
+    let ticket = good_invite(&mut members[0], 5);
+    let borya = members.pop().unwrap().start().await;
+    let anya = members.pop().unwrap().start().await;
+    let hasty = NetConfig {
+        patience: Duration::from_secs(1),
+        ..config()
+    };
+    let gena = newcomer(stranger(group), hasty).await;
+    let end = join(&gena, &[&borya], How::Invite(ticket.clone())).await;
+    let unknown = matches!(end, Err(JoinError::Refused(JoinRefusal::UnknownInvite)));
+    assert!(unknown, "{end:?}");
+
+    let vasya = newcomer(stranger(group), config()).await;
+    join(&vasya, &[&borya, &anya], How::Invite(ticket.clone()))
+        .await
+        .unwrap();
+    // The reason of the one who knows more is the one to tell.
+    let end = join(&gena, &[&borya, &anya], How::Invite(ticket)).await;
+    let used = matches!(end, Err(JoinError::Refused(JoinRefusal::InviteUsed)));
+    assert!(used, "{end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invite_works_as_soon_as_the_news_about_it_comes() {
+    let mut members = group_of(2);
+    let group = members[0].journal.group();
+    let ticket = good_invite(&mut members[0], 5);
+    let borya = members.pop().unwrap().start().await;
+    let anya = members.pop().unwrap().start().await;
+    let vasya = newcomer(stranger(group), config()).await;
+    let through = [&borya];
+    let join = join(&vasya, &through, How::Invite(ticket));
+    let news = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        anya.dial(borya.addr()).await.unwrap();
+    };
+    let (joined, ()) = tokio::join!(join, news);
+    joined.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn loser_of_an_invite_race_can_use_the_next_link() {
     let mut members = group_of(2);
     let group = members[0].journal.group();
-    let (shared, next) = (
-        invite(&members[0], 5, now_ms()),
-        invite(&members[0], 6, now_ms()),
-    );
+    let shared = known_invite(&mut members, 5);
+    let next = known_invite(&mut members, 6);
     let borya = members.pop().unwrap().start().await;
     let anya = members.pop().unwrap().start().await;
     // Anya and Borya are not connected, so both let someone in.
@@ -213,8 +268,9 @@ static CLOCK_ERROR_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 #[tokio::test(flavor = "multi_thread")]
 async fn newcomer_with_wrong_clock_is_told_so() {
     use std::sync::atomic::Ordering::SeqCst;
-    let anya = group_of(1).pop().unwrap();
-    let (group, ticket) = (anya.journal.group(), invite(&anya, 5, now_ms()));
+    let mut anya = group_of(1).pop().unwrap();
+    let ticket = good_invite(&mut anya, 5);
+    let group = anya.journal.group();
     let anya = anya.start().await;
     let vasya = stranger(group);
     let device = vasya.device.id();

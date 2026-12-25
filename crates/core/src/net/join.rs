@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aravan_protocol::{
     Admission, Body, Compat, DeviceId, JoinRefusal, JoinReply, JoinRequest, MAX_CLOCK_SKEW_MS,
-    MAX_JOIN_MSG_BYTES, Reject, Ticket, UserKey, compat,
+    MAX_JOIN_MSG_BYTES, Reject, Ticket, UserId, UserKey, compat,
 };
 use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, SendStream};
@@ -133,11 +133,10 @@ async fn decide(
     let user = cert.user;
     let look = move |journal: &mut Journal| {
         let timeline = journal.timeline();
-        let known = timeline.has_device(&user, &device);
         Known {
             same_group: cert.group == journal.group(),
             valid: cert.device == device && cert.verify(),
-            revoked: known && !timeline.device_ok(&user, &device, u64::MAX),
+            revoked: timeline.last_valid_seq(&user, &device).is_some(),
             member: timeline.members().contains_key(&user),
         }
     };
@@ -159,6 +158,7 @@ async fn decide(
     match hub.write(None, Body::MemberAdd { user, via }).await {
         Ok(_) => Ok(Ok(())),
         Err(NodeError::Journal(JournalError::Rejected(reason))) => match reason {
+            Reject::UnknownInvite => Ok(Err(JoinRefusal::UnknownInvite)),
             Reject::BadInvite => Ok(Err(JoinRefusal::BadInvite)),
             Reject::InviteExpired => Ok(Err(JoinRefusal::InviteExpired)),
             Reject::InviteUsed => Ok(Err(JoinRefusal::InviteUsed)),
@@ -197,7 +197,7 @@ impl Node {
         loop {
             match self.ask_all(peers, &how).await {
                 Ok(()) => return self.settle_in(&how, name).await,
-                Err(JoinError::Unreachable) if Instant::now() < deadline => sleep(PAUSE).await,
+                Err(e) if may_change(&e) && Instant::now() < deadline => sleep(PAUSE).await,
                 Err(end) => return Err(end),
             }
         }
@@ -213,7 +213,10 @@ impl Node {
             match self.ask(peer, request, Some(Guest::Host)).await {
                 Ok(()) => return Ok(()),
                 // Another member may know more.
-                Err(JoinError::Refused(reason)) => refused = refused.or(Some(reason)),
+                Err(JoinError::Refused(reason)) => {
+                    let told = refused.filter(|told| *told != JoinRefusal::UnknownInvite);
+                    refused = told.or(Some(reason));
+                }
                 // It may be their clock that is wrong.
                 Err(e @ JoinError::WrongClock { .. }) => wrong_clock = wrong_clock.or(Some(e)),
                 Err(JoinError::Unreachable) => {}
@@ -311,48 +314,45 @@ impl Node {
 
     /// Our first events in the group.
     async fn settle_in(&self, how: &How, name: Option<&str>) -> Result<(), JoinError> {
-        let (user, device) = (self.hub.identity.user(), self.device());
-        let known = move |journal: &mut Journal| journal.timeline().has_device(&user, &device);
-        if !self.journal(known).await? {
-            self.journal(move |journal| journal.follow_admission(&user))
-                .await?;
-            let cert = self.hub.identity.cert.clone();
-            self.write(None, Body::DeviceAdd { cert }).await?;
-        }
-        if let Some(name) = name {
-            let name = name.into();
-            let profile = Body::ProfileUpdate { name, avatar: None };
-            self.write(None, profile).await?;
-        }
-        if let How::Recovery(user) = how {
-            self.revoke_other_devices(user).await?;
-        }
-        Ok(())
-    }
-
-    /// Everything our other devices have written so far stays, anything later
-    /// does not count.
-    async fn revoke_other_devices(&self, key: &UserKey) -> Result<(), JoinError> {
-        let (user, own) = (key.id(), self.device());
-        let others = move |journal: &mut Journal| {
-            let member = journal.timeline().members().get(&user);
-            let devices = member.map(|member| member.devices.clone());
-            let active = devices.unwrap_or_default().into_iter();
-            let active = active.filter(|(device, cut)| *device != own && cut.is_none());
-            let last = |device| journal.have().head(&user, &device).map_or(0, |h| h.seq);
-            let found: Vec<_> = active.map(|(device, _)| (device, last(device))).collect();
-            (journal.group(), found)
+        let (cert, name) = (self.hub.identity.cert.clone(), name.map(String::from));
+        let owner = match how {
+            How::Recovery(owner) => Some(owner.clone()),
+            How::Invite(_) => None,
         };
-        let (group, others) = self.journal(others).await?;
-        for (device, last_valid_seq) in others {
-            let sig = key.sign_revocation(group, device, last_valid_seq);
-            let revoke = Body::DeviceRevoke {
-                device,
-                last_valid_seq,
-                owner_sig: Some(sig),
-            };
-            self.write(None, revoke).await?;
-        }
-        Ok(())
+        let is_recovery = owner.is_some();
+        // In one step: a computer that is let in while the stolen one is still
+        // trusted would look as if everything was done.
+        let events = move |journal: &mut Journal| {
+            let (user, device) = (cert.user, cert.device);
+            let mut events = vec![];
+            if !journal.timeline().has_device(&user, &device) {
+                journal.follow_admission(&user);
+                events.push(Body::DeviceAdd { cert });
+            }
+            events.extend(name.map(|name| Body::ProfileUpdate { name, avatar: None }));
+            if is_recovery {
+                events.extend(revoke_others(journal, &user, &device));
+            }
+            events
+        };
+        Ok(self.decide(owner, events).await?)
     }
+}
+
+/// Asking once more may help: somebody else may be online by then, and the news
+/// about the invite may have come.
+fn may_change(error: &JoinError) -> bool {
+    let unknown = JoinRefusal::UnknownInvite;
+    matches!(error, JoinError::Unreachable)
+        || matches!(error, JoinError::Refused(reason) if *reason == unknown)
+}
+
+/// Everything our other devices have written so far stays, anything later does
+/// not count.
+fn revoke_others(journal: &Journal, user: &UserId, own: &DeviceId) -> Vec<Body> {
+    let member = journal.timeline().members().get(user);
+    let devices = member.map(|member| &member.devices).into_iter().flatten();
+    let active = devices.filter(|(device, cut)| *device != own && cut.is_none());
+    let revoke = |device| journal.revocation(user, device, journal.last_seq(user, &device));
+    active.map(|(device, _)| revoke(*device)).collect()
 }

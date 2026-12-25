@@ -152,13 +152,18 @@ async fn split_log_is_reported() {
             identity, journal, ..
         } = &mut members[1];
         let head = journal.have().head(&identity.user(), &identity.device.id());
-        let hlc = Hlc { ms: now_ms(), c: 0 };
+        // Not in the same millisecond as the event before it.
+        let hlc = Hlc {
+            ms: now_ms() + 1,
+            c: 0,
+        };
         let (user, device) = (identity.user(), identity.device.id());
         let body = message("потеряно").seal([9; SALT_BYTES]).unwrap();
         let content = EventContent::new(journal.group(), user, device, head, hlc, CHANNEL, &body);
         SignedEvent::sign(&content, body.bytes, &identity.device).unwrap()
     };
-    members[0].journal.receive(vec![lost], now_ms()).unwrap();
+    let received = members[0].journal.receive(vec![lost], now_ms()).unwrap();
+    assert_eq!(received.new.len(), 1);
     let Member {
         identity, journal, ..
     } = &mut members[1];

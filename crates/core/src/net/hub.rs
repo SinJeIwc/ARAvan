@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, VerifiedEvent,
-    VersionVector,
+    Body, ChannelId, DeviceId, EventId, Presence, Seat, SignedEvent, UserId, UserKey,
+    VerifiedEvent, VersionVector,
 };
 use iroh::endpoint::Connection;
 use tokio::sync::{Semaphore, broadcast, watch};
@@ -186,26 +186,33 @@ impl Hub {
         channel: Option<ChannelId>,
         body: Body,
     ) -> Result<VerifiedEvent, NodeError> {
-        self.write_with(channel, |_| body).await
-    }
-
-    /// For what depends on the history: nothing comes in between.
-    pub async fn write_with(
-        &self,
-        channel: Option<ChannelId>,
-        body: impl FnOnce(&Journal) -> Body + Send + 'static,
-    ) -> Result<VerifiedEvent, NodeError> {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
-            let body = body(journal);
             let event = journal.write(&identity, channel, body, now_ms)?;
-            let mut news = News::of(journal, std::slice::from_ref(&event), false)?;
-            news.files = journal.files_changed();
+            let news = News::of_own(journal, std::slice::from_ref(&event))?;
             Ok((event, news))
         };
         let (event, news) = self.try_journal(write).await?;
         self.announce(news).await;
         Ok(event)
+    }
+
+    /// Decisions about the group, all of them or none. They depend on the
+    /// history, so nothing comes in between. See [`Journal::write_all`].
+    pub async fn decide(
+        &self,
+        owner: Option<UserKey>,
+        decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
+    ) -> Result<(), NodeError> {
+        let (identity, now_ms) = (self.identity.clone(), self.now_ms());
+        let write = move |journal: &mut Journal| {
+            let bodies = decisions(journal);
+            let events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            News::of_own(journal, &events)
+        };
+        let news = self.try_journal(write).await?;
+        self.announce(news).await;
+        Ok(())
     }
 
     pub async fn receive(&self, events: Vec<SignedEvent>) -> Result<Received, SessionEnd> {
@@ -582,6 +589,12 @@ struct News {
 }
 
 impl News {
+    fn of_own(journal: &mut Journal, events: &[VerifiedEvent]) -> Result<News, JournalError> {
+        let mut news = News::of(journal, events, false)?;
+        news.files = journal.files_changed();
+        Ok(news)
+    }
+
     fn of(
         journal: &Journal,
         events: &[VerifiedEvent],

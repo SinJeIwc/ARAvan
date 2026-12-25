@@ -116,7 +116,11 @@ fn group_of(count: usize) -> Vec<Member> {
 
 async fn remove(node: &Node, user: UserId) {
     let seen = node.journal(move |j| j.seen(&user)).await.unwrap();
-    let remove = Body::MemberRemove { user, seen };
+    let remove = Body::MemberRemove {
+        user,
+        seen,
+        owner_sig: None,
+    };
     node.write(None, remove).await.unwrap();
 }
 

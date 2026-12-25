@@ -22,8 +22,8 @@ use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
-    GroupId, Hlc, JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES, SignedEvent, Ticket,
-    UserId, UserKey, VersionVector,
+    EventId, GroupId, Hlc, JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES, SignedEvent,
+    Ticket, UserId, UserKey, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -84,10 +84,8 @@ fn phrase(core: &Core) -> String {
 
 /// A link from someone who does not answer.
 fn dead_link() -> String {
-    let (admin, device) = (UserId([9; 32]), DeviceKey::from_seed([8; 32]));
-    let issued = Hlc { ms: real(), c: 0 };
-    let (group, peers) = (GroupId([1; 32]), vec![device.id()]);
-    let ticket = Ticket::new(admin, &device, group, issued, peers, [5; 32]);
+    let peers = vec![DeviceKey::from_seed([8; 32]).id()];
+    let ticket = Ticket::new(GroupId([1; 32]), EventId([2; 32]), [5; 32], peers);
     ticket.unwrap().to_link()
 }
 
@@ -267,7 +265,7 @@ async fn invite_lists_several_devices() {
         .await;
     }
     let ticket = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
-    let mut peers = ticket.invite.invite.peers;
+    let mut peers = ticket.peers;
     assert_eq!(
         peers.remove(0),
         anya.node().device(),
@@ -279,7 +277,7 @@ async fn invite_lists_several_devices() {
     assert_eq!(peers, others);
     let link = DeviceLink::from_link(&borya.device_link().await.unwrap()).unwrap();
     assert_eq!(link.peers.len(), 3);
-    assert!(matches!(borya.invite().await, Err(CoreError::NotAdmin)));
+    assert!(matches!(borya.invite().await, Err(e) if is(&e, Reject::NotAdmin)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -317,14 +315,18 @@ async fn cancelled_link_lets_nobody_in() {
     })
     .await;
     let lost = anya.invite().await.unwrap();
-    let id = Ticket::from_link(&lost).unwrap().invite.id();
+    let id = Ticket::from_link(&lost).unwrap().invite;
     // The one that Borya has used is not here any more.
     let open = anya.invites().await.unwrap();
     assert_eq!(
         open.iter().map(|invite| invite.id).collect::<Vec<_>>(),
         [id]
     );
-    assert!(matches!(borya.cancel_invite(id).await, Err(e) if is(&e, Reject::NotAdmin)));
+    // First of all he has to hear of it.
+    eventually("the refusal", || async {
+        matches!(borya.cancel_invite(id).await, Err(e) if is(&e, Reject::NotAdmin))
+    })
+    .await;
 
     anya.cancel_invite(id).await.unwrap();
     assert!(anya.invites().await.unwrap().is_empty());
@@ -334,8 +336,8 @@ async fn cancelled_link_lets_nobody_in() {
     eventually("the news", || async {
         let known = borya
             .node()
-            .journal(move |j| !j.timeline().is_invite_open(&id));
-        known.await.unwrap()
+            .journal(move |j| j.timeline().check_invite(&id));
+        known.await.unwrap() == Err(Reject::InviteRevoked)
     })
     .await;
     for host in [&anya, &borya] {
@@ -360,13 +362,12 @@ async fn open_invites_are_remembered_until_they_expire() {
 
     let anya = home.open(&[]).await;
     let open = anya.invites().await.unwrap();
-    let expires = |ticket: &Ticket| (ticket.invite.id(), ticket.invite.invite.expires_ms);
-    let found: Vec<_> = open.iter().map(|i| (i.id, i.expires_ms)).collect();
-    assert_eq!(found, [expires(&first), expires(&second)]);
+    let found: Vec<_> = open.iter().map(|i| i.id).collect();
+    assert_eq!(found, [first.invite, second.invite]);
     anya.stop().await;
 
     static LATER: AtomicU64 = AtomicU64::new(0);
-    LATER.store(second.invite.invite.expires_ms + 1, SeqCst);
+    LATER.store(open[1].expires_ms + 1, SeqCst);
     let mut config = home.config(&[]);
     config.net.now_ms = || LATER.load(SeqCst);
     let anya = Core::open(config).await.unwrap().unwrap();
@@ -495,6 +496,134 @@ async fn founder_stays_whatever_a_later_admin_does() {
     }
     anya.remove(borya.user()).await.unwrap();
     assert_eq!(anya.people().await.unwrap().len(), 1);
+}
+
+/// Whoever steals the computer of the founder cannot take the group away.
+#[tokio::test(flavor = "multi_thread")]
+async fn giving_up_ones_rights_takes_the_words() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let (founder, words) = (anya.user(), phrase(&anya));
+    anya.set_role(borya.user(), Role::Admin).await.unwrap();
+    let without = [
+        anya.remove(founder).await,
+        anya.set_role(founder, Role::Member).await,
+        anya.leave(&phrase(&borya)).await,
+        anya.step_down(&phrase(&borya)).await,
+    ];
+    for attempt in without {
+        assert!(matches!(attempt, Err(CoreError::PhraseNeeded)));
+    }
+    let is_admin = || async {
+        let people = borya.people().await.unwrap();
+        let anya = people.iter().find(|person| person.user == founder);
+        anya.map(|anya| anya.role == Role::Admin)
+    };
+    assert_eq!(is_admin().await, Some(true));
+    anya.step_down(&words).await.unwrap();
+    eventually("the news", || async { is_admin().await == Some(false) }).await;
+    anya.leave(&words).await.unwrap();
+    eventually("the news", || async { is_admin().await.is_none() }).await;
+    let last = borya.leave(&phrase(&borya)).await;
+    let is_last = matches!(
+        last,
+        Err(CoreError::Node(NodeError::Journal(JournalError::LastAdmin)))
+    );
+    assert!(is_last, "{:?}", last.err());
+}
+
+/// The thief of the founder's computer has thrown Vasya out and left a friend
+/// of theirs in the group. She comes back with her words and undoes it.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_undoes_what_the_thief_has_decided() {
+    let homes: Vec<Home> = (0..5).map(|_| Home::new()).collect();
+    let stolen = homes[0].create().await;
+    let words = phrase(&stolen);
+    let borya = homes[1].join(&stolen, "Боря").await;
+    let vasya = homes[2].join(&stolen, "Вася").await;
+    stolen.remove(vasya.user()).await.unwrap();
+    let sock = homes[3].join(&stolen, "Вор").await;
+    eventually("the news", || async {
+        let people = borya.people().await.unwrap();
+        people.iter().any(|person| person.name == "Вор")
+    })
+    .await;
+    stolen.stop().await;
+
+    let link = borya.device_link().await.unwrap();
+    let config = homes[4].config(&[&borya]);
+    let anya = Core::recover(config, &words, &link).await.unwrap();
+    // Nobody can tell what the thief has done, so all of that is still there.
+    assert_eq!(anya.people().await.unwrap().len(), 3);
+    let decisions = anya.decisions_elsewhere().await.unwrap();
+    let removal = decisions
+        .iter()
+        .find(|d| matches!(d.what, Body::MemberRemove { user, .. } if user == vasya.user()))
+        .unwrap();
+    let wrong = anya.disown(removal, &phrase(&borya)).await;
+    assert!(matches!(wrong, Err(CoreError::PhraseNeeded)));
+    anya.disown(removal, &words).await.unwrap();
+    for core in [&anya, &borya] {
+        eventually("the old group", || async {
+            let people = core.people().await.unwrap();
+            let mut people: Vec<_> = people.iter().map(|person| person.user).collect();
+            let mut expected = [anya.user(), borya.user(), vasya.user()];
+            people.sort();
+            expected.sort();
+            people == expected
+        })
+        .await;
+    }
+    assert_ne!(sock.user(), vasya.user());
+    let left = anya.decisions_elsewhere().await.unwrap();
+    assert!(left.len() < decisions.len() && !left.contains(removal));
+    assert!(borya.decisions_elsewhere().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_comes_back_on_the_same_computer() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let user = borya.user();
+    say(&borya, "привет").await;
+    eventually("the message", || async { texts(&anya).await.len() == 1 }).await;
+    anya.remove(user).await.unwrap();
+    // His program does not know: nobody talks to it any more.
+    borya.stop().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&borya, "снова я").await;
+    eventually("the message", || async {
+        texts(&anya).await == ["привет", "снова я"]
+    })
+    .await;
+    borya.stop().await;
+
+    // The link of someone who is still in the group stays good.
+    let link = anya.invite().await.unwrap();
+    let borya = Core::join(at_borya.config(&[&anya]), &link, "Боря");
+    let borya = borya.await.unwrap();
+    assert_eq!(borya.user(), user);
+    assert_eq!(anya.invites().await.unwrap().len(), 1);
+}
+
+/// That puts an end to what may still come from them.
+#[tokio::test(flavor = "multi_thread")]
+async fn someone_who_has_left_can_be_removed() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let (user, device) = (borya.user(), borya.node().device());
+    borya.leave(&phrase(&borya)).await.unwrap();
+    eventually("the news", || async {
+        anya.people().await.unwrap().len() == 1
+    })
+    .await;
+    anya.remove(user).await.unwrap();
+    anya.revoke(device, None).await.unwrap();
+    let nobody = anya.remove(UserId([9; 32])).await;
+    assert!(matches!(nobody, Err(e) if is(&e, Reject::NotMember)));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -694,7 +823,7 @@ async fn interrupted_join_can_be_repeated() {
     let anya = at_anya.create().await;
     let link = anya.invite().await.unwrap();
     let ticket = Ticket::from_link(&link).unwrap();
-    let keys = Keys::of_newcomer(ticket.invite.invite.group).unwrap();
+    let keys = Keys::of_newcomer(ticket.group).unwrap();
     keys.save(&*at_borya.keys).unwrap();
     let borya = keys.identity;
     let user = borya.user();
@@ -882,7 +1011,7 @@ async fn old_history_is_set_aside_and_not_deleted() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     say(&borya, "на память").await;
-    borya.remove(borya.user()).await.unwrap();
+    borya.leave(&phrase(&borya)).await.unwrap();
     borya.stop().await;
     let new = Core::create(at_borya.config(&[]), "Другая", "Боря")
         .await

@@ -21,7 +21,7 @@ use std::time::Duration;
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, VerifiedEvent,
+    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey, VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
@@ -278,12 +278,13 @@ impl Node {
         self.hub.write(channel, body).await
     }
 
-    pub(crate) async fn write_with(
+    /// See [`Hub::decide`].
+    pub(crate) async fn decide(
         &self,
-        channel: Option<ChannelId>,
-        body: impl FnOnce(&Journal) -> Body + Send + 'static,
-    ) -> Result<VerifiedEvent, NodeError> {
-        self.hub.write_with(channel, body).await
+        owner: Option<UserKey>,
+        decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
+    ) -> Result<(), NodeError> {
+        self.hub.decide(owner, decisions).await
     }
 
     /// Connects to a device. Returns when both sides have agreed to talk; the

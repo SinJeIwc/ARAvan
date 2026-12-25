@@ -209,6 +209,18 @@ mod tests {
         assert_eq!(UserKey::from_phrase(&messy).unwrap().id(), k.id());
     }
 
+    /// The examples of BIP39. A paper from years ago has to work.
+    #[test]
+    fn words_never_change() {
+        let zoo = format!("{}vote", "zoo ".repeat(23));
+        let abandon = format!("{}art", "abandon ".repeat(23));
+        for (byte, phrase) in [(0, abandon), (0xff, zoo)] {
+            let key = UserKey::from_seed([byte; 32]);
+            assert_eq!(key.to_phrase(), phrase);
+            assert_eq!(UserKey::from_phrase(&phrase).unwrap().id(), key.id());
+        }
+    }
+
     #[test]
     fn phrase_with_wrong_checksum_is_rejected() {
         let mut words: Vec<String> = UserKey::from_seed([7; 32])

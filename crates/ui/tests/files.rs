@@ -459,7 +459,7 @@ fn picture_keeps_the_keyboard(cx: &mut TestAppContext) {
 fn search_puts_the_picture_away(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     looking_at_the_sea(&mut desk);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     assert!(desk.see("viewer").is_none());
     desk.write("море");
     let is_search = |order: &Command| matches!(order, Command::Search { .. });

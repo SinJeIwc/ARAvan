@@ -133,7 +133,7 @@ fn words_are_found_and_shown(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn nothing_is_found(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("!?");
     desk.settle();
     assert!(questions(&mut desk).is_empty(), "there is not a word in it");
@@ -148,7 +148,7 @@ fn nothing_is_found(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn answers_to_older_questions_are_ignored(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("кот");
     desk.settle();
     desk.write("ик");
@@ -174,7 +174,7 @@ fn answers_to_older_questions_are_ignored(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn next_page_does_not_come_before_the_first(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("кот");
     desk.settle();
     let (one, two) = (said(BORYA, 1, "котик"), said(BORYA, 0, "коты"));
@@ -199,7 +199,7 @@ fn next_page_does_not_come_before_the_first(cx: &mut TestAppContext) {
 fn found_message_opens_in_its_channel(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     desk.resize(1400., 700.);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.settle();
     desk.write("сообщение");
     desk.click_label("Везде");
@@ -228,7 +228,7 @@ fn found_message_is_lit_for_a_while(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     let page = many(60);
     desk.page(1, page.clone(), true);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("5");
     desk.settle();
     found(&mut desk, "5", Some(1), &[(1, &page[5]), (1, &page[59])]);
@@ -464,7 +464,7 @@ fn search_works_from_the_keyboard(cx: &mut TestAppContext) {
     desk.resize(1400., 700.);
     let page = many(60);
     desk.page(1, page.clone(), true);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("1");
     desk.press("enter");
     assert_eq!(questions(&mut desk), [("1".into(), Some(1))], "at once");
@@ -487,7 +487,7 @@ fn search_works_from_the_keyboard(cx: &mut TestAppContext) {
     assert!(is_visible(&mut desk, &page[1]));
 
     // The same words are ready to be replaced.
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("2");
     desk.settle();
     assert_eq!(questions(&mut desk), [("2".into(), Some(1))]);
@@ -502,7 +502,7 @@ fn panels_take_turns(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     desk.click("tune");
     desk.settle();
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     assert!(desk.see("tune-panel").is_none());
     assert!(desk.see("search-panel").is_some());
     desk.write("кот");
@@ -513,7 +513,7 @@ fn panels_take_turns(cx: &mut TestAppContext) {
     assert!(desk.see("tune-panel").is_some());
     assert!(desk.see("search-panel").is_none());
     desk.orders();
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     assert!(desk.see(hit(&cat)).is_some(), "it remembers");
     assert!(questions(&mut desk).is_empty());
     for close in ["search", "close-search"] {
@@ -529,7 +529,7 @@ fn panels_take_turns(cx: &mut TestAppContext) {
 fn search_here_goes_along_to_another_channel(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     desk.resize(1400., 700.);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("кот");
     desk.settle();
     desk.orders();
@@ -541,7 +541,7 @@ fn search_here_goes_along_to_another_channel(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn what_is_found_changes_with_the_message(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.press("ctrl-f");
+    desk.press("secondary-f");
     desk.write("кот");
     desk.settle();
     let (one, two) = (said(BORYA, 0, "кот"), said(BORYA, 1, "котик"));

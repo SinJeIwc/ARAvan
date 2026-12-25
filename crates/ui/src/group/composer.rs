@@ -14,6 +14,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 use super::GroupScreen;
 use super::enclose::Attachment;
 use super::moments::Moment;
+use super::reactions::Choosing;
 use crate::link::Command;
 use crate::look::{Look, dp, gives_way};
 use crate::words;
@@ -378,6 +379,7 @@ impl GroupScreen {
                         }),
                 ),
             )
+            .child(div().mb(dp(2.)).child(self.smile(Choosing::AtTheField, cx)))
             .child(attach)
             .child(send);
         v_flex()

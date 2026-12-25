@@ -193,6 +193,18 @@ pub mod files {
     }
 }
 
+pub mod reactions {
+    pub const REACT: &str = "Реакция";
+
+    pub fn react_with(emoji: &str) -> String {
+        format!("{REACT} {emoji}")
+    }
+
+    pub fn count(emoji: &str, count: usize, who: &str) -> String {
+        format!("{emoji} {count}: {who}")
+    }
+}
+
 /// The panel where a person makes the window their own.
 pub mod look {
     use crate::look::{Sheet, Talk};

@@ -23,6 +23,10 @@ pub enum Moment {
     Counted(ChannelId),
     /// The camel is at the end of its way.
     Carried(BlobHash),
+    /// Somebody has put or taken this reaction.
+    Reacted(EventId, u64),
+    /// It was the person themselves, and the emojis fly.
+    Burst(EventId, u64),
     Sent,
     /// Another channel is open.
     Turned,
@@ -37,7 +41,7 @@ const PANEL: SpringConfig = SpringConfig::new(300., 35., 1.);
 const ARROW: SpringConfig = SpringConfig::new(300., 26., 1.);
 
 impl GroupScreen {
-    fn along(&self, moment: Moment, spring: SpringConfig, cx: &App) -> Option<f32> {
+    pub fn along(&self, moment: Moment, spring: SpringConfig, cx: &App) -> Option<f32> {
         let seconds = self.moments.since(&moment, cx)?;
         Some(sprung(spring, seconds))
     }

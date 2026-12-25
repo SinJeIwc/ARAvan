@@ -11,6 +11,8 @@ icon_assets!(
     [
         Ban,
         Download,
+        FaceSlightlySmiling,
+        FaceSlightlySmilingPlus,
         FolderDown,
         FolderOpen,
         ImageOff,

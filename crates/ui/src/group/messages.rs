@@ -16,6 +16,7 @@ use gpui_kit::{
 use jiff::ZonedDateTime;
 
 use super::feed::local;
+use super::reactions::Choosing;
 use super::text::links;
 use super::{GroupScreen, id};
 use crate::link::{Command, File, Message, Reply};
@@ -156,13 +157,15 @@ impl GroupScreen {
                 .children((!silent).then(|| self.text(&message, mine, cx)))
         });
         let files = self.files(&message.files, mine, cx);
+        let reactions = self.reactions(&message, mine, cx);
         let body = match talk {
             Talk::Roomy => v_flex()
                 .flex_1()
                 .min_w_0()
                 .children(name)
                 .children(words)
-                .children(files),
+                .children(files)
+                .children(reactions),
             // The name stands before the words, as in a script.
             Talk::Dense => h_flex()
                 .flex_1()
@@ -170,7 +173,14 @@ impl GroupScreen {
                 .items_start()
                 .gap(dp(10.))
                 .child(div().flex_none().w(dp(150.)).children(name))
-                .child(v_flex().flex_1().min_w_0().children(words).children(files)),
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .children(words)
+                        .children(files)
+                        .children(reactions),
+                ),
             Talk::Bubbles => {
                 let corner = cx.theme().radius + px(5.);
                 let bubble = words.map(|words| {
@@ -202,6 +212,7 @@ impl GroupScreen {
                     .children(name)
                     .children(bubble)
                     .children(files)
+                    .children(reactions)
             }
         };
         let can = self.can(&message);
@@ -423,6 +434,7 @@ impl GroupScreen {
     ) -> impl IntoElement + use<> {
         let message = can.id;
         let screen = cx.weak_entity();
+        let choosing = Choosing::For(message);
         h_flex()
             .absolute()
             .top(dp(-14.))
@@ -436,8 +448,12 @@ impl GroupScreen {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().popover)
-            .invisible()
-            .group_hover(group, |actions| actions.visible())
+            .when(self.choosing != Some(choosing), |actions| {
+                actions
+                    .invisible()
+                    .group_hover(group, |actions| actions.visible())
+            })
+            .child(self.smile(choosing, cx))
             .child(
                 Button::new(id("reply", &message.0))
                     .active(gives_way)

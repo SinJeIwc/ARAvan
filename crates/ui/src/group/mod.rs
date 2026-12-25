@@ -9,6 +9,7 @@ mod feed;
 mod gallery;
 mod messages;
 mod moments;
+mod reactions;
 mod sidebar;
 mod text;
 mod viewer;
@@ -35,6 +36,7 @@ use self::faces::Faces;
 use self::feed::{Change, Feed};
 use self::gallery::Gallery;
 use self::moments::Moment;
+use self::reactions::Choosing;
 use self::viewer::Viewer;
 use crate::link::{Channel, Command, Group, Part, Person, Unread, Update};
 use crate::look::{self, GAP, Look, dp};
@@ -62,6 +64,7 @@ pub struct GroupScreen {
     cargo: Cargo,
     gallery: Gallery,
     viewer: Option<Viewer>,
+    choosing: Option<Choosing>,
     /// Something is drawn that moves together with the landscape.
     lively: bool,
     /// Where the open channel is from the one before it: 1 is below, and -1 is
@@ -127,6 +130,7 @@ impl GroupScreen {
             cargo: Cargo::default(),
             gallery: Gallery::default(),
             viewer: None,
+            choosing: None,
             lively: false,
             side: 0.,
             seen: None,
@@ -283,8 +287,11 @@ impl GroupScreen {
                 channel, message, ..
             } if Some(channel) == self.channel => {
                 let (id, deleted) = (message.id, message.text.is_none());
-                let old = self.feed.get(id).and_then(|old| old.text.as_ref());
-                let had_text = old.is_some();
+                let old = self.feed.get(id);
+                let had_text = old.is_some_and(|old| old.text.is_some());
+                if let Some(old) = old.map(|old| old.reactions.clone()) {
+                    self.notice_reactions(&old, &message, cx);
+                }
                 let change = self.feed.put(message);
                 match change {
                     Change::Added(_) => self.moments.begin(Moment::Arrived(id), cx),

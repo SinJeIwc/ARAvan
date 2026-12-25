@@ -143,6 +143,10 @@ impl Desk<'_> {
         self.at(|window, cx| window.click(id, cx));
     }
 
+    pub fn hover(&mut self, id: impl Into<ElementId>) {
+        self.at(|window, cx| window.hover(id, cx));
+    }
+
     /// Clicks a menu item or a field by what is written on it.
     pub fn click_label(&mut self, label: &str) {
         let place = self.at(|window, _| {

@@ -454,6 +454,9 @@ mod tests {
             is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
             let trouble = contrast(theme.danger, sheet);
             assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
+            let ours = over(theme.primary.opacity(0.22), sheet);
+            let words = contrast(theme.foreground, ours);
+            assert!(words >= 4.5, "{whose}: our reaction {words}");
             // The card of a file, with a sign that it is dangerous.
             for card in [theme.muted, mine(cx)].map(|card| over(card, sheet)) {
                 let sign = contrast(theme.danger, card);

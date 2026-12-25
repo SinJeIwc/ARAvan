@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{
-    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reply, Shape,
-    Unread, Update,
+    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reaction,
+    Reply, Shape, Unread, Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
@@ -151,6 +151,27 @@ fn files_of(talk: usize, message: usize) -> Vec<File> {
     parcels.chain(photos).collect()
 }
 
+/// In which message of which talk, and who has put it.
+const REACTIONS: [(usize, usize, &str, &[u8]); 7] = [
+    (0, 0, "😂", &[2, 5, 6]),
+    (0, 4, "❤️", &[2, 5, 7, 3]),
+    (0, 4, "🔥", &[6]),
+    (1, 4, "🙏", &[8, 3]),
+    (1, 7, "😎", &[2]),
+    (4, 2, "👀", &[1, 2, 5, 6]),
+    (4, 6, "🐫", &[2, 7, 8]),
+];
+
+fn reactions_of(talk: usize, message: usize) -> Vec<Reaction> {
+    let all = REACTIONS.into_iter();
+    all.filter(|(to, at, ..)| (*to, *at) == (talk, message))
+        .map(|(_, _, emoji, by)| Reaction {
+            emoji: emoji.into(),
+            by: by.iter().copied().map(user).collect(),
+        })
+        .collect()
+}
+
 /// A valley with a lake, because there are no real photos to show.
 fn photo(hour: f32, (width, height): (u32, u32)) -> Arc<[u8]> {
     let mix = |a: [f32; 3], b: [f32; 3], part: f32| {
@@ -266,7 +287,7 @@ fn talk(n: usize) -> Vec<Message> {
                 text: Some(TALKS[n][to].2.into()),
             }),
             files: files_of(n, i),
-            reactions: vec![],
+            reactions: reactions_of(n, i),
             names: vec![],
             to_me: false,
         })
@@ -408,6 +429,25 @@ impl History {
                     (message.text, message.edited) = (Some(text), true);
                 });
             }
+            Command::React {
+                message,
+                emoji,
+                put,
+            } => self.change(message, |message| {
+                let all = &mut message.reactions;
+                for reaction in all.iter_mut() {
+                    reaction.by.retain(|who| *who != user(ME));
+                }
+                match all.iter_mut().find(|reaction| reaction.emoji == emoji) {
+                    Some(reaction) if put => reaction.by.push(user(ME)),
+                    None if put => all.push(Reaction {
+                        emoji,
+                        by: vec![user(ME)],
+                    }),
+                    _ => {}
+                }
+                all.retain(|reaction| !reaction.by.is_empty());
+            }),
             Command::Delete(id) => self.change(id, |message| message.text = None),
             Command::Picture(picture) => self.tell(Update::Picture(picture.into())),
             _ => {}

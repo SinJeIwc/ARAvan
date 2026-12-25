@@ -196,7 +196,7 @@ pub mod look {
     pub fn motion_about(motion: Motion) -> &'static str {
         match motion {
             Motion::All => "Караван идёт, погода летит, а новое появляется с прыжком.",
-            Motion::Calm => "Караван едва идёт, и ничего не прыгает.",
+            Motion::Calm => "Караван едва идёт, погода не спешит, а новое приходит без вспышки.",
             Motion::Still => "Пейзаж стоит, как картина.",
         }
     }

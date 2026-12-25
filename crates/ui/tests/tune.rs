@@ -244,6 +244,7 @@ fn look_of_a_friend_is_worn(cx: &mut TestAppContext) {
         look::change(cx, |taste| {
             taste.place = Some(Place::Sea);
             taste.accent = Some(0x00ff7f);
+            taste.motion = Motion::Calm;
             taste.picture = true;
         });
     });
@@ -262,9 +263,11 @@ fn look_of_a_friend_is_worn(cx: &mut TestAppContext) {
             .simulate_path_prompt_response(|_| Some(vec![chosen]));
         taste(desk)
     };
-    // The picture has stayed with the friend.
+    // The picture has stayed with the friend, and how much may move is not for
+    // a friend to decide.
     let worn = Taste {
         picture: false,
+        motion: Motion::All,
         ..shared
     };
     assert_eq!(open(&mut desk, &file), worn);
@@ -350,6 +353,35 @@ fn own_picture_is_behind_the_window(cx: &mut TestAppContext) {
     desk.at(|window, _| window.remove_window());
     let left = desk.cx.update(|cx| look::picture(cx).is_some());
     assert!(!left, "nobody sees it, and it is large");
+}
+
+/// The system asks about the name that was typed and not about ours.
+#[gpui_kit::test]
+fn saved_look_replaces_nothing_without_asking(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| folder.path().join(name);
+    std::fs::write(file("мой.aravan-look"), "precious").unwrap();
+    cx.executor().allow_parking();
+    let mut desk = open_panel(cx);
+    let save = |desk: &mut Desk, name: &str| {
+        let chosen = file(name);
+        desk.click("save-look");
+        desk.cx.simulate_new_path_selection(|_| Some(chosen));
+        desk.at(|_, _| ());
+    };
+    save(&mut desk, "мой");
+    save(&mut desk, "вид 1.5");
+    let kept = std::fs::read(file("мой.aravan-look")).unwrap();
+    assert_eq!(kept, b"precious");
+    for name in ["мой 2.aravan-look", "вид 1.5.aravan-look"] {
+        let text = std::fs::read_to_string(file(name)).expect(name);
+        assert_eq!(Taste::shared(&text), Some(Taste::default()));
+    }
+    // Here the system has asked.
+    save(&mut desk, "мой.aravan-look");
+    let replaced = std::fs::read_to_string(file("мой.aravan-look")).unwrap();
+    assert_eq!(Taste::shared(&replaced), Some(Taste::default()));
+    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 3);
 }
 
 #[gpui_kit::test]

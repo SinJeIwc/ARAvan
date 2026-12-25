@@ -36,7 +36,6 @@ pub fn choose<V: 'static>(
 
 /// Makes of a photo what is needed, or tells why it cannot. It takes a second or
 /// two, and whoever drops the task does not need the picture any more.
-#[must_use]
 pub fn picture<V: 'static>(
     file: PathBuf,
     prepare: fn(&[u8]) -> Result<Vec<u8>, Unfit>,

@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::Read as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -47,14 +47,11 @@ impl Tune {
         let folder = std::env::home_dir().unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn_in(window, async move |tune, cx| {
-            let Ok(Ok(Some(mut file))) = chosen.await else {
+            let Ok(Ok(Some(file))) = chosen.await else {
                 return;
             };
-            if file.extension().is_none() {
-                file.set_extension(EXTENSION);
-            }
             let written = cx.background_executor();
-            let written = written.spawn(async move { std::fs::write(file, text) });
+            let written = written.spawn(async move { std::fs::write(named(file), text) });
             if written.await.is_err() {
                 let _ = tune.update_in(cx, |_, window, cx| {
                     window.push_notification(Notification::error(say::NOT_SAVED), cx);
@@ -66,8 +63,7 @@ impl Tune {
 
     /// A file that has been dropped here: a look or a picture.
     pub(super) fn take(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let extension = file.extension().unwrap_or_default().to_ascii_lowercase();
-        match extension == EXTENSION || extension == "json" {
+        match is_look(&file) {
             true => self.wear(file, window, cx),
             false => self.take_picture(file, window, cx),
         }
@@ -80,7 +76,15 @@ impl Tune {
             let _ = tune.update_in(cx, |tune, window, cx| match read {
                 Some(new) => {
                     tune.preparing = None;
-                    look::change(cx, |taste| *taste = new);
+                    look::change(cx, |taste| {
+                        *taste = Taste {
+                            // It has stayed with the friend.
+                            picture: false,
+                            // Not everybody can bear as much as the friend.
+                            motion: taste.motion,
+                            ..new
+                        };
+                    });
                     tune.follow(window, cx);
                 }
                 None => window.push_notification(Notification::error(say::NOT_A_LOOK), cx),
@@ -98,10 +102,28 @@ fn read(file: PathBuf) -> Option<Taste> {
     if text.len() as u64 > LARGEST {
         return None;
     }
-    let taste = Taste::shared(std::str::from_utf8(&text).ok()?)?;
-    Some(Taste {
-        // It has stayed with the friend.
-        picture: false,
-        ..taste
-    })
+    Taste::shared(std::str::from_utf8(&text).ok()?)
+}
+
+fn is_look(file: &Path) -> bool {
+    let extension = file.extension().unwrap_or_default().to_ascii_lowercase();
+    extension == EXTENSION || extension == "json"
+}
+
+/// With our extension, if the person has not typed it. The system has not asked
+/// whether that file may be replaced, so it has to be a new one.
+fn named(file: PathBuf) -> PathBuf {
+    if is_look(&file) {
+        return file;
+    }
+    let numbered = |number: u32| {
+        let mut name = file.file_name().unwrap_or_default().to_os_string();
+        if number > 1 {
+            name.push(format!(" {number}"));
+        }
+        name.push(format!(".{EXTENSION}"));
+        file.with_file_name(name)
+    };
+    let mut names = (1..).map(numbered);
+    names.find(|name| !name.exists()).unwrap_or(file)
 }

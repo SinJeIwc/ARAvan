@@ -804,7 +804,10 @@ async fn shown(core: &Core, people: &[view::Person], said: Said) -> Result<Messa
             Some(Reply {
                 to,
                 author: found.as_ref().map(|message| message.author),
-                text: found.and_then(|message| message.text),
+                text: found.and_then(|message| {
+                    let is_there = message.text.is_some();
+                    is_there.then(|| files::in_words(&message))
+                }),
             })
         }
     };

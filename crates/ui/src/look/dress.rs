@@ -448,6 +448,14 @@ mod tests {
             is_read(cx, over(mine(cx), sheet), &format!("{whose}, own bubble"));
             let trouble = contrast(theme.danger, sheet);
             assert!(trouble >= 4.5, "{whose}: trouble {trouble}");
+            // The card of a file, with a sign that it is dangerous.
+            for card in [theme.muted, mine(cx)].map(|card| over(card, sheet)) {
+                let sign = contrast(theme.danger, card);
+                assert!(sign >= 3., "{whose}: sign {sign}");
+                let button = over(theme.secondary, card);
+                let words = contrast(theme.secondary_foreground, button);
+                assert!(words >= 4.5, "{whose}: button {words}");
+            }
         }
         is_read(cx, theme.popover, whose);
         // The kit writes on a button that deletes with its own colour.

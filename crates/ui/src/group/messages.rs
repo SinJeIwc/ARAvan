@@ -9,7 +9,7 @@ use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Context, FontWeight, HighlightStyle, InteractiveText,
+    AnyElement, App, ClipboardItem, Context, Div, FontWeight, HighlightStyle, InteractiveText,
     SharedString, StyleRefinement, StyledText, UnderlineStyle, WeakEntity, Window, div, px,
     transparent_black,
 };
@@ -18,7 +18,7 @@ use jiff::ZonedDateTime;
 use super::feed::local;
 use super::text::links;
 use super::{GroupScreen, id};
-use crate::link::{Command, Message, Reply};
+use crate::link::{Command, File, Message, Reply};
 use crate::look::face::face;
 use crate::look::{self, Look, Talk, dp, gives_way};
 use crate::scene::rug;
@@ -115,14 +115,17 @@ impl GroupScreen {
             .into_any_element()
     }
 
-    fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(message) = self.feed.messages().get(row).cloned() else {
             return div().into_any_element();
         };
         let place = self.feed.place(row);
         let time: SharedString = words::time(&local(message.at.ms)).into();
         let label = match &message.text {
-            Some(text) => format!("{}: {text}", self.name_of(message.author)),
+            Some(text) => {
+                let said = in_words(text, &message.files);
+                format!("{}: {said}", self.name_of(message.author))
+            }
             None => say::DELETED.into(),
         };
         let group: SharedString = format!("row-{row}").into();
@@ -145,15 +148,21 @@ impl GroupScreen {
                 .into_any_element(),
         };
         let name = place.named.then(|| self.name_and_time(&message, time, cx));
-        let words = v_flex()
-            .min_w_0()
-            .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)));
+        let silent = message.text.as_deref() == Some("") && !message.files.is_empty();
+        let words = (!silent || message.reply.is_some()).then(|| {
+            v_flex()
+                .min_w_0()
+                .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)))
+                .children((!silent).then(|| self.text(&message, mine, cx)))
+        });
+        let files = self.files(&message.files, mine, cx);
         let body = match talk {
             Talk::Roomy => v_flex()
                 .flex_1()
                 .min_w_0()
                 .children(name)
-                .child(words.child(self.text(&message, false, cx))),
+                .children(words)
+                .children(files),
             // The name stands before the words, as in a script.
             Talk::Dense => h_flex()
                 .flex_1()
@@ -161,22 +170,24 @@ impl GroupScreen {
                 .items_start()
                 .gap(dp(10.))
                 .child(div().flex_none().w(dp(150.)).children(name))
-                .child(words.flex_1().child(self.text(&message, false, cx))),
+                .child(v_flex().flex_1().min_w_0().children(words).children(files)),
             Talk::Bubbles => {
                 let corner = cx.theme().radius + px(5.);
-                let bubble = words
-                    .max_w_full()
-                    .px(dp(15.))
-                    .py(dp(8.))
-                    .rounded(corner)
-                    .bg(match mine {
-                        true => look::mine(cx),
-                        false => cx.theme().muted,
-                    })
-                    .when(place.named, |bubble| match mine {
-                        true => bubble.rounded_tr(px(4.)),
-                        false => bubble.rounded_tl(px(4.)),
-                    });
+                let bubble = words.map(|words| {
+                    words
+                        .max_w_full()
+                        .px(dp(15.))
+                        .py(dp(8.))
+                        .rounded(corner)
+                        .bg(match mine {
+                            true => look::mine(cx),
+                            false => cx.theme().muted,
+                        })
+                        .when(place.named, |bubble| match mine {
+                            true => bubble.rounded_tr(px(4.)),
+                            false => bubble.rounded_tl(px(4.)),
+                        })
+                });
                 v_flex()
                     .flex_1()
                     .min_w_0()
@@ -189,7 +200,8 @@ impl GroupScreen {
                         }
                     })
                     .children(name)
-                    .child(bubble.child(self.text(&message, mine, cx)))
+                    .children(bubble)
+                    .children(files)
             }
         };
         let can = self.can(&message);
@@ -233,6 +245,30 @@ impl GroupScreen {
             }))
             .child(line);
         self.arriving(row, message.id, rug(message.author), cx)
+    }
+
+    /// In bubbles a card is a bubble of its own.
+    fn files(&mut self, files: &[File], mine: bool, cx: &mut Context<Self>) -> Option<Div> {
+        if files.is_empty() {
+            return None;
+        }
+        let cards = files.iter().enumerate().map(|(at, file)| {
+            // The same file may be there twice.
+            div()
+                .id(("enclosure", at))
+                .w_full()
+                .flex()
+                .when(mine, |line| line.justify_end())
+                .child(self.card(file, mine, cx))
+        });
+        let cards: Vec<_> = cards.collect();
+        let line = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(dp(8.))
+            .pt(dp(6.))
+            .pb(dp(2.));
+        Some(line.children(cards))
     }
 
     /// Every scroll draws a frame, so it is enough to look at each of them.
@@ -409,6 +445,16 @@ impl GroupScreen {
     }
 }
 
+/// What a message says, or what is in it if there are no words.
+pub fn in_words(text: &str, files: &[File]) -> String {
+    match files {
+        [file] if text.is_empty() && file.picture.is_some() => words::files::PICTURE.into(),
+        [file] if text.is_empty() => words::files::named(&file.name),
+        [_, _, ..] if text.is_empty() => words::files::several(files.len()),
+        _ => text.into(),
+    }
+}
+
 fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> PopupMenu {
     let id = can.id;
     let item =
@@ -429,7 +475,7 @@ fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> Popu
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         });
     menu.item(item(say::REPLY, IconName::Reply, GroupScreen::reply))
-        .item(copy)
+        .when(!can.text.is_empty(), |menu| menu.item(copy))
         .when(can.edit, |menu| {
             menu.item(item(say::EDIT, IconName::Pencil, GroupScreen::edit))
         })

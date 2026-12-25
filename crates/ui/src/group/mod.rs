@@ -1,5 +1,6 @@
 //! The group: channels and friends on the left, messages on the right.
 
+mod cargo;
 mod composer;
 mod dialogs;
 mod faces;
@@ -25,6 +26,7 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::cargo::Cargo;
 use self::composer::Composer;
 use self::faces::Faces;
 use self::feed::{Change, Feed};
@@ -52,6 +54,9 @@ pub struct GroupScreen {
     rows: Entity<MessageScrollerState>,
     composer: Composer,
     moments: Moments<Moment>,
+    cargo: Cargo,
+    /// Something is drawn that moves together with the landscape.
+    lively: bool,
     /// Where the open channel is from the one before it: 1 is below, and -1 is
     /// above.
     side: f32,
@@ -94,6 +99,11 @@ impl GroupScreen {
             cx.subscribe_in(composer.field(), window, |this, _, event, window, cx| {
                 this.typed(event, window, cx);
             }),
+            cx.observe(&landscape, |this, _, cx| {
+                if this.lively {
+                    cx.notify();
+                }
+            }),
         ];
         let first = group.channels.first().map(|channel| channel.id);
         let mut screen = GroupScreen {
@@ -107,6 +117,8 @@ impl GroupScreen {
             rows,
             composer,
             moments: Moments::default(),
+            cargo: Cargo::default(),
+            lively: false,
             side: 0.,
             seen: None,
             secret: None,
@@ -272,6 +284,11 @@ impl GroupScreen {
                 }
                 self.apply(change, cx);
             }
+            Update::Files(files) => self.deliver(files, cx),
+            Update::Saved { folder } => {
+                let saved = Notification::success(words::files::saved(&folder));
+                window.push_notification(saved, cx);
+            }
             Update::Sent { draft } => self.composer.sent(draft),
             Update::Failed {
                 draft: Some(draft),
@@ -385,6 +402,8 @@ impl Render for GroupScreen {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
+        self.cargo.begin_frame();
+        self.lively = false;
         self.load_older(cx);
         let round = cx.theme().radius_lg;
         let chat = v_flex()

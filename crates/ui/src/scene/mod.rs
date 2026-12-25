@@ -14,6 +14,7 @@ mod paint;
 mod picture;
 mod place;
 mod scenery;
+mod trail;
 mod veil;
 mod view;
 mod vista;
@@ -30,6 +31,7 @@ pub use caravan::{Walker, rug};
 pub use hour::Hour;
 pub use picture::Picture;
 pub use place::{Place, Weather};
+pub use trail::Trail;
 pub use view::Landscape;
 pub use vista::{Vista, round_corners};
 

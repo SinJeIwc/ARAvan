@@ -173,11 +173,16 @@ impl Landscape {
     }
 
     /// Seconds it has been moving.
-    pub(super) fn time(&self) -> f64 {
+    pub(crate) fn time(&self) -> f64 {
         self.time
     }
 
-    pub(super) fn motion(&self, cx: &App) -> Motion {
+    /// It is drawn over and over, so other things may move with it.
+    pub(crate) fn is_moving(&self) -> bool {
+        self.clock.is_some()
+    }
+
+    pub(crate) fn motion(&self, cx: &App) -> Motion {
         self.motion.allowed(cx)
     }
 
@@ -313,6 +318,7 @@ impl Landscape {
                 blink: friend.blinks(self.time),
                 body: self.scene.coat(),
                 rug: Some(friend.rug),
+                load: false,
             };
             camel(&pose, easel);
         }

@@ -20,6 +20,11 @@ const EAR: &str = "M372 132C366 116 368 104 374 98C386 102 394 112 396 126Z";
 const RUG: &str = "M170 180C196 180 202 206 212 222C221 206 230 184 248 178L272 330\
     C240 342 190 342 156 330Z";
 
+/// A box on its hump and the ribbon around it.
+const LOAD: &str = "M166 64H262C271 64 278 71 278 80V166C278 175 271 182 262 182H166\
+    C157 182 150 175 150 166V80C150 71 157 64 166 64Z";
+const RIBBON: &str = "M204 64H224V182H204Z";
+
 /// Measures are in heights of the window.
 pub(super) struct Pose {
     pub x: f32,
@@ -36,6 +41,8 @@ pub(super) struct Pose {
     pub blink: bool,
     pub body: Hsla,
     pub rug: Option<Hsla>,
+    /// Somebody's file.
+    pub load: bool,
 }
 
 struct Sheet<'a> {
@@ -98,6 +105,12 @@ pub(super) fn camel(pose: &Pose, easel: &mut Easel) {
     }
     if let Some(rug) = pose.rug {
         easel.shape(rug, |pen| trace(RUG, pen, |spot| sheet.at(spot)));
+    }
+    if pose.load {
+        for (outline, colour) in [(LOAD, 0xe9a24b), (RIBBON, 0xfff4df)] {
+            let colour = Hsla::from(rgb(colour));
+            easel.shape(colour, |pen| trace(outline, pen, |spot| sheet.at(spot)));
+        }
     }
     let ink = Hsla::from(rgb(INK)).opacity(pose.body.a);
     if pose.blink {

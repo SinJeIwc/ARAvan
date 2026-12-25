@@ -18,9 +18,26 @@ pub fn choose<V: 'static>(
     cx: &mut Context<V>,
     then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
 ) {
+    ask(false, window, cx, then);
+}
+
+pub fn choose_folder<V: 'static>(
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
+) {
+    ask(true, window, cx, then);
+}
+
+fn ask<V: 'static>(
+    folder: bool,
+    window: &Window,
+    cx: &mut Context<V>,
+    then: impl FnOnce(&mut V, PathBuf, &mut Window, &mut Context<V>) + 'static,
+) {
     let chosen = cx.prompt_for_paths(PathPromptOptions {
-        files: true,
-        directories: false,
+        files: !folder,
+        directories: folder,
         multiple: false,
         prompt: None,
     });

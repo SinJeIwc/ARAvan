@@ -9,7 +9,10 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     Extra,
     [
+        Ban,
         Download,
+        FolderDown,
+        FolderOpen,
         ImageOff,
         ImagePlus,
         KeyRound,
@@ -17,6 +20,8 @@ icon_assets!(
         Palette,
         Pencil,
         Reply,
+        ShieldAlert,
+        ShieldCheck,
         Trash,
         UserPlus,
         X

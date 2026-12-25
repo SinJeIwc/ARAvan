@@ -1,6 +1,6 @@
 //! What happens in the chat and how it looks while it happens.
 
-use aravan_protocol::{ChannelId, EventId};
+use aravan_protocol::{BlobHash, ChannelId, EventId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{MotionReveal, TestSupportExt as _};
 use gpui_kit::component::Icon;
@@ -21,6 +21,8 @@ pub enum Moment {
     Deleted(EventId),
     /// There is more to read in that channel.
     Counted(ChannelId),
+    /// The camel is at the end of its way.
+    Carried(BlobHash),
     Sent,
     /// Another channel is open.
     Turned,

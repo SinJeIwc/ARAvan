@@ -82,6 +82,21 @@ async fn file_travels_with_its_progress() {
 /// The sender has not told, and the window must not offer to open it as if it
 /// was a photo.
 #[tokio::test(flavor = "multi_thread")]
+async fn answer_to_a_file_tells_to_what() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let film = write(&table, "кино.mp4", b"film");
+    borya
+        .send_files(channel, "", None, vec![film])
+        .await
+        .unwrap();
+    let film = message(&mut link).await.id;
+    borya.send(channel, "хорошее", Some(film)).await.unwrap();
+    let reply = message(&mut link).await.reply.unwrap();
+    assert_eq!(reply.text.as_deref(), Some("Файл «кино.mp4»"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn disguised_program_is_named_when_it_comes() {
     let (home, table) = (Home::new(), Home::new());
     let (_program, mut link, borya, channel) = two_friends(&home).await;

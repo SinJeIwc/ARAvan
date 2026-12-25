@@ -9,9 +9,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{
-    Channel, Command, Group, Link, Message, Part, Person, Reply, Unread, Update,
+    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reply, Unread,
+    Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
@@ -68,6 +69,8 @@ const TALKS: [&[Line]; 5] = [
         ),
         (3, 87, "Заметили. Было хорошо", Some(0)),
         (2, 70, "Поставил новую карту, весит всего ничего", None),
+        (8, 66, "Скинь сюда, у меня с сайта не качается", None),
+        (2, 64, "", None),
         (3, 59, "Качаю. Собираемся в восемь?", None),
         (8, 58, "В восемь. Кто опоздает, тот играет за медика", None),
     ],
@@ -89,6 +92,8 @@ const TALKS: [&[Line]; 5] = [
             None,
         ),
         (1, 196, "Положи в комнату, вместе послушаем", None),
+        (4, 195, "", None),
+        (2, 180, "Лови табы, вдруг соберёмся сыграть", None),
         (6, 171, "Под это я уснул прямо за столом", None),
     ],
     &[
@@ -99,6 +104,40 @@ const TALKS: [&[Line]; 5] = [
         (3, 416, "Обратно я", None),
     ],
 ];
+
+/// In which message of which talk, its name, how many megabytes it has and why
+/// it is dangerous.
+type Parcel = (usize, usize, &'static str, u64, Option<&'static str>);
+
+const PARCELS: [Parcel; 3] = [
+    (
+        1,
+        4,
+        "карта_ущелье.zip",
+        412,
+        Some("это архив, внутри может быть что угодно"),
+    ),
+    (3, 2, "волны_три_часа.flac", 388, None),
+    (3, 3, "табы_для_комуза.pdf", 2, None),
+];
+
+fn files_of(talk: usize, message: usize) -> Vec<File> {
+    let all = PARCELS.into_iter();
+    all.filter(|(to, at, ..)| (*to, *at) == (talk, message))
+        .map(|(_, _, name, size, danger)| file(name, size << 20, danger))
+        .collect()
+}
+
+fn file(name: &str, size: u64, danger: Option<&'static str>) -> File {
+    File {
+        hash: BlobHash::of(name.as_bytes()),
+        name: name.into(),
+        size,
+        picture: None,
+        danger,
+        blocked: false,
+    }
+}
 
 fn user(n: u8) -> UserId {
     UserId([n; 32])
@@ -140,7 +179,7 @@ fn talk(n: usize) -> Vec<Message> {
                 author: Some(user(TALKS[n][to].0)),
                 text: Some(TALKS[n][to].2.into()),
             }),
-            files: vec![],
+            files: files_of(n, i),
             reactions: vec![],
             names: vec![],
             to_me: false,
@@ -184,14 +223,53 @@ struct History {
     talks: Vec<Vec<Message>>,
     /// The channel of the last message that was typed, and how many there were.
     last: (usize, u8),
+    /// Files on their way: how much has come and how much there is.
+    coming: HashMap<BlobHash, (u64, u64)>,
 }
 
 impl History {
     fn new(updates: UnboundedSender<Update>) -> History {
-        History {
+        let mut history = History {
             updates,
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
+            coming: HashMap::new(),
+        };
+        let files: Vec<_> = history.files().cloned().collect();
+        for file in files {
+            let state = match &*file.name {
+                "волны_три_часа.flac" => {
+                    history.coming.insert(file.hash, (0, file.size));
+                    Delivery::Coming(0)
+                }
+                _ if file.danger.is_some() => Delivery::Absent,
+                _ => Delivery::Here,
+            };
+            history.tell(Update::Files(vec![(file.hash, state)]));
+        }
+        history
+    }
+
+    fn files(&self) -> impl Iterator<Item = &File> {
+        let messages = self.talks.iter().flatten();
+        messages.flat_map(|message| &message.files)
+    }
+
+    /// Everything that is on its way comes a little closer.
+    fn carry(&mut self) {
+        let mut news = vec![];
+        self.coming.retain(|file, (come, size)| {
+            *come += *size / 40 + 1;
+            let is_here = *come >= *size;
+            let state = match is_here {
+                true => Delivery::Here,
+                false => Delivery::Coming(*come),
+            };
+            news.push((*file, state));
+            !is_here
+        });
+        if !news.is_empty() {
+            self.tell(Update::Files(news));
         }
     }
 
@@ -211,11 +289,21 @@ impl History {
                 channel,
                 text,
                 reply_to,
-                ..
+                files,
             } => {
                 self.last = (number(channel), self.last.1 + 1);
                 self.tell(Update::Sent { draft });
-                self.say(user(ME), text, reply_to);
+                let files: Vec<_> = files.into_iter().map(enclosed).collect();
+                let here = files.iter().map(|file| (file.hash, Delivery::Here));
+                self.tell(Update::Files(here.collect()));
+                self.say(user(ME), text, reply_to, files);
+            }
+            Command::Fetch(hash) => {
+                let size = self.files().find(|file| file.hash == hash);
+                if let Some(size) = size.map(|file| file.size) {
+                    self.coming.insert(hash, (0, size));
+                    self.tell(Update::Files(vec![(hash, Delivery::Coming(0))]));
+                }
             }
             Command::Edit { draft, id, text } => {
                 self.tell(Update::Sent { draft });
@@ -235,10 +323,10 @@ impl History {
         let turn = usize::from(self.last.1);
         let friends = [1, 6, 5, 2, 7];
         let friend = user(friends[turn % friends.len()]);
-        self.say(friend, ANSWERS[turn % ANSWERS.len()].into(), None);
+        self.say(friend, ANSWERS[turn % ANSWERS.len()].into(), None, vec![]);
     }
 
-    fn say(&mut self, author: UserId, text: String, to: Option<EventId>) {
+    fn say(&mut self, author: UserId, text: String, to: Option<EventId>, files: Vec<File>) {
         let (channel, _) = self.last;
         let talk = &mut self.talks[channel];
         let mut id = [200 + channel as u8; 32];
@@ -258,7 +346,7 @@ impl History {
             text: Some(text),
             edited: false,
             reply,
-            files: vec![],
+            files,
             reactions: vec![],
             names: vec![],
             to_me: false,
@@ -293,6 +381,17 @@ impl History {
     }
 }
 
+fn enclosed(enclosure: Enclosure) -> File {
+    match enclosure {
+        Enclosure::File(path) => {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let size = std::fs::metadata(&path).map_or(0, |about| about.len());
+            file(&name, size, None)
+        }
+        Enclosure::Snapshot { name, png } => file(&name, png.len() as u64, None),
+    }
+}
+
 fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
@@ -318,6 +417,13 @@ fn main() {
     }
     std::thread::spawn(move || {
         let history = Arc::new(Mutex::new(History::new(updates)));
+        let road = history.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(300));
+                road.lock().unwrap().carry();
+            }
+        });
         while let Some(order) = orders.blocking_recv() {
             let sent = matches!(order, Command::Send { .. }).then(|| history.clone());
             history.lock().unwrap().obey(order);

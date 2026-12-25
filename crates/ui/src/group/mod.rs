@@ -27,11 +27,13 @@ use self::faces::Faces;
 use self::feed::{Change, Feed};
 use crate::link::{Channel, Command, Group, Person, Update};
 use crate::look::{Light, Look, dp};
+use crate::scene::{Landscape, Walker, rug};
 use crate::secret::Secret;
 use crate::words;
 
 pub struct GroupScreen {
     commands: UnboundedSender<Command>,
+    landscape: Entity<Landscape>,
     group: Group,
     unread: HashMap<ChannelId, usize>,
     faces: Faces,
@@ -53,6 +55,7 @@ impl GroupScreen {
     pub fn new(
         group: Group,
         commands: UnboundedSender<Command>,
+        landscape: Entity<Landscape>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GroupScreen {
@@ -76,6 +79,7 @@ impl GroupScreen {
         let first = group.channels.first().map(|channel| channel.id);
         let mut screen = GroupScreen {
             commands,
+            landscape,
             group,
             unread: HashMap::new(),
             faces: Faces::default(),
@@ -91,6 +95,7 @@ impl GroupScreen {
             drawn: 0,
         };
         screen.faces.meet(&screen.group.people, window, cx);
+        screen.gather_the_caravan(cx);
         if let Some(first) = first {
             screen.open(first, window, cx);
         }
@@ -138,11 +143,27 @@ impl GroupScreen {
         self.group.channels.iter().find(|channel| channel.id == id)
     }
 
+    /// Everybody who is online, and the person themselves in front.
+    fn gather_the_caravan(&self, cx: &mut Context<Self>) {
+        let me = self.group.me;
+        let mut online: Vec<_> = self.group.people.iter().collect();
+        online.retain(|person| person.id == me || person.online && !person.suspended);
+        online.sort_by_key(|person| person.id != me);
+        let walkers = online.iter().map(|person| Walker {
+            id: person.id,
+            rug: rug(person.id),
+        });
+        let walkers = walkers.collect();
+        self.landscape
+            .update(cx, |landscape, cx| landscape.walk(walkers, cx));
+    }
+
     // ---------- news ----------
 
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.faces.meet(&group.people, window, cx);
         self.group = group;
+        self.gather_the_caravan(cx);
         if self.current().is_none()
             && let Some(first) = self.group.channels.first().map(|channel| channel.id)
         {
@@ -154,6 +175,14 @@ impl GroupScreen {
     }
 
     pub fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        if let Update::Message { message, .. } = &update
+            && !message.edited
+            && message.text.is_some()
+        {
+            let author = message.author;
+            self.landscape
+                .update(cx, |landscape, cx| landscape.hop(author, cx));
+        }
         match update {
             Update::Unread(unread) => self.unread = unread,
             Update::Stale => self.reload(),

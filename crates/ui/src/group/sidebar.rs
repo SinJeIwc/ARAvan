@@ -6,7 +6,10 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, Context, Div, ExternalPaths, FontWeight, SharedString, Window, div};
+use gpui_kit::{
+    Anchor, App, Bounds, Context, Div, ExternalPaths, FontWeight, Pixels, SharedString, Window,
+    canvas, div,
+};
 
 use super::{GroupScreen, id, themes};
 use crate::link::{Channel, Command, Person, Question};
@@ -54,7 +57,7 @@ impl GroupScreen {
         });
         let everyone = v_flex()
             .id("sidebar")
-            .flex_1()
+            .flex_shrink_1()
             .min_h_0()
             .overflow_y_scroll()
             .gap(dp(2.))
@@ -79,7 +82,25 @@ impl GroupScreen {
             .p(dp(10.))
             .gap(dp(8.))
             .child(everyone)
+            .child(self.road())
             .child(self.myself(cx))
+    }
+
+    /// Nothing but room for the caravan that walks behind the window.
+    fn road(&self) -> impl IntoElement + use<> {
+        let landscape = self.landscape.clone();
+        let measure = move |road: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            let (left, width) = (f32::from(road.left()), f32::from(road.size.width));
+            // While the window is being drawn, nothing can ask to be redrawn.
+            cx.defer(move |cx| {
+                landscape.update(cx, |landscape, cx| landscape.road(left, width, cx));
+            });
+        };
+        canvas(measure, |_, _, _, _| ())
+            .flex_grow_1()
+            .flex_shrink_0()
+            .h(dp(74.))
+            .w_full()
     }
 
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {

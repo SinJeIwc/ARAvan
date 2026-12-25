@@ -2,6 +2,8 @@
 //! follows the clock. Here is only where things are and what colour they have;
 //! nothing is painted.
 
+mod camel;
+mod caravan;
 mod easel;
 mod hour;
 mod paint;
@@ -14,12 +16,16 @@ use gpui_kit::{Hsla, Rgba, rgb};
 
 use place::Tones;
 
+pub use caravan::{Walker, rug};
 pub use hour::Hour;
 pub use place::{Place, Weather};
 pub use view::Landscape;
 
 /// From the farthest hills to the ground under the feet.
 pub const LAYERS: usize = 5;
+
+/// The caravan walks on this one.
+const ROAD: usize = 3;
 
 /// The foot of every layer, in heights of the window from the top.
 const FOOT: [f64; LAYERS] = [0.74, 0.79, 0.845, 0.90, 1.];
@@ -91,6 +97,19 @@ impl Scene {
         self.places.done < 1.
     }
 
+    /// How much faster than usual everybody walks on the way to another place.
+    pub fn hurry(&self) -> f32 {
+        1. + 2.2 * (self.places.done * std::f32::consts::PI).sin().max(0.)
+    }
+
+    /// 1 when the caravan goes on and -1 when it goes back.
+    pub fn heading(&self) -> f32 {
+        match self.is_travelling() && !self.forward {
+            true => -1.,
+            false => 1.,
+        }
+    }
+
     /// The caravan is on its way or the sun is going up or down.
     pub fn is_changing(&self) -> bool {
         self.is_travelling() || self.hours.done < 1.
@@ -138,6 +157,17 @@ impl Scene {
         // The sky is seen in the water.
         let sky = self.by_hour(|hour| hour.light().sky[1]);
         paint(mix(colour, sky, 0.5 * water))
+    }
+
+    /// The coats of the camels. They are lighter than all around, so that they
+    /// can be seen at night too.
+    fn coat(&self) -> Hsla {
+        let coat = parts(0xfff3de);
+        paint(self.hours.mix(Hour::ALL.map(|hour| {
+            let light = hour.light();
+            let coat = mix(coat, parts(light.haze), 0.12);
+            std::array::from_fn(|k| coat[k] * light.tint[k].max(0.55))
+        })))
     }
 
     /// What a thing of this colour looks like at this hour.

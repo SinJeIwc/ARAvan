@@ -3,12 +3,15 @@
 
 use std::time::{Duration, Instant};
 
+use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Subscription, Task, Window, canvas};
 
+use super::camel::{Pose, camel};
+use super::caravan::{Caravan, Walker};
 use super::easel::Easel;
 use super::weather::Fall;
-use super::{Hour, LAYERS, Place, Scene, Weather, paint};
+use super::{Hour, LAYERS, Place, ROAD, Scene, Weather, paint};
 use crate::motion::Motion;
 
 /// A timer and not the frames of the screen: at 240 Hz those cost five times
@@ -25,6 +28,9 @@ pub struct Landscape {
     falls: Vec<Fall>,
     /// `None` is as the place has it.
     weather: Option<Weather>,
+    caravan: Caravan,
+    /// Which way the camels look, from -1 to 1.
+    facing: f32,
     motion: Motion,
     /// Seconds it has been moving.
     time: f64,
@@ -44,6 +50,8 @@ impl Landscape {
             scene: Scene::new(place, hour),
             falls: Vec::new(),
             weather: None,
+            caravan: Caravan::default(),
+            facing: 1.,
             motion: Motion::default(),
             time: 0.,
             before: now,
@@ -78,6 +86,35 @@ impl Landscape {
         self.changed(cx);
     }
 
+    /// Who is online.
+    pub fn walk(&mut self, walkers: Vec<Walker>, cx: &mut Context<Self>) {
+        self.caravan.walk(walkers);
+        cx.notify();
+        self.changed(cx);
+    }
+
+    /// This friend has just done something.
+    pub fn hop(&mut self, friend: UserId, cx: &mut Context<Self>) {
+        if self.motion.allowed(cx) != Motion::Still {
+            self.caravan.hop(friend);
+            self.wake(cx);
+        }
+    }
+
+    /// Where the caravan has room, in pixels from the left edge.
+    pub fn road(&mut self, left: f32, width: f32, cx: &mut Context<Self>) {
+        if !self.caravan.is_road(left, width) {
+            self.caravan.road(left, width);
+            self.caravan.arrive();
+            cx.notify();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn caravan(&self) -> &Caravan {
+        &self.caravan
+    }
+
     pub fn place(&self) -> Place {
         self.scene.place()
     }
@@ -93,6 +130,7 @@ impl Landscape {
             self.scene.advance(LONG, 0.);
             self.falls.iter_mut().for_each(Fall::settle);
             self.falls.retain(|fall| !fall.is_over());
+            self.caravan.arrive();
             cx.notify();
         }
         self.wake(cx);
@@ -113,7 +151,9 @@ impl Landscape {
     }
 
     fn is_changing(&self) -> bool {
-        self.scene.is_changing() || !self.falls.iter().all(Fall::is_settled)
+        self.scene.is_changing()
+            || self.caravan.is_changing()
+            || !self.falls.iter().all(Fall::is_settled)
     }
 
     fn moves(&self, cx: &Context<Self>) -> bool {
@@ -146,6 +186,9 @@ impl Landscape {
         self.time += f64::from(passed);
         let pace = self.motion.allowed(cx).pace();
         self.scene.advance(passed, pace);
+        self.caravan.advance(passed, pace * self.scene.hurry());
+        let turn = 8. * passed;
+        self.facing += (self.scene.heading() - self.facing).clamp(-turn, turn);
         // Snow that stands in the air looks broken, so it is only slower.
         let slower = 0.5 + 0.5 * pace;
         self.falls
@@ -158,6 +201,33 @@ impl Landscape {
             self.clock = None;
         }
         goes_on
+    }
+}
+
+impl Landscape {
+    fn paint_the_caravan(&self, easel: &mut Easel) {
+        let width = easel.pixels(self.caravan.size());
+        let walks = self.motion != Motion::Still;
+        for friend in &self.caravan.camels {
+            let x = easel.pixels(friend.x);
+            let ground = |x| self.scene.ground(ROAD, x);
+            // The feet are a third of the camel apart.
+            let slope = (ground(x + width / 3.) - ground(x - width / 3.)) / (width / 1.5);
+            let flat = friend.height() > 0.;
+            let pose = Pose {
+                x,
+                y: ground(x) + 0.06 * width - easel.pixels(friend.height()),
+                width,
+                step: if walks { friend.step } else { 0. },
+                tilt: if flat { 0. } else { slope.atan() },
+                facing: self.facing,
+                chew: friend.chew(),
+                blink: friend.blinks(self.time),
+                body: self.scene.coat(),
+                rug: Some(friend.rug),
+            };
+            camel(&pose, easel);
+        }
     }
 }
 
@@ -181,7 +251,9 @@ impl Render for Landscape {
                         paint::clouds(fall.strength(), &this.scene, &mut easel);
                     }
                 }
-                paint::land(&this.scene, 0..LAYERS, this.time, &mut easel);
+                paint::land(&this.scene, 0..ROAD + 1, this.time, &mut easel);
+                this.paint_the_caravan(&mut easel);
+                paint::land(&this.scene, ROAD + 1..LAYERS, this.time, &mut easel);
                 for fall in &this.falls {
                     paint::fall(fall, &mut easel);
                 }

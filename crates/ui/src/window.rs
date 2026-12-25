@@ -120,8 +120,9 @@ impl AppWindow {
                     if matches!(old, Screen::Welcome(welcome) if welcome.read(cx).made_keys()) {
                         self.show_words(cx);
                     }
-                    let commands = self.commands.clone();
-                    let screen = cx.new(|cx| GroupScreen::new(group, commands, window, cx));
+                    let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
+                    let screen =
+                        cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));
                     cx.observe(&screen, |this, _, cx| this.look_around(cx))
                         .detach();
                     self.screen = Screen::Group(screen);
@@ -263,12 +264,12 @@ fn hour() -> Hour {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{ChannelId, EventId, UserId};
+    use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
-    use crate::link::{Channel, Group};
+    use crate::link::{Channel, Group, Message, Person};
 
     fn channel(n: u8) -> Channel {
         Channel {
@@ -278,7 +279,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn landscape_does_not_redraw_the_messages(cx: &mut TestAppContext) {
+    fn landscape_lives_apart_from_the_messages(cx: &mut TestAppContext) {
         cx.update(look::init);
         let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
         let link = Link {
@@ -291,11 +292,19 @@ mod tests {
         let root = window.root(cx).unwrap();
         VisualTestContext::from_window(window.into(), cx)
             .update(|window, _| window.activate_window());
+        let person = |n: u8, online| Person {
+            id: UserId([n; 32]),
+            name: format!("{n}"),
+            admin: false,
+            suspended: false,
+            online,
+            avatar: None,
+        };
         let group = Group {
             name: "Наши".into(),
             me: UserId([1; 32]),
             channels: vec![channel(1), channel(2)],
-            people: vec![],
+            people: vec![person(3, true), person(2, false), person(1, true)],
         };
         updates.send(Update::Group(group)).unwrap();
         cx.run_until_parked();
@@ -330,5 +339,29 @@ mod tests {
         updates.send(Update::Show(channel(2).id)).unwrap();
         cx.run_until_parked();
         assert_eq!(place(cx), Place::of(&channel(2).id));
+
+        // Those who are online walk, and whoever has written something hops.
+        let caravan = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| {
+                let caravan = root.landscape.read(cx).caravan();
+                let camels = caravan.camels.iter();
+                camels
+                    .map(|camel| (camel.id.0[0], camel.is_hopping()))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(caravan(cx), [(1, false), (3, false)]);
+        let message = Message {
+            id: EventId([7; 32]),
+            author: UserId([3; 32]),
+            at: Hlc { ms: 1, c: 0 },
+            text: Some("привет".into()),
+            edited: false,
+            reply: None,
+        };
+        let channel = channel(1).id;
+        updates.send(Update::Message { channel, message }).unwrap();
+        cx.run_until_parked();
+        assert_eq!(caravan(cx), [(1, false), (3, true)]);
     }
 }

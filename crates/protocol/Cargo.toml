@@ -8,7 +8,7 @@ publish = false
 testkit = []
 
 [dependencies]
-bip39 = "2"
+bip39 = "3"
 blake3 = "1"
 data-encoding = "2"
 ed25519-dalek = { version = "3", features = ["serde", "zeroize"] }

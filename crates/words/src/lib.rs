@@ -44,7 +44,9 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::FileBlocked => "Админ заблокировал этот файл.".into(),
         CoreError::NoFile => "Этот файл ещё не скачан.".into(),
         CoreError::Link(_) => {
-            "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы.".into()
+            "Ссылка не подходит. Скопируй её целиком, от aravan:// до последней буквы. Если она \
+             целая, то у вас с другом разные версии ARAvan."
+                .into()
         }
         CoreError::PhraseNeeded => {
             "Для этого нужны твои 24 слова. Одного компьютера мало, его могли и украсть.".into()
@@ -161,6 +163,18 @@ fn node(error: &NodeError) -> String {
             Reject::InviteUsed => "По этому приглашению уже вошли, отменять поздно.".into(),
             Reject::InviteRevoked => "Это приглашение уже отменено.".into(),
             Reject::UnknownInvite => "Такого приглашения нет.".into(),
+            Reject::InviteExpired => "Приглашение уже устарело.".into(),
+            Reject::BadInvite => {
+                "Это приглашение и так не действует: тот, кто его сделал, больше не админ.".into()
+            }
+            Reject::AlreadyMember => "Этот человек уже в группе.".into(),
+            Reject::NeedsOwnerKey => {
+                "Это человек решает за себя сам, для этого нужны его 24 слова.".into()
+            }
+            Reject::AdminCannotBeSuspended => {
+                "Приостановить себя нельзя. И нельзя сделать админом того, кто приостановлен."
+                    .into()
+            }
             other => format!("Так нельзя: {other}"),
         },
         NodeError::Journal(JournalError::LastAdmin) => {

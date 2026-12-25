@@ -142,7 +142,7 @@ impl Core {
     /// Founds a group.
     pub async fn create(config: Config, group: &str, name: &str) -> Result<Core, CoreError> {
         let lock = lock(&config.data_dir)?;
-        leftover_keys(&config, None)?;
+        leftover_keys(&config, |_| false)?;
         set_aside(&config.data_dir).await?;
         let store = Store::open(&config.data_dir.join(HISTORY))?;
         let now_ms = (config.net.now_ms)();
@@ -165,10 +165,16 @@ impl Core {
             group: ticket.group,
             peers: ticket.peers.clone(),
         };
+        // Someone who was removed does not hear of it, so they may still seem to
+        // be in the group. If they really are, the link stays good for somebody
+        // else.
+        let same_group = |identity: &Identity| identity.group() == link.group;
+        // An old version may still need the keys that are here.
+        has_history(&config.data_dir)?;
         // If the last attempt has failed, the invite may be used already, and
         // only the same person can come in with it again.
-        let same_person = |keys: &Keys| keys.identity.group() == link.group;
-        let identity = match leftover_keys(&config, Some(link.group))?.filter(same_person) {
+        let left = leftover_keys(&config, same_group)?;
+        let identity = match left.filter(|keys| same_group(&keys.identity)) {
             Some(keys) => keys.identity,
             None => {
                 let keys = Keys::of_newcomer(link.group)?;
@@ -181,13 +187,16 @@ impl Core {
         Ok(Core::run(node, identity, config.keys, lock))
     }
 
-    /// Restores a member on a new computer. The old one is revoked.
+    /// Restores a member on a new computer. The old one is revoked. If it was
+    /// found again, it does not know that, and this brings it back too.
     pub async fn recover(config: Config, phrase: &str, link: &str) -> Result<Core, CoreError> {
         let link = DeviceLink::from_link(link)?;
         let lock = lock(&config.data_dir)?;
         let user = UserKey::from_phrase(phrase).map_err(|_| IdentityError::BadPhrase)?;
         let old = config.keys.load()?;
-        match leftover_keys(&config, None) {
+        let same_person =
+            |identity: &Identity| (identity.group(), identity.user()) == (link.group, user.id());
+        match leftover_keys(&config, same_person) {
             Ok(_) | Err(CoreError::Identity(IdentityError::Damaged)) => {}
             Err(e) => return Err(e),
         }
@@ -233,7 +242,10 @@ impl Core {
             }
             return Err(e.into());
         }
-        node.journal(|journal| journal.mark_all_read()).await??;
+        // We are in, so an error here must not look as if we were not.
+        if let Err(e) = node.journal(|journal| journal.mark_all_read()).await? {
+            tracing::warn!("cannot mark the messages as read: {e}");
+        }
         Ok(node)
     }
 
@@ -702,13 +714,14 @@ fn harmless(text: &str) -> Result<String, CoreError> {
 }
 
 /// The keys of a group that we have left or did not get into. If we are in it,
-/// that is an error: they must not be replaced. But we may go to that same group
-/// again. Someone who was removed does not hear of it, and if they are still a
-/// member, the link stays good for somebody else.
-fn leftover_keys(config: &Config, goal: Option<GroupId>) -> Result<Option<Keys>, CoreError> {
+/// that is an error, unless these keys may be replaced.
+fn leftover_keys(
+    config: &Config,
+    may_replace: impl Fn(&Identity) -> bool,
+) -> Result<Option<Keys>, CoreError> {
     let keys = Keys::load(&*config.keys)?;
     if let Some(keys) = &keys
-        && goal != Some(keys.identity.group())
+        && !may_replace(&keys.identity)
         && joined(config, &keys.identity)?.is_some()
     {
         return Err(CoreError::AlreadyInGroup);

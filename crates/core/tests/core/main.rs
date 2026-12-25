@@ -871,12 +871,64 @@ async fn interrupted_recovery_can_be_repeated() {
     again.stop().await;
 
     // A profile that is in use stays what it is.
-    let twice = Core::recover(new_home.config(&[&anya]), &phrase, &link).await;
-    assert!(matches!(twice, Err(CoreError::AlreadyInGroup)));
     let other = UserKey::from_seed([9; 32]).to_phrase();
     let other = Core::recover(new_home.config(&[&anya]), &other, &link).await;
     assert!(matches!(other, Err(CoreError::AlreadyInGroup)));
     assert!(Core::open(new_home.config(&[])).await.unwrap().is_some());
+}
+
+/// He has come back on another computer, and then the lost one was found. It
+/// does not know that it was revoked.
+#[tokio::test(flavor = "multi_thread")]
+async fn found_computer_comes_back_with_the_words() {
+    let (at_anya, at_borya, elsewhere) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&borya, "привет").await;
+    eventually("the message", || async { texts(&anya).await.len() == 1 }).await;
+    let (words, lost) = (phrase(&borya), borya.node().device());
+    borya.stop().await;
+    let link = anya.device_link().await.unwrap();
+    let new = Core::recover(elsewhere.config(&[&anya]), &words, &link);
+    let second = new.await.unwrap().node().device();
+
+    let found = Core::recover(at_borya.config(&[&anya]), &words, &link);
+    let found = found.await.unwrap();
+    assert_eq!(texts(&found).await, ["привет"]);
+    say(&found, "нашёлся").await;
+    eventually("the message", || async { texts(&anya).await.len() == 2 }).await;
+    for gone in [lost, second] {
+        let is_welcome = move |journal: &mut Journal| journal.is_welcome(&gone);
+        assert!(!anya.node().journal(is_welcome).await.unwrap());
+    }
+}
+
+/// The history of protocol 2 cannot be read, but the old program still can, as
+/// long as it has its keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_of_an_older_version_stays_what_it_is() {
+    let (at_anya, home) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let history = rusqlite::Connection::open(home.dir.path().join("history.db")).unwrap();
+    history.pragma_update(None, "user_version", 4).unwrap();
+    drop(history);
+    let old = [&[1][..], &[7; 64]].concat();
+    home.keys.save(&old).unwrap();
+    let (words, device) = (phrase(&anya), anya.device_link().await.unwrap());
+    let invite = anya.invite().await.unwrap();
+    let config = || home.config(&[&anya]);
+    let attempts = [
+        Core::open(config()).await.map(drop),
+        Core::create(config(), "Друзья", "Боря").await.map(drop),
+        Core::join(config(), &invite, "Боря").await.map(drop),
+        Core::recover(config(), &words, &device).await.map(drop),
+    ];
+    for attempt in attempts {
+        let text = attempt.unwrap_err().to_string();
+        assert!(text.contains("before protocol 3"), "{text}");
+        assert_eq!(home.keys.load().unwrap().unwrap(), old);
+    }
+    assert_eq!(anya.invites().await.unwrap().len(), 1);
 }
 
 /// Nobody is online. The next attempt may be with another link.

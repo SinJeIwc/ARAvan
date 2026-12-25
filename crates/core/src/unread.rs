@@ -187,12 +187,15 @@ pub fn mentioned(text: &str, people: &[Person]) -> Vec<UserId> {
     found
 }
 
-/// Where in the text those names are, together with the sign.
+/// Where in the text those names are, together with the sign. They only
+/// overlap if they are the same.
 pub fn names(text: &str, people: &[Person]) -> Vec<(Range<usize>, UserId)> {
-    let mut found = vec![];
+    let mut found: Vec<(Range<usize>, UserId)> = vec![];
     for (at, _) in text.match_indices('@') {
+        // Somebody may have the sign in their name.
+        let is_inside = found.last().is_some_and(|(last, _)| at < last.end);
         // Otherwise it is an address of a mailbox.
-        if text[..at].ends_with(char::is_alphanumeric) {
+        if is_inside || text[..at].ends_with(char::is_alphanumeric) {
             continue;
         }
         let rest = &text[at + 1..];
@@ -379,6 +382,30 @@ mod tests {
         };
         assert_eq!(found("ну @АНЯ, и @Аня Б!"), ["@АНЯ", "@Аня Б"]);
         assert!(found("почта@Аня").is_empty());
+    }
+
+    /// Runs of text that overlap bring the window down on Windows.
+    #[test]
+    fn name_inside_another_name_is_not_called() {
+        let person = |n: u8, name: &str| Person {
+            user: UserId([n; 32]),
+            name: name.into(),
+            avatar: None,
+            role: Role::Member,
+            suspended: false,
+        };
+        let people = [person(1, "Аня"), person(2, "Боря @Аня"), person(3, "Боря")];
+        let found = |text: &str| -> Vec<_> {
+            let found = names(text, &people).into_iter();
+            found
+                .map(|(at, user)| (text[at].to_string(), user.0[0]))
+                .collect()
+        };
+        assert_eq!(found("@Боря @Аня, привет"), [("@Боря @Аня".into(), 2)]);
+        assert_eq!(
+            found("@Боря, @Аня"),
+            [("@Боря".into(), 3), ("@Аня".into(), 1)]
+        );
     }
 
     #[test]

@@ -18,16 +18,22 @@ pub fn links(text: &str) -> Vec<Range<usize>> {
     found
 }
 
-/// Those of the names that are really in the text and not inside a link.
+/// Those of the names that are really in the text and not inside a link. They
+/// never overlap: Windows ends the program when parts of a text do.
 pub fn free<'a>(
     text: &str,
     names: &'a [Range<usize>],
     links: &[Range<usize>],
 ) -> impl Iterator<Item = &'a Range<usize>> {
+    let mut end = 0;
     names.iter().filter(move |name| {
         let mut links = links.iter();
         let is_free = links.all(|link| name.end <= link.start || link.end <= name.start);
-        is_free && text.get((*name).clone()).is_some()
+        let is_name = is_free && end <= name.start && text.get((*name).clone()).is_some();
+        if is_name {
+            end = name.end;
+        }
+        is_name
     })
 }
 
@@ -92,6 +98,14 @@ mod tests {
         let names = [inside, outside.clone(), 23..900, 14..20, 25..30];
         let found: Vec<_> = free(text, &names, &links(text)).collect();
         assert_eq!(found, [&outside]);
+    }
+
+    #[test]
+    fn names_do_not_overlap() {
+        let text = "@Боря @Аня, @Аня";
+        let names = [0..17, 10..17, 0..9, 19..26, 19..26];
+        let found: Vec<_> = free(text, &names, &[]).cloned().collect();
+        assert_eq!(found, [0..17, 19..26]);
     }
 
     #[test]

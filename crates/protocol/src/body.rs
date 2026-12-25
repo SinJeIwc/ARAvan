@@ -5,7 +5,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::event::EVENT_SCHEMA_V;
-use crate::ids::{BlobHash, DeviceId, EventId, UserId};
+use crate::ids::{BlobHash, DeviceId, EventId, InviteId, UserId};
 use crate::invite::SignedInvite;
 use crate::keys::{DeviceCert, Signature};
 
@@ -17,6 +17,8 @@ pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
+/// Avatars are sent whole and kept by everyone, so they have to be small.
+pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
 pub const KINDS: [&str; 18] = [
@@ -27,6 +29,7 @@ pub const KINDS: [&str; 18] = [
     "member.remove",
     "member.role",
     "member.suspend",
+    "invite.revoke",
     "channel.create",
     "channel.rename",
     "channel.delete",
@@ -36,9 +39,22 @@ pub const KINDS: [&str; 18] = [
     "reaction.add",
     "reaction.remove",
     "profile.update",
-    "file.announce",
     "file.block",
 ];
+
+/// Random bytes in front of the fields. When a text is erased, its hash stays,
+/// and without them a short text could be found by trying.
+pub const SALT_BYTES: usize = 16;
+
+/// A body the way it goes into an event.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Sealed {
+    pub kind: &'static str,
+    /// The message that an edit, a deletion or a reaction is about. It is not
+    /// a part of `bytes`, because it has to stay when they are erased.
+    pub target: Option<EventId>,
+    pub bytes: Vec<u8>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum BodyError {
@@ -89,6 +105,20 @@ impl fmt::Debug for Admission {
     }
 }
 
+/// A file that comes with a message.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Attachment {
+    pub hash: BlobHash,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    /// A small picture, made by the sender.
+    pub preview: Option<BlobHash>,
+    /// Width and height of a picture or a video, so that the messages around
+    /// it do not jump when it loads.
+    pub pixels: Option<(u32, u32)>,
+}
+
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Body {
@@ -123,6 +153,10 @@ pub enum Body {
         user: UserId,
         suspended: bool,
     },
+    /// Nobody can come in with this invite any more.
+    InviteRevoke {
+        invite: InviteId,
+    },
     ChannelCreate {
         name: String,
         kind: ChannelKind,
@@ -135,8 +169,7 @@ pub enum Body {
         text: String,
         reply_to: Option<EventId>,
         mentions: Vec<UserId>,
-        /// `file.announce` events.
-        attachments: Vec<EventId>,
+        attachments: Vec<Attachment>,
     },
     MessageEdit {
         target: EventId,
@@ -157,43 +190,64 @@ pub enum Body {
         name: String,
         avatar: Option<BlobHash>,
     },
-    FileAnnounce {
-        hash: BlobHash,
-        name: String,
-        size: u64,
-        mime: String,
-        preview: Option<BlobHash>,
-    },
     FileBlock {
         hash: BlobHash,
     },
+    /// The text was deleted and is gone.
+    Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
     Unknown,
 }
 
 impl Body {
-    /// The name of the type and the encoded fields.
-    pub fn encode(&self) -> Result<(&'static str, Vec<u8>), BodyError> {
+    /// `salt` has to be random.
+    pub fn seal(&self, salt: [u8; SALT_BYTES]) -> Result<Sealed, BodyError> {
         self.check_limits()?;
-        self.encode_unchecked()
+        self.seal_unchecked(salt)
     }
 
-    fn encode_unchecked(&self) -> Result<(&'static str, Vec<u8>), BodyError> {
-        let mut bytes = postcard::to_stdvec(self).expect("a body always encodes");
+    fn seal_unchecked(&self, salt: [u8; SALT_BYTES]) -> Result<Sealed, BodyError> {
+        let encoded = postcard::to_stdvec(self).expect("a body always encodes");
         // postcard puts the variant number first. The name replaces it.
-        let kind = KINDS
-            .get(usize::from(bytes.remove(0)))
+        let (variant, mut fields) = encoded.split_first().expect("a variant number");
+        let kind = *KINDS
+            .get(usize::from(*variant))
             .ok_or(BodyError::NotEncodable)?;
-        Ok((kind, bytes))
+        let mut target = None;
+        if has_target(kind) {
+            let (id, rest) = fields.split_first_chunk().expect("the target comes first");
+            (target, fields) = (Some(EventId(*id)), rest);
+        }
+        let bytes = [&salt[..], fields].concat();
+        Ok(Sealed {
+            kind,
+            target,
+            bytes,
+        })
     }
 
-    /// A type or schema version unknown to us is [`Body::Unknown`], not an error.
-    pub fn decode(kind: &str, v: u16, bytes: &[u8]) -> Result<Body, BodyError> {
+    /// `bytes` is `None` if the body was erased. A type or schema version
+    /// unknown to us is [`Body::Unknown`], not an error.
+    pub fn open(
+        kind: &str,
+        v: u16,
+        target: Option<EventId>,
+        bytes: Option<&[u8]>,
+    ) -> Result<Body, BodyError> {
         let variant = KINDS.iter().position(|k| *k == kind);
         let (Some(variant), EVENT_SCHEMA_V) = (variant, v) else {
             return Ok(Body::Unknown);
         };
-        let body: Body = postcard::from_bytes(&[&[variant as u8], bytes].concat())
+        if target.is_some() != has_target(kind) {
+            return Err(BodyError::Malformed);
+        }
+        let Some(bytes) = bytes else {
+            return Ok(Body::Erased);
+        };
+        let fields = bytes.get(SALT_BYTES..).ok_or(BodyError::Malformed)?;
+        let target = target.map(|id| id.0);
+        let target = target.as_ref().map_or(&[][..], |id| &id[..]);
+        let body: Body = postcard::from_bytes(&[&[variant as u8], target, fields].concat())
             .map_err(|_| BodyError::Malformed)?;
         body.check_limits()?;
         Ok(body)
@@ -210,6 +264,7 @@ impl Body {
                 | Body::MemberRemove { .. }
                 | Body::MemberRole { .. }
                 | Body::MemberSuspend { .. }
+                | Body::InviteRevoke { .. }
         )
     }
 
@@ -227,15 +282,16 @@ impl Body {
             } => {
                 limit("text", text.len(), MAX_TEXT_BYTES)?;
                 limit("mentions", mentions.len(), MAX_MENTIONS)?;
-                limit("attachments", attachments.len(), MAX_ATTACHMENTS)
+                limit("attachments", attachments.len(), MAX_ATTACHMENTS)?;
+                for file in attachments {
+                    limit("name", file.name.len(), MAX_FILE_NAME_BYTES)?;
+                    limit("mime", file.mime.len(), MAX_MIME_BYTES)?;
+                }
+                Ok(())
             }
             Body::MessageEdit { text, .. } => limit("text", text.len(), MAX_TEXT_BYTES),
             Body::ReactionAdd { emoji, .. } | Body::ReactionRemove { emoji, .. } => {
                 limit("emoji", emoji.len(), MAX_EMOJI_BYTES)
-            }
-            Body::FileAnnounce { name, mime, .. } => {
-                limit("name", name.len(), MAX_FILE_NAME_BYTES)?;
-                limit("mime", mime.len(), MAX_MIME_BYTES)
             }
             Body::DeviceAdd { .. }
             | Body::DeviceRevoke { .. }
@@ -243,9 +299,11 @@ impl Body {
             | Body::MemberRemove { .. }
             | Body::MemberRole { .. }
             | Body::MemberSuspend { .. }
+            | Body::InviteRevoke { .. }
             | Body::ChannelDelete
             | Body::MessageDelete { .. }
             | Body::FileBlock { .. }
+            | Body::Erased
             | Body::Unknown => Ok(()),
         }
     }
@@ -253,7 +311,20 @@ impl Body {
 
 /// Tells a control event apart even if its body cannot be decoded.
 pub fn is_control_kind(kind: &str) -> bool {
-    KINDS[..7].contains(&kind)
+    KINDS[..8].contains(&kind)
+}
+
+fn has_target(kind: &str) -> bool {
+    matches!(
+        kind,
+        "message.edit" | "message.delete" | "reaction.add" | "reaction.remove"
+    )
+}
+
+/// Whether an event may lose its body. Without the others nobody could tell
+/// who is in the group or what was deleted.
+pub fn is_erasable(kind: &str) -> bool {
+    matches!(kind, "message.create" | "message.edit") || !KINDS.contains(&kind)
 }
 
 fn limit(field: &'static str, len: usize, max: usize) -> Result<(), BodyError> {
@@ -269,15 +340,51 @@ mod tests {
     use crate::testkit::sample_bodies;
     use crate::{DeviceKey, EventId, GroupId, UserKey};
 
+    const SALT: [u8; SALT_BYTES] = [9; SALT_BYTES];
+
+    fn open(sealed: &Sealed) -> Result<Body, BodyError> {
+        let Sealed {
+            kind,
+            target,
+            bytes,
+        } = sealed;
+        Body::open(kind, EVENT_SCHEMA_V, *target, Some(bytes))
+    }
+
     #[test]
     fn every_kind_round_trips() {
         let mut kinds = vec![];
         for body in sample_bodies() {
-            let (kind, bytes) = body.encode().unwrap();
-            assert_eq!(Body::decode(kind, EVENT_SCHEMA_V, &bytes).unwrap(), body);
-            kinds.push(kind);
+            let sealed = body.seal(SALT).unwrap();
+            assert_eq!(open(&sealed).unwrap(), body);
+            assert_eq!(sealed.bytes[..SALT_BYTES], SALT);
+            kinds.push(sealed.kind);
         }
         assert_eq!(kinds, KINDS);
+    }
+
+    /// Whatever is needed to judge an event has to be there without its body.
+    #[test]
+    fn target_is_not_in_the_body() {
+        for body in sample_bodies() {
+            let sealed = body.seal(SALT).unwrap();
+            let expected = match body {
+                Body::MessageEdit { target, .. }
+                | Body::MessageDelete { target }
+                | Body::ReactionAdd { target, .. }
+                | Body::ReactionRemove { target, .. } => Some(target),
+                _ => None,
+            };
+            assert_eq!(sealed.target, expected, "{}", sealed.kind);
+            let other = match expected {
+                Some(_) => None,
+                None => Some(EventId([3; 32])),
+            };
+            let wrong = Body::open(sealed.kind, EVENT_SCHEMA_V, other, Some(&sealed.bytes));
+            assert_eq!(wrong.unwrap_err(), BodyError::Malformed, "{}", sealed.kind);
+            let erased = Body::open(sealed.kind, EVENT_SCHEMA_V, expected, None);
+            assert_eq!(erased.unwrap(), Body::Erased);
+        }
     }
 
     #[test]
@@ -292,6 +399,7 @@ mod tests {
                 "member.remove",
                 "member.role",
                 "member.suspend",
+                "invite.revoke",
                 "channel.create",
                 "channel.rename",
                 "channel.delete",
@@ -301,71 +409,70 @@ mod tests {
                 "reaction.add",
                 "reaction.remove",
                 "profile.update",
-                "file.announce",
                 "file.block"
             ]
         );
     }
 
     #[test]
-    fn body_bytes_hold_only_the_fields() {
+    fn body_bytes_hold_only_the_salt_and_the_fields() {
         let hash = BlobHash([4; 32]);
-        let (kind, bytes) = Body::FileBlock { hash }.encode().unwrap();
-        assert_eq!((kind, bytes), ("file.block", vec![4; 32]));
-        assert_eq!(
-            Body::ChannelDelete.encode().unwrap(),
-            ("channel.delete", vec![])
-        );
+        let sealed = Body::FileBlock { hash }.seal(SALT).unwrap();
+        assert_eq!(sealed.kind, "file.block");
+        assert_eq!(sealed.bytes, [&SALT[..], &hash.0].concat());
+        assert_eq!(Body::ChannelDelete.seal(SALT).unwrap().bytes, SALT);
     }
 
     #[test]
     fn unknown_kind_or_newer_schema_is_unknown() {
-        assert_eq!(
-            Body::decode("poll.create", EVENT_SCHEMA_V, &[1, 2]).unwrap(),
-            Body::Unknown
-        );
-        let (kind, bytes) = sample_bodies()[10].encode().unwrap();
-        assert_eq!(
-            Body::decode(kind, EVENT_SCHEMA_V + 1, &bytes).unwrap(),
-            Body::Unknown
-        );
-        assert_eq!(Body::Unknown.encode().unwrap_err(), BodyError::NotEncodable);
+        let sealed = sample_bodies()[11].seal(SALT).unwrap();
+        for bytes in [Some(&sealed.bytes[..]), None] {
+            let kind = Body::open("poll.create", EVENT_SCHEMA_V, None, bytes);
+            assert_eq!(kind.unwrap(), Body::Unknown);
+            let newer = Body::open(sealed.kind, EVENT_SCHEMA_V + 1, None, bytes);
+            assert_eq!(newer.unwrap(), Body::Unknown);
+        }
+        for body in [Body::Unknown, Body::Erased] {
+            assert_eq!(body.seal(SALT).unwrap_err(), BodyError::NotEncodable);
+        }
     }
 
     #[test]
     fn truncated_body_is_malformed() {
         for body in sample_bodies() {
-            let (kind, bytes) = body.encode().unwrap();
-            if let Some((_, short)) = bytes.split_last() {
-                assert_eq!(
-                    Body::decode(kind, EVENT_SCHEMA_V, short).unwrap_err(),
-                    BodyError::Malformed,
-                    "{kind}"
-                );
-            }
+            let mut sealed = body.seal(SALT).unwrap();
+            sealed.bytes.pop();
+            assert_eq!(open(&sealed).unwrap_err(), BodyError::Malformed, "{body:?}");
         }
     }
 
     /// Bodies with one field exactly at its limit and the same field one over.
     fn at_and_over() -> Vec<(&'static str, Body, Body)> {
-        let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
+        let target = EventId([3; 32]);
         let cert = UserKey::from_seed([1; 32])
             .certify(GroupId([9; 32]), DeviceKey::from_seed([2; 32]).id());
         let pair = |field, limit: usize, make: &dyn Fn(usize) -> Body| {
             (field, make(limit), make(limit + 1))
         };
-        let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
-            text: "a".repeat(text),
-            reply_to: None,
-            mentions: vec![UserId([1; 32]); mentions],
-            attachments: vec![target; attachments],
-        };
-        let file = |name: usize, mime: usize| Body::FileAnnounce {
-            hash,
+        let file = |name: usize, mime: usize| Attachment {
+            hash: BlobHash([4; 32]),
             name: "a".repeat(name),
             size: 1,
             mime: "a".repeat(mime),
             preview: None,
+            pixels: None,
+        };
+        let with = |file: Attachment| Body::MessageCreate {
+            text: String::new(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![file],
+        };
+        let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
+            text: "a".repeat(text),
+            reply_to: None,
+            mentions: vec![UserId([1; 32]); mentions],
+            attachments: vec![file(0, 0); attachments],
         };
         vec![
             pair("name", MAX_NAME_BYTES, &|n| Body::GroupCreate {
@@ -399,37 +506,28 @@ mod tests {
                 target,
                 emoji: "a".repeat(n),
             }),
-            pair("name", MAX_FILE_NAME_BYTES, &|n| file(n, 0)),
-            pair("mime", MAX_MIME_BYTES, &|n| file(0, n)),
+            pair("name", MAX_FILE_NAME_BYTES, &|n| with(file(n, 0))),
+            pair("mime", MAX_MIME_BYTES, &|n| with(file(0, n))),
         ]
     }
 
     #[test]
     fn limits_are_enforced_when_encoding() {
         for (field, at, over) in at_and_over() {
-            assert!(at.encode().is_ok(), "{at:?}");
-            assert_eq!(over.encode().unwrap_err(), BodyError::Limit(field));
+            assert!(at.seal(SALT).is_ok(), "{at:?}");
+            assert_eq!(over.seal(SALT).unwrap_err(), BodyError::Limit(field));
         }
-        let file = Body::FileAnnounce {
-            hash: BlobHash([0; 32]),
-            name: "я".repeat(200),
-            size: 1,
-            mime: "x/y".into(),
-            preview: None,
-        };
-        assert_eq!(file.encode().unwrap_err(), BodyError::Limit("name"));
+        let name = "я".repeat(65);
+        let body = Body::ChannelRename { name };
+        assert_eq!(body.seal(SALT).unwrap_err(), BodyError::Limit("name"));
     }
 
     #[test]
     fn limits_are_enforced_when_decoding() {
         for (field, at, over) in at_and_over() {
-            let (kind, bytes) = at.encode_unchecked().unwrap();
-            assert_eq!(Body::decode(kind, EVENT_SCHEMA_V, &bytes).unwrap(), at);
-            let (kind, bytes) = over.encode_unchecked().unwrap();
-            assert_eq!(
-                Body::decode(kind, EVENT_SCHEMA_V, &bytes).unwrap_err(),
-                BodyError::Limit(field)
-            );
+            assert_eq!(open(&at.seal_unchecked(SALT).unwrap()).unwrap(), at);
+            let over = open(&over.seal_unchecked(SALT).unwrap());
+            assert_eq!(over.unwrap_err(), BodyError::Limit(field));
         }
     }
 
@@ -444,13 +542,13 @@ mod tests {
     #[test]
     fn control_kinds_are_flagged() {
         for body in sample_bodies() {
-            let (kind, _) = body.encode().unwrap();
-            let control = ["group.", "device.", "member."]
+            let kind = body.seal(SALT).unwrap().kind;
+            let control = ["group.", "device.", "member.", "invite."]
                 .iter()
                 .any(|p| kind.starts_with(p));
             assert_eq!(body.is_control(), control, "{kind}");
             assert_eq!(is_control_kind(kind), control, "{kind}");
         }
-        assert!(!Body::Unknown.is_control());
+        assert!(!Body::Unknown.is_control() && !Body::Erased.is_control());
     }
 }

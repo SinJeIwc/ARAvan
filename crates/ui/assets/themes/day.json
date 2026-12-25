@@ -1,0 +1,45 @@
+{
+  "name": "Day",
+  "themes": [
+    {
+      "name": "Day",
+      "mode": "light",
+      "font.size": 15,
+      "radius": 9,
+      "radius.lg": 14,
+      "shadow": false,
+      "colors": {
+        "background": "#f7faf9",
+        "sidebar.background": "#ffffffad",
+        "foreground": "#13211f",
+        "muted.background": "#13211f0f",
+        "muted.foreground": "#13211fb8",
+        "border": "#13211f17",
+        "input.border": "#13211f1f",
+        "window.border": "#13211f24",
+        "accent.background": "#13211f12",
+        "accent.foreground": "#13211f",
+        "secondary.background": "#13211f12",
+        "secondary.hover.background": "#13211f1c",
+        "secondary.active.background": "#13211f29",
+        "secondary.foreground": "#13211f",
+        "primary.background": "#0b6b4f",
+        "primary.foreground": "#ffffff",
+        "button.primary.foreground": "#ffffff",
+        "popover.background": "#fbfdfc",
+        "popover.foreground": "#13211f",
+        "danger.background": "#c4351f",
+        "danger.hover.background": "#c4351fe0",
+        "danger.active.background": "#c4351fc2",
+        "danger.foreground": "#ffffff",
+        "title_bar.background": "#00000000",
+        "title_bar.border": "#00000000",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#13211f33",
+        "scrollbar.thumb.hover.background": "#13211f52",
+        "overlay": "#20302e66",
+        "skeleton.background": "#13211f14"
+      }
+    }
+  ]
+}

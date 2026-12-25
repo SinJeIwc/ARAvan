@@ -1,18 +1,45 @@
 //! The chat itself: reads lines, prints what friends write.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
 
+use aravan_core::files::{Attached, Choice, FileState};
+use aravan_core::room::Seated;
+use aravan_core::screen::Source;
 use aravan_core::view::{Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{ChannelId, DeviceId, EventId, PROTOCOL_VERSION, Role, UserId};
+use aravan_protocol::{
+    BlobHash, ChannelId, ChannelKind, DeviceId, EventId, InviteId, Role, Ticket, UserId,
+};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::screen::Cinema;
 use crate::text;
 
 const HELP: &str = "\
 Просто пиши, и сообщение уйдёт всем. А ещё есть команды:
   /invite  ссылка для нового друга, на одного человека
+  /invites приглашения, по которым ещё никто не вошёл
+  /cancel  отменить приглашение: /cancel 2 или /cancel и сама ссылка
+  /find    найти сообщения: /find собака
+  /delete  удалить своё последнее сообщение у всех
+  /file    отправить файл: /file и путь к нему, можно просто перетащить его сюда
+  /save    скачать файл и сохранить: /save 1, номера стоят перед файлами
+  /check   что о файле говорит VirusTotal: /check 1
+  /block   удалить файл у всех и больше не пускать, для админа: /block 1
+  /join    зайти в голосовую комнату: /join или /join и её название
+  /leave   выйти из неё
+  /rooms   кто где сидит, а /room болталка создаст новую комнату
+  /mute    выключить и включить микрофон
+  /deaf    никого не слышать и снова слышать
+  /volume  сделать друга громче или тише: /volume Боря 50
+  /sound   выбрать микрофон и колонки
+  /screens какие экраны и окна можно показать
+  /show    показать: /show 1, а с текстом чётче: /show 1 text
+           со звуком компьютера: /show 1 sound
+  /stop    перестать показывать
+  /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова
   /people  кто в группе
@@ -46,20 +73,46 @@ impl Input {
     }
 }
 
-struct Chat<'a> {
-    core: &'a Core,
+pub struct Chat<'a> {
+    pub core: &'a Core,
     channel: ChannelId,
     shown: HashMap<EventId, Option<String>>,
+    /// Those that are on the screen. People see numbers from one.
+    files: Vec<Attached>,
+    downloads: PathBuf,
+    /// Are saved when they come.
+    asked: HashSet<BlobHash>,
+    pub muted: bool,
+    pub deaf: bool,
+    /// Friends in the voice rooms, as the person has seen them last.
+    pub seats: BTreeMap<UserId, Seated>,
+    /// What can be shown. People see numbers from one.
+    pub sources: Vec<Source>,
+    /// Friends who watch our screen.
+    pub viewers: BTreeSet<UserId>,
+    pub cinema: Option<Cinema>,
 }
 
-pub async fn run(core: &Core, input: &mut Input) -> Result<(), CoreError> {
+pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
     let mut events = core.subscribe();
     let channels = core.channels().await?;
-    let channel = channels.first().ok_or(CoreError::Unknown)?;
+    let mut texts = channels
+        .iter()
+        .filter(|channel| channel.kind == ChannelKind::Text);
+    let channel = texts.next().ok_or(CoreError::Unknown)?;
     let mut chat = Chat {
         core,
         channel: channel.id,
         shown: HashMap::new(),
+        files: vec![],
+        downloads,
+        asked: HashSet::new(),
+        muted: false,
+        deaf: false,
+        seats: BTreeMap::new(),
+        sources: vec![],
+        viewers: BTreeSet::new(),
+        cinema: None,
     };
     println!("Ты в группе. Команды покажет /help.");
     chat.show_new(AT_START).await?;
@@ -94,6 +147,24 @@ impl Chat<'_> {
                 println!("Отправь эту ссылку другу лично. Она на одного и живёт семь дней:");
                 println!("{}", self.core.invite().await?);
             }
+            "/invites" => {
+                let open = self.core.invites().await?;
+                if open.is_empty() {
+                    println!("Открытых приглашений нет.");
+                }
+                for (number, invite) in (1..).zip(open) {
+                    let left = invite.expires_ms.saturating_sub(self.core.node().now_ms());
+                    println!("  {number}. Действует ещё {}", text::duration(left));
+                }
+            }
+            "/delete" => match self.last_own().await? {
+                Some(message) => {
+                    self.core.delete(message).await?;
+                    self.shown.insert(message, None);
+                    println!("Удалено.");
+                }
+                None => println!("Удалять нечего."),
+            },
             "/device" => {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
@@ -130,8 +201,56 @@ impl Chat<'_> {
                     let name = self.name(peer.user).await?;
                     println!("  {name}: {way}{}", rtt.unwrap_or_default());
                 }
+                self.show_quality().await?;
             }
-            command if command.starts_with('/') => println!("{HELP}"),
+            command if command.starts_with("/cancel ") => {
+                let which = command.trim_start_matches("/cancel ").trim();
+                match self.find_invite(which).await? {
+                    Some(invite) => {
+                        self.core.cancel_invite(invite).await?;
+                        println!("Приглашение отменено, по этой ссылке никто не войдёт.");
+                    }
+                    None => println!("Такого приглашения нет. Посмотри номера в /invites."),
+                }
+            }
+            command if command.starts_with("/find ") => {
+                let words = command.trim_start_matches("/find ");
+                let found = self.core.search(words, None, None, RECENT).await?;
+                if found.is_empty() {
+                    println!("Ничего не нашлось.");
+                }
+                for (_, message) in found.iter().rev() {
+                    self.print(message, false).await?;
+                }
+            }
+            command if command.starts_with("/file ") => {
+                let path = command.trim_start_matches("/file ").trim();
+                let path = path.trim_matches(['"', '\'']).into();
+                let files = vec![path];
+                self.core.send_files(self.channel, "", None, files).await?;
+                self.show_new(RECENT).await?;
+            }
+            command if command.starts_with("/save ") => {
+                if let Some(file) = self.find_file(command) {
+                    self.save(file).await?;
+                }
+            }
+            command if command.starts_with("/check ") => {
+                if let Some(file) = self.find_file(command) {
+                    println!("{}", self.core.virustotal_link(file.hash).await?);
+                }
+            }
+            command if command.starts_with("/block ") => {
+                if let Some(file) = self.find_file(command) {
+                    self.core.block_file(file.hash).await?;
+                    println!("Файл заблокирован, у всех он удалится.");
+                }
+            }
+            command if command.starts_with('/') => {
+                if !self.enter_voice(command).await? && !self.enter_screen(command).await? {
+                    println!("{HELP}");
+                }
+            }
             text => {
                 let id = self.core.send(self.channel, text, None).await?;
                 self.shown.insert(id, Some(clean(text)));
@@ -140,48 +259,111 @@ impl Chat<'_> {
         Ok(())
     }
 
+    /// By its number in `/invites` or by the link itself.
+    async fn find_invite(&self, which: &str) -> Result<Option<InviteId>, CoreError> {
+        let Ok(number) = which.parse::<usize>() else {
+            return Ok(Some(Ticket::from_link(which)?.invite.id()));
+        };
+        let open = self.core.invites().await?;
+        let found = number.checked_sub(1).and_then(|i| open.get(i));
+        Ok(found.map(|invite| invite.id))
+    }
+
+    fn find_file(&self, command: &str) -> Option<Attached> {
+        let number = command.split(' ').next_back()?.parse::<usize>().ok();
+        let found = number.and_then(|number| self.files.get(number.checked_sub(1)?));
+        if found.is_none() {
+            println!("Такого файла нет. Номера стоят перед файлами в чате.");
+        }
+        found.cloned()
+    }
+
+    async fn save(&mut self, file: Attached) -> Result<(), CoreError> {
+        if self.core.file(file.hash) == FileState::Here {
+            let path = self.core.save_file(&file, &self.downloads).await?;
+            println!("Сохранено: {}", path.display());
+            if file.danger.is_some() {
+                println!("{}", aravan_words::OPEN_WITH_CARE);
+            }
+            return Ok(());
+        }
+        self.core.choose_file(file.hash, Choice::Keep).await?;
+        self.asked.insert(file.hash);
+        println!("Скачиваю. Как только придёт, сохраню.");
+        Ok(())
+    }
+
+    /// Saves it if the person has asked for that.
+    async fn file_came(&mut self, hash: BlobHash) -> Result<(), CoreError> {
+        if self.core.file(hash) != FileState::Here || !self.asked.remove(&hash) {
+            return Ok(());
+        }
+        let found = self.files.iter().find(|file| file.hash == hash).cloned();
+        match found {
+            Some(file) => self.save(file).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn last_own(&self) -> Result<Option<EventId>, CoreError> {
+        let messages = self.core.messages(self.channel, None, RECENT).await?;
+        let own = |m: &&Message| m.author == self.core.user() && m.text.is_some();
+        Ok(messages.iter().rev().find(own).map(|message| message.id))
+    }
+
     async fn react(&mut self, event: CoreEvent) -> Result<(), CoreError> {
         match event {
-            CoreEvent::Message(_) | CoreEvent::GroupChanged => self.show_new(RECENT).await?,
+            CoreEvent::Message(_) | CoreEvent::GroupChanged | CoreEvent::Files => {
+                self.show_new(RECENT).await?
+            }
             CoreEvent::PeerConnected(device) => {
                 if let Some(name) = self.owner(device).await? {
                     println!("* {name} на связи");
                 }
             }
             CoreEvent::PeerDisconnected(device) => {
+                self.show_seats().await?;
                 if let Some(name) = self.owner(device).await? {
                     println!("* {name} больше не на связи");
                 }
             }
-            CoreEvent::NotWelcome(_) => {
-                println!("* Похоже, тебя больше нет в группе: друзья не принимают соединение.");
-            }
-            CoreEvent::Incompatible { user, version, .. } => {
+            CoreEvent::Incompatible { user, .. }
+            | CoreEvent::WrongClock { user, .. }
+            | CoreEvent::LogForked { user, .. } => {
                 let name = self.name(user).await?;
-                if version.major < PROTOCOL_VERSION.major {
-                    println!("* {name}: старая версия ARAvan, там нужно обновиться.");
-                } else {
-                    println!("* {name}: новая версия ARAvan. Обнови свою.");
+                self.warn(&event, &name);
+            }
+            CoreEvent::File(hash) => {
+                if let Err(e) = self.file_came(hash).await {
+                    println!("{}", text::explain(&e));
                 }
             }
-            CoreEvent::WrongClock { user, ahead_ms } => {
-                let name = self.name(user).await?;
-                let clock = text::clock(ahead_ms);
-                println!("* {name}: часы {clock} по сравнению с твоими. Проверьте время.");
-            }
-            CoreEvent::LogForked { user, .. } => {
-                let name = self.name(user).await?;
-                println!("* {name}: история раздвоилась. Нужно войти заново по 24 словам.");
-            }
-            CoreEvent::Failed(_) => {}
+            CoreEvent::Presence => self.show_seats().await?,
+            CoreEvent::Viewers => self.show_viewers().await?,
+            // Everything is on the screen anyway.
+            CoreEvent::Notice(_) => {}
+            CoreEvent::NotWelcome(_)
+            | CoreEvent::Failed(_)
+            | CoreEvent::FilesFailed(_)
+            | CoreEvent::SoundTrouble(_)
+            | CoreEvent::ScreenEnded => self.warn(&event, ""),
         }
         Ok(())
+    }
+
+    fn warn(&self, event: &CoreEvent, name: &str) {
+        if let Some(text) = aravan_words::trouble(event, name) {
+            println!("* {text}");
+        }
     }
 
     /// Prints messages that are not on the screen yet, and changes in those
     /// that are.
     async fn show_new(&mut self, limit: usize) -> Result<(), CoreError> {
         let messages = self.core.messages(self.channel, None, RECENT).await?;
+        for file in messages.iter().flat_map(|message| &message.files) {
+            self.tell_if_blocked(file);
+        }
         let skip = messages.len().saturating_sub(limit);
         for (i, message) in messages.into_iter().enumerate() {
             let old = self.shown.insert(message.id, message.text.clone());
@@ -193,17 +375,52 @@ impl Chat<'_> {
         Ok(())
     }
 
-    async fn print(&self, message: &Message, changed: bool) -> Result<(), CoreError> {
+    fn tell_if_blocked(&mut self, file: &Attached) {
+        let same = |shown: &&mut Attached| shown.hash == file.hash && !shown.blocked;
+        let mut is_new = false;
+        for shown in self.files.iter_mut().filter(same) {
+            is_new |= file.blocked;
+            shown.blocked = file.blocked;
+        }
+        if is_new {
+            let name = &file.name;
+            println!("* Админ заблокировал «{name}». Если ты его сохранил, удали и не открывай.");
+        }
+    }
+
+    async fn print(&mut self, message: &Message, changed: bool) -> Result<(), CoreError> {
         let name = self.name(message.author).await?;
         match &message.text {
+            Some(text) if text.is_empty() => println!("{name}:"),
             Some(text) if changed => println!("{name} (исправлено): {text}"),
             Some(text) => println!("{name}: {text}"),
             None => println!("{name}: сообщение удалено"),
         }
+        for file in &message.files {
+            let same = self
+                .files
+                .iter()
+                .position(|shown| (shown.hash, &shown.name) == (file.hash, &file.name));
+            let number = same.unwrap_or(self.files.len()) + 1;
+            if same.is_none() {
+                self.files.push(file.clone());
+            }
+            let danger = match file.blocked {
+                true => Some("его заблокировал админ"),
+                false => file.danger.map(aravan_words::danger),
+            };
+            let danger = danger.map(|danger| format!(", {danger}"));
+            let size = aravan_words::size(file.size);
+            println!(
+                "  [{number}] {}, {size}{}",
+                file.name,
+                danger.unwrap_or_default()
+            );
+        }
         Ok(())
     }
 
-    async fn name(&self, user: UserId) -> Result<String, CoreError> {
+    pub async fn name(&self, user: UserId) -> Result<String, CoreError> {
         let people = self.core.people().await?;
         let found = people.into_iter().find(|person| person.user == user);
         Ok(found.map_or_else(|| short_id(&user), |person| person.name))

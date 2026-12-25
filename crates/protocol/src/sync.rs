@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{Head, SignedEvent, VerifiedEvent};
-use crate::ids::{DeviceId, GroupId, UserId};
+use crate::ids::{ChannelId, DeviceId, GroupId, UserId};
 use crate::version::ProtocolVersion;
 
 pub const MAX_SYNC_MSG_BYTES: usize = 4 * 1024 * 1024;
@@ -73,6 +73,39 @@ pub enum SyncMsg {
     Want(Vec<SeqRange>),
     /// The signatures are not checked yet: see [`SignedEvent::verify`].
     Events(Vec<SignedEvent>),
+    Presence(Presence),
+}
+
+/// What the person is doing at this device right now. Every message tells all
+/// of it, and nobody keeps it: when the connection ends, it is over.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Presence {
+    /// Where they are writing a message.
+    pub typing: Option<ChannelId>,
+    pub room: Option<Seat>,
+}
+
+/// A place in a voice room.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Seat {
+    pub channel: ChannelId,
+    /// Another number every time the person comes in.
+    pub take: u32,
+    /// Cannot be heard.
+    pub muted: bool,
+    /// Does not hear the others.
+    pub deaf: bool,
+    pub screen: Option<Screen>,
+}
+
+/// The person shows their screen to whoever asks with [`crate::Ask::Screen`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Screen {
+    /// Another number every time they begin to show it. The sound of the
+    /// screen comes with it, as [`crate::Voice`].
+    pub take: u32,
+    /// What the computer plays can be heard too.
+    pub sound: bool,
 }
 
 impl VersionVector {
@@ -83,6 +116,11 @@ impl VersionVector {
     /// `None` if there are no events from this device.
     pub fn head(&self, author: &UserId, device: &DeviceId) -> Option<Head> {
         self.0.get(&(*author, *device)).copied()
+    }
+
+    /// Someone with several devices comes several times.
+    pub fn authors(&self) -> impl Iterator<Item = UserId> {
+        self.0.keys().map(|(author, _)| *author)
     }
 
     /// Records an event, if it is the next one from its device.
@@ -193,7 +231,7 @@ impl SyncMsg {
             SyncMsg::Hello { app, .. } if app.len() > MAX_APP_BYTES => {
                 return Err(SyncError::TooLarge);
             }
-            SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => false,
+            SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } | SyncMsg::Presence(_) => false,
             SyncMsg::Have(vector) => {
                 if vector.0.values().any(|head| head.seq == 0) {
                     return Err(SyncError::Malformed);
@@ -245,12 +283,12 @@ mod tests {
 
     fn event_with_body(size: usize) -> SignedEvent {
         let mut actor = Actor::new(1, 1);
-        let mut content = actor
-            .emit(GroupId([9; 32]), None, Body::ChannelDelete, 1_000)
-            .content;
-        content.kind = "poll.create".into();
-        content.body = vec![1; size];
-        actor.sign(&content).raw
+        let event = actor.emit(GroupId([9; 32]), None, Body::ChannelDelete, 1_000);
+        let poll = actor.alter(&event, |content, body| {
+            content.kind = "poll.create".into();
+            *body = vec![1; size];
+        });
+        poll.raw
     }
 
     fn hello(app: &str) -> SyncMsg {
@@ -388,13 +426,13 @@ mod tests {
     #[test]
     fn hello_starts_the_same_in_every_version() {
         let mut bytes = hello("0.1.0").encode().unwrap();
-        assert_eq!(bytes[..3], [0, 1, 0]);
-        bytes[1] = 2;
+        assert_eq!(bytes[..3], [0, 2, 0]);
+        bytes[1] = 3;
         bytes.extend([1, 2, 3]);
         let SyncMsg::Hello { version, .. } = SyncMsg::decode(&bytes).unwrap() else {
             panic!("not a Hello");
         };
-        assert_eq!(version.major, 2);
+        assert_eq!(version.major, 3);
     }
 
     /// Every pair: a message exactly at a limit, the same message one over it.

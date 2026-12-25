@@ -1,0 +1,267 @@
+//! The left column: channels, friends and the person themselves.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{Anchor, Context, Div, ExternalPaths, FontWeight, SharedString, Window, div};
+
+use super::{GroupScreen, id, themes};
+use crate::link::{Channel, Command, Person, Question};
+use crate::look::face::face;
+use crate::look::{Look, dp};
+use crate::words::{self, group as say};
+
+impl GroupScreen {
+    pub fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let channels = self.group.channels.iter();
+        let channels: Vec<_> = channels
+            .map(|channel| self.channel_row(channel, cx))
+            .collect();
+        let mut friends: Vec<_> = self.group.people.iter().collect();
+        friends.retain(|person| person.id != self.group.me);
+        friends.sort_by_key(|person| (!person.online, person.name.to_lowercase()));
+        let friends: Vec<_> = friends
+            .iter()
+            .map(|friend| self.friend(friend, cx))
+            .collect();
+
+        let new_channel = Button::new("new-channel")
+            .ghost()
+            .accessibility_label(say::NEW_CHANNEL)
+            .h(dp(38.))
+            .w_full()
+            .px(dp(12.))
+            .text_color(cx.theme().faint())
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(dp(8.))
+                    .child(Icon::from(IconName::Plus))
+                    .child(say::NEW_CHANNEL),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
+        let invite = self.am_admin().then(|| {
+            Button::new("invite")
+                .ghost()
+                .icon(IconName::UserPlus)
+                .tooltip(say::INVITE)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.show_secret(Question::Invite, window, cx);
+                }))
+        });
+        let everyone = v_flex()
+            .id("sidebar")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(dp(2.))
+            .children(channels)
+            .child(new_channel)
+            .child(
+                h_flex()
+                    .justify_between()
+                    .pl(dp(12.))
+                    .pr(dp(4.))
+                    .pt(dp(18.))
+                    .pb(dp(4.))
+                    .text_size(dp(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().faint())
+                    .child(say::FRIENDS)
+                    .children(invite),
+            )
+            .children(friends);
+        v_flex()
+            .size_full()
+            .p(dp(10.))
+            .gap(dp(8.))
+            .child(everyone)
+            .child(self.myself(cx))
+    }
+
+    fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let open = self.channel == Some(channel.id);
+        let unread = self.unread.get(&channel.id).copied().unwrap_or(0);
+        let theme = cx.theme();
+        let count = (unread > 0).then(|| {
+            let count = if unread > 99 {
+                "99+".into()
+            } else {
+                unread.to_string()
+            };
+            h_flex()
+                .id(id("unread", &channel.id.0.0))
+                .test_support()
+                .aria_label(count.clone())
+                .flex_none()
+                .justify_center()
+                .h(dp(20.))
+                .min_w(dp(20.))
+                .px(dp(6.))
+                .rounded_full()
+                .bg(theme.primary)
+                .text_color(theme.primary_foreground)
+                .text_size(dp(13.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(count)
+        });
+        let bright = open || unread > 0;
+        let channel_id = channel.id;
+        h_flex()
+            .id(id("channel", &channel.id.0.0))
+            .test_support()
+            .aria_label(channel.name.clone())
+            .h(dp(38.))
+            .flex_none()
+            .px(dp(12.))
+            .gap(dp(8.))
+            .rounded(theme.radius)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(match bright {
+                true => theme.foreground,
+                false => theme.muted_foreground,
+            })
+            .cursor_pointer()
+            .map(|row| match open {
+                true => row.bg(theme.accent),
+                false => row.hover(|row| row.bg(theme.muted)),
+            })
+            .on_click(cx.listener(move |this, _, window, cx| this.open(channel_id, window, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(channel.name.clone()),
+            )
+            .children(count)
+    }
+
+    fn friend(&self, person: &Person, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let status = match (person.suspended, person.online) {
+            (true, _) => say::SUSPENDED,
+            (_, true) => say::ONLINE,
+            (_, false) => say::OFFLINE,
+        };
+        h_flex()
+            .id(id("friend", &person.id.0))
+            .test_support()
+            .aria_label(format!("{}, {status}", person.name))
+            .h(dp(42.))
+            .flex_none()
+            .px(dp(12.))
+            .gap(dp(11.))
+            .when(!person.online, |row| row.opacity(0.5))
+            .child(face(self.faces.of(person.id), 28.))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(person.name.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(dp(13.))
+                    .text_color(cx.theme().faint())
+                    .child(status),
+            )
+    }
+
+    /// The person's own name and picture. A click opens the menu, and a file
+    /// dropped here becomes the new picture.
+    fn myself(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let me = self.group.me;
+        let name = self.name_of(me);
+        let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
+        let autostart = self.autostart;
+        let screen = cx.weak_entity();
+        let label: SharedString = format!("{}: {name}", say::ME).into();
+        let button = Button::new("myself")
+            .ghost()
+            .accessibility_label(label)
+            .w_full()
+            .h(dp(50.))
+            .px(dp(8.))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(dp(11.))
+                    .child(face(self.faces.of(me), 34.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_left()
+                            .truncate()
+                            .font_weight(FontWeight(600.))
+                            .child(name),
+                    )
+                    .child(Icon::from(IconName::Settings).text_color(cx.theme().faint())),
+            )
+            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                let item = |label: &'static str,
+                            icon,
+                            act: fn(&mut GroupScreen, &mut Window, &mut Context<GroupScreen>)| {
+                    let screen = screen.clone();
+                    PopupMenuItem::new(label)
+                        .icon(icon)
+                        .on_click(move |_, window, cx| {
+                            let _ = screen.update(cx, |screen, cx| act(screen, window, cx));
+                        })
+                };
+                menu.item(item(
+                    say::CHOOSE_PICTURE,
+                    IconName::ImagePlus,
+                    Self::choose_picture,
+                ))
+                .when(has_picture, |menu| {
+                    menu.item(item(
+                        say::REMOVE_PICTURE,
+                        IconName::ImageOff,
+                        Self::remove_picture,
+                    ))
+                })
+                .item(item(say::THEME, IconName::Palette, |this, window, cx| {
+                    themes::choose(this.commands.clone(), window, cx);
+                }))
+                .separator()
+                .item(item(
+                    say::DEVICE,
+                    IconName::MonitorSmartphone,
+                    |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
+                ))
+                .item(item(say::PHRASE, IconName::KeyRound, |this, window, cx| {
+                    this.show_secret(Question::Phrase, window, cx);
+                }))
+                .when_some(autostart, |menu, on| {
+                    let screen = screen.clone();
+                    let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(
+                        move |_, _, cx| {
+                            let _ = screen.update(cx, |screen, _| {
+                                screen.send(Command::Autostart(!on));
+                            });
+                        },
+                    );
+                    menu.separator().item(item)
+                })
+            });
+        let accent = cx.theme().primary;
+        div()
+            .id("drop-picture")
+            .flex_none()
+            .w_full()
+            .rounded(cx.theme().radius)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent.opacity(0.25)))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(file) = files.paths().first() {
+                    this.set_picture(file.clone(), window, cx);
+                }
+            }))
+            .child(button)
+    }
+}

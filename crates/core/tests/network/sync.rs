@@ -154,9 +154,9 @@ async fn split_log_is_reported() {
             .head(&identity.user.id(), &identity.device.id());
         let hlc = Hlc { ms: now_ms(), c: 0 };
         let (user, device) = (identity.user.id(), identity.device.id());
-        let body = message("потеряно");
+        let body = message("потеряно").seal([9; SALT_BYTES]).unwrap();
         let content = EventContent::new(journal.group(), user, device, head, hlc, CHANNEL, &body);
-        SignedEvent::sign(&content.unwrap(), &identity.device).unwrap()
+        SignedEvent::sign(&content, body.bytes, &identity.device).unwrap()
     };
     members[0].journal.receive(vec![lost], now_ms()).unwrap();
     let Member { identity, journal } = &mut members[1];
@@ -210,4 +210,32 @@ async fn silent_peer_is_dropped() {
     send.write_all(&[1]).await.unwrap();
     let closed = tokio::time::timeout(Duration::from_secs(5), connection.closed());
     closed.await.expect("still open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn friend_who_crashed_is_talked_to_again() {
+    let patience = Duration::from_millis(500);
+    let quick = || NetConfig {
+        patience,
+        ..config()
+    };
+    let mut members = group_of(2);
+    // When two call each other, the connection of the smaller one stays.
+    members.sort_by_key(|member| member.identity.device.id());
+    let [anya, borya] = members.try_into().ok().unwrap();
+    let identity = borya.identity.clone();
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, borya.journal.group(), identity.device.id()).unwrap();
+    copy(&borya.journal, &mut journal);
+    let after_the_crash = Member { identity, journal };
+
+    let anya = anya.start_with(quick()).await;
+    let borya = borya.start_with(quick()).await;
+    anya.dial(borya.addr()).await.unwrap();
+    tokio::time::sleep(patience * 2).await;
+    // Nobody has told her that the first program is gone.
+    let borya = after_the_crash.start_with(quick()).await;
+    borya.dial(anya.addr()).await.unwrap();
+    borya.write(CHANNEL, message("я снова тут")).await.unwrap();
+    become_equal(&anya, &borya).await;
 }

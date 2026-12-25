@@ -66,6 +66,7 @@ fn message() -> Body {
     }
 }
 
+const SALT: [u8; SALT_BYTES] = [9; SALT_BYTES];
 const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
 
 fn ticket(admin: &Actor, group: GroupId, issued_ms: u64) -> Ticket {
@@ -114,7 +115,9 @@ fn genesis_must_match_the_group_and_be_the_first_event() {
             cert: author.user.certify(cert_group, author.device.id()),
         };
         let (user, device) = (author.user.id(), author.device.id());
-        author.sign(&EventContent::new(g, user, device, after, hlc, None, &body).unwrap())
+        let body = body.seal(SALT).unwrap();
+        let content = EventContent::new(g, user, device, after, hlc, None, &body);
+        author.sign(content, body.bytes)
     };
     let good = create(&anya, [1; 16], g, None, start);
     let t = Timeline::build(g, std::slice::from_ref(&good));
@@ -169,8 +172,9 @@ fn only_one_of_two_equal_foundings_counts() {
     let name = "other".into();
     let twin = Body::GroupCreate { nonce, name, cert };
     let (user, device, hlc) = (anya.user.id(), anya.device.id(), events[0].content.hlc);
-    let twin = EventContent::new(g, user, device, None, hlc, None, &twin).unwrap();
-    let twin = anya.sign(&twin);
+    let twin = twin.seal(SALT).unwrap();
+    let content = EventContent::new(g, user, device, None, hlc, None, &twin);
+    let twin = anya.sign(content, twin.bytes);
     events.push(twin.clone());
     let t = Timeline::build(g, &events);
     let mut verdicts = [verdict(&t, &events[0]), verdict(&t, &twin)];
@@ -214,6 +218,25 @@ fn status_changes_only_after_the_event_itself() {
     assert_eq!(status, Status::Active(Role::Member));
 }
 
+/// Borya has been suspended, and nobody else has to be looked at again.
+#[test]
+fn only_what_a_change_concerns_is_judged_again() {
+    let (g, mut anya, borya, mut events) = two_member_group();
+    let before = Timeline::build(g, &events);
+    let suspended = anya.emit(g, None, suspend(&borya, true), 5_000);
+    events.push(suspended.clone());
+    let after = Timeline::build(g, &events);
+
+    let mut again = Rejudge::default();
+    after.compare(&before, &mut again);
+    assert_eq!(again.authors, [borya.user.id()].into());
+    assert_eq!(again.events, [suspended.id].into());
+
+    let mut nothing = Rejudge::default();
+    after.compare(&after, &mut nothing);
+    assert_eq!(nothing, Rejudge::default());
+}
+
 #[test]
 fn content_events_are_not_judged_here() {
     let (g, mut anya, _, mut events) = two_member_group();
@@ -232,9 +255,8 @@ fn content_events_are_not_judged_here() {
 #[test]
 fn undecodable_control_event_is_rejected() {
     let (g, mut anya, borya, mut events) = two_member_group();
-    let mut broken = anya.emit(g, None, remove(&borya), 4_000).content;
-    broken.body.truncate(5);
-    let broken = anya.sign(&broken);
+    let broken = anya.emit(g, None, remove(&borya), 4_000);
+    let broken = anya.alter(&broken, |_, body| body.truncate(20));
     events.push(broken.clone());
     let t = Timeline::build(g, &events);
     assert_eq!(verdict(&t, &broken), Err(Reject::BadBody));
@@ -431,6 +453,55 @@ fn invite_from_demoted_admin_is_rejected() {
     assert_eq!(verdict(&t, &late), Err(Reject::BadInvite));
 }
 
+fn cancel(ticket: &Ticket) -> Body {
+    Body::InviteRevoke {
+        invite: ticket.invite.id(),
+    }
+}
+
+#[test]
+fn nobody_comes_in_with_a_revoked_invite() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    let (lost, kept) = (ticket(&anya, g, 3_500), ticket(&anya, g, 3_600));
+    let revoked = anya.emit(g, None, cancel(&lost), 4_000);
+    // Borya has not heard of it.
+    let late = borya.emit(g, None, join(&Actor::new(3, 3), &lost), 5_000);
+    let other = borya.emit(g, None, join(&Actor::new(4, 4), &kept), 5_000);
+    events.extend([revoked.clone(), late.clone(), other.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &revoked), Ok(()));
+    assert_eq!(verdict(&t, &late), Err(Reject::InviteRevoked));
+    assert_eq!(verdict(&t, &other), Ok(()));
+}
+
+/// Whoever has come in before stays: the invite was good.
+#[test]
+fn used_invite_cannot_be_revoked() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    let vasya = Actor::new(3, 3);
+    let ticket = ticket(&anya, g, 3_500);
+    let joined = borya.emit(g, None, join(&vasya, &ticket), 4_000);
+    let revoked = anya.emit(g, None, cancel(&ticket), 5_000);
+    events.extend([joined.clone(), revoked.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &joined), Ok(()));
+    assert_eq!(verdict(&t, &revoked), Err(Reject::InviteUsed));
+    assert!(t.members().contains_key(&vasya.user.id()));
+}
+
+#[test]
+fn only_an_admin_revokes_invites_even_of_another_admin() {
+    let (g, mut anya, mut borya, mut events) = two_member_group();
+    let ticket = ticket(&anya, g, 3_500);
+    let as_member = borya.emit(g, None, cancel(&ticket), 4_000);
+    let promoted = anya.emit(g, None, role(&borya, Role::Admin), 5_000);
+    let as_admin = borya.emit(g, None, cancel(&ticket), 6_000);
+    events.extend([as_member.clone(), promoted, as_admin.clone()]);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &as_member), Err(Reject::NotAdmin));
+    assert_eq!(verdict(&t, &as_admin), Ok(()));
+}
+
 #[test]
 fn revoked_device_is_cut_after_last_valid_seq() {
     let (g, mut anya, borya, mut events) = two_member_group();
@@ -624,9 +695,9 @@ fn events_of_a_refused_device_belong_to_the_history_of_a_known_person() {
     let mut liar = Actor::new(3, 9);
     let cert = liar.user.certify(g, liar.device.id());
     let hlc = Hlc { ms: 6_000, c: 0 };
-    let body = Body::DeviceAdd { cert };
+    let body = Body::DeviceAdd { cert }.seal(SALT).unwrap();
     let content = EventContent::new(g, user, liar.device.id(), None, hlc, None, &body);
-    events.push(liar.sign(&content.unwrap()));
+    events.push(liar.sign(content, body.bytes));
     liar.head = None;
     let t = Timeline::build(g, &events);
     assert!(!t.belongs(&user, &liar.device.id()));
@@ -643,9 +714,9 @@ fn person_has_a_limit_on_devices() {
         seed[..8].copy_from_slice(&n.to_be_bytes());
         let device = DeviceKey::from_seed(seed);
         let cert = borya.user.certify(g, device.id());
-        let body = Body::DeviceAdd { cert };
+        let body = Body::DeviceAdd { cert }.seal(SALT).unwrap();
         let content = EventContent::new(g, user, device.id(), None, hlc(c), None, &body);
-        let raw = SignedEvent::sign(&content.unwrap(), &device).unwrap();
+        let raw = SignedEvent::sign(&content, body.bytes, &device).unwrap();
         raw.verify().unwrap()
     };
     // One is already there.
@@ -690,9 +761,9 @@ fn device_needs_a_valid_certificate() {
     let attempt = |cert| {
         let new = Actor::new(2, 5);
         let hlc = Hlc { ms: 4_000, c: 0 };
-        let body = Body::DeviceAdd { cert };
+        let body = Body::DeviceAdd { cert }.seal(SALT).unwrap();
         let content = EventContent::new(g, borya_id, new.device.id(), None, hlc, None, &body);
-        let event = new.sign(&content.unwrap());
+        let event = new.sign(content, body.bytes);
         let events = [events.clone(), vec![event.clone()]].concat();
         verdict(&Timeline::build(g, &events), &event)
     };

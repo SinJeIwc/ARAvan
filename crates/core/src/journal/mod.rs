@@ -7,8 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
     Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Hlc, HlcClock,
-    MAX_CLOCK_SKEW_MS, Reject, SeqRange, SignedEvent, TargetInfo, Timeline, UserId, Verdict,
-    VerifiedEvent, VersionVector, is_control_kind,
+    MAX_CLOCK_SKEW_MS, PROTOCOL_VERSION, Reject, Rejudge, SALT_BYTES, SeqRange, SignedEvent,
+    TargetInfo, Timeline, UserId, Verdict, VerifiedEvent, VersionVector, is_control_kind,
 };
 
 use crate::identity::{Identity, IdentityError, random};
@@ -51,6 +51,10 @@ pub struct Received {
     pub forks: BTreeSet<(UserId, DeviceId)>,
     /// There were events that no honest peer sends.
     pub invalid: bool,
+    /// What was judged before the group has changed.
+    again: Rejudge,
+    /// Messages about which there is something new.
+    touched: BTreeSet<EventId>,
 }
 
 pub struct Journal {
@@ -59,6 +63,8 @@ pub struct Journal {
     own: DeviceId,
     control: Vec<VerifiedEvent>,
     timeline: Timeline,
+    /// See [`Journal::files_changed`].
+    files_changed: bool,
     /// Set when `control` has grown and `timeline` does not know it yet.
     stale: bool,
     have: VersionVector,
@@ -85,7 +91,6 @@ impl Journal {
             name: name.into(),
             cert: identity.user.certify(group, device),
         };
-        create.encode()?;
         // One step, so that a power loss does not leave a group half founded.
         store.begin()?;
         let mut journal = Journal::empty(store, group, device)?;
@@ -130,7 +135,8 @@ impl Journal {
             clock.observe(seen.content.hlc, now_ms);
         }
         let control = store.control_events()?;
-        Ok(Journal {
+        let mut journal = Journal {
+            files_changed: false,
             timeline: Timeline::build(group, &control),
             stale: false,
             have: store.heads()?,
@@ -140,7 +146,11 @@ impl Journal {
             own,
             control,
             clock,
-        })
+        };
+        if journal.store.judged_by()? != Some(PROTOCOL_VERSION) {
+            journal.judge_everything()?;
+        }
+        Ok(journal)
     }
 
     pub fn group(&self) -> GroupId {
@@ -247,19 +257,21 @@ impl Journal {
         let (user, device) = (identity.user.id(), identity.device.id());
         debug_assert_eq!(device, self.own);
         let last = self.have.head(&user, &device);
-        let content = EventContent::new(self.group, user, device, last, hlc, channel, &body)?;
-        let event = SignedEvent::sign(&content, &identity.device)
+        let mut salt = [0; SALT_BYTES];
+        salt.copy_from_slice(&random()?[..SALT_BYTES]);
+        let body = body.seal(salt)?;
+        let content = EventContent::new(self.group, user, device, last, hlc, channel, &body);
+        let event = SignedEvent::sign(&content, body.bytes, &identity.device)
             .and_then(SignedEvent::trusted)
             .map_err(|_| JournalError::TooLarge)?;
         self.check_own(&event)?;
 
         self.store.begin()?;
         let mut out = Received::default();
-        self.append(event.clone(), &mut out)?;
+        self.append(event, &mut out)?;
         self.refresh(&mut out)?;
-        self.judge(&out)?;
-        self.store.commit()?;
-        Ok(event)
+        self.finish(&mut out)?;
+        Ok(out.new.swap_remove(0))
     }
 
     /// Refuses an event that the other members would reject.
@@ -276,6 +288,11 @@ impl Journal {
             Verdict::NeedTarget(_) => Err(JournalError::UnknownTarget),
             Verdict::Reject(reason) => Err(JournalError::Rejected(reason)),
         }
+    }
+
+    /// Whether other files may be needed than the last time this was asked.
+    pub(crate) fn files_changed(&mut self) -> bool {
+        std::mem::take(&mut self.files_changed)
     }
 
     /// Takes events from a peer, in any order and any number of times.
@@ -312,8 +329,7 @@ impl Journal {
             }
         }
         self.refresh(&mut out)?;
-        self.judge(&out)?;
-        self.store.commit()?;
+        self.finish(&mut out)?;
         out.incomplete |= waited.iter().any(|log| self.waiting.logs.contains_key(log));
         out.new.sort_by_key(VerifiedEvent::order_key);
         Ok(out)
@@ -334,7 +350,7 @@ impl Journal {
                 return Ok(());
             }
         }
-        self.store.insert(&event, Stored::Waiting)?;
+        self.keep(&event, out)?;
         out.new.push(event.clone());
         if is_control_kind(&event.content.kind) {
             self.control.push(event);
@@ -344,13 +360,38 @@ impl Journal {
         Ok(())
     }
 
+    /// Saves an event with what it is worth in the group as we know it now, and
+    /// looks again at those that have been waiting for it.
+    fn keep(&mut self, event: &VerifiedEvent, out: &mut Received) -> Result<(), JournalError> {
+        self.store.insert(event, self.stored(event)?)?;
+        match event.content.kind.as_str() {
+            "message.create" => out.touched.extend([event.id]),
+            "message.edit" | "message.delete" => out.touched.extend(event.content.target),
+            _ => {}
+        }
+        let mut changes = vec![];
+        for waiting in self.store.waiting_for(&event.id)? {
+            changes.push((waiting.id, self.stored(&waiting)?));
+        }
+        if !changes.is_empty() {
+            self.store.set_statuses(&changes)?;
+        }
+        Ok(())
+    }
+
+    fn rebuild(&mut self, out: &mut Received) {
+        let timeline = Timeline::build(self.group, &self.control);
+        timeline.compare(&self.timeline, &mut out.again);
+        self.timeline = timeline;
+    }
+
     /// Takes new control events into account.
     fn refresh(&mut self, out: &mut Received) -> Result<(), JournalError> {
         if !self.stale {
             return Ok(());
         }
         self.stale = false;
-        self.timeline = Timeline::build(self.group, &self.control);
+        self.rebuild(out);
         self.settle(out)
     }
 
@@ -389,7 +430,7 @@ impl Journal {
             self.waiting.remove(&log);
             for event in run {
                 self.have.advance(&event);
-                self.store.insert(&event, Stored::Waiting)?;
+                self.keep(&event, out)?;
                 if is_control_kind(&event.content.kind) {
                     self.control.push(event.clone());
                     out.group_changed = true;
@@ -397,36 +438,86 @@ impl Journal {
                 out.new.push(event);
             }
         }
-        self.timeline = Timeline::build(self.group, &self.control);
+        self.rebuild(out);
         // They may have let in someone else.
         self.settle(out)
     }
 
-    /// Decides what the new events are worth. A change in the group may also
-    /// change what the old ones are worth.
-    fn judge(&mut self, out: &Received) -> Result<(), JournalError> {
-        let mut changes = vec![];
-        let mut failed = None;
-        if out.group_changed {
-            self.store.for_each(|event, old| {
-                match self.stored(&event) {
-                    Ok(new) if new != old => changes.push((event.id, new)),
-                    Ok(_) => {}
-                    Err(e) => failed = Some(e),
-                };
-            })?;
-        } else {
-            for event in &out.new {
-                changes.push((event.id, self.stored(event)?));
-                for waiting in self.store.waiting_for(&event.id)? {
-                    changes.push((waiting.id, self.stored(&waiting)?));
-                }
+    /// The last part of a step that has begun with [`Store::begin`].
+    fn finish(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        // Files go away with a channel, and with those who had no right to send.
+        self.files_changed |= out.group_changed;
+        let mut kinds = out.new.iter().map(|event| event.content.kind.as_str());
+        self.files_changed |= kinds.any(|kind| matches!(kind, "channel.delete" | "file.block"));
+        self.judge(&out.again, &mut out.touched)?;
+        let mut erased = BTreeSet::new();
+        for message in &out.touched {
+            erased.extend(self.store.erase_deleted(message)?);
+            if let Some((event, _)) = self.store.event(message)? {
+                let shown = self.shown(&event)?;
+                self.files_changed |= self.store.describe(message, shown.as_ref())?;
             }
         }
-        if let Some(e) = failed {
-            return Err(e);
+        for event in &mut out.new {
+            if erased.contains(&event.id) {
+                event.raw.body = None;
+            }
         }
-        Ok(self.store.set_statuses(&changes)?)
+        self.store.commit()?;
+        if !erased.is_empty() {
+            self.store.forget()?;
+        }
+        Ok(())
+    }
+
+    /// A change in the group may change what older events are worth.
+    fn judge(
+        &mut self,
+        again: &Rejudge,
+        touched: &mut BTreeSet<EventId>,
+    ) -> Result<(), JournalError> {
+        let mut changes = vec![];
+        let mut look = |event: VerifiedEvent, old| {
+            let new = self.stored(&event)?;
+            if new != old {
+                changes.push((event.id, new));
+                if matches!(
+                    event.content.kind.as_str(),
+                    "message.edit" | "message.delete"
+                ) {
+                    touched.extend(event.content.target);
+                }
+            }
+            Ok::<_, JournalError>(())
+        };
+        for id in &again.events {
+            if let Some((event, old)) = self.store.event(id)? {
+                look(event, old)?;
+            }
+        }
+        for author in &again.authors {
+            self.store.for_each_of(author, &mut look)?;
+        }
+        if !changes.is_empty() {
+            self.store.set_statuses(&changes)?;
+        }
+        Ok(())
+    }
+
+    /// For an updated program: it may know kinds of events that the old one has
+    /// only kept.
+    fn judge_everything(&mut self) -> Result<(), JournalError> {
+        let everyone = Rejudge {
+            authors: self.have.authors().collect(),
+            events: BTreeSet::new(),
+        };
+        let mut out = Received {
+            again: everyone,
+            ..Received::default()
+        };
+        self.store.begin()?;
+        self.store.set_judged_by(PROTOCOL_VERSION)?;
+        self.finish(&mut out)
     }
 
     fn stored(&self, event: &VerifiedEvent) -> Result<Stored, JournalError> {

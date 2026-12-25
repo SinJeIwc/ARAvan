@@ -1,0 +1,362 @@
+//! The channel itself: its name, the messages and what can be done with them.
+
+use aravan_protocol::EventId;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{SelectableText, TestSupportExt as _};
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, FontWeight, HighlightStyle, InteractiveText,
+    SharedString, StyleRefinement, StyledText, WeakEntity, Window, div, transparent_black,
+};
+use jiff::ZonedDateTime;
+
+use super::feed::local;
+use super::text::links;
+use super::{GroupScreen, id};
+use crate::link::{Command, Message, Reply};
+use crate::look::face::face;
+use crate::look::{Look, dp};
+use crate::words;
+use crate::words::group as say;
+
+/// How close to the top the page before is asked for.
+const EARLY: usize = 8;
+
+/// What the menu of a message needs to know.
+#[derive(Clone)]
+struct Can {
+    id: EventId,
+    text: String,
+    edit: bool,
+    delete: bool,
+}
+
+impl GroupScreen {
+    pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let name = self.current().map(|channel| channel.name.clone());
+        let online = self.group.people.iter().filter(|person| person.online);
+        h_flex()
+            .h(dp(58.))
+            .flex_none()
+            .px(dp(20.))
+            .gap(dp(12.))
+            .child(
+                div()
+                    .id("channel-name")
+                    .test_support()
+                    .aria_label(name.clone().unwrap_or_default())
+                    .flex_shrink_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(dp(18.))
+                    .font_weight(FontWeight(650.))
+                    .child(name.unwrap_or_default()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(dp(14.))
+                    .text_color(cx.theme().faint())
+                    .child(words::online(online.count())),
+            )
+    }
+
+    pub fn messages(&self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.feed.loaded && self.feed.messages().is_empty() {
+            return v_flex()
+                .id("empty")
+                .test_support()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(dp(8.))
+                .child(
+                    div()
+                        .text_size(dp(18.))
+                        .font_weight(FontWeight(650.))
+                        .child(say::EMPTY),
+                )
+                .child(
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(say::EMPTY_ABOUT),
+                )
+                .into_any_element();
+        }
+        let screen = cx.weak_entity();
+        let feed = MessageScroller::new("feed", self.rows.clone(), move |row, _, cx| {
+            let row = screen.update(cx, |screen, cx| screen.row(row, cx));
+            row.unwrap_or_else(|_| div().into_any_element())
+        });
+        let plain = StyleRefinement::default().p_0();
+        div()
+            .flex_1()
+            .min_h_0()
+            .child(
+                feed.with_row_style(plain)
+                    .with_list_style(StyleRefinement::default().pt(dp(8.)).pb(dp(14.)))
+                    .with_jump_button_label(say::TO_THE_END)
+                    .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn row(&self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(message) = self.feed.messages().get(row).cloned() else {
+            return div().into_any_element();
+        };
+        let place = self.feed.place(row);
+        let time: SharedString = words::time(&local(message.at.ms)).into();
+        let label = match &message.text {
+            Some(text) => format!("{}: {text}", self.name_of(message.author)),
+            None => say::DELETED.into(),
+        };
+        let group: SharedString = format!("row-{row}").into();
+        let left = match place.named {
+            true => face(self.faces.of(message.author), 40.).into_any_element(),
+            false => div()
+                .w(dp(40.))
+                .flex_none()
+                .pt(dp(3.))
+                .text_size(dp(11.5))
+                .text_color(cx.theme().faint())
+                .invisible()
+                .group_hover(group.clone(), |time| time.visible())
+                .child(time.clone())
+                .into_any_element(),
+        };
+        let name = place.named.then(|| self.name_and_time(&message, time, cx));
+        let body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .children(name)
+            .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)))
+            .child(self.text(&message, cx));
+        let can = self.can(&message);
+        let screen = cx.weak_entity();
+        let line = h_flex()
+            .id(id("message", &message.id.0))
+            .test_support()
+            .aria_label(label)
+            .group(group.clone())
+            .relative()
+            .items_start()
+            .w_full()
+            .gap(dp(14.))
+            .px(dp(20.))
+            .py(dp(2.))
+            .when(place.named, |line| line.mt(dp(14.)).pt(dp(4.)))
+            .hover(|line| line.bg(cx.theme().faint().opacity(0.04)))
+            .child(left)
+            .child(body)
+            .children(can.clone().map(|can| self.actions(can, group, cx)));
+        let line = match can {
+            Some(can) => line
+                .context_menu(move |menu, _, _| menu_of(menu, &can, &screen))
+                .into_any_element(),
+            None => line.into_any_element(),
+        };
+        v_flex()
+            .w_full()
+            .children(place.day.map(|day| {
+                let today = ZonedDateTime::now().date();
+                div()
+                    .w_full()
+                    .pt(dp(22.))
+                    .text_center()
+                    .text_size(dp(13.))
+                    .text_color(cx.theme().faint())
+                    .child(words::day(day, today))
+            }))
+            .child(line)
+            .into_any_element()
+    }
+
+    /// Every scroll draws a frame, so it is enough to look at each of them.
+    pub fn load_older(&mut self, cx: &App) {
+        let first = self.feed.messages().first().map(Message::order);
+        let close = self.rows.read(cx).logical_scroll_top().item_ix < EARLY;
+        if self.feed.asked || self.feed.is_whole() || !close {
+            return;
+        }
+        if let (Some(channel), Some(before)) = (self.channel, first) {
+            self.feed.asked = true;
+            self.send(Command::Older { channel, before });
+        }
+    }
+
+    fn name_and_time(
+        &self,
+        message: &Message,
+        time: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let name = self.name_of(message.author);
+        h_flex()
+            .items_baseline()
+            .gap(dp(8.))
+            .child(
+                div()
+                    .id(id("name", &message.id.0))
+                    .test_support()
+                    .aria_label(name.clone())
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(name),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(dp(12.5))
+                    .text_color(cx.theme().faint())
+                    .child(time),
+            )
+    }
+
+    fn quote(&self, reply: &Reply, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let quoted = match (reply.author, &reply.text) {
+            (None, _) => say::LOST_REPLY.to_string(),
+            (Some(_), None) => say::DELETED.to_string(),
+            (Some(author), Some(text)) => {
+                let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("{}: {line}", self.name_of(author))
+            }
+        };
+        div()
+            .my(dp(3.))
+            .pl(dp(10.))
+            .border_l_2()
+            .border_color(cx.theme().primary.opacity(0.7))
+            .text_size(dp(13.5))
+            .text_color(cx.theme().muted_foreground)
+            .truncate()
+            .child(quoted)
+    }
+
+    fn text(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
+        let line = div().w_full().min_w_0().line_height(dp(23.));
+        let Some(text) = message.text.clone() else {
+            return line
+                .text_color(cx.theme().faint())
+                .child(say::DELETED)
+                .into_any_element();
+        };
+        let text = SharedString::from(text);
+        let links = links(&text);
+        let accent = HighlightStyle::color(cx.theme().primary);
+        let highlights = links.iter().map(|link| (link.clone(), accent));
+        let shown = SelectableText::new(id("text", &message.id.0), text.clone())
+            .highlights(highlights.collect::<Vec<_>>());
+        // The text that can be selected knows nothing about clicks, so the
+        // same text lies over it unseen and catches those on links.
+        let clicks = (!links.is_empty()).then(|| {
+            let addresses: Vec<_> = links
+                .iter()
+                .map(|link| text[link.clone()].to_string())
+                .collect();
+            let unseen = StyledText::new(text.clone());
+            div()
+                .absolute()
+                .inset_0()
+                .text_color(transparent_black())
+                .child(
+                    InteractiveText::new(id("links", &message.id.0), unseen)
+                        .on_click(links, move |link, _, cx| cx.open_url(&addresses[link])),
+                )
+        });
+        let edited = message.edited.then(|| {
+            div()
+                .text_size(dp(12.))
+                .line_height(dp(16.))
+                .text_color(cx.theme().faint())
+                .child(say::EDITED)
+        });
+        line.text_color(cx.theme().foreground.opacity(0.92))
+            .child(div().relative().w_full().child(shown).children(clicks))
+            .children(edited)
+            .into_any_element()
+    }
+
+    fn can(&self, message: &Message) -> Option<Can> {
+        let mine = message.author == self.group.me;
+        message.text.clone().map(|text| Can {
+            id: message.id,
+            text,
+            edit: mine,
+            delete: mine || self.am_admin(),
+        })
+    }
+
+    /// Buttons that appear under the mouse.
+    fn actions(
+        &self,
+        can: Can,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let message = can.id;
+        let screen = cx.weak_entity();
+        h_flex()
+            .absolute()
+            .top(dp(-14.))
+            .right(dp(20.))
+            .p(dp(2.))
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().popover)
+            .invisible()
+            .group_hover(group, |actions| actions.visible())
+            .child(
+                Button::new(id("reply", &message.0))
+                    .ghost()
+                    .icon(IconName::Reply)
+                    .tooltip(say::REPLY)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.reply(message, window, cx);
+                    })),
+            )
+            .child(
+                Button::new(id("more", &message.0))
+                    .ghost()
+                    .icon(IconName::Ellipsis)
+                    .accessibility_label(say::MORE)
+                    .dropdown_menu(move |menu, _, _| menu_of(menu, &can, &screen)),
+            )
+    }
+}
+
+fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> PopupMenu {
+    let id = can.id;
+    let item =
+        |label: &'static str,
+         icon: IconName,
+         act: fn(&mut GroupScreen, EventId, &mut Window, &mut Context<GroupScreen>)| {
+            let screen = screen.clone();
+            PopupMenuItem::new(label)
+                .icon(icon)
+                .on_click(move |_, window, cx| {
+                    let _ = screen.update(cx, |screen, cx| act(screen, id, window, cx));
+                })
+        };
+    let text = can.text.clone();
+    let copy = PopupMenuItem::new(say::COPY)
+        .icon(IconName::Copy)
+        .on_click(move |_, _, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        });
+    menu.item(item(say::REPLY, IconName::Reply, GroupScreen::reply))
+        .item(copy)
+        .when(can.edit, |menu| {
+            menu.item(item(say::EDIT, IconName::Pencil, GroupScreen::edit))
+        })
+        .when(can.delete, |menu| {
+            menu.separator()
+                .item(item(say::DELETE, IconName::Trash, GroupScreen::ask_to_delete).danger())
+        })
+}

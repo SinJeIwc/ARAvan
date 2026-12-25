@@ -1,11 +1,13 @@
 //! Several devices in one process, connected over the loopback interface.
 
+mod files;
 mod hostile;
 mod joining;
 mod sync;
 
 use std::future::Future;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aravan_core::CoreEvent;
 use aravan_core::identity::{Identity, MemoryKeyStore};
@@ -13,6 +15,8 @@ use aravan_core::journal::Journal;
 use aravan_core::net::{
     How, JOIN_ALPN, JoinError, NetConfig, Network, Node, SYNC_ALPN, SessionEnd,
 };
+use aravan_core::screen::Screens;
+use aravan_core::sound::NoSound;
 use aravan_core::store::{Store, Stored};
 use aravan_protocol::*;
 use tokio::sync::broadcast;
@@ -52,9 +56,16 @@ impl Member {
     }
 
     async fn start_with(self, config: NetConfig) -> Node {
-        Node::start(self.journal, self.identity, config)
-            .await
-            .unwrap()
+        Node::start(
+            self.journal,
+            self.identity,
+            "no files".into(),
+            Arc::new(NoSound),
+            Screens::none(),
+            config,
+        )
+        .await
+        .unwrap()
     }
 }
 

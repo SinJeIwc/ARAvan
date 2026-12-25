@@ -1,0 +1,44 @@
+{
+  "name": "Light",
+  "themes": [
+    {
+      "name": "Light",
+      "mode": "dark",
+      "font.size": 15,
+      "radius": 9,
+      "radius.lg": 14,
+      "shadow": false,
+      "colors": {
+        "background": "#0a1216",
+        "foreground": "#f5f6f4",
+        "muted.background": "#ffffff12",
+        "muted.foreground": "#f0f4f2a6",
+        "border": "#ffffff14",
+        "input.border": "#ffffff14",
+        "window.border": "#ffffff14",
+        "accent.background": "#ffffff1a",
+        "accent.foreground": "#f5f6f4",
+        "secondary.background": "#ffffff14",
+        "secondary.hover.background": "#ffffff1f",
+        "secondary.active.background": "#ffffff29",
+        "secondary.foreground": "#f5f6f4",
+        "primary.background": "#9fe3c4",
+        "primary.foreground": "#0b1a1c",
+        "button.primary.foreground": "#0b1a1c",
+        "popover.background": "#162127",
+        "popover.foreground": "#f5f6f4",
+        "danger.background": "#f0503c",
+        "danger.hover.background": "#f0503ce0",
+        "danger.active.background": "#f0503cc2",
+        "danger.foreground": "#ffffff",
+        "title_bar.background": "#00000000",
+        "title_bar.border": "#00000000",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#ffffff33",
+        "scrollbar.thumb.hover.background": "#ffffff52",
+        "overlay": "#04090bb3",
+        "skeleton.background": "#ffffff14"
+      }
+    }
+  ]
+}

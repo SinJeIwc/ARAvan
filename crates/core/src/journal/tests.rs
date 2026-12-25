@@ -1,6 +1,12 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
-use aravan_protocol::{Admission, ChannelKind, EventId, Hlc, Reject, Role, Ticket, VerifiedEvent};
+use aravan_protocol::{
+    Admission, ChannelKind, EventId, Hlc, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
+    VerifiedEvent,
+};
 use proptest::prelude::*;
 
 const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
@@ -51,6 +57,15 @@ fn statuses(journal: &Journal) -> Vec<(EventId, Stored)> {
         .for_each(|e, status| all.push((e.id, status)))
         .unwrap();
     all
+}
+
+/// The journal looks only at the events that a change may concern. The outcome
+/// has to be as if it had looked at all of them.
+fn assert_judged(journal: &Journal) {
+    let check = |event: VerifiedEvent, status| {
+        assert_eq!(journal.stored(&event).unwrap(), status, "{event:?}");
+    };
+    journal.store().for_each(check).unwrap();
 }
 
 /// Brings `to` everything that `from` has, the way a session does.
@@ -495,8 +510,10 @@ proptest! {
         for part in shuffled.chunks(batch) {
             give(&mut journal, part);
             give(&mut journal, &part[..1]);
+            assert_judged(&journal);
         }
         sync(&expected, &mut journal);
+        assert_judged(&journal);
         prop_assert_eq!(journal.have(), expected.have());
         prop_assert_eq!(statuses(&journal), statuses(&expected));
         prop_assert_eq!(journal.timeline().members(), expected.timeline().members());
@@ -525,4 +542,332 @@ fn newcomer_gets_the_history_in_one_pass() {
     }
     assert_eq!(newcomer.have(), full.have());
     assert_eq!(statuses(&newcomer), statuses(&full));
+}
+
+/// Anya and Borya have said so many things to each other. Anya has read
+/// everything except one message in a channel she never opens.
+fn long_talk(count: u64) -> (GroupId, Actor, Journal) {
+    let (group, mut anya, mut borya, mut all) = two_member_group();
+    let mut channels = vec![];
+    for name in ["общий", "музыка"] {
+        let (name, kind) = (name.into(), ChannelKind::Text);
+        let created = anya.emit(group, None, Body::ChannelCreate { name, kind }, 4_000);
+        channels.push(ChannelId(created.id));
+        all.push(created);
+    }
+    for actor in [&mut anya, &mut borya] {
+        let (name, avatar) = ("друг".into(), None);
+        all.push(actor.emit(group, None, Body::ProfileUpdate { name, avatar }, 4_100));
+    }
+    all.push(borya.emit(group, Some(channels[1]), message("♪"), 4_200));
+    for i in 0..count {
+        let actor = if i % 2 == 0 { &mut anya } else { &mut borya };
+        all.push(actor.emit(group, Some(channels[0]), message("м"), 5_000 + i));
+    }
+    let mut journal = watcher(group);
+    give(&mut journal, &all);
+    journal.mark_read(&channels[0]).unwrap();
+    assert_eq!(journal.channels().unwrap().len(), 2);
+    (group, anya, journal)
+}
+
+/// How many steps the database takes while `f` runs.
+fn cost<T>(mut store: Store, f: impl FnOnce(Store) -> T) -> (u64, T) {
+    let steps = Arc::new(AtomicU64::new(0));
+    let count = steps.clone();
+    let step = move || {
+        count.fetch_add(1, Ordering::Relaxed);
+        false
+    };
+    store.db.progress_handler(1, Some(step)).unwrap();
+    let result = f(store);
+    (steps.load(Ordering::Relaxed), result)
+}
+
+fn assert_does_not_grow(what: &str, cost_with: impl Fn(u64) -> u64) {
+    let (few, many) = (cost_with(50), cost_with(1_000));
+    assert!(many <= few * 2, "{what}: {few} steps, then {many}");
+}
+
+/// The window asks for these after every message, and friends will talk for
+/// years.
+#[test]
+fn long_history_does_not_slow_the_screen_down() {
+    type Ask = fn(&Journal, &UserId);
+    let asks: [(&str, Ask); 6] = [
+        ("name", |journal, _| drop(journal.group_name().unwrap())),
+        ("channels", |journal, _| drop(journal.channels().unwrap())),
+        ("people", |journal, _| drop(journal.people().unwrap())),
+        ("messages", |journal, _| {
+            let channel = journal.channels().unwrap()[0].id;
+            assert_eq!(journal.messages(&channel, None, 20).unwrap().len(), 20);
+        }),
+        ("unread", |journal, me| {
+            assert_eq!(journal.unread(me).unwrap().len(), 1);
+        }),
+        ("mark read", |journal, _| {
+            let channel = journal.channels().unwrap()[0].id;
+            journal.mark_read(&channel).unwrap();
+        }),
+    ];
+    for (what, ask) in asks {
+        assert_does_not_grow(what, |count| {
+            let (_, anya, journal) = long_talk(count);
+            let Journal { store, .. } = journal;
+            let own = DeviceId([0xEE; 32]);
+            let (opening, _) = cost(store, |store| {
+                let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+                ask(&journal, &anya.user.id());
+            });
+            opening
+        });
+    }
+}
+
+#[test]
+fn long_history_does_not_slow_down_who_comes_in() {
+    assert_does_not_grow("a new member", |count| {
+        let (group, mut anya, mut journal) = long_talk(count);
+        let (user, via) = (Actor::new(3, 3).user.id(), Admission::ByAdmin);
+        let added = anya.emit(group, None, Body::MemberAdd { user, via }, 9_000);
+        let empty = Store::open_in_memory().unwrap();
+        let store = std::mem::replace(&mut journal.store, empty);
+        let (steps, _) = cost(store, |store| {
+            journal.store = store;
+            assert!(give(&mut journal, &[added]).group_changed);
+        });
+        steps
+    });
+}
+
+/// The old program has kept an event that it did not understand, and the new
+/// one does.
+#[test]
+fn update_of_the_program_judges_the_history_again() {
+    let (group, _, mut borya, events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("привет"), 4_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, std::slice::from_ref(&said));
+    let Journal { mut store, .. } = journal;
+    store.set_statuses(&[(said.id, Stored::Hidden)]).unwrap();
+    let old = ProtocolVersion { major: 0, minor: 9 };
+    store.set_judged_by(old).unwrap();
+
+    let own = DeviceId([0xEE; 32]);
+    let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+    assert_eq!(status(&journal, &said), Some(Stored::Accepted));
+    let judged_by = journal.store().judged_by().unwrap();
+    assert_eq!(judged_by, Some(PROTOCOL_VERSION));
+}
+
+fn edit(target: &VerifiedEvent, text: &str) -> Body {
+    Body::MessageEdit {
+        target: target.id,
+        text: text.into(),
+    }
+}
+
+fn delete(target: &VerifiedEvent) -> Body {
+    Body::MessageDelete { target: target.id }
+}
+
+fn has_text(journal: &Journal, event: &VerifiedEvent) -> bool {
+    let (event, _) = journal.store().event(&event.id).unwrap().unwrap();
+    event.raw.body.is_some()
+}
+
+/// Looks for the text in the files themselves, as a curious person would.
+#[test]
+fn deleted_text_is_not_in_the_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let anya = identity(&Actor::new(1, 1));
+    let store = Store::open(&dir.path().join("history.db")).unwrap();
+    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
+    let is_in_files = |text: &str| {
+        let files = std::fs::read_dir(dir.path()).unwrap();
+        let mut paths = files.map(|file| file.unwrap().path());
+        paths.any(|path| {
+            // There are only page numbers in it, and SQLite keeps it locked.
+            if path.extension().is_some_and(|name| name == "db-shm") {
+                return false;
+            }
+            let bytes = std::fs::read(path).unwrap();
+            bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        })
+    };
+    // One is short and lies among others, one takes many pages.
+    let long = "длинная тайна ".repeat(300);
+    let secrets = ["пароль от сейфа", &long, "другой пароль"];
+    let mut said = vec![];
+    for (i, secret) in (0..).zip(secrets) {
+        for n in 0..50 {
+            write(message(&format!("сосед {}", i * 50 + n)));
+        }
+        said.push(write(match i {
+            2 => edit(&said[0], secret),
+            _ => message(secret),
+        }));
+    }
+    // A long text lies in pieces, so look only for its beginning. The single
+    // words are what the search keeps.
+    let secrets = [
+        "пароль от сейфа",
+        "длинная тайна",
+        "другой пароль",
+        "сейфа",
+        "длинная",
+        "другой",
+    ];
+    for secret in secrets {
+        assert!(is_in_files(secret));
+    }
+    write(delete(&said[0]));
+    write(delete(&said[1]));
+    for secret in secrets {
+        assert!(!is_in_files(secret), "{secret}");
+    }
+    assert!(is_in_files("сосед 49") && is_in_files("сосед"));
+}
+
+#[test]
+fn text_is_erased_whatever_comes_first() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    let edited = borya.emit(group, CHANNEL, edit(&said, "два"), 5_000);
+    let deleted = anya.emit(group, CHANNEL, delete(&said), 6_000);
+    let kept = anya.emit(group, CHANNEL, message("три"), 7_000);
+    let logs = [
+        vec![said.clone(), edited.clone()],
+        vec![deleted, kept.clone()],
+    ];
+    let mut two = logs.clone();
+    two.reverse();
+    for order in [logs, two] {
+        for at_once in [true, false] {
+            let mut journal = watcher(group);
+            give(&mut journal, &events);
+            let received: Vec<_> = if at_once {
+                vec![give(&mut journal, &order.concat())]
+            } else {
+                order
+                    .concat()
+                    .iter()
+                    .map(|e| give(&mut journal, std::slice::from_ref(e)))
+                    .collect()
+            };
+            assert!(!has_text(&journal, &said) && !has_text(&journal, &edited));
+            assert!(has_text(&journal, &kept));
+            assert_eq!(status(&journal, &edited), Some(Stored::Accepted));
+            // The text must not go further from here.
+            let last = received.last().unwrap();
+            let passed_on = last
+                .new
+                .iter()
+                .filter(|e| e.id == said.id || e.id == edited.id);
+            assert!(passed_on.into_iter().all(|e| e.raw.body.is_none()));
+            assert_judged(&journal);
+        }
+    }
+}
+
+#[test]
+fn only_a_deletion_that_counts_erases() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let said = anya.emit(group, CHANNEL, message("привет"), 4_000);
+    let deleted = borya.emit(group, CHANNEL, delete(&said), 6_000);
+    give(&mut journal, &[said.clone(), deleted.clone()]);
+    assert_eq!(status(&journal, &deleted), Some(Stored::Rejected));
+    assert!(has_text(&journal, &said));
+    // Borya was an admin at that time, but the news came late.
+    let user = borya.user.id();
+    let promoted = anya.emit(
+        group,
+        None,
+        Body::MemberRole {
+            user,
+            role: Role::Admin,
+        },
+        5_000,
+    );
+    give(&mut journal, &[promoted]);
+    assert_eq!(status(&journal, &deleted), Some(Stored::Accepted));
+    assert!(!has_text(&journal, &said));
+}
+
+#[test]
+fn search_follows_what_an_edit_is_worth() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    let (name, kind) = ("общий".into(), ChannelKind::Text);
+    let created = anya.emit(group, None, Body::ChannelCreate { name, kind }, 3_500);
+    let channel = Some(ChannelId(created.id));
+    let said = borya.emit(group, channel, message("первое"), 4_000);
+    let edited = borya.emit(group, channel, edit(&said, "второе"), 6_000);
+    give(&mut journal, &[created, said, edited]);
+    let count =
+        |journal: &Journal, words: &str| journal.search(words, None, None, 10).unwrap().len();
+    assert_eq!(
+        (count(&journal, "первое"), count(&journal, "второе")),
+        (0, 1)
+    );
+    // The news that nobody listens to Borya any more has come late.
+    let user = borya.user.id();
+    let suspended = true;
+    let body = Body::MemberSuspend { user, suspended };
+    let late = anya.emit(group, None, body, 5_000);
+    give(&mut journal, &[late]);
+    assert_eq!(
+        (count(&journal, "первое"), count(&journal, "второе")),
+        (1, 0)
+    );
+}
+
+#[test]
+fn edit_of_a_deleted_message_is_erased_before_it_is_sent() {
+    let anya = identity(&Actor::new(1, 1));
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::create(store, &anya, "Друзья", NOW).unwrap();
+    let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
+    let said = write(message("раз"));
+    write(delete(&said));
+    let edited = write(edit(&said, "два"));
+    assert_eq!(edited.raw.body, None);
+}
+
+/// Whoever comes later gets the log without a hole, but not the text.
+#[test]
+fn newcomer_does_not_get_a_deleted_text() {
+    let (group, _, mut borya, mut events) = two_member_group();
+    let said = borya.emit(group, CHANNEL, message("раз"), 4_000);
+    events.extend([
+        said.clone(),
+        borya.emit(group, CHANNEL, delete(&said), 5_000),
+    ]);
+    events.push(borya.emit(group, CHANNEL, message("два"), 6_000));
+    let (mut old, mut new) = (watcher(group), watcher(group));
+    give(&mut old, &events);
+    sync(&old, &mut new);
+    assert_eq!(statuses(&new), statuses(&old));
+    assert_eq!(new.have(), old.have());
+    assert!(!has_text(&new, &said));
+}
+
+#[test]
+fn text_that_cannot_be_read_counts_as_erased() {
+    let (group, _, mut borya, mut events) = two_member_group();
+    let good = borya.emit(group, CHANNEL, message("?"), 5_000);
+    let broken = borya.alter(&good, |_, body| body.truncate(18));
+    events.push(broken.clone());
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    assert_eq!(status(&journal, &broken), Some(Stored::Accepted));
+    let shown = journal.shown(&broken).unwrap().unwrap();
+    assert_eq!(shown.text, None);
 }

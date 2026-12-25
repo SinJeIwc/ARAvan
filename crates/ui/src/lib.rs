@@ -1,0 +1,13 @@
+//! The window: what people see. It knows nothing about the network or the
+//! disk, and talks to the rest of the program through [`link`].
+#![forbid(unsafe_code)]
+
+mod group;
+pub mod link;
+pub mod look;
+mod secret;
+mod welcome;
+mod window;
+pub mod words;
+
+pub use window::{AppWindow, window_options};

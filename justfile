@@ -14,8 +14,9 @@ test NAME="":
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# Tidy up our code; --all would go through vendor too
 fmt:
-    cargo fmt --all
+    cargo fmt
 
 # Install the chat in the terminal; after that run it as aravan-cli
 install:
@@ -30,3 +31,27 @@ wasm:
 [working-directory: "crates/protocol"]
 fuzz TARGET="content":
     cargo +nightly fuzz run {{ TARGET }} -- -max_total_time=60
+
+# How fast the core is after years of talking; the numbers go to docs/measurements.md
+years EVENTS="100000":
+    cargo run --release -p aravan-core --features testkit --example years -- {{ EVENTS }}
+
+# How fast a large file goes from one core to another; also for docs/measurements.md
+film MEGABYTES="1024":
+    cargo run --release -p aravan-core --features testkit --example film -- {{ MEGABYTES }}
+
+# How long a voice goes from one friend to another; also for docs/measurements.md
+talk:
+    cargo run --release -p aravan-core --features testkit --example talk
+
+# What a call costs the processor; also for docs/measurements.md
+call:
+    cargo run --release -p aravan-media --example call
+
+# How long a picture goes from one screen to another; also for docs/measurements.md
+show:
+    cargo run --release -p aravan-media --features devices --example screen
+
+# The same from friend to friend, over a line of so many megabits if you like
+cinema MEGABITS="":
+    cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }}

@@ -1,0 +1,65 @@
+//! Files that come with messages.
+
+mod content;
+mod index;
+mod name;
+mod plan;
+mod preview;
+mod save;
+mod shelf;
+
+use aravan_protocol::BlobHash;
+
+pub(crate) use content::look;
+pub(crate) use index::Wanted;
+pub use index::{DEFAULT_LIMIT, MAX_AUTOMATIC};
+pub use name::{clean_name, danger_of_name};
+pub use plan::Choice;
+pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};
+pub(crate) use save::save;
+pub(crate) use shelf::{Held, Part, Shelf};
+
+/// Why a file has to be opened with care.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Danger {
+    /// Also scripts and installers.
+    Program,
+    /// A document that can have a program in it.
+    Macros,
+    /// Windows forgets that the files inside came from the internet.
+    Disk,
+    /// Anything may be inside.
+    Archive,
+}
+
+/// A file in a message.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Attached {
+    pub hash: BlobHash,
+    /// Safe to save it with.
+    pub name: String,
+    pub size: u64,
+    /// By the word of the sender.
+    pub mime: String,
+    pub preview: Option<BlobHash>,
+    /// Width and height of a picture.
+    pub pixels: Option<(u32, u32)>,
+    pub danger: Option<Danger>,
+    /// By an admin: nobody keeps it any more.
+    pub blocked: bool,
+}
+
+/// Where a file is right now.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FileState {
+    /// Only comes if the person asks for it.
+    Absent,
+    /// Comes as soon as someone who has it is online.
+    Waiting,
+    Loading {
+        /// How many bytes are here already.
+        come: u64,
+        size: u64,
+    },
+    Here,
+}

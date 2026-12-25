@@ -1,12 +1,20 @@
 //! What the window and the terminal use.
 
+mod files;
+mod screen;
+mod voice;
+
+use std::collections::HashMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use aravan_media::screen::{ScreenError, Screens};
+use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc, InviteError,
-    MAX_INVITE_PEERS, OrderKey, Role, Ticket, UserId, UserKey,
+    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, Hlc,
+    InviteError, InviteId, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
+    OrderKey, Role, Ticket, UserId, UserKey,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -16,15 +24,21 @@ use crate::identity::{Identity, IdentityError, KeyStore, random};
 use crate::journal::{Journal, JournalError};
 use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
 use crate::store::{Store, StoreError};
-use crate::view::{Channel, Message, Person};
+use crate::unread::{Unread, mentioned};
+use crate::view::{Channel, Message, OpenInvite, Person};
 
 const HISTORY: &str = "history.db";
+const FILES: &str = "files";
 const LOCK: &str = "lock";
 
 pub struct Config {
     /// One folder is one person in one group.
     pub data_dir: PathBuf,
     pub keys: Arc<dyn KeyStore>,
+    /// Microphone and speakers for voice rooms.
+    pub sound: Arc<dyn Sound>,
+    /// What can be shown to friends, and the codecs for it.
+    pub screens: Screens,
     pub net: NetConfig,
 }
 
@@ -40,6 +54,20 @@ pub enum CoreError {
     NotAdmin,
     #[error("the message or the person is not known")]
     Unknown,
+    #[error("the picture is over the size limit")]
+    PictureTooLarge,
+    #[error("a message can have at most {MAX_ATTACHMENTS} files")]
+    TooManyFiles,
+    #[error("`{0}` cannot be sent: {1}")]
+    BadFile(String, std::io::Error),
+    #[error("an admin has blocked this file")]
+    FileBlocked,
+    #[error("the file is not on this computer")]
+    NoFile,
+    #[error("this works only in a voice room")]
+    NotInRoom,
+    #[error("the screen: {0}")]
+    Screen(#[from] ScreenError),
     #[error("the link is not valid: {0}")]
     Link(#[from] InviteError),
     #[error("cannot use the data folder: {0}")]
@@ -103,7 +131,8 @@ impl Core {
         let Some(journal) = joined(&config, &identity)? else {
             return Ok(None);
         };
-        let node = Node::start(journal, identity.clone(), config.net).await?;
+        journal.forget_old_pictures()?;
+        let node = start(&config, journal, &identity).await?;
         Ok(Some(Core::run(node, identity, lock)))
     }
 
@@ -114,14 +143,14 @@ impl Core {
         if joined(&config, &identity)?.is_some() {
             return Err(CoreError::AlreadyInGroup);
         }
-        set_aside(&config.data_dir)?;
+        set_aside(&config.data_dir).await?;
         let store = Store::open(&config.data_dir.join(HISTORY))?;
         let now_ms = (config.net.now_ms)();
         let mut journal = Journal::create(store, &identity, group, now_ms)?;
         let name = name.into();
         let profile = Body::ProfileUpdate { name, avatar: None };
         journal.write(&identity, None, profile, now_ms)?;
-        let node = Node::start(journal, identity.clone(), config.net).await?;
+        let node = start(&config, journal, &identity).await?;
         Ok(Core::run(node, identity, lock))
     }
 
@@ -179,19 +208,21 @@ impl Core {
         let same_group = path.exists() && Store::open(&path)?.group()? == Some(link.group);
         let old = match same_group {
             true => None,
-            false => set_aside(folder)?,
+            false => set_aside(folder).await?,
         };
         let device = identity.device.id();
         let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
-        let node = Node::start(journal, identity.clone(), config.net.clone()).await?;
+        let node = start(config, journal, identity).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
             if let Some(old) = old {
-                set_aside(folder)?;
-                rename(&old, &path)?;
+                set_aside(folder).await?;
+                rename(&old.history, &path)?;
+                move_folder(&old.files, &folder.join(FILES)).await?;
             }
             return Err(e.into());
         }
+        node.journal(|journal| journal.mark_all_read()).await??;
         Ok(node)
     }
 
@@ -238,12 +269,21 @@ impl Core {
         Ok(self.node.journal(f).await??)
     }
 
+    pub async fn group_name(&self) -> Result<String, CoreError> {
+        self.read(|journal| journal.group_name()).await
+    }
+
     pub async fn channels(&self) -> Result<Vec<Channel>, CoreError> {
         self.read(|journal| journal.channels()).await
     }
 
     pub async fn people(&self) -> Result<Vec<Person>, CoreError> {
         self.read(|journal| journal.people()).await
+    }
+
+    /// `None` until a friend has sent it.
+    pub async fn picture(&self, hash: BlobHash) -> Result<Option<Vec<u8>>, CoreError> {
+        self.read(move |journal| journal.picture(&hash)).await
     }
 
     /// See [`Journal::messages`].
@@ -254,6 +294,41 @@ impl Core {
         limit: usize,
     ) -> Result<Vec<Message>, CoreError> {
         self.read(move |journal| journal.messages(&channel, before, limit))
+            .await
+    }
+
+    /// `None` if there is no such message or it is not accepted.
+    pub async fn message(&self, id: EventId) -> Result<Option<(ChannelId, Message)>, CoreError> {
+        self.read(move |journal| journal.message(&id)).await
+    }
+
+    /// See [`Journal::search`].
+    pub async fn search(
+        &self,
+        words: &str,
+        channel: Option<ChannelId>,
+        before: Option<OrderKey>,
+        limit: usize,
+    ) -> Result<Vec<(ChannelId, Message)>, CoreError> {
+        let words = words.to_string();
+        self.read(move |journal| journal.search(&words, channel.as_ref(), before, limit))
+            .await
+    }
+
+    /// How many messages of others the person has not seen, by channel.
+    pub async fn unread(&self) -> Result<HashMap<ChannelId, Unread>, CoreError> {
+        let me = self.user();
+        self.read(move |journal| journal.unread(&me)).await
+    }
+
+    /// The person is looking at the last message of this channel.
+    pub async fn mark_read(&self, channel: ChannelId) -> Result<(), CoreError> {
+        self.read(move |journal| journal.mark_read(&channel)).await
+    }
+
+    /// See [`Journal::mute`].
+    pub async fn mute(&self, channel: ChannelId, muted: bool) -> Result<(), CoreError> {
+        self.read(move |journal| journal.mute(&channel, muted))
             .await
     }
 
@@ -292,7 +367,23 @@ impl Core {
             c: 0,
         };
         let ticket = Ticket::new(&self.identity.user, group, issued, peers, random()?)?;
-        Ok(ticket.to_link())
+        let link = ticket.to_link();
+        self.read(move |journal| Ok(journal.store().keep_invite(&ticket.invite)?))
+            .await?;
+        Ok(link)
+    }
+
+    /// Invites made here that nobody has used yet.
+    pub async fn invites(&self) -> Result<Vec<OpenInvite>, CoreError> {
+        let now_ms = self.node.now_ms();
+        self.read(move |journal| journal.open_invites(now_ms)).await
+    }
+
+    /// Nobody can come in with this link any more. Any admin may do it, also
+    /// with an invite of another one.
+    pub async fn cancel_invite(&self, invite: InviteId) -> Result<(), CoreError> {
+        self.write(None, Body::InviteRevoke { invite }).await?;
+        Ok(())
     }
 
     /// A link that tells a restored member where the group is.
@@ -327,25 +418,63 @@ impl Core {
         Ok(self.node.write(channel, body).await?.id)
     }
 
+    /// Calls those whose names are in the text after an `@`, and the author of
+    /// the message that it answers.
     pub async fn send(
         &self,
         channel: ChannelId,
         text: &str,
         reply_to: Option<EventId>,
     ) -> Result<EventId, CoreError> {
-        let body = Body::MessageCreate {
-            text: text.into(),
-            reply_to,
-            mentions: vec![],
-            attachments: vec![],
+        self.send_with(channel, text, reply_to, vec![]).await
+    }
+
+    async fn send_with(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        reply_to: Option<EventId>,
+        attachments: Vec<Attachment>,
+    ) -> Result<EventId, CoreError> {
+        let text = text.to_string();
+        let (names, me) = (text.clone(), self.user());
+        let find = move |journal: &mut Journal| {
+            let mut called = mentioned(&names, &journal.people()?);
+            let answered = reply_to.map(|id| journal.message(&id)).transpose()?;
+            if let Some((_, answered)) = answered.flatten() {
+                called.retain(|user| *user != answered.author);
+                called.insert(0, answered.author);
+            }
+            called.retain(|user| *user != me);
+            called.truncate(MAX_MENTIONS);
+            Ok(called)
         };
-        self.write(Some(channel), body).await
+        let mentions = self.read(find).await?;
+        let body = Body::MessageCreate {
+            text,
+            reply_to,
+            mentions,
+            attachments,
+        };
+        let written = self.write(Some(channel), body).await;
+        self.node.hub().stop_typing();
+        written
     }
 
     pub async fn edit(&self, target: EventId, text: &str) -> Result<(), CoreError> {
         let text = text.into();
         self.change(target, Body::MessageEdit { target, text })
             .await
+    }
+
+    /// Puts a reaction on a message or takes ours back.
+    pub async fn react(&self, target: EventId, emoji: &str, put: bool) -> Result<(), CoreError> {
+        let emoji = emoji.into();
+        let body = match put {
+            true => Body::ReactionAdd { target, emoji },
+            false => Body::ReactionRemove { target, emoji },
+        };
+        self.change(target, body).await
     }
 
     /// Our own message, or any if we are an admin.
@@ -363,10 +492,34 @@ impl Core {
         Ok(())
     }
 
-    pub async fn add_channel(&self, name: &str) -> Result<ChannelId, CoreError> {
-        let (name, kind) = (name.into(), ChannelKind::Text);
+    /// A small picture next to our name. `None` takes it back.
+    pub async fn set_avatar(&self, picture: Option<Vec<u8>>) -> Result<(), CoreError> {
+        if picture.as_ref().is_some_and(|p| p.len() > MAX_AVATAR_BYTES) {
+            return Err(CoreError::PictureTooLarge);
+        }
+        let me = self.user();
+        let prepare = move |journal: &mut Journal| {
+            let avatar = picture.map(|p| journal.keep_picture(&p)).transpose()?;
+            let mut people = journal.people()?.into_iter();
+            let me = people.find(|person| person.user == me);
+            let name = me.map(|me| me.name).unwrap_or_default();
+            Ok(Body::ProfileUpdate { name, avatar })
+        };
+        let profile = self.read(prepare).await?;
+        self.write(None, profile).await?;
+        Ok(())
+    }
+
+    pub async fn add_channel(&self, name: &str, kind: ChannelKind) -> Result<ChannelId, CoreError> {
+        let name = name.into();
         let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
         Ok(ChannelId(created))
+    }
+
+    /// With everything that was said there.
+    pub async fn delete_channel(&self, channel: ChannelId) -> Result<(), CoreError> {
+        self.write(Some(channel), Body::ChannelDelete).await?;
+        Ok(())
     }
 
     pub async fn set_role(&self, user: UserId, role: Role) -> Result<(), CoreError> {
@@ -380,7 +533,8 @@ impl Core {
         Ok(())
     }
 
-    /// Until this is taken back, nobody accepts anything from the person.
+    /// Until this is taken back, nobody accepts anything from the person, and
+    /// voice rooms are closed to them.
     pub async fn suspend(&self, user: UserId, suspended: bool) -> Result<(), CoreError> {
         self.write(None, Body::MemberSuspend { user, suspended })
             .await?;
@@ -415,6 +569,20 @@ impl Drop for Core {
     fn drop(&mut self) {
         self.dialer.abort();
     }
+}
+
+async fn start(config: &Config, journal: Journal, identity: &Identity) -> Result<Node, NodeError> {
+    let files = config.data_dir.join(FILES);
+    let (sound, screens, net) = (&config.sound, &config.screens, &config.net);
+    Node::start(
+        journal,
+        identity.clone(),
+        files,
+        sound.clone(),
+        screens.clone(),
+        net.clone(),
+    )
+    .await
 }
 
 fn lock(folder: &Path) -> Result<File, CoreError> {
@@ -458,9 +626,9 @@ fn has_history(folder: &Path) -> Result<bool, CoreError> {
 }
 
 /// Makes room for another history. The old one is never deleted, it gets
-/// another name: it may be the only copy. Returns where it is now, or `None` if
-/// there was nothing in it.
-fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
+/// another name: it may be the only copy. Its files go with it. Returns where
+/// it is now, or `None` if there was nothing in it.
+async fn set_aside(folder: &Path) -> Result<Option<Old>, CoreError> {
     let path = folder.join(HISTORY);
     if !path.exists() {
         return Ok(None);
@@ -474,11 +642,36 @@ fn set_aside(folder: &Path) -> Result<Option<PathBuf>, CoreError> {
         }
         return Ok(None);
     }
-    let free = (1..).map(|n| folder.join(format!("history-old-{n}.db")));
-    let mut free = free.filter(|path| !path.exists());
+    let free = (1..).map(|n| Old {
+        history: folder.join(format!("history-old-{n}.db")),
+        files: folder.join(format!("files-old-{n}")),
+    });
+    let mut free = free.filter(|old| !old.history.exists() && !old.files.exists());
     let old = free.next().expect("numbers do not end");
-    rename(&path, &old)?;
+    // If this fails, everything is still in its place.
+    move_folder(&folder.join(FILES), &old.files).await?;
+    rename(&path, &old.history)?;
     Ok(Some(old))
+}
+
+/// Where an old history is.
+struct Old {
+    history: PathBuf,
+    files: PathBuf,
+}
+
+/// Windows does not move a folder while someone is reading a file in it, an
+/// antivirus for example.
+async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if tries < 20 => tries += 1,
+            moved => return moved,
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// SQLite keeps the newest changes in files next to the database.

@@ -91,6 +91,39 @@ async fn member_admits_while_the_admin_is_offline() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn newcomer_waits_for_someone_who_has_just_come_online() {
+    let anya = group_of(1).pop().unwrap();
+    let ticket = invite(&anya, 5, now_ms());
+    let group = anya.journal.group();
+    let anya = anya.start().await;
+    let vasya = newcomer(new_identity(), group, config()).await;
+    let peers = [anya.device()];
+    let join = vasya.join(&peers, How::Invite(ticket), Some("Вася"));
+    let come_online = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        vasya.add_addr(anya.addr());
+    };
+    let (joined, ()) = tokio::join!(join, come_online);
+    joined.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn newcomer_learns_that_nobody_answers() {
+    let anya = group_of(1).pop().unwrap();
+    let ticket = invite(&anya, 5, now_ms());
+    let patience = Duration::from_millis(500);
+    let hasty = NetConfig {
+        patience,
+        ..config()
+    };
+    let vasya = newcomer(new_identity(), anya.journal.group(), hasty).await;
+    let peers = [anya.identity.device.id()];
+    let join = vasya.join(&peers, How::Invite(ticket), Some("Вася"));
+    let end = tokio::time::timeout(patience * 10, join).await.unwrap();
+    assert!(matches!(end, Err(JoinError::Unreachable)), "{end:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn used_and_expired_links_are_refused_with_a_reason() {
     const WEEK: u64 = 7 * 24 * 60 * 60 * 1000;
     let anya = group_of(1).pop().unwrap();

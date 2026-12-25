@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::hlc::Hlc;
-use crate::ids::{DeviceId, GroupId, UserId};
+use crate::ids::{DeviceId, GroupId, InviteId, UserId};
 use crate::keys::{self, DOMAIN_INVITE, Signature, UserKey};
 
 /// 7 days.
@@ -67,9 +67,9 @@ impl SignedInvite {
         blake3::hash(secret) == self.invite.secret_hash
     }
 
-    /// Names the invite when it is marked as used.
-    pub fn id(&self) -> [u8; 32] {
-        *blake3::hash(&encode(&self.invite)).as_bytes()
+    /// Names the invite when it is used or revoked.
+    pub fn id(&self) -> InviteId {
+        InviteId(*blake3::hash(&encode(&self.invite)).as_bytes())
     }
 }
 

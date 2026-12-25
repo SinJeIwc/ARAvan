@@ -34,8 +34,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ask"
+path = "fuzz_targets/ask.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "join"
 path = "fuzz_targets/join.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voice"
+path = "fuzz_targets/voice.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "screen"
+path = "fuzz_targets/screen.rs"
 test = false
 doc = false
 bench = false

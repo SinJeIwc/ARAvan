@@ -21,8 +21,8 @@ fn lines() -> Vec<String> {
     add("group", &group.0);
 
     for body in sample_bodies() {
-        let (kind, bytes) = body.encode().unwrap();
-        add(kind, &bytes);
+        let sealed = body.seal([8; SALT_BYTES]).unwrap();
+        add(sealed.kind, &sealed.bytes);
     }
 
     let mut actor = Actor::new(1, 2);
@@ -34,9 +34,15 @@ fn lines() -> Vec<String> {
     let event = actor.emit_at(group, channel, Body::ChannelDelete, hlc);
     add("event", &event.raw.to_bytes());
     add("event.id", &event.id.0);
+    let target = EventId([5; 32]);
+    let text = "пока".into();
+    let mut edit = actor.emit_at(group, channel, Body::MessageEdit { target, text }, hlc);
+    add("event.edit", &edit.raw.to_bytes());
+    edit.raw.body = None;
+    add("event.erased", &edit.raw.to_bytes());
 
     let ticket = Ticket::new(&user, group, hlc, vec![device], [5; 32]).unwrap();
-    add("invite.id", &ticket.invite.id());
+    add("invite.id", &ticket.invite.id().0);
 
     let mut vector = VersionVector::default();
     let first = Actor::new(1, 2).emit_at(group, None, Body::ChannelDelete, hlc);
@@ -47,7 +53,21 @@ fn lines() -> Vec<String> {
         from: 4,
         to: 300,
     };
-    let version = ProtocolVersion { major: 1, minor: 0 };
+    let version = ProtocolVersion { major: 2, minor: 0 };
+    let seat = Seat {
+        channel: ChannelId(event.id),
+        take: 5,
+        muted: true,
+        deaf: false,
+        screen: Some(Screen {
+            take: 300,
+            sound: true,
+        }),
+    };
+    let presence = Presence {
+        typing: None,
+        room: Some(seat),
+    };
     for (name, msg) in [
         (
             "sync.hello",
@@ -62,11 +82,44 @@ fn lines() -> Vec<String> {
         ("sync.have", SyncMsg::Have(vector)),
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
+        ("sync.presence", SyncMsg::Presence(presence)),
     ] {
         add(name, &msg.encode().unwrap());
     }
+    let mut hasher = PieceHasher::default();
+    hasher.update(&vec![6; PIECE_BYTES + 1]);
+    let pieces = hasher.finish();
+    let (file, number) = (pieces.file(), 300);
+    let (take, codecs) = (300, Codecs::H264 | Codecs::VP8);
+    for (name, ask) in [
+        ("ask.picture", Ask::Picture(file)),
+        ("ask.stock", Ask::Stock(file)),
+        ("ask.hashes", Ask::Hashes(file)),
+        ("ask.piece", Ask::Piece { file, number }),
+        ("ask.screen", Ask::Screen { take, codecs }),
+    ] {
+        add(name, &ask.encode());
+    }
+    add("stock", &Stock::new(300, [0, 1, 5]).encode());
+    add("hashes", &pieces.to_bytes());
+    let frame = |number, sound| VoiceFrame {
+        number,
+        at: number * 960,
+        sound,
+    };
+    let frames = vec![frame(300, vec![0xf8, 1, 2]), frame(299, vec![0xf8])];
+    add("voice", &Voice { take: 5, frames }.encode());
+    let shot = Shot {
+        codec: Codecs::H264,
+        is_whole: true,
+        at: 300,
+        video: vec![0, 0, 0, 1, 0x67],
+    };
+    add("shot", &shot.encode());
+    add("viewing.seen", &Viewing::Seen(300).encode());
+    add("viewing.broken", &Viewing::Broken.encode());
     let cert = user.certify(group, device);
-    let (version, now_ms) = (ProtocolVersion { major: 1, minor: 0 }, 1_800_000_000_000);
+    let (version, now_ms) = (ProtocolVersion { major: 2, minor: 0 }, 1_800_000_000_000);
     let invited = JoinRequest::Invite {
         version,
         now_ms,
@@ -79,7 +132,7 @@ fn lines() -> Vec<String> {
         cert,
     };
     let refused = JoinReply::Refused {
-        reason: JoinRefusal::NotMember,
+        reason: JoinRefusal::InviteRevoked,
         version,
         now_ms,
     };

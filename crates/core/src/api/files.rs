@@ -1,0 +1,232 @@
+//! Files, the way the interface sees them.
+
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use aravan_protocol::{Attachment, BlobHash, Body, ChannelId, EventId, MAX_ATTACHMENTS};
+
+use sha2::{Digest, Sha256};
+
+use super::{Core, CoreError};
+use crate::files::{
+    Attached, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, clean_name, look, preview,
+    save,
+};
+use crate::journal::Journal;
+use crate::net::blocking;
+
+/// Larger pictures are only offered as files.
+const MAX_PICTURE_BYTES: u64 = 50 * 1024 * 1024;
+
+const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+impl Core {
+    /// Like [`Core::send`], with files. Copies of them stay here, so that
+    /// friends can get them later.
+    pub async fn send_files(
+        &self,
+        channel: ChannelId,
+        text: &str,
+        reply_to: Option<EventId>,
+        files: Vec<PathBuf>,
+    ) -> Result<EventId, CoreError> {
+        if files.len() > MAX_ATTACHMENTS {
+            return Err(CoreError::TooManyFiles);
+        }
+        // Without this the copies would be deleted before the message is
+        // written.
+        let mut held = vec![];
+        let sent = async {
+            let mut attachments = vec![];
+            for path in files {
+                attachments.push(self.attach(path, &mut held).await?);
+            }
+            self.send_with(channel, text, reply_to, attachments).await
+        };
+        let sent = sent.await;
+        drop(held);
+        if sent.is_err() {
+            self.node.files().look_again();
+        }
+        sent
+    }
+
+    async fn attach(&self, path: PathBuf, held: &mut Vec<Held>) -> Result<Attachment, CoreError> {
+        let shelf = self.node.files().shelf.clone();
+        let Prepared {
+            attachment,
+            danger,
+            holds,
+        } = blocking(move || prepare(&shelf, &path)).await?;
+        held.extend(holds);
+        let hash = attachment.hash;
+        let keep = move |journal: &mut Journal| {
+            if journal.is_blocked(&hash)? {
+                return Ok(false);
+            }
+            journal.choose_file(&hash, Choice::Keep)?;
+            journal.file_is(&hash, danger)?;
+            Ok(true)
+        };
+        match self.read(keep).await? {
+            true => Ok(attachment),
+            false => Err(CoreError::FileBlocked),
+        }
+    }
+
+    /// [`CoreEvent::File`](crate::CoreEvent::File) and
+    /// [`CoreEvent::Files`](crate::CoreEvent::Files) tell when to ask again.
+    pub fn file(&self, file: BlobHash) -> FileState {
+        self.node.files().state(&file)
+    }
+
+    /// Asks for a file, or lets it be deleted here.
+    pub async fn choose_file(&self, file: BlobHash, choice: Choice) -> Result<(), CoreError> {
+        let choose = move |journal: &mut Journal| {
+            if choice == Choice::Keep && journal.is_blocked(&file)? {
+                return Ok(false);
+            }
+            journal.choose_file(&file, choice)?;
+            Ok(true)
+        };
+        if !self.read(choose).await? {
+            return Err(CoreError::FileBlocked);
+        }
+        self.node.files().look_again();
+        Ok(())
+    }
+
+    /// Where to see what antiviruses think of this file. The link has only its
+    /// hash, the file itself goes nowhere.
+    pub async fn virustotal_link(&self, file: BlobHash) -> Result<String, CoreError> {
+        let shelf = self.node.files().shelf.clone();
+        if shelf.size(&file).is_none() {
+            return Err(CoreError::NoFile);
+        }
+        let sum = blocking(move || {
+            let mut hasher = Sha256::new();
+            io::copy(&mut shelf.read(&file)?, &mut HashWriter(&mut hasher))?;
+            Ok::<_, io::Error>(hasher.finalize())
+        });
+        let sum: String = sum.await?.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(format!("https://www.virustotal.com/gui/file/{sum}"))
+    }
+
+    /// The bytes of a picture, `None` if it is not here or not a picture.
+    pub async fn show_file(&self, file: BlobHash) -> Result<Option<Vec<u8>>, CoreError> {
+        let shelf = self.node.files().shelf.clone();
+        let Some(picture) = blocking(move || picture(&shelf, &file)).await? else {
+            return Ok(None);
+        };
+        let now_ms = self.node.now_ms();
+        self.read(move |journal| journal.file_used(&file, now_ms))
+            .await?;
+        Ok(Some(picture))
+    }
+
+    /// Puts a copy into a folder and returns where it is. Nothing ever opens
+    /// it but the person.
+    pub async fn save_file(&self, file: &Attached, folder: &Path) -> Result<PathBuf, CoreError> {
+        let shelf = self.node.files().shelf.clone();
+        if shelf.size(&file.hash).is_none() {
+            return Err(CoreError::NoFile);
+        }
+        let (hash, name, folder) = (file.hash, file.name.clone(), folder.to_path_buf());
+        let saved = blocking(move || save(&mut shelf.read(&hash)?, &folder, &name)).await?;
+        let now_ms = self.node.now_ms();
+        self.read(move |journal| journal.file_used(&hash, now_ms))
+            .await?;
+        Ok(saved)
+    }
+
+    /// Everyone deletes this file and does not pass it on any more, even if it
+    /// is sent again. Only for admins.
+    pub async fn block_file(&self, hash: BlobHash) -> Result<(), CoreError> {
+        self.write(None, Body::FileBlock { hash }).await?;
+        Ok(())
+    }
+
+    /// How many bytes files may take here.
+    pub async fn file_limit(&self) -> Result<u64, CoreError> {
+        self.read(|journal| journal.file_limit()).await
+    }
+
+    pub async fn set_file_limit(&self, bytes: u64) -> Result<(), CoreError> {
+        self.read(move |journal| journal.set_file_limit(bytes))
+            .await?;
+        self.node.files().look_again();
+        Ok(())
+    }
+}
+
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct Prepared {
+    attachment: Attachment,
+    danger: Option<Danger>,
+    holds: Vec<Held>,
+}
+
+fn prepare(shelf: &Arc<Shelf>, path: &Path) -> Result<Prepared, CoreError> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let name = clean_name(&name);
+    let copied = copy(shelf, path, name.clone());
+    copied.map_err(|e| CoreError::BadFile(name, e))
+}
+
+fn copy(shelf: &Arc<Shelf>, path: &Path, name: String) -> io::Result<Prepared> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::IsADirectory.into());
+    }
+    let held = shelf.add(&mut std::fs::File::open(path)?)?;
+    let look = look(&mut shelf.read(&held.hash)?)?;
+    let mut attachment = Attachment {
+        hash: held.hash,
+        name,
+        size: held.size,
+        mime: look.mime.into(),
+        preview: None,
+        pixels: None,
+    };
+    let mut holds = vec![held];
+    if let Some(picture) = picture(shelf, &attachment.hash)?
+        && let Some(small) = preview(&picture)
+    {
+        attachment.pixels = Some(small.pixels);
+        // Otherwise it is small itself.
+        if picture.len() > MAX_PREVIEW_BYTES {
+            let held = shelf.add(&mut &small.picture[..])?;
+            attachment.preview = Some(held.hash);
+            holds.push(held);
+        }
+    }
+    Ok(Prepared {
+        attachment,
+        danger: look.danger,
+        holds,
+    })
+}
+
+fn picture(shelf: &Shelf, file: &BlobHash) -> io::Result<Option<Vec<u8>>> {
+    if shelf.size(file).is_none_or(|size| size > MAX_PICTURE_BYTES) {
+        return Ok(None);
+    }
+    if !PICTURES.contains(&look(&mut shelf.read(file)?)?.mime) {
+        return Ok(None);
+    }
+    let mut bytes = vec![];
+    shelf.read(file)?.read_to_end(&mut bytes)?;
+    Ok(Some(bytes))
+}

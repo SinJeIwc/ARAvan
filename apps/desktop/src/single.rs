@@ -1,0 +1,212 @@
+//! One program per folder: when it is started again, the first one shows its
+//! window. They find each other through a door with a name made of the folder.
+
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+use tokio::time::timeout;
+
+use self::door::Door;
+
+/// What is said at the door to see the window. Silence means nothing is needed.
+const SHOW: u8 = b'!';
+const PATIENCE: Duration = Duration::from_secs(1);
+
+pub enum Claim {
+    /// Gets a call every time somebody wants to see the window.
+    First(UnboundedReceiver<()>),
+    Second,
+}
+
+/// If the program is running already, `show` asks it for its window.
+pub fn claim(folder: &Path, show: bool) -> io::Result<Claim> {
+    std::fs::create_dir_all(folder)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let Some(door) = runtime.block_on(Door::open(folder, show))? else {
+        return Ok(Claim::Second);
+    };
+    let (calls, inbox) = unbounded_channel();
+    std::thread::Builder::new()
+        .name("door".into())
+        .spawn(move || runtime.block_on(door.answer(calls)))?;
+    Ok(Claim::First(inbox))
+}
+
+/// Returns false when nobody needs the calls any more.
+async fn listen(mut visitor: impl AsyncRead + Unpin, calls: &UnboundedSender<()>) -> bool {
+    // A visitor who comes and says nothing must not hold the door.
+    match timeout(PATIENCE, visitor.read_u8()).await {
+        Ok(Ok(SHOW)) => calls.send(()).is_ok(),
+        _ => !calls.is_closed(),
+    }
+}
+
+#[cfg(windows)]
+mod door {
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOptions};
+
+    use super::*;
+
+    const BUSY: i32 = 231;
+
+    pub struct Door {
+        name: String,
+        next: NamedPipeServer,
+    }
+
+    impl Door {
+        /// `None` when somebody else is behind this door.
+        pub async fn open(folder: &Path, show: bool) -> io::Result<Option<Door>> {
+            let name = name(folder)?;
+            let mut options = ServerOptions::new();
+            match options.first_pipe_instance(true).create(&name) {
+                Ok(next) => Ok(Some(Door { name, next })),
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    knock(&name, show).await?;
+                    Ok(None)
+                }
+                Err(e) => Err(e),
+            }
+        }
+
+        pub async fn answer(mut self, calls: UnboundedSender<()>) {
+            while self.next.connect().await.is_ok() {
+                let Ok(next) = ServerOptions::new().create(&self.name) else {
+                    return;
+                };
+                let visitor = std::mem::replace(&mut self.next, next);
+                if !listen(visitor, &calls).await {
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn knock(name: &str, show: bool) -> io::Result<()> {
+        let mut tries = 20;
+        let mut visitor = loop {
+            match ClientOptions::new().read(false).open(name) {
+                Err(e) if e.raw_os_error() == Some(BUSY) && tries > 0 => {
+                    tries -= 1;
+                    tokio::time::sleep(PATIENCE / 20).await;
+                }
+                other => break other?,
+            }
+        };
+        if show {
+            visitor.write_u8(SHOW).await?;
+            visitor.flush().await?;
+        }
+        Ok(())
+    }
+
+    fn name(folder: &Path) -> io::Result<String> {
+        let folder = folder.canonicalize()?.to_string_lossy().to_lowercase();
+        let letters: Vec<char> = folder.chars().collect();
+        // The end of a path says more than its beginning.
+        let end = &letters[letters.len().saturating_sub(200)..];
+        let plain = end
+            .iter()
+            .map(|&c| if c.is_alphanumeric() { c } else { '-' });
+        Ok(format!(r"\\.\pipe\aravan-{}", plain.collect::<String>()))
+    }
+}
+
+#[cfg(unix)]
+mod door {
+    use tokio::net::{UnixListener, UnixStream};
+
+    use super::*;
+
+    pub struct Door(UnixListener);
+
+    impl Door {
+        /// `None` when somebody else is behind this door.
+        pub async fn open(folder: &Path, show: bool) -> io::Result<Option<Door>> {
+            let path = folder.join("door");
+            match UnixListener::bind(&path) {
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse => {}
+                opened => return opened.map(|listener| Some(Door(listener))),
+            }
+            match UnixStream::connect(&path).await {
+                Ok(mut visitor) => {
+                    if show {
+                        visitor.write_u8(SHOW).await?;
+                    }
+                    Ok(None)
+                }
+                // Left by a program that was killed.
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
+                    std::fs::remove_file(&path)?;
+                    UnixListener::bind(&path).map(|listener| Some(Door(listener)))
+                }
+                Err(e) => Err(e),
+            }
+        }
+
+        pub async fn answer(self, calls: UnboundedSender<()>) {
+            while let Ok((visitor, _)) = self.0.accept().await {
+                if !listen(visitor, &calls).await {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(claim: io::Result<Claim>) -> UnboundedReceiver<()> {
+        match claim.unwrap() {
+            Claim::First(calls) => calls,
+            Claim::Second => panic!("nobody else is here"),
+        }
+    }
+
+    async fn is_called(calls: &mut UnboundedReceiver<()>) -> bool {
+        matches!(timeout(PATIENCE / 2, calls.recv()).await, Ok(Some(())))
+    }
+
+    #[tokio::test]
+    async fn second_start_calls_the_first() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().to_path_buf();
+        let start = |place: std::path::PathBuf, show| {
+            // As in another program, away from the clock of this test.
+            tokio::task::spawn_blocking(move || claim(&place, show))
+        };
+        let mut calls = first(start(place.clone(), true).await.unwrap());
+        for _ in 0..3 {
+            let second = start(place.clone(), true).await.unwrap();
+            assert!(matches!(second.unwrap(), Claim::Second));
+            assert!(is_called(&mut calls).await);
+        }
+        // Started by the computer while it is already running.
+        let quiet = start(place, false).await.unwrap();
+        assert!(matches!(quiet.unwrap(), Claim::Second));
+        assert!(!is_called(&mut calls).await);
+    }
+
+    #[test]
+    fn other_folders_have_their_own_program() {
+        let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let _one = first(claim(one.path(), true));
+        let _two = first(claim(&two.path().join("новая папка"), true));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_does_not_block_the_start() {
+        let folder = tempfile::tempdir().unwrap();
+        drop(std::os::unix::net::UnixListener::bind(folder.path().join("door")).unwrap());
+        assert!(folder.path().join("door").exists());
+        first(claim(folder.path(), true));
+    }
+}

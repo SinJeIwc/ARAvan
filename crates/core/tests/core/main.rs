@@ -1,21 +1,33 @@
 //! The core the way the interface uses it.
 
+#[path = "../../../media/tests/common/board.rs"]
+mod board;
+mod files;
+mod screen;
+mod voice;
+
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use aravan_core::identity::{Identity, IdentityError, MemoryKeyStore};
-use aravan_core::journal::Journal;
-use aravan_core::net::{JoinError, NetConfig, Network};
+use aravan_core::journal::{Journal, JournalError};
+use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
+use aravan_core::screen::Screens;
+use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
+use aravan_core::unread::Notice;
 use aravan_core::view::Message;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
-    Admission, Body, ChannelId, DeviceKey, DeviceLink, GroupId, Hlc, JoinRefusal, Role, Ticket,
-    UserKey, VersionVector,
+    Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, GroupId, Hlc,
+    JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, Ticket, UserKey, VersionVector,
 };
-use iroh::EndpointAddr;
+use iroh::{EndpointAddr, RelayMap, RelayUrl};
+use iroh_relay::server::testing::self_signed_tls_certs_and_config;
+use iroh_relay::server::{CertConfig, RelayConfig, RelayUrls, Server, ServerConfig, TlsConfig};
+use tokio::sync::broadcast::Receiver;
 
 /// The computer of one person.
 struct Home {
@@ -35,6 +47,8 @@ impl Home {
         Config {
             data_dir: self.dir.path().into(),
             keys: self.keys.clone(),
+            sound: Arc::new(NoSound),
+            screens: Screens::none(),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
@@ -62,6 +76,13 @@ impl Home {
     }
 }
 
+fn is(error: &CoreError, expected: Reject) -> bool {
+    let CoreError::Node(NodeError::Journal(JournalError::Rejected(reason))) = error else {
+        return false;
+    };
+    *reason == expected
+}
+
 async fn channel(core: &Core) -> ChannelId {
     core.channels().await.unwrap()[0].id
 }
@@ -80,14 +101,20 @@ async fn say(core: &Core, text: &str) {
     core.send(channel(core).await, text, None).await.unwrap();
 }
 
-async fn eventually<F: Future<Output = bool>>(what: &str, mut check: impl FnMut() -> F) {
-    for _ in 0..1_000 {
-        if check().await {
-            return;
-        }
+async fn eventually<F: Future<Output = bool>>(what: &str, check: impl FnMut() -> F) {
+    within(Duration::from_secs(10), what, check).await;
+}
+
+async fn within<F: Future<Output = bool>>(
+    limit: Duration,
+    what: &str,
+    mut check: impl FnMut() -> F,
+) {
+    let start = std::time::Instant::now();
+    while !check().await {
+        assert!(start.elapsed() < limit, "did not happen: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    panic!("did not happen: {what}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -264,6 +291,74 @@ async fn refused_link_does_not_spoil_the_folder() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cancelled_link_lets_nobody_in() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    // The link has to lead to both.
+    eventually("the device of Borya", || async {
+        let devices = anya.node().journal(|j| j.active_devices());
+        devices.await.unwrap().len() == 2
+    })
+    .await;
+    let lost = anya.invite().await.unwrap();
+    let id = Ticket::from_link(&lost).unwrap().invite.id();
+    // The one that Borya has used is not here any more.
+    let open = anya.invites().await.unwrap();
+    assert_eq!(
+        open.iter().map(|invite| invite.id).collect::<Vec<_>>(),
+        [id]
+    );
+    assert!(matches!(borya.cancel_invite(id).await, Err(e) if is(&e, Reject::NotAdmin)));
+
+    anya.cancel_invite(id).await.unwrap();
+    assert!(anya.invites().await.unwrap().is_empty());
+    let twice = anya.cancel_invite(id).await;
+    assert!(matches!(twice, Err(e) if is(&e, Reject::InviteRevoked)));
+    // Borya hears of it from Anya, so his computer refuses as well.
+    eventually("the news", || async {
+        let known = borya
+            .node()
+            .journal(move |j| !j.timeline().is_invite_open(&id));
+        known.await.unwrap()
+    })
+    .await;
+    for host in [&anya, &borya] {
+        let late = Core::join(at_vasya.config(&[host]), &lost, "Вася").await;
+        let revoked = JoinRefusal::InviteRevoked;
+        assert!(
+            matches!(&late, Err(CoreError::Join(JoinError::Refused(r))) if *r == revoked),
+            "{:?}",
+            late.err()
+        );
+    }
+    assert_eq!(anya.people().await.unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_invites_are_remembered_until_they_expire() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let first = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    let second = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    anya.stop().await;
+
+    let anya = home.open(&[]).await;
+    let open = anya.invites().await.unwrap();
+    let expires = |ticket: &Ticket| (ticket.invite.id(), ticket.invite.invite.expires_ms);
+    let found: Vec<_> = open.iter().map(|i| (i.id, i.expires_ms)).collect();
+    assert_eq!(found, [expires(&first), expires(&second)]);
+    anya.stop().await;
+
+    static LATER: AtomicU64 = AtomicU64::new(0);
+    LATER.store(second.invite.invite.expires_ms + 1, SeqCst);
+    let mut config = home.config(&[]);
+    config.net.now_ms = || LATER.load(SeqCst);
+    let anya = Core::open(config).await.unwrap().unwrap();
+    assert!(anya.invites().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn person_comes_back_with_the_phrase() {
     let (at_anya, at_borya, new_home) = (Home::new(), Home::new(), Home::new());
     let anya = at_anya.create().await;
@@ -319,7 +414,7 @@ async fn admin_actions_work() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     let user = borya.user();
-    let games = anya.add_channel("игры").await.unwrap();
+    let games = anya.add_channel("игры", ChannelKind::Text).await.unwrap();
     eventually("the channel", || async {
         borya.channels().await.unwrap().len() == 2
     })
@@ -374,6 +469,74 @@ async fn peers_meet_through_a_relay_only() {
     })
     .await;
     assert!(!anya.peers().await.unwrap()[0].direct);
+}
+
+/// A relay that starts at this address again after it was stopped.
+async fn relay_at(address: std::net::SocketAddr) -> (Server, RelayMap, RelayUrl) {
+    let (_, server_config) = self_signed_tls_certs_and_config();
+    let listener = std::net::TcpListener::bind(address).unwrap();
+    let cert = CertConfig::Manual { server_config };
+    let tls = TlsConfig::from_https_listener(listener, cert).unwrap();
+    let url: RelayUrl = format!("https://{}", tls.https_bind_addr).parse().unwrap();
+    let mut relay = RelayConfig::new((std::net::Ipv4Addr::LOCALHOST, 0));
+    relay.tls = Some(tls);
+    relay.relay_urls = Some(RelayUrls::new([url.clone()]).unwrap());
+    let mut config = ServerConfig::default();
+    config.relay = Some(relay);
+    let server = Server::spawn(config).await.unwrap();
+    (server, RelayMap::from(url.clone()), url)
+}
+
+/// The router was off for so long that the next attempt is an hour away.
+#[tokio::test(flavor = "multi_thread")]
+async fn friends_meet_as_soon_as_the_internet_is_back() {
+    let (server, map, url) = relay_at(([127, 0, 0, 1], 0).into()).await;
+    let address = server.https_addr().unwrap();
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let config = |home: &Home, known: Vec<EndpointAddr>| {
+        let mut config = home.config(&[]);
+        config.net.network = Network::OnlyRelay(map.clone());
+        config.net.known = known;
+        config.net.patience = Duration::from_millis(500);
+        config.net.backoff = [Duration::from_secs(3_600); 5];
+        config
+    };
+    let at_relay = |id| vec![EndpointAddr::new(id).with_relay_url(url.clone())];
+    let anya = Core::create(config(&at_anya, vec![]), "Друзья", "Аня");
+    let anya = anya.await.unwrap();
+    let to_anya = at_relay(anya.node().addr().id);
+    let mut patient = config(&at_borya, to_anya.clone());
+    patient.net.patience = Duration::from_secs(10);
+    let link = anya.invite().await.unwrap();
+    let borya = Core::join(patient, &link, "Боря").await.unwrap();
+    let to_borya = at_relay(borya.node().addr().id);
+    borya.stop().await;
+    anya.stop().await;
+
+    server.shutdown().await.unwrap();
+    // Turns everyone away at once. Windows alone would let them wait.
+    let closed = tokio::net::TcpListener::bind(address).await.unwrap();
+    let closed = tokio::spawn(async move { while closed.accept().await.is_ok() {} });
+    let anya = Core::open(config(&at_anya, to_borya))
+        .await
+        .unwrap()
+        .unwrap();
+    let borya = Core::open(config(&at_borya, to_anya))
+        .await
+        .unwrap()
+        .unwrap();
+    // Longer than an attempt takes.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(anya.peers().await.unwrap().is_empty());
+
+    closed.abort();
+    let _ = closed.await;
+    let _server = relay_at(address).await;
+    // Without a relay at the start, iroh looks for one every 26 seconds.
+    within(Duration::from_secs(40), "the meeting", || async {
+        !anya.peers().await.unwrap().is_empty() && !borya.peers().await.unwrap().is_empty()
+    })
+    .await;
 }
 
 #[test]
@@ -590,4 +753,156 @@ async fn old_history_is_set_aside_and_not_deleted() {
         })
         .unwrap();
     assert!(found, "the old messages are gone");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_mark_survives_a_restart() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    say(&anya, "давно").await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    assert_eq!(anya.group_name().await.unwrap(), "Друзья");
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    let channel = channel(&borya).await;
+    let unread = async |core: &Core| {
+        let unread = core.unread().await.unwrap();
+        unread.get(&channel).copied().unwrap_or_default().messages
+    };
+    assert_eq!(
+        unread(&borya).await,
+        0,
+        "what was here before us is not news"
+    );
+
+    say(&anya, "раз").await;
+    eventually("the message arrives", || async {
+        unread(&borya).await == 1
+    })
+    .await;
+    assert_eq!(unread(&anya).await, 0, "our own message is not news");
+    borya.mark_read(channel).await.unwrap();
+    assert_eq!(unread(&borya).await, 0);
+    borya.stop().await;
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(unread(&borya).await, 0);
+    let last = messages(&borya).await.pop().unwrap();
+    let found = borya.message(last.id).await.unwrap();
+    assert_eq!(found, Some((channel, last)));
+}
+
+/// The next notice about a message, if there is one soon.
+async fn notice(events: &mut Receiver<CoreEvent>) -> Option<Notice> {
+    let next = async {
+        loop {
+            if let CoreEvent::Notice(notice) = events.recv().await.unwrap() {
+                return *notice;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(1), next)
+        .await
+        .ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notices_tell_who_is_called() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let channel = channel(&anya).await;
+    let mut events = borya.subscribe();
+    // Anya has to learn the name before she can call it.
+    eventually("the name", async || {
+        let people = anya.people().await.unwrap();
+        people.iter().any(|person| person.name == "Боря")
+    })
+    .await;
+
+    say(&anya, "всем привет").await;
+    let first = notice(&mut events).await.unwrap();
+    assert_eq!(first.message.text.as_deref(), Some("всем привет"));
+    assert!(!first.mentions_me);
+    anya.edit(first.message.id, "всем приветы").await.unwrap();
+    assert_eq!(notice(&mut events).await, None, "a correction is not news");
+
+    borya.mute(channel, true).await.unwrap();
+    assert!(borya.channels().await.unwrap()[0].muted);
+    let own = borya.send(channel, "сам пишу", None).await.unwrap();
+    eventually("the question", async || {
+        anya.message(own).await.unwrap().is_some()
+    })
+    .await;
+    say(&anya, "шум").await;
+    anya.send(channel, "@Боря, ау", None).await.unwrap();
+    let called = notice(&mut events).await.unwrap();
+    assert_eq!(called.message.text.as_deref(), Some("@Боря, ау"));
+    assert!(called.mentions_me);
+    anya.send(channel, "отвечаю", Some(own)).await.unwrap();
+    let answer = notice(&mut events).await.unwrap();
+    assert_eq!(answer.message.mentions, [borya.user()]);
+    let unread = borya.unread().await.unwrap()[&channel];
+    assert_eq!((unread.messages, unread.mentions), (4, 2));
+
+    let id = called.message.id;
+    borya.react(id, "👀", true).await.unwrap();
+    eventually("the reaction", async || {
+        let (_, message) = anya.message(id).await.unwrap().unwrap();
+        message.reactions.iter().any(|r| r.by == [borya.user()])
+    })
+    .await;
+    borya.react(id, "👀", false).await.unwrap();
+
+    let found = borya.search("ау бор", None, None, 10).await.unwrap();
+    assert_eq!(found, [(channel, called.message)]);
+}
+
+async fn avatar(core: &Core, name: &str) -> Option<Vec<u8>> {
+    let people = core.people().await.unwrap();
+    let person = people.into_iter().find(|person| person.name == name)?;
+    core.picture(person.avatar?).await.unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn avatar_reaches_everyone_and_survives_its_owner_leaving() {
+    let (at_borya, at_vasya) = (Home::new(), Home::new());
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let picture = vec![7; MAX_AVATAR_BYTES];
+    borya.set_avatar(Some(picture.clone())).await.unwrap();
+    assert_eq!(avatar(&borya, "Боря").await, Some(picture.clone()));
+    eventually("the avatar", || async {
+        avatar(&anya, "Боря").await.as_ref() == Some(&picture)
+    })
+    .await;
+    borya.stop().await;
+
+    // Vasya has never met Borya and gets the picture from Anya.
+    let vasya = at_vasya.join(&anya, "Вася").await;
+    eventually("the avatar of someone offline", || async {
+        avatar(&vasya, "Боря").await.as_ref() == Some(&picture)
+    })
+    .await;
+    vasya.stop().await;
+    let vasya = at_vasya.open(&[]).await;
+    assert_eq!(avatar(&vasya, "Боря").await, Some(picture));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn avatar_can_be_replaced_and_taken_back() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let large = vec![0; MAX_AVATAR_BYTES + 1];
+    let refused = anya.set_avatar(Some(large)).await;
+    assert!(matches!(refused, Err(CoreError::PictureTooLarge)));
+    let first = BlobHash::of(b"first");
+    anya.set_avatar(Some(b"first".to_vec())).await.unwrap();
+    anya.set_avatar(Some(b"second".to_vec())).await.unwrap();
+    assert_eq!(avatar(&anya, "Аня").await, Some(b"second".to_vec()));
+    anya.stop().await;
+    let anya = home.open(&[]).await;
+    assert_eq!(anya.picture(first).await.unwrap(), None, "it is not needed");
+    assert_eq!(avatar(&anya, "Аня").await, Some(b"second".to_vec()));
+    anya.set_avatar(None).await.unwrap();
+    assert_eq!(anya.people().await.unwrap()[0].avatar, None);
+    assert_eq!(anya.people().await.unwrap()[0].name, "Аня");
 }

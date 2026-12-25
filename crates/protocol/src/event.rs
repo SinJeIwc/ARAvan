@@ -2,14 +2,15 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::body::{Body, BodyError};
+use crate::body::{Body, BodyError, Sealed, is_erasable};
 use crate::hlc::Hlc;
-use crate::ids::{ChannelId, DeviceId, EventId, GroupId, UserId};
+use crate::ids::{BodyHash, ChannelId, DeviceId, EventId, GroupId, UserId};
 use crate::keys::{DOMAIN_EVENT, DeviceKey, Signature, verify_sig};
 
 pub const EVENT_SCHEMA_V: u16 = 1;
 /// Limit on the encoded [`EventContent`].
-pub const MAX_EVENT_BYTES: usize = 64 * 1024;
+pub const MAX_CONTENT_BYTES: usize = 4 * 1024;
+pub const MAX_BODY_BYTES: usize = 64 * 1024;
 pub const MAX_KIND_BYTES: usize = 64;
 
 /// The order of events, the same for every peer.
@@ -17,7 +18,7 @@ pub type OrderKey = (Hlc, EventId);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum EventError {
-    #[error("the event is larger than {MAX_EVENT_BYTES} bytes")]
+    #[error("the event is larger than the protocol allows")]
     TooLarge,
     #[error("the signature does not match")]
     BadSignature,
@@ -25,12 +26,16 @@ pub enum EventError {
     Malformed,
     #[error("the event names another device than the one that signed it")]
     DeviceMismatch,
+    #[error("the body is not the one that was signed")]
+    BodyMismatch,
+    #[error("the body is missing, but events of this type are never erased")]
+    BodyMissing,
     #[error("the event type name is longer than {MAX_KIND_BYTES} bytes")]
     KindTooLong,
 }
 
-/// What the author says. The body stays encoded, so events of a kind unknown
-/// to this version can still be stored and passed on.
+/// What the author signs. The body is only named by its hash: a deleted text can
+/// be erased, and the signature and the log still hold.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct EventContent {
     pub v: u16,
@@ -43,8 +48,10 @@ pub struct EventContent {
     pub prev: Option<EventId>,
     pub hlc: Hlc,
     pub channel: Option<ChannelId>,
+    /// See [`Sealed::target`].
+    pub target: Option<EventId>,
     pub kind: String,
-    pub body: Vec<u8>,
+    pub body: BodyHash,
 }
 
 /// The last event of a log.
@@ -63,6 +70,8 @@ pub struct SignedEvent {
     pub sig: Signature,
     /// Encoded [`EventContent`], kept byte for byte: the id is its hash.
     pub content: Vec<u8>,
+    /// [`Sealed::bytes`], or `None` if they were erased.
+    pub body: Option<Vec<u8>>,
 }
 
 /// An event whose signature and envelope are valid. Whether its author may
@@ -83,10 +92,9 @@ impl EventContent {
         last: Option<Head>,
         hlc: Hlc,
         channel: Option<ChannelId>,
-        body: &Body,
-    ) -> Result<EventContent, BodyError> {
-        let (kind, body) = body.encode()?;
-        Ok(EventContent {
+        body: &Sealed,
+    ) -> EventContent {
+        EventContent {
             v: EVENT_SCHEMA_V,
             group,
             author,
@@ -95,9 +103,10 @@ impl EventContent {
             prev: last.map(|head| head.id),
             hlc,
             channel,
-            kind: kind.into(),
-            body,
-        })
+            target: body.target,
+            kind: body.kind.into(),
+            body: BodyHash::of(&body.bytes),
+        }
     }
 
     fn check(&self) -> Result<(), EventError> {
@@ -112,25 +121,34 @@ impl EventContent {
 }
 
 impl SignedEvent {
-    pub fn sign(content: &EventContent, key: &DeviceKey) -> Result<SignedEvent, EventError> {
+    /// `body` is what the content was made from.
+    pub fn sign(
+        content: &EventContent,
+        body: Vec<u8>,
+        key: &DeviceKey,
+    ) -> Result<SignedEvent, EventError> {
         if content.device != key.id() {
             return Err(EventError::DeviceMismatch);
         }
         content.check()?;
         let bytes = postcard::to_stdvec(content).expect("event content always encodes");
-        if bytes.len() > MAX_EVENT_BYTES {
+        if bytes.len() > MAX_CONTENT_BYTES || body.len() > MAX_BODY_BYTES {
             return Err(EventError::TooLarge);
         }
-        Ok(SignedEvent::sign_raw(bytes, key))
+        if BodyHash::of(&body) != content.body {
+            return Err(EventError::BodyMismatch);
+        }
+        Ok(SignedEvent::sign_raw(bytes, body, key))
     }
 
     /// Signs any bytes, valid or not.
-    pub(crate) fn sign_raw(content: Vec<u8>, key: &DeviceKey) -> SignedEvent {
+    pub(crate) fn sign_raw(content: Vec<u8>, body: Vec<u8>, key: &DeviceKey) -> SignedEvent {
         let sig = key.sign(DOMAIN_EVENT, &content_id(&content).0);
         SignedEvent {
             device: key.id(),
             sig,
             content,
+            body: Some(body),
         }
     }
 
@@ -153,9 +171,10 @@ impl SignedEvent {
         })
     }
 
-    /// Size and signature are checked before the content is decoded.
+    /// Sizes and the signature are checked before the content is decoded.
     pub fn verify(&self) -> Result<VerifiedEvent, EventError> {
-        if self.content.len() > MAX_EVENT_BYTES {
+        let body_len = self.body.as_ref().map_or(0, Vec::len);
+        if self.content.len() > MAX_CONTENT_BYTES || body_len > MAX_BODY_BYTES {
             return Err(EventError::TooLarge);
         }
         let id = content_id(&self.content);
@@ -168,6 +187,13 @@ impl SignedEvent {
             return Err(EventError::DeviceMismatch);
         }
         content.check()?;
+        match &self.body {
+            Some(body) if BodyHash::of(body) != content.body => {
+                return Err(EventError::BodyMismatch);
+            }
+            None if !is_erasable(&content.kind) => return Err(EventError::BodyMissing),
+            _ => {}
+        }
         Ok(VerifiedEvent {
             id,
             content,
@@ -188,9 +214,17 @@ impl VerifiedEvent {
         }
     }
 
+    /// A text that makes no sense counts as erased. Those who have erased it
+    /// cannot know, and everyone has to come to the same conclusion.
     pub fn body(&self) -> Result<Body, BodyError> {
-        let EventContent { v, kind, body, .. } = &self.content;
-        Body::decode(kind, *v, body)
+        let EventContent {
+            v, kind, target, ..
+        } = &self.content;
+        let open = |bytes| Body::open(kind, *v, *target, bytes);
+        match open(self.raw.body.as_deref()) {
+            Err(_) if is_erasable(kind) => open(None),
+            body => body,
+        }
     }
 }
 
@@ -202,6 +236,8 @@ fn content_id(content: &[u8]) -> EventId {
 mod tests {
     use super::*;
     use crate::{GroupId, UserKey};
+
+    const BODY: [u8; 3] = [1, 2, 3];
 
     fn keys() -> (UserKey, DeviceKey) {
         (UserKey::from_seed([1; 32]), DeviceKey::from_seed([2; 32]))
@@ -217,8 +253,9 @@ mod tests {
             prev: None,
             hlc: Hlc { ms: 1, c: 0 },
             channel: None,
+            target: None,
             kind: "message.create".into(),
-            body: vec![1, 2, 3],
+            body: BodyHash::of(&BODY),
         }
     }
 
@@ -226,7 +263,7 @@ mod tests {
     fn signed_event_round_trips_through_bytes() {
         let (user, dev) = keys();
         let c = sample(&user, &dev);
-        let s = SignedEvent::sign(&c, &dev).unwrap();
+        let s = SignedEvent::sign(&c, BODY.into(), &dev).unwrap();
         let v = SignedEvent::from_bytes(&s.to_bytes())
             .unwrap()
             .verify()
@@ -240,36 +277,89 @@ mod tests {
     #[test]
     fn tampered_content_fails_signature() {
         let (user, dev) = keys();
-        let mut s = SignedEvent::sign(&sample(&user, &dev), &dev).unwrap();
+        let mut s = SignedEvent::sign(&sample(&user, &dev), BODY.into(), &dev).unwrap();
         s.content[5] ^= 1;
         assert_eq!(s.verify().unwrap_err(), EventError::BadSignature);
     }
 
     #[test]
-    fn oversized_content_is_rejected_before_signature_check() {
-        let s = SignedEvent {
+    fn oversized_event_is_rejected_before_signature_check() {
+        let small = SignedEvent {
             device: DeviceKey::from_seed([2; 32]).id(),
             sig: Signature::from_bytes(&[0; 64]),
-            content: vec![0; MAX_EVENT_BYTES + 1],
+            content: vec![0; MAX_CONTENT_BYTES],
+            body: Some(vec![0; MAX_BODY_BYTES]),
         };
-        assert_eq!(s.verify().unwrap_err(), EventError::TooLarge);
+        assert_eq!(small.verify().unwrap_err(), EventError::BadSignature);
+        let mut content = small.clone();
+        content.content.push(0);
+        assert_eq!(content.verify().unwrap_err(), EventError::TooLarge);
+        let mut body = small;
+        body.body.as_mut().unwrap().push(0);
+        assert_eq!(body.verify().unwrap_err(), EventError::TooLarge);
     }
 
     #[test]
-    fn sign_refuses_oversized_content() {
+    fn sign_refuses_an_oversized_body() {
         let (user, dev) = keys();
         let mut c = sample(&user, &dev);
-        c.body = vec![0; MAX_EVENT_BYTES];
-        assert_eq!(
-            SignedEvent::sign(&c, &dev).unwrap_err(),
-            EventError::TooLarge
-        );
+        for (len, expected) in [
+            (MAX_BODY_BYTES, None),
+            (MAX_BODY_BYTES + 1, Some(EventError::TooLarge)),
+        ] {
+            let body = vec![0; len];
+            c.body = BodyHash::of(&body);
+            assert_eq!(SignedEvent::sign(&c, body, &dev).err(), expected);
+        }
+    }
+
+    #[test]
+    fn other_body_than_the_signed_one_is_refused() {
+        let (user, dev) = keys();
+        let c = sample(&user, &dev);
+        let signed = SignedEvent::sign(&c, vec![1, 2], &dev);
+        assert_eq!(signed.unwrap_err(), EventError::BodyMismatch);
+        let mut event = SignedEvent::sign(&c, BODY.into(), &dev).unwrap();
+        event.body = Some(vec![1, 2]);
+        assert_eq!(event.verify().unwrap_err(), EventError::BodyMismatch);
+    }
+
+    /// The text is gone, but the event is still the same link of the log.
+    #[test]
+    fn erased_message_is_still_valid() {
+        let (user, dev) = keys();
+        for (kind, erasable) in [
+            ("message.create", true),
+            ("message.edit", true),
+            ("poll.create", true),
+            ("message.delete", false),
+            ("member.add", false),
+            ("invite.revoke", false),
+            ("profile.update", false),
+        ] {
+            let mut c = sample(&user, &dev);
+            c.kind = kind.into();
+            let whole = SignedEvent::sign(&c, BODY.into(), &dev).unwrap();
+            let id = whole.verify().unwrap().id;
+            let erased = SignedEvent {
+                body: None,
+                ..whole
+            };
+            let expected = if erasable {
+                Ok(id)
+            } else {
+                Err(EventError::BodyMissing)
+            };
+            assert_eq!(erased.verify().map(|event| event.id), expected, "{kind}");
+            let bytes = erased.to_bytes();
+            assert_eq!(SignedEvent::from_bytes(&bytes).unwrap(), erased);
+        }
     }
 
     #[test]
     fn signed_garbage_is_malformed() {
         let (_, dev) = keys();
-        let s = SignedEvent::sign_raw(vec![0xFF; 20], &dev);
+        let s = SignedEvent::sign_raw(vec![0xFF; 20], vec![], &dev);
         assert_eq!(s.verify().unwrap_err(), EventError::Malformed);
     }
 
@@ -278,10 +368,10 @@ mod tests {
         let (user, dev) = keys();
         let c = sample(&user, &DeviceKey::from_seed([3; 32]));
         assert_eq!(
-            SignedEvent::sign(&c, &dev).unwrap_err(),
+            SignedEvent::sign(&c, BODY.into(), &dev).unwrap_err(),
             EventError::DeviceMismatch
         );
-        let forged = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), &dev);
+        let forged = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), BODY.into(), &dev);
         assert_eq!(forged.verify().unwrap_err(), EventError::DeviceMismatch);
     }
 
@@ -290,9 +380,14 @@ mod tests {
         let (user, dev) = keys();
         let mut c = sample(&user, &dev);
         c.kind = "k".repeat(MAX_KIND_BYTES);
-        assert!(SignedEvent::sign(&c, &dev).unwrap().verify().is_ok());
+        assert!(
+            SignedEvent::sign(&c, BODY.into(), &dev)
+                .unwrap()
+                .verify()
+                .is_ok()
+        );
         c.kind.push('k');
-        let s = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), &dev);
+        let s = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), BODY.into(), &dev);
         assert_eq!(s.verify().unwrap_err(), EventError::KindTooLong);
     }
 
@@ -312,9 +407,13 @@ mod tests {
                 prev,
                 ..sample(&user, &dev)
             };
-            let raw = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), &dev);
+            let raw = SignedEvent::sign_raw(postcard::to_stdvec(&c).unwrap(), BODY.into(), &dev);
             assert_eq!(raw.verify().is_ok(), ok, "{seq} {prev:?}");
-            assert_eq!(SignedEvent::sign(&c, &dev).is_ok(), ok, "{seq} {prev:?}");
+            assert_eq!(
+                SignedEvent::sign(&c, BODY.into(), &dev).is_ok(),
+                ok,
+                "{seq} {prev:?}"
+            );
         }
     }
 
@@ -325,7 +424,7 @@ mod tests {
         let c = sample(&user, &dev);
         let mut bytes = postcard::to_stdvec(&c).unwrap();
         bytes.extend([1, 2, 3]);
-        let event = SignedEvent::sign_raw(bytes, &dev);
+        let event = SignedEvent::sign_raw(bytes, BODY.into(), &dev);
         assert_eq!(event.verify().unwrap().content, c);
     }
 
@@ -345,7 +444,10 @@ mod tests {
                 hlc: Hlc { ms, c: 0 },
                 ..sample(&user, &dev)
             };
-            SignedEvent::sign(&c, &dev).unwrap().verify().unwrap()
+            SignedEvent::sign(&c, BODY.into(), &dev)
+                .unwrap()
+                .verify()
+                .unwrap()
         };
         let (e1, e2, e3) = (event(1, 5), event(2, 5), event(3, 6));
         let mut v = [e3.clone(), e2.clone(), e1.clone()];

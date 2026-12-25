@@ -11,6 +11,8 @@ fn command(dir: &Path, args: &[&str]) -> Command {
     command
         .args(["--local", "--data-dir"])
         .arg(dir)
+        .arg("--save-to")
+        .arg(dir.join("saved"))
         .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -106,6 +108,14 @@ fn two_profiles_chat() {
     borya.wait_for("Аня: напрямую");
     borya.enter("/invite");
     borya.wait_for("только админ");
+    borya.enter("/find ТЕБ");
+    borya.wait_for("Аня: и тебе");
+    borya.enter("/find собака");
+    borya.wait_for("Ничего не нашлось");
+    borya.enter("секрет");
+    anya.wait_for("Боря: секрет");
+    borya.enter("/delete");
+    anya.wait_for("Боря: сообщение удалено");
     borya.enter("/что-то");
     borya.wait_for("/quit");
     borya.quit();
@@ -115,6 +125,127 @@ fn two_profiles_chat() {
     again.wait_for("Боря: привет");
     again.wait_for("Аня: и тебе");
     again.quit();
+}
+
+#[test]
+fn files_go_between_friends() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+
+    let (recipe, game) = (
+        at_anya.path().join("мой рецепт.txt"),
+        at_anya.path().join("игра.exe"),
+    );
+    std::fs::write(&recipe, "яйца и мука").unwrap();
+    std::fs::write(&game, b"MZ and so on").unwrap();
+    // Dragging a file into a terminal puts quotes around its name.
+    anya.enter(&format!("/file \"{}\"", recipe.display()));
+    borya.wait_for("[1] мой рецепт.txt, 20 Б");
+    borya.enter("/save 1");
+    let saved = borya.wait_for("Сохранено: ").replace("Сохранено: ", "");
+    assert_eq!(
+        std::fs::read_to_string(saved.trim()).unwrap(),
+        "яйца и мука"
+    );
+
+    anya.enter(&format!("/file {}", game.display()));
+    borya.wait_for("[2] игра.exe, 12 Б, это программа");
+    borya.enter("/check 2");
+    borya.wait_for("ещё не скачан");
+    borya.enter("/save 2");
+    borya.wait_for("Скачиваю");
+    let saved = borya.wait_for("Сохранено: ").replace("Сохранено: ", "");
+    assert_eq!(std::fs::read(saved.trim()).unwrap(), b"MZ and so on");
+    borya.enter("/check 2");
+    borya.wait_for("https://www.virustotal.com/gui/file/");
+    borya.enter("/save 3");
+    borya.wait_for("Такого файла нет");
+    anya.enter("/file нет такого.txt");
+    anya.wait_for("нет такого.txt");
+    anya.enter("/block 2");
+    anya.wait_for("Файл заблокирован");
+    borya.wait_for("Админ заблокировал «игра.exe». Если ты его сохранил");
+    borya.enter("/save 2");
+    borya.wait_for("Админ заблокировал этот файл");
+    borya.quit();
+    anya.quit();
+}
+
+#[test]
+fn friends_meet_in_a_voice_room() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/join");
+    anya.wait_for("Голосовых комнат пока нет");
+    anya.enter("/room болталка");
+    anya.wait_for("Комната «болталка» создана");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+
+    // There is only one, so the name is not needed.
+    borya.enter("/join");
+    borya.wait_for("Ты в «болталка»");
+    anya.wait_for("Боря теперь в «болталка»");
+    anya.enter("/join нет такой");
+    anya.wait_for("Такой комнаты нет");
+    anya.enter("/join БОЛТ");
+    anya.wait_for("Ты в «болталка»");
+    borya.wait_for("Аня теперь в «болталка»");
+    borya.enter("/mute");
+    borya.wait_for("Тебя не слышно");
+    anya.enter("/rooms");
+    anya.wait_for("болталка: Аня, Боря (без микрофона)");
+    borya.enter("/deaf");
+    borya.wait_for("Ты никого не слышишь");
+    anya.enter("/rooms");
+    anya.wait_for("Боря (не слушает)");
+    borya.enter("/deaf");
+    borya.wait_for("Ты снова слышишь");
+    borya.enter("/mute");
+    borya.wait_for("Тебя снова слышно");
+    anya.enter("/rooms");
+    anya.wait_for("болталка: Аня, Боря");
+
+    anya.enter("/volume Боря 50");
+    anya.wait_for("Громкость Боря: 50%");
+    anya.enter("/volume Боря громко");
+    anya.wait_for("Напиши имя и число");
+    anya.enter("/sound");
+    anya.wait_for("Микрофон: как в системе");
+    anya.enter("/sound music");
+    anya.wait_for("Чистый звук включён");
+    anya.enter("/sound speakers 0");
+    anya.wait_for("Готово");
+    anya.enter("/sound mic 5");
+    anya.wait_for("Такого микрофона нет");
+
+    // Nothing is really shown: that would be the screen of whoever runs this.
+    anya.enter("/show");
+    anya.wait_for("Напиши номер");
+    anya.enter("/show 1000000");
+    anya.wait_for("Такого экрана нет");
+    anya.enter("/stop");
+    anya.wait_for("Ты ничего не показываешь");
+    borya.enter("/watch Аня");
+    borya.wait_for("Аня ничего не показывает");
+    borya.enter("/watch Кеша");
+    borya.wait_for("Такого человека нет");
+
+    borya.enter("/leave");
+    borya.wait_for("Ты больше не в комнате");
+    anya.wait_for("Боря больше не в «болталка»");
+    borya.quit();
+    anya.quit();
 }
 
 #[test]
@@ -181,4 +312,41 @@ fn phrase_is_not_an_argument() {
     let output = run(dir.path(), &["recover", link, "abandon", "ability"], "");
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
+}
+#[test]
+fn invite_can_be_cancelled() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invites");
+    anya.wait_for("Открытых приглашений нет");
+    let mut invites = vec![];
+    for _ in 0..3 {
+        anya.enter("/invite");
+        invites.push(link(&anya.wait_for("aravan://join/")));
+    }
+    anya.enter("/invites");
+    anya.wait_for("3. ");
+    anya.enter("/cancel 1");
+    anya.wait_for("отменено");
+    // The second one is the first now.
+    anya.enter(&format!("/cancel {}", invites[2]));
+    anya.wait_for("отменено");
+    anya.enter("/cancel 2");
+    anya.wait_for("Такого приглашения нет");
+    anya.enter("/cancel aravan://join/мусор");
+    anya.wait_for("Ссылка не подходит");
+
+    let join = |invite: &str| {
+        let args = ["--known", &address, "join", invite, "--name", "Боря"];
+        let output = run(at_borya.path(), &args, "/quit\n");
+        String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr)
+    };
+    for cancelled in [&invites[0], &invites[2]] {
+        let answer = join(cancelled);
+        assert!(answer.contains("отменили"), "{answer}");
+    }
+    let answer = join(&invites[1]);
+    assert!(answer.contains("Ты в группе"), "{answer}");
 }

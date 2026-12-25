@@ -1,0 +1,367 @@
+//! What deserves attention: unread messages, mentions, muted channels.
+
+use std::collections::HashMap;
+
+use aravan_protocol::{ChannelId, EventId, MAX_MENTIONS, UserId};
+use rusqlite::params;
+
+use crate::journal::{Journal, JournalError};
+use crate::store::{Store, StoreError, Stored};
+use crate::view::{Message, Person};
+
+/// What has come to a channel since it was read.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Unread {
+    pub messages: usize,
+    /// How many of them mention us or answer us.
+    pub mentions: usize,
+}
+
+/// A message to show even if the window is closed.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Notice {
+    pub channel: ChannelId,
+    pub message: Message,
+    pub mentions_me: bool,
+}
+
+/// Whoever comes back after a week does not want hundreds of notices at once.
+/// The counters will tell about those messages.
+const FRESH_MS: u64 = 2 * 60 * 1000;
+
+impl Store {
+    /// Messages of others that came to a channel after it was read, or after it
+    /// was created if nobody has opened it.
+    fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<Unread, StoreError> {
+        let mark = "SELECT COALESCE((SELECT seen FROM reads WHERE channel = ?1),
+                                    (SELECT rowid FROM events WHERE id = ?1), 0)";
+        let channel = &channel.0.0[..];
+        let mut query = self.db.prepare_cached(mark)?;
+        let seen: i64 = query.query_row([channel], |row| row.get(0))?;
+        let count = |sql: &str| -> Result<usize, StoreError> {
+            let accepted = Stored::Accepted as i64;
+            let mut query = self.db.prepare_cached(sql)?;
+            let count: i64 = query
+                .query_row(params![seen, channel, accepted, &me.0[..]], |row| {
+                    row.get(0)
+                })?;
+            Ok(usize::try_from(count).unwrap_or(usize::MAX))
+        };
+        let messages = count(
+            "SELECT COUNT(*) FROM events AS message
+             WHERE channel = ?2 AND rowid > ?1 AND kind = 'message.create'
+             AND status = ?3 AND author <> ?4 AND NOT EXISTS (
+                 SELECT 1 FROM events AS change WHERE change.target = message.id
+                 AND change.kind = 'message.delete' AND change.status = ?3
+             )",
+        )?;
+        // A deleted message mentions nobody, see `Store::describe`.
+        let mentions = count(
+            "SELECT COUNT(*) FROM mentions JOIN events ON events.rowid = mentions.message
+             WHERE mentions.user = ?4 AND mentions.message > ?1
+             AND channel = ?2 AND status = ?3 AND author <> ?4",
+        )?;
+        Ok(Unread { messages, mentions })
+    }
+
+    /// Every message that is in the channel now has been seen.
+    fn mark_read(&self, channel: &ChannelId) -> Result<(), StoreError> {
+        let sql = "INSERT INTO reads (channel, seen)
+                   SELECT channel, rowid FROM events
+                   WHERE channel = ?1 AND kind = 'message.create'
+                   ORDER BY rowid DESC LIMIT 1
+                   ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
+        self.db.prepare_cached(sql)?.execute([&channel.0.0[..]])?;
+        Ok(())
+    }
+
+    fn is_read(&self, channel: &ChannelId, message: &EventId) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM reads, events
+                   WHERE reads.channel = ?1 AND events.id = ?2 AND events.rowid <= reads.seen)";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query.query_row([&channel.0.0[..], &message.0[..]], |row| row.get(0))?)
+    }
+
+    pub(crate) fn is_muted(&self, channel: &ChannelId) -> Result<bool, StoreError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM muted WHERE channel = ?1)";
+        let mut query = self.db.prepare_cached(sql)?;
+        Ok(query.query_row([&channel.0.0[..]], |row| row.get(0))?)
+    }
+
+    fn mute(&self, channel: &ChannelId, muted: bool) -> Result<(), StoreError> {
+        let sql = match muted {
+            true => "INSERT OR IGNORE INTO muted (channel) VALUES (?1)",
+            false => "DELETE FROM muted WHERE channel = ?1",
+        };
+        self.db.execute(sql, [&channel.0.0[..]])?;
+        Ok(())
+    }
+}
+
+impl Journal {
+    /// Channels without news are not here.
+    pub fn unread(&self, me: &UserId) -> Result<HashMap<ChannelId, Unread>, JournalError> {
+        let mut unread = HashMap::new();
+        for channel in self.channels()? {
+            let count = self.store().unread(&channel.id, me)?;
+            if count.messages > 0 {
+                unread.insert(channel.id, count);
+            }
+        }
+        Ok(unread)
+    }
+
+    /// The person has seen everything in this channel.
+    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
+        Ok(self.store().mark_read(channel)?)
+    }
+
+    /// For someone who has just come: what was said before them is not news.
+    pub fn mark_all_read(&self) -> Result<(), JournalError> {
+        for channel in self.channels()? {
+            self.mark_read(&channel.id)?;
+        }
+        Ok(())
+    }
+
+    /// Only mentions are told about in a muted channel. It is a choice of this
+    /// computer, the others do not know.
+    pub fn mute(&self, channel: &ChannelId, muted: bool) -> Result<(), JournalError> {
+        Ok(self.store().mute(channel, muted)?)
+    }
+
+    /// `None` if a message that has just come is not worth a notice.
+    pub fn notice(
+        &self,
+        me: &UserId,
+        message: &EventId,
+        now_ms: u64,
+    ) -> Result<Option<Notice>, JournalError> {
+        let Some((channel, message)) = self.message(message)? else {
+            return Ok(None);
+        };
+        let age = now_ms.saturating_sub(message.at.ms);
+        if message.author == *me || message.text.is_none() || age > FRESH_MS {
+            return Ok(None);
+        }
+        let channels = self.channels()?;
+        let Some(place) = channels.into_iter().find(|other| other.id == channel) else {
+            return Ok(None);
+        };
+        let mentions_me = message.mentions.contains(me);
+        if place.muted && !mentions_me || self.store().is_read(&channel, &message.id)? {
+            return Ok(None);
+        }
+        Ok(Some(Notice {
+            channel,
+            message,
+            mentions_me,
+        }))
+    }
+}
+
+/// Whom the text calls with an `@` and a name. If two people have the same
+/// name, it is both of them.
+pub fn mentioned(text: &str, people: &[Person]) -> Vec<UserId> {
+    let mut found = vec![];
+    for (at, _) in text.match_indices('@') {
+        // Otherwise it is an address of a mailbox.
+        if text[..at].ends_with(char::is_alphanumeric) {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        let called = people
+            .iter()
+            .filter(|person| starts_with_name(rest, &person.name));
+        // Of "Аня" and "Аня Б" the longer one is meant.
+        let longest = called
+            .clone()
+            .map(|person| person.name.chars().count())
+            .max();
+        for person in called.filter(|p| Some(p.name.chars().count()) == longest) {
+            if !found.contains(&person.user) && found.len() < MAX_MENTIONS {
+                found.push(person.user);
+            }
+        }
+    }
+    found
+}
+
+fn starts_with_name(text: &str, name: &str) -> bool {
+    let mut text = text.chars();
+    let same =
+        |(a, b): (char, Option<char>)| b.is_some_and(|b| a.to_lowercase().eq(b.to_lowercase()));
+    let begins = !name.is_empty() && name.chars().map(|a| (a, text.next())).all(same);
+    begins && !text.next().is_some_and(char::is_alphanumeric)
+}
+
+#[cfg(test)]
+mod tests {
+    use aravan_protocol::{Body, ChannelKind, Role};
+
+    use super::*;
+    use crate::testchat::{CHANNEL, Chat, NOW, message};
+
+    fn mention(user: UserId, text: &str) -> Body {
+        Body::MessageCreate {
+            text: text.into(),
+            reply_to: None,
+            mentions: vec![user],
+            attachments: vec![],
+        }
+    }
+
+    fn unread_in(chat: &Chat, channel: ChannelId) -> (usize, usize) {
+        let unread = chat.journal.unread(&chat.anya.user.id()).unwrap();
+        let unread = unread.get(&channel).copied().unwrap_or_default();
+        (unread.messages, unread.mentions)
+    }
+
+    fn games(chat: &mut Chat) -> ChannelId {
+        let (name, kind) = ("игры".into(), ChannelKind::Text);
+        ChannelId(chat.emit(true, None, Body::ChannelCreate { name, kind }))
+    }
+
+    #[test]
+    fn mentions_are_counted_until_read() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let (anya, borya) = (chat.anya.user.id(), chat.borya.user.id());
+        chat.emit(false, Some(games), mention(anya, "@Аня, ты где?"));
+        chat.emit(false, Some(games), mention(borya, "это я себе"));
+        chat.emit(true, Some(games), mention(anya, "а это она себе"));
+        let gone = chat.emit(false, Some(games), mention(anya, "@Аня"));
+        assert_eq!(unread_in(&chat, games), (3, 2));
+        chat.emit(false, Some(games), Body::MessageDelete { target: gone });
+        assert_eq!(unread_in(&chat, games), (2, 1));
+        chat.journal.mark_read(&games).unwrap();
+        assert_eq!(unread_in(&chat, games), (0, 0));
+        chat.emit(false, Some(games), mention(anya, "@Аня!"));
+        assert_eq!(unread_in(&chat, games), (1, 1));
+    }
+
+    #[test]
+    fn notice_is_for_fresh_messages_of_others() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let me = chat.anya.user.id();
+        let notice = |chat: &Chat, id, now_ms| chat.journal.notice(&me, &id, now_ms).unwrap();
+        let said = chat.emit(false, Some(games), message("привет"));
+        let shown = notice(&chat, said, chat.now).unwrap();
+        assert_eq!((shown.channel, shown.mentions_me), (games, false));
+        assert_eq!(shown.message.text.as_deref(), Some("привет"));
+        assert!(notice(&chat, said, chat.now + FRESH_MS).is_some());
+        assert_eq!(notice(&chat, said, chat.now + FRESH_MS + 1), None);
+
+        let own = chat.emit(true, Some(games), message("своё"));
+        assert_eq!(notice(&chat, own, chat.now), None);
+        let deleted = chat.emit(false, Some(games), message("ой"));
+        chat.emit(false, Some(games), Body::MessageDelete { target: deleted });
+        assert_eq!(notice(&chat, deleted, chat.now), None);
+        let read = chat.emit(false, Some(games), message("вижу"));
+        chat.journal.mark_read(&games).unwrap();
+        assert_eq!(notice(&chat, read, chat.now), None);
+        // There is no such channel, so there is nothing to open.
+        let lost = chat.emit(false, Some(CHANNEL), message("ау"));
+        assert_eq!(notice(&chat, lost, chat.now), None);
+        assert_eq!(notice(&chat, games.0, NOW), None);
+    }
+
+    #[test]
+    fn muted_channel_tells_only_about_mentions() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let me = chat.anya.user.id();
+        let notice = |chat: &Chat, id| chat.journal.notice(&me, &id, chat.now).unwrap();
+        let is_muted = |chat: &Chat| chat.journal.channels().unwrap()[0].muted;
+        assert!(!is_muted(&chat));
+        chat.journal.mute(&games, true).unwrap();
+        chat.journal.mute(&games, true).unwrap();
+        assert!(is_muted(&chat));
+        let said = chat.emit(false, Some(games), message("шум"));
+        assert_eq!(notice(&chat, said), None);
+        assert_eq!(unread_in(&chat, games), (1, 0));
+        let called = chat.emit(false, Some(games), mention(me, "@Аня"));
+        assert!(notice(&chat, called).unwrap().mentions_me);
+        chat.journal.mute(&games, false).unwrap();
+        assert!(!is_muted(&chat));
+        assert!(notice(&chat, said).is_some());
+    }
+
+    #[test]
+    fn names_after_the_sign_are_mentions() {
+        let person = |n: u8, name: &str| Person {
+            user: UserId([n; 32]),
+            name: name.into(),
+            avatar: None,
+            role: Role::Member,
+            suspended: false,
+        };
+        let people = [
+            person(1, "Аня"),
+            person(2, "Аня Б"),
+            person(3, "Боря"),
+            person(4, "боря"),
+        ];
+        for (text, expected) in [
+            ("@Аня привет", vec![1]),
+            ("привет, @аня!", vec![1]),
+            ("@Аня Б, глянь", vec![2]),
+            ("@Аня Батьковна", vec![1]),
+            ("@Анята", vec![]),
+            ("Аня", vec![]),
+            ("pochta@Аня", vec![]),
+            ("(@Боря) и @Аня, @Аня", vec![3, 4, 1]),
+            ("@", vec![]),
+            ("@@Боря", vec![3, 4]),
+        ] {
+            let expected: Vec<_> = expected.iter().map(|n| UserId([*n; 32])).collect();
+            assert_eq!(mentioned(text, &people), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn new_messages_are_unread_until_read() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let unread = |chat: &Chat, channel| unread_in(chat, channel).0;
+        let body = |text: &str| Body::MessageCreate {
+            text: text.into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        };
+        let first = chat.emit(false, Some(games), body("раз"));
+        chat.emit(false, Some(games), body("два"));
+        chat.emit(true, Some(games), body("своё"));
+        assert_eq!(unread(&chat, games), 2);
+        chat.emit(false, Some(games), Body::MessageDelete { target: first });
+        assert_eq!(unread(&chat, games), 1, "a deleted message is not news");
+
+        chat.journal.mark_read(&games).unwrap();
+        assert_eq!(unread(&chat, games), 0);
+        chat.emit(false, Some(games), body("три"));
+        assert_eq!(unread(&chat, games), 1);
+    }
+
+    /// Borya wrote it without a connection, while the others went on talking.
+    #[test]
+    fn message_that_comes_late_is_unread() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let body = Body::MessageCreate {
+            text: "пишу из поезда".into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        };
+        let late = chat
+            .borya
+            .emit(chat.group, Some(games), body.clone(), chat.now + 1);
+        chat.now += 1_000;
+        chat.emit(true, Some(games), body);
+        chat.journal.mark_read(&games).unwrap();
+        chat.give(&[late]);
+        assert_eq!(unread_in(&chat, games), (1, 0));
+    }
+}

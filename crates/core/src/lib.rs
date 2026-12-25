@@ -2,24 +2,50 @@
 #![forbid(unsafe_code)]
 
 mod api;
+pub mod files;
 pub mod identity;
 pub mod journal;
+pub mod local;
 pub mod net;
+pub mod room;
+pub mod screen;
+pub mod search;
 pub mod store;
+#[cfg(test)]
+mod testchat;
+pub mod unread;
 pub mod view;
 
-use aravan_protocol::{DeviceId, EventId, ProtocolVersion, UserId};
+use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
 pub use api::{Config, Core, CoreError, Peer};
+pub use aravan_media::sound;
 
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum CoreEvent {
     /// This message is new, edited or deleted.
     Message(EventId),
+    /// Worth telling the person about, even if they are doing something else.
+    Notice(Box<unread::Notice>),
+    /// More of this file has come: see [`Core::file`].
+    File(BlobHash),
+    /// Files have been deleted here, or others are expected now.
+    Files,
+    /// Files cannot be written. Perhaps the disk is full.
+    FilesFailed(String),
     /// Channels, people or their rights have changed; messages may have
     /// appeared or disappeared with them.
     GroupChanged,
+    /// Someone has entered or left a voice room, or begun to write.
+    Presence,
+    /// We are in a room, but something is wrong with a device. The other one
+    /// works.
+    SoundTrouble(sound::Trouble),
+    /// Someone has begun or stopped to watch our screen.
+    Viewers,
+    /// Our screen is not shown any more: the window has been closed.
+    ScreenEnded,
     PeerConnected(DeviceId),
     PeerDisconnected(DeviceId),
     /// This device does not count us as a member. Perhaps we were removed.

@@ -1,0 +1,22 @@
+[package]
+name = "aravan-ui"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[features]
+# Lets a script click through the window of a debug build and take pictures.
+driver = ["gpui-kit/driver"]
+
+[dependencies]
+aravan-protocol = { path = "../protocol" }
+gpui-kit = "=1.1.0"
+jiff = "1.1"
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+serde_json = "1"
+smallvec = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[dev-dependencies]
+tempfile = "3"
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }

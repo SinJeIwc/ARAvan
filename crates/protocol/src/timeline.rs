@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::body::{Admission, Body, Role, is_control_kind};
 use crate::event::{EventContent, OrderKey, VerifiedEvent};
-use crate::ids::{DeviceId, EventId, GroupId, UserId};
+use crate::ids::{DeviceId, EventId, GroupId, InviteId, UserId};
 use crate::invite::SignedInvite;
 use crate::keys::{DeviceCert, verify_revocation};
 
@@ -58,6 +58,8 @@ pub enum Reject {
     InviteExpired,
     #[error("the invite is already used")]
     InviteUsed,
+    #[error("the invite was revoked")]
+    InviteRevoked,
     #[error("only the author may do this")]
     NotAuthor,
     #[error("the event needs a channel")]
@@ -79,6 +81,15 @@ pub struct Member {
     pub devices: Devices,
 }
 
+/// What has to be judged again after the group has changed.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Rejudge {
+    /// Everything these people have ever written.
+    pub authors: BTreeSet<UserId>,
+    /// Control events.
+    pub events: BTreeSet<EventId>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Timeline {
     group: GroupId,
@@ -87,7 +98,8 @@ pub struct Timeline {
     /// messages still count, and a revoked device stays revoked if they return.
     devices: BTreeMap<UserId, Devices>,
     changes: BTreeMap<UserId, Vec<(OrderKey, Status)>>,
-    used_invites: BTreeSet<[u8; 32]>,
+    used_invites: BTreeSet<InviteId>,
+    revoked_invites: BTreeSet<InviteId>,
     owner_cuts: BTreeMap<(UserId, DeviceId), u64>,
     certified: BTreeSet<(UserId, DeviceId)>,
     verdicts: BTreeMap<EventId, Result<(), Reject>>,
@@ -103,6 +115,7 @@ impl Timeline {
             devices: BTreeMap::new(),
             changes: BTreeMap::new(),
             used_invites: BTreeSet::new(),
+            revoked_invites: BTreeSet::new(),
             owner_cuts: BTreeMap::new(),
             certified: BTreeSet::new(),
             verdicts: BTreeMap::new(),
@@ -120,8 +133,8 @@ impl Timeline {
             let verdict = match event.body() {
                 // A newer schema: not for us to judge.
                 Ok(Body::Unknown) => continue,
+                Ok(Body::Erased) | Err(_) => Err(Reject::BadBody),
                 Ok(body) => timeline.apply(event, body),
-                Err(_) => Err(Reject::BadBody),
             };
             timeline.verdicts.insert(event.id, verdict);
         }
@@ -159,9 +172,27 @@ impl Timeline {
         }
     }
 
+    /// Whether nobody has come in with this invite and nobody has revoked it.
+    pub fn is_invite_open(&self, invite: &InviteId) -> bool {
+        self.require_open(invite).is_ok()
+    }
+
     /// `None` for events that are not control events or were not in `build`.
     pub fn control_verdict(&self, id: &EventId) -> Option<Result<(), Reject>> {
         self.verdicts.get(id).copied()
+    }
+
+    /// Adds everything on which this timeline and an older one may disagree.
+    pub fn compare(&self, old: &Timeline, again: &mut Rejudge) {
+        let authors = self.devices.keys().chain(old.devices.keys());
+        let authors = authors.chain(self.changes.keys()).chain(old.changes.keys());
+        again.authors.extend(authors.filter(|user| {
+            self.devices.get(user) != old.devices.get(user)
+                || self.changes.get(user) != old.changes.get(user)
+        }));
+        let events = self.verdicts.keys().chain(old.verdicts.keys());
+        let changed = |id: &&EventId| self.verdicts.get(id) != old.verdicts.get(id);
+        again.events.extend(events.filter(changed));
     }
 
     /// Finds what counts whatever its place in the order: certificates, and
@@ -336,6 +367,11 @@ impl Timeline {
                 }
                 self.set_member(at, user, Role::Member, suspended);
             }
+            Body::InviteRevoke { invite } => {
+                require_admin(is_admin)?;
+                self.require_open(&invite)?;
+                self.revoked_invites.insert(invite);
+            }
             _ => unreachable!("build passes only control events, the rest is handled above"),
         }
         Ok(())
@@ -362,8 +398,16 @@ impl Timeline {
         if now_ms > invite.expires_ms {
             return Err(Reject::InviteExpired);
         }
-        if self.used_invites.contains(&signed.id()) {
+        self.require_open(&signed.id())
+    }
+
+    /// Fails if the invite is already used or revoked.
+    fn require_open(&self, invite: &InviteId) -> Result<(), Reject> {
+        if self.used_invites.contains(invite) {
             return Err(Reject::InviteUsed);
+        }
+        if self.revoked_invites.contains(invite) {
+            return Err(Reject::InviteRevoked);
         }
         Ok(())
     }

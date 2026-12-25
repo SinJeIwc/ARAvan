@@ -32,13 +32,13 @@ impl WaitingRoom {
             return;
         }
         self.count += 1;
-        self.bytes += event.raw.content.len();
+        self.bytes += size(&event);
         events.insert(event.content.seq, event);
         if events.len() > MAX_WAITING_PER_DEVICE
             && let Some((_, last)) = events.pop_last()
         {
             self.count -= 1;
-            self.bytes -= last.raw.content.len();
+            self.bytes -= size(&last);
         }
         while (self.count > MAX_WAITING || self.bytes > MAX_WAITING_BYTES) && self.order.len() > 1 {
             let oldest = self.order[0];
@@ -54,8 +54,11 @@ impl WaitingRoom {
     pub fn remove(&mut self, log: &(UserId, DeviceId)) {
         for event in self.logs.remove(log).unwrap_or_default().into_values() {
             self.count -= 1;
-            self.bytes -= event.raw.content.len();
+            self.bytes -= size(&event);
         }
         self.order.retain(|other| other != log);
     }
+}
+fn size(event: &VerifiedEvent) -> usize {
+    event.raw.content.len() + event.raw.body.as_ref().map_or(0, Vec::len)
 }

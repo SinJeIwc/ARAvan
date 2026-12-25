@@ -1,6 +1,7 @@
 //! Getting into a group, seen from both sides.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aravan_protocol::{
     Admission, Body, Compat, DeviceCert, DeviceId, JoinRefusal, JoinReply, JoinRequest,
@@ -8,7 +9,7 @@ use aravan_protocol::{
 };
 use iroh::EndpointAddr;
 use iroh::endpoint::{Connection, SendStream};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep, timeout};
 
 use super::hub::{Guest, Hub, close};
 use super::session::{self, FAREWELL, Talk};
@@ -16,6 +17,9 @@ use super::{
     JOIN_ALPN, Node, NodeError, SessionEnd, Stopped, ahead, device_of, endpoint_id, frame,
 };
 use crate::journal::{Journal, JournalError};
+
+/// Between two rounds of asking everyone in the link.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// What gives us the right to come in.
 #[derive(Clone, Debug)]
@@ -158,6 +162,7 @@ async fn decide(
             Reject::BadInvite => Ok(Err(JoinRefusal::BadInvite)),
             Reject::InviteExpired => Ok(Err(JoinRefusal::InviteExpired)),
             Reject::InviteUsed => Ok(Err(JoinRefusal::InviteUsed)),
+            Reject::InviteRevoked => Ok(Err(JoinRefusal::InviteRevoked)),
             // Let in by someone else a moment ago.
             Reject::AlreadyMember => Ok(Ok(())),
             // We may not let anyone in. Others may.
@@ -177,21 +182,36 @@ struct Known {
 // ---------- the one who comes in ----------
 
 impl Node {
-    /// Asks these devices, one after another, to let us in. When it returns,
-    /// the history is here and we can write.
+    /// Asks these devices to let us in. When it returns, the history is here
+    /// and we can write.
+    ///
+    /// A friend who has just started the program cannot be found for some
+    /// seconds, so one round of asking is not enough.
     pub async fn join(
         &self,
         peers: &[DeviceId],
         how: How,
         name: Option<&str>,
     ) -> Result<(), JoinError> {
+        let deadline = Instant::now() + self.hub.config.patience * 2;
+        loop {
+            match self.ask_all(peers, &how).await {
+                Ok(()) => return self.settle_in(&how, name).await,
+                Err(JoinError::Unreachable) if Instant::now() < deadline => sleep(PAUSE).await,
+                Err(end) => return Err(end),
+            }
+        }
+    }
+
+    /// One after another, until one of them lets us in.
+    async fn ask_all(&self, peers: &[DeviceId], how: &How) -> Result<(), JoinError> {
         // The first reason is the one to tell. A wrong clock comes before any
         // refusal: it is what the person can do something about.
         let (mut refused, mut wrong_clock) = (None, None);
         for &peer in peers.iter().filter(|&&peer| peer != self.device()) {
-            let request = self.request(Some(&how)).await?;
+            let request = self.request(Some(how)).await?;
             match self.ask(peer, request, Some(Guest::Host)).await {
-                Ok(()) => return self.settle_in(&how, name).await,
+                Ok(()) => return Ok(()),
                 // Another member may know more.
                 Err(JoinError::Refused(reason)) => refused = refused.or(Some(reason)),
                 // It may be their clock that is wrong.

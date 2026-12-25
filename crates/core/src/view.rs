@@ -1,16 +1,23 @@
 //! What a person sees: channels, people and messages.
 
-use aravan_protocol::{Body, ChannelId, ChannelKind, EventId, Hlc, OrderKey, Role, UserId};
+use std::collections::HashMap;
+
+use aravan_protocol::{
+    BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, InviteId, OrderKey, Role, UserId,
+    VerifiedEvent,
+};
 use rusqlite::params;
 
+use crate::files::Attached;
 use crate::journal::{Journal, JournalError};
-use crate::store::{Stored, pos};
+use crate::store::{RARE, Stored, pos};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub kind: ChannelKind,
+    pub muted: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -18,8 +25,15 @@ pub struct Person {
     pub user: UserId,
     /// Chosen by the person. Two people may have the same one.
     pub name: String,
+    pub avatar: Option<BlobHash>,
     pub role: Role,
     pub suspended: bool,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<UserId>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -31,16 +45,67 @@ pub struct Message {
     pub text: Option<String>,
     pub edited: bool,
     pub reply_to: Option<EventId>,
+    pub files: Vec<Attached>,
+    /// In the order they have appeared.
+    pub reactions: Vec<Reaction>,
+    /// Whom it is for. The author of the message it answers is here too.
+    pub mentions: Vec<UserId>,
+}
+
+impl Message {
+    fn react(&mut self, user: UserId, emoji: &str) {
+        let emoji = clean_line(emoji);
+        match self.reactions.iter_mut().find(|r| r.emoji == emoji) {
+            Some(same) if same.by.contains(&user) => {}
+            Some(same) => same.by.push(user),
+            None if emoji.is_empty() => {}
+            None => self.reactions.push(Reaction {
+                emoji,
+                by: vec![user],
+            }),
+        }
+    }
+
+    fn unreact(&mut self, user: UserId, emoji: &str) {
+        let emoji = clean_line(emoji);
+        for reaction in &mut self.reactions {
+            if reaction.emoji == emoji {
+                reaction.by.retain(|other| *other != user);
+            }
+        }
+        self.reactions.retain(|reaction| !reaction.by.is_empty());
+    }
+}
+
+/// An invite made on this computer that somebody can still come in with.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct OpenInvite {
+    pub id: InviteId,
+    pub issued_ms: u64,
+    pub expires_ms: u64,
 }
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
 
+/// Longer than any position, so it comes after all of them.
+pub(crate) const END: [u8; 45] = [0xFF; 45];
+
 impl Journal {
+    pub fn group_name(&self) -> Result<String, JournalError> {
+        let created =
+            format!("{RARE} AND kind = 'group.create' AND status = ?1 ORDER BY pos LIMIT 1");
+        let found = self.store().select(&created, [ACCEPTED])?;
+        Ok(match found.first().map(|(event, _)| event.body()) {
+            Some(Ok(Body::GroupCreate { name, .. })) => clean_line(&name),
+            _ => String::new(),
+        })
+    }
+
     /// Channels in the order they were created, without the deleted ones.
     pub fn channels(&self) -> Result<Vec<Channel>, JournalError> {
         let mut channels = vec![];
-        let created = "WHERE kind = 'channel.create' AND status = ?1 ORDER BY pos";
-        for (event, _) in self.store().select(created, [ACCEPTED])? {
+        let created = format!("{RARE} AND kind = 'channel.create' AND status = ?1 ORDER BY pos");
+        for (event, _) in self.store().select(&created, [ACCEPTED])? {
             let id = ChannelId(event.id);
             let Ok(Body::ChannelCreate { mut name, kind }) = event.body() else {
                 continue;
@@ -54,31 +119,41 @@ impl Journal {
                 name = newer;
             }
             let name = clean_line(&name);
-            channels.push(Channel { id, name, kind });
+            let muted = self.store().is_muted(&id)?;
+            channels.push(Channel {
+                id,
+                name,
+                kind,
+                muted,
+            });
         }
         Ok(channels)
     }
 
     /// The last accepted event of this kind in a channel.
     fn last_about(&self, channel: &ChannelId, kind: &str) -> Result<Option<Body>, JournalError> {
-        let rest = "WHERE channel = ?1 AND kind = ?2 AND status = ?3 ORDER BY pos DESC LIMIT 1";
+        let rest = format!(
+            "{RARE} AND channel = ?1 AND kind = ?2 AND status = ?3
+             ORDER BY pos DESC LIMIT 1"
+        );
         let found = self
             .store()
-            .select(rest, params![&channel.0.0[..], kind, ACCEPTED])?;
+            .select(&rest, params![&channel.0.0[..], kind, ACCEPTED])?;
         Ok(found.first().and_then(|(event, _)| event.body().ok()))
     }
 
     /// The members of the group.
     pub fn people(&self) -> Result<Vec<Person>, JournalError> {
-        let rest = "WHERE author = ?1 AND kind = 'profile.update' AND status = ?2
-                    ORDER BY pos DESC LIMIT 1";
+        let updated = format!("{RARE} AND kind = 'profile.update' AND status = ?1 ORDER BY pos");
+        let mut profiles = HashMap::new();
+        for (event, _) in self.store().select(&updated, [ACCEPTED])? {
+            if let Ok(Body::ProfileUpdate { name, avatar }) = event.body() {
+                profiles.insert(event.content.author, (clean_line(&name), avatar));
+            }
+        }
         let mut people = vec![];
         for (&user, member) in self.timeline().members() {
-            let found = self.store().select(rest, params![&user.0[..], ACCEPTED])?;
-            let name = match found.first().map(|(event, _)| event.body()) {
-                Some(Ok(Body::ProfileUpdate { name, .. })) => clean_line(&name),
-                _ => String::new(),
-            };
+            let (name, avatar) = profiles.remove(&user).unwrap_or_default();
             people.push(Person {
                 user,
                 name: if name.is_empty() {
@@ -86,11 +161,60 @@ impl Journal {
                 } else {
                     name
                 },
+                avatar,
                 role: member.role,
                 suspended: member.suspended,
             });
         }
         Ok(people)
+    }
+
+    fn avatars(&self) -> Result<Vec<BlobHash>, JournalError> {
+        let people = self.people()?.into_iter();
+        Ok(people.filter_map(|person| person.avatar).collect())
+    }
+
+    pub fn picture(&self, hash: &BlobHash) -> Result<Option<Vec<u8>>, JournalError> {
+        Ok(self.store().picture(hash)?)
+    }
+
+    /// Avatars that people have chosen and we have not got yet.
+    pub fn missing_pictures(&self) -> Result<Vec<BlobHash>, JournalError> {
+        let mut missing = vec![];
+        for hash in self.avatars()? {
+            if !self.store().has_picture(&hash)? && !missing.contains(&hash) {
+                missing.push(hash);
+            }
+        }
+        Ok(missing)
+    }
+
+    pub fn keep_picture(&self, data: &[u8]) -> Result<BlobHash, JournalError> {
+        let hash = BlobHash::of(data);
+        self.store().keep_picture(&hash, data)?;
+        Ok(hash)
+    }
+
+    /// Avatars that nobody has any more are only a waste of space.
+    pub fn forget_old_pictures(&self) -> Result<(), JournalError> {
+        Ok(self.store().keep_only(&self.avatars()?)?)
+    }
+
+    /// From the oldest to the newest. Those that are over are forgotten.
+    pub fn open_invites(&self, now_ms: u64) -> Result<Vec<OpenInvite>, JournalError> {
+        let mut open = vec![];
+        for (id, issued_ms, expires_ms) in self.store().invites()? {
+            if now_ms > expires_ms || !self.timeline().is_invite_open(&id) {
+                self.store().forget_invite(&id)?;
+                continue;
+            }
+            open.push(OpenInvite {
+                id,
+                issued_ms,
+                expires_ms,
+            });
+        }
+        Ok(open)
     }
 
     /// Up to `limit` last messages of a channel, from old to new. For the page
@@ -101,49 +225,86 @@ impl Journal {
         before: Option<OrderKey>,
         limit: usize,
     ) -> Result<Vec<Message>, JournalError> {
-        let rest = "WHERE channel = ?1 AND kind = 'message.create' AND status = ?2
-                    AND (?3 IS NULL OR pos < ?3) ORDER BY pos DESC LIMIT ?4";
+        let rest = "WHERE channel = ?1 AND kind = 'message.create' AND status = ?2 AND pos < ?3
+                    ORDER BY pos DESC LIMIT ?4";
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let found = self.store().select(
             rest,
             params![
                 &channel.0.0[..],
                 ACCEPTED,
-                before.map(|key| pos(&key)),
+                before.map_or(END.to_vec(), |key| pos(&key)),
                 limit
             ],
         )?;
         let mut messages = vec![];
         for (event, _) in found.into_iter().rev() {
-            let Ok(Body::MessageCreate { text, reply_to, .. }) = event.body() else {
-                continue;
-            };
-            let edit = self.change_of(&event.id, "message.edit")?;
-            let deleted = self.change_of(&event.id, "message.delete")?.is_some();
-            let edited = edit.is_some();
-            let text = match edit {
-                Some(Body::MessageEdit { text, .. }) => text,
-                _ => text,
-            };
-            messages.push(Message {
-                id: event.id,
-                author: event.content.author,
-                at: event.content.hlc,
-                text: (!deleted).then(|| clean(&text)),
-                edited,
-                reply_to,
-            });
+            messages.extend(self.shown(&event)?);
         }
         Ok(messages)
     }
 
-    /// The last accepted edit or deletion of a message.
-    fn change_of(&self, message: &EventId, kind: &str) -> Result<Option<Body>, JournalError> {
-        let rest = "WHERE target = ?1 AND kind = ?2 AND status = ?3 ORDER BY pos DESC LIMIT 1";
-        let found = self
+    /// One message and the channel it is in.
+    pub fn message(&self, id: &EventId) -> Result<Option<(ChannelId, Message)>, JournalError> {
+        let Some((event, Stored::Accepted)) = self.store().event(id)? else {
+            return Ok(None);
+        };
+        let shown = self.shown(&event)?;
+        Ok(event.content.channel.zip(shown))
+    }
+
+    /// `None` if it is not a message at all.
+    pub(crate) fn shown(&self, event: &VerifiedEvent) -> Result<Option<Message>, JournalError> {
+        let (text, reply_to, mentions, files) = match event.body() {
+            Ok(Body::MessageCreate {
+                text,
+                reply_to,
+                mentions,
+                attachments,
+            }) => (Some(text), reply_to, mentions, attachments),
+            Ok(Body::Erased) if event.content.kind == "message.create" => {
+                (None, None, vec![], vec![])
+            }
+            _ => return Ok(None),
+        };
+        let mut message = Message {
+            id: event.id,
+            author: event.content.author,
+            at: event.content.hlc,
+            text: text.map(|text| clean(&text)),
+            edited: false,
+            reply_to,
+            mentions,
+            files: self.attached(files)?,
+            reactions: vec![],
+        };
+        let changes = "WHERE target = ?1 AND status = ?2 ORDER BY pos";
+        let changes = self
             .store()
-            .select(rest, params![&message.0[..], kind, ACCEPTED])?;
-        Ok(found.first().and_then(|(event, _)| event.body().ok()))
+            .select(changes, params![&event.id.0[..], ACCEPTED])?;
+        let mut deleted = false;
+        for (change, _) in changes {
+            let author = change.content.author;
+            match (change.content.kind.as_str(), change.body()) {
+                ("message.delete", _) => deleted = true,
+                ("message.edit", body) => {
+                    message.edited = true;
+                    message.text = match body {
+                        Ok(Body::MessageEdit { text, .. }) => Some(clean(&text)),
+                        _ => None,
+                    };
+                }
+                (_, Ok(Body::ReactionAdd { emoji, .. })) => message.react(author, &emoji),
+                (_, Ok(Body::ReactionRemove { emoji, .. })) => message.unreact(author, &emoji),
+                _ => {}
+            }
+        }
+        if deleted {
+            message.text = None;
+            message.files.clear();
+            message.reactions.clear();
+        }
+        Ok(Some(message))
     }
 }
 
@@ -163,7 +324,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// The same for names, which take one line.
-fn clean_line(text: &str) -> String {
+pub(crate) fn clean_line(text: &str) -> String {
     let words = clean(text);
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -171,68 +332,8 @@ fn clean_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aravan_protocol::testkit::{Actor, two_member_group};
-    use aravan_protocol::{Body, DeviceId, VerifiedEvent};
-
-    const NOW: u64 = 1_000_000;
-    const CHANNEL: ChannelId = ChannelId(EventId([7; 32]));
-
-    struct Chat {
-        group: aravan_protocol::GroupId,
-        anya: Actor,
-        borya: Actor,
-        journal: Journal,
-        now: u64,
-    }
-
-    impl Chat {
-        fn new() -> Chat {
-            let (group, anya, borya, events) = two_member_group();
-            let store = crate::store::Store::open_in_memory().unwrap();
-            let journal = Journal::empty(store, group, DeviceId([0xEE; 32])).unwrap();
-            let mut chat = Chat {
-                group,
-                anya,
-                borya,
-                journal,
-                now: 10_000,
-            };
-            chat.give(&events);
-            chat
-        }
-
-        fn give(&mut self, events: &[VerifiedEvent]) {
-            let raws = events.iter().map(|e| e.raw.clone()).collect();
-            self.journal.receive(raws, NOW).unwrap();
-        }
-
-        fn emit(&mut self, by_anya: bool, channel: Option<ChannelId>, body: Body) -> EventId {
-            self.now += 10;
-            let actor = if by_anya {
-                &mut self.anya
-            } else {
-                &mut self.borya
-            };
-            let event = actor.emit(self.group, channel, body, self.now);
-            self.give(std::slice::from_ref(&event));
-            event.id
-        }
-
-        fn say(&mut self, by_anya: bool, text: &str) -> EventId {
-            let body = Body::MessageCreate {
-                text: text.into(),
-                reply_to: None,
-                mentions: vec![],
-                attachments: vec![],
-            };
-            self.emit(by_anya, Some(CHANNEL), body)
-        }
-
-        fn texts(&self) -> Vec<Option<String>> {
-            let messages = self.journal.messages(&CHANNEL, None, 100).unwrap();
-            messages.into_iter().map(|m| m.text).collect()
-        }
-    }
+    use crate::testchat::{CHANNEL, Chat};
+    use aravan_protocol::testkit::Actor;
 
     fn some(texts: &[&str]) -> Vec<Option<String>> {
         texts.iter().map(|t| Some(t.to_string())).collect()
@@ -281,6 +382,27 @@ mod tests {
         assert!(messages[0].edited);
     }
 
+    /// Someone may have the message without its text and without the reason.
+    #[test]
+    fn message_without_its_text_looks_deleted() {
+        let mut chat = Chat::new();
+        let body = Body::MessageCreate {
+            text: "раз".into(),
+            reply_to: None,
+            mentions: vec![],
+            attachments: vec![],
+        };
+        let said = chat.borya.emit(chat.group, Some(CHANNEL), body, 20_000);
+        let raw = aravan_protocol::SignedEvent {
+            body: None,
+            ..said.raw.clone()
+        };
+        chat.give(&[raw.verify().unwrap()]);
+        let messages = chat.journal.messages(&CHANNEL, None, 10).unwrap();
+        let shown: Vec<_> = messages.into_iter().map(|m| (m.id, m.text)).collect();
+        assert_eq!(shown, [(said.id, None)]);
+    }
+
     #[test]
     fn deletion_beats_a_later_edit() {
         let mut chat = Chat::new();
@@ -325,6 +447,7 @@ mod tests {
             id,
             name: name.into(),
             kind,
+            muted: false,
         };
         assert_eq!(
             chat.journal.channels().unwrap(),
@@ -355,6 +478,60 @@ mod tests {
             vec!["0", "1"],
         ];
         assert_eq!(pages, expected);
+    }
+
+    #[test]
+    fn reactions_are_counted_by_people() {
+        let mut chat = Chat::new();
+        let target = chat.say(true, "смотрите");
+        let add = |emoji: &str| Body::ReactionAdd {
+            target,
+            emoji: emoji.into(),
+        };
+        let remove = |emoji: &str| Body::ReactionRemove {
+            target,
+            emoji: emoji.into(),
+        };
+        let shown = |chat: &Chat| {
+            let (_, message) = chat.journal.message(&target).unwrap().unwrap();
+            let reactions = message.reactions.into_iter();
+            reactions.map(|r| (r.emoji, r.by)).collect::<Vec<_>>()
+        };
+        let (anya, borya) = (chat.anya.user.id(), chat.borya.user.id());
+        for (by_anya, body) in [
+            (false, add("🔥")),
+            (false, add("🔥")),
+            (true, add("👍")),
+            (true, add("🔥")),
+            (true, remove("👀")),
+            (true, add("\u{202E}\n")),
+        ] {
+            chat.emit(by_anya, Some(CHANNEL), body);
+        }
+        let expected = [
+            ("🔥".to_string(), vec![borya, anya]),
+            ("👍".to_string(), vec![anya]),
+        ];
+        assert_eq!(shown(&chat), expected);
+        chat.emit(false, Some(CHANNEL), remove("🔥"));
+        chat.emit(true, Some(CHANNEL), remove("👍"));
+        assert_eq!(shown(&chat), [("🔥".to_string(), vec![anya])]);
+        chat.emit(false, Some(CHANNEL), add("🔥"));
+        assert_eq!(shown(&chat), [("🔥".to_string(), vec![anya, borya])]);
+        chat.emit(true, Some(CHANNEL), Body::MessageDelete { target });
+        assert_eq!(shown(&chat), []);
+    }
+
+    #[test]
+    fn message_is_found_with_its_edit() {
+        let mut chat = Chat::new();
+        let target = chat.say(false, "превет");
+        let text = "привет".into();
+        chat.emit(false, Some(CHANNEL), Body::MessageEdit { target, text });
+        let (channel, message) = chat.journal.message(&target).unwrap().unwrap();
+        assert_eq!(channel, CHANNEL);
+        assert_eq!(message.text.as_deref(), Some("привет"));
+        assert_eq!(chat.journal.message(&EventId([1; 32])).unwrap(), None);
     }
 
     #[test]

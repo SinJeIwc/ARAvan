@@ -1,9 +1,9 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Body, ChannelKind, Role};
+use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
-use crate::ids::{BlobHash, ChannelId, EventId, GroupId};
+use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
 use crate::invite::Ticket;
 use crate::keys::{DeviceKey, UserKey};
 
@@ -51,16 +51,32 @@ impl Actor {
         hlc: Hlc,
     ) -> VerifiedEvent {
         let (user, device) = (self.user.id(), self.device.id());
+        let salt = [self.seq() as u8; SALT_BYTES];
+        let body = body.seal(salt).expect("test bodies are within the limits");
         let content = EventContent::new(group, user, device, self.head, hlc, channel, &body);
-        let event = self.sign(&content.expect("test bodies are within the limits"));
+        let event = self.sign(content, body.bytes);
         self.head = Some(event.head());
         event
     }
 
-    pub fn sign(&self, content: &EventContent) -> VerifiedEvent {
-        SignedEvent::sign(content, &self.device)
+    /// Puts the hash of `body` into the content.
+    pub fn sign(&self, mut content: EventContent, body: Vec<u8>) -> VerifiedEvent {
+        content.body = BodyHash::of(&body);
+        SignedEvent::sign(&content, body, &self.device)
             .and_then(|event| event.verify())
             .expect("test events are valid")
+    }
+
+    /// The same event with something changed in it, signed again.
+    pub fn alter(
+        &self,
+        event: &VerifiedEvent,
+        change: impl FnOnce(&mut EventContent, &mut Vec<u8>),
+    ) -> VerifiedEvent {
+        let mut content = event.content.clone();
+        let mut body = event.raw.body.clone().expect("a body");
+        change(&mut content, &mut body);
+        self.sign(content, body)
     }
 
     pub fn create_group(&mut self, now_ms: u64) -> (GroupId, VerifiedEvent) {
@@ -103,6 +119,7 @@ pub fn sample_bodies() -> Vec<Body> {
     let cert = user.certify(group, device);
     let issued = Hlc { ms: 1, c: 2 };
     let ticket = Ticket::new(&user, group, issued, vec![device], [5; 32]).expect("one peer");
+    let invite_id = ticket.invite.id();
     let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
     let emoji = String::from("🔥");
     vec![
@@ -133,6 +150,7 @@ pub fn sample_bodies() -> Vec<Body> {
             user: user.id(),
             suspended: true,
         },
+        Body::InviteRevoke { invite: invite_id },
         Body::ChannelCreate {
             name: "игры".into(),
             kind: ChannelKind::Voice,
@@ -145,7 +163,14 @@ pub fn sample_bodies() -> Vec<Body> {
             text: "привет 👋".into(),
             reply_to: Some(target),
             mentions: vec![user.id()],
-            attachments: vec![EventId([6; 32])],
+            attachments: vec![Attachment {
+                hash,
+                name: "кот.png".into(),
+                size: 1 << 40,
+                mime: "image/png".into(),
+                preview: Some(BlobHash([6; 32])),
+                pixels: Some((1920, 1080)),
+            }],
         },
         Body::MessageEdit {
             target,
@@ -160,13 +185,6 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::ProfileUpdate {
             name: "Аня".into(),
             avatar: Some(hash),
-        },
-        Body::FileAnnounce {
-            hash,
-            name: "кот.png".into(),
-            size: 1 << 40,
-            mime: "image/png".into(),
-            preview: None,
         },
         Body::FileBlock { hash },
     ]

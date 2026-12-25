@@ -38,6 +38,14 @@ id32!(
     EventId
 );
 id32!(
+    /// BLAKE3 of an encoded event body.
+    BodyHash
+);
+id32!(
+    /// BLAKE3 of an encoded invite.
+    InviteId
+);
+id32!(
     /// BLAKE3 of a file.
     BlobHash
 );
@@ -49,6 +57,18 @@ pub struct ChannelId(pub EventId);
 impl fmt::Debug for ChannelId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "ChannelId({})", short_hex(&self.0.0))
+    }
+}
+
+impl BlobHash {
+    pub fn of(bytes: &[u8]) -> BlobHash {
+        BlobHash(*blake3::hash(bytes).as_bytes())
+    }
+}
+
+impl BodyHash {
+    pub fn of(bytes: &[u8]) -> BodyHash {
+        BodyHash(*blake3::hash(bytes).as_bytes())
     }
 }
 

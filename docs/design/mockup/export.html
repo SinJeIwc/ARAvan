@@ -1,23 +1,12 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>Картинки для программы</title></head><body><script src="art.js"></script><script src="../logo/logos.js"></script><script>
-// Draws the pictures the program carries: `light` are landscapes blurred down
-// to 64x40 dots, `faces` are avatars, `icon` is the logo in all
-// its sizes. See README.md next door.
+// Draws the pictures the program carries: `faces` are avatars, `icon` is the
+// logo in all its sizes. See ../README.md.
 const blob = (name, canvas) => {
   const p = document.createElement('p');
   p.textContent = `@@${name} ${canvas.toDataURL('image/png').split(',')[1]}`;
   document.body.append(p);
 };
-for (const name of Object.keys(SC)) {
-  const picture = paint(name, 640, 360), small = document.createElement('canvas');
-  [small.width, small.height] = [64, 40];
-  const x = small.getContext('2d');
-  x.filter = 'blur(3.4px) saturate(1.25) brightness(.62)';
-  // The blur needs something beyond the edges, so the picture is larger.
-  x.drawImage(picture, -8, -5, 80, 50);
-  x.drawImage(picture, -8, -5, 80, 50);
-  blob(`light/${name}`, small);
-}
 const faces = Object.entries(AV).map(([name, body]) => new Promise(done => {
   const image = new Image(), c = document.createElement('canvas');
   c.width = c.height = 192;

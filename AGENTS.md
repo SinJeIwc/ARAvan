@@ -4,9 +4,9 @@ A Discord replacement for one group of friends, 5 to 10 people. There is no serv
 
 ## Layout
 
-`crates/protocol` is the rules, `crates/media` turns a voice or a screen into packets and back, `crates/core` is the engine that runs on every computer, `apps/*` is what people see. `vendor` is a library that we had to change; its README says how. Dependencies only point one way: apps use the core, the core uses the protocol and the media.
+`crates/protocol` is the rules, `crates/media` turns a voice or a screen into packets and back, `crates/core` is the engine that runs on every computer, `crates/ui` is the screens, `apps/*` is the programs that people start. `vendor` is a library that we had to change; its README says how. Dependencies only point one way: apps use the core and the screens, the core uses the protocol and the media. The screens know neither the core nor the disk.
 
-Read `docs/architecture/README.md` before moving anything between them, `docs/architecture/core` before working on the core, and `docs/protocol` before touching formats or rules. The specification is in `docs/superpowers/specs`, the plans are in `docs/superpowers/plans`.
+Read `docs/architecture/README.md` before moving anything between them, `docs/architecture/core` before working on the core, `docs/architecture/window.md` before working on the window, and `docs/protocol` before touching formats or rules. The specification is in `docs/superpowers/specs`, the plans are in `docs/superpowers/plans`.
 
 ## Commands
 
@@ -18,6 +18,7 @@ They live in the `justfile`: `just` lists them, `just check` is for before a pul
 - Every peer must come to the same conclusion about who is in the group. Be careful with `group.*`, `device.*`, `member.*` and `invite.*` events and check `docs/protocol`.
 - Whatever comes from the network is untrusted. Check the size and the signature before parsing. No input may cause a panic.
 - An event goes to the disk first and to the network second.
+- Text in the window has to be readable over any landscape, picture and colour. Screens contain no colours of their own, they take them from the theme.
 - Keys, the recovery phrase, invite secrets and message texts never go to the logs.
 
 ## How we work

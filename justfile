@@ -56,6 +56,10 @@ show:
 cinema MEGABITS="":
     cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }}
 
+# The program itself; `just run --profile another` is another person
+run *ARGS:
+    cargo run --release -p aravan-desktop -- {{ ARGS }}
+
 # The window with made-up friends, for working on how it looks
 look:
     cargo run --release -p aravan-ui --example look

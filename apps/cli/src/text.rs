@@ -63,6 +63,6 @@ mod tests {
             text.contains("24 словам") && text.contains("recover"),
             "{text}"
         );
-        assert_eq!(explain(&CoreError::NotAdmin), "Это может только админ.");
+        assert_eq!(explain(&CoreError::NoFile), "Этот файл ещё не скачан.");
     }
 }

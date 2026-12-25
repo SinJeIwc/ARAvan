@@ -11,8 +11,11 @@ use aravan_core::net::{JoinError, NodeError};
 use aravan_core::screen::ScreenError;
 use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
+use aravan_core::view::Decision;
 use aravan_core::{CoreError, CoreEvent};
-use aravan_protocol::{BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject};
+use aravan_protocol::{
+    Body, BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
+};
 
 pub fn explain(error: &CoreError) -> String {
     match error {
@@ -21,7 +24,6 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::KeysLost => {
             "История на месте, а ключей от неё нет. Вернись по своим 24 словам.".into()
         }
-        CoreError::NotAdmin => "Это может только админ.".into(),
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
         CoreError::TooManyFiles => {
@@ -48,6 +50,30 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::Identity(e) => identity(e),
         CoreError::Join(e) => join(e),
         CoreError::Node(e) => node(e),
+    }
+}
+
+/// What was decided about the group: "удаление: Вася".
+pub fn decision(decision: &Decision) -> String {
+    let what = match &decision.what {
+        Body::MemberAdd { .. } => "новый человек в группе",
+        Body::MemberRemove { .. } => "удаление",
+        Body::MemberRole { role, .. } => match role {
+            Role::Admin => "назначение админом",
+            Role::Member => "больше не админ",
+        },
+        Body::MemberSuspend { suspended, .. } => match suspended {
+            true => "приостановка",
+            false => "конец приостановки",
+        },
+        Body::DeviceRevoke { .. } => "отключение компьютера",
+        Body::InviteCreate { .. } => "новое приглашение",
+        Body::InviteRevoke { .. } => "отмена приглашения",
+        _ => "изменение в группе",
+    };
+    match &decision.about {
+        Some(name) => format!("{what}: {name}"),
+        None => what.into(),
     }
 }
 
@@ -107,6 +133,11 @@ fn join(error: &JoinError) -> String {
             JoinRefusal::NotMember => {
                 "В этой группе такого человека нет. Проверь фразу и ссылку.".into()
             }
+            JoinRefusal::UnknownInvite => {
+                "Друзья, которые сейчас в сети, про это приглашение ещё не слышали. Попроси того, \
+                 кто его сделал, открыть ARAvan и повтори с той же ссылкой."
+                    .into()
+            }
         },
         JoinError::Node(e) => node(e),
     }
@@ -124,9 +155,12 @@ fn node(error: &NodeError) -> String {
             Reject::NotAuthor => "Это не твоё сообщение.".into(),
             Reject::InviteUsed => "По этому приглашению уже вошли, отменять поздно.".into(),
             Reject::InviteRevoked => "Это приглашение уже отменено.".into(),
-            Reject::LastAdmin => "Ты последний админ. Сначала назначь ещё одного.".into(),
+            Reject::UnknownInvite => "Такого приглашения нет.".into(),
             other => format!("Так нельзя: {other}"),
         },
+        NodeError::Journal(JournalError::LastAdmin) => {
+            "Ты последний админ. Сначала назначь ещё одного.".into()
+        }
         NodeError::Journal(JournalError::Body(BodyError::Limit(_)) | JournalError::TooLarge) => {
             "Слишком длинно. Раздели на несколько сообщений.".into()
         }
@@ -270,6 +304,7 @@ mod tests {
             JoinRefusal::InviteUsed,
             JoinRefusal::InviteRevoked,
             JoinRefusal::NotMember,
+            JoinRefusal::UnknownInvite,
         ];
         let refusals = refusals.map(|reason| JoinError::Refused(reason).into());
         let journal = [
@@ -278,7 +313,8 @@ mod tests {
             JournalError::Store(StoreError::OlderFormat),
             JournalError::Store(StoreError::NewerSchema),
             JournalError::Rejected(Reject::Suspended),
-            JournalError::Rejected(Reject::LastAdmin),
+            JournalError::LastAdmin,
+            JournalError::Rejected(Reject::UnknownInvite),
             JournalError::Rejected(Reject::NotSenior),
             JournalError::Rejected(Reject::InviteUsed),
             JournalError::Rejected(Reject::InviteRevoked),
@@ -288,7 +324,6 @@ mod tests {
             CoreError::AlreadyRunning,
             CoreError::AlreadyInGroup,
             CoreError::KeysLost,
-            CoreError::NotAdmin,
             CoreError::Unknown,
             CoreError::PictureTooLarge,
             CoreError::TooManyFiles,

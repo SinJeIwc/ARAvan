@@ -62,6 +62,16 @@ impl Terminal {
         panic!("no «{text}» in {seen:#?}");
     }
 
+    /// The 24 words, after `/phrase`.
+    fn words(&self) -> String {
+        loop {
+            let line = self.lines.recv_timeout(Duration::from_secs(15)).unwrap();
+            if line.split_whitespace().count() == 24 && line.is_ascii() {
+                return line;
+            }
+        }
+    }
+
     /// Asks again and again, because news from friends takes a while to come.
     fn asks_until(&mut self, question: &str, text: &str) {
         let start = Instant::now();
@@ -270,12 +280,7 @@ fn person_comes_back_with_the_phrase() {
     let mut borya = Terminal::open(at_borya.path(), &args);
     borya.wait_for("Ты в группе");
     borya.enter("/phrase");
-    let phrase = loop {
-        let line = borya.lines.recv_timeout(Duration::from_secs(15)).unwrap();
-        if line.split_whitespace().count() == 24 && line.is_ascii() {
-            break line;
-        }
-    };
+    let phrase = borya.words();
     borya.enter("/phrase done");
     borya.wait_for("Слова стёрты");
     borya.enter("/phrase");
@@ -328,6 +333,47 @@ fn phrase_is_not_an_argument() {
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("abandon"));
 }
+/// Somebody has made a link on the stolen computer of Anya.
+#[test]
+fn owner_of_a_stolen_computer_undoes_what_the_thief_has_done() {
+    let homes: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let create = ["create", "Друзья", "--name", "Аня"];
+    let mut stolen = Terminal::open(homes[0].path(), &create);
+    let address = stolen.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("/phrase done");
+    stolen.wait_for("ещё не видел");
+    stolen.enter("/phrase");
+    stolen.wait_for("Запиши эти слова");
+    let words = stolen.words();
+    stolen.enter("/invite");
+    let invite = link(&stolen.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря"];
+    let mut borya = Terminal::open(homes[1].path(), &args);
+    let address = borya.wait_for("Адрес: ").replace("Адрес: ", "");
+    stolen.enter("/invite");
+    let bad = link(&stolen.wait_for("aravan://join/"));
+    borya.asks_until("/invites", "1. ");
+    stolen.quit();
+
+    borya.enter("/device");
+    let device = link(&borya.wait_for("aravan://device/"));
+    let args = ["--known", &address, "recover", &device];
+    let mut anya = Terminal::open(homes[2].path(), &args);
+    anya.enter(&words);
+    anya.wait_for("Ты в группе");
+    anya.enter("/stolen");
+    anya.wait_for("новый человек в группе: Боря");
+    let last = anya.wait_for("новое приглашение");
+    let number = last.trim().split('.').next().unwrap().to_string();
+    anya.enter(&format!("/stolen {number}"));
+    anya.wait_for("24 слова");
+    anya.enter(&words);
+    anya.wait_for("больше не считается");
+    anya.enter(&format!("/cancel {bad}"));
+    anya.wait_for("Такого приглашения нет");
+    borya.asks_until("/invites", "Открытых приглашений нет");
+}
+
 #[test]
 fn invite_can_be_cancelled() {
     let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

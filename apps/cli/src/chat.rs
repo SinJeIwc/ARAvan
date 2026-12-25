@@ -6,11 +6,9 @@ use std::path::PathBuf;
 use aravan_core::files::{Attached, Choice, FileState};
 use aravan_core::room::Seated;
 use aravan_core::screen::Source;
-use aravan_core::view::{Message, clean, short_id};
+use aravan_core::view::{Decision, Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{
-    BlobHash, ChannelId, ChannelKind, DeviceId, EventId, InviteId, Role, Ticket, UserId,
-};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
@@ -42,6 +40,7 @@ const HELP: &str = "\
   /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
   /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
+  /stolen  что решали с других твоих компьютеров, если какой-то украли
   /people  кто в группе
   /peers   кто сейчас на связи и как
   /quit    выйти";
@@ -91,6 +90,11 @@ pub struct Chat<'a> {
     /// Friends who watch our screen.
     pub viewers: BTreeSet<UserId>,
     pub cinema: Option<Cinema>,
+    /// The 24 words are on the screen or were there. Until then there is nothing
+    /// to erase.
+    has_shown_words: bool,
+    /// Waits for the 24 words, which come as the next line.
+    disowned: Option<Decision>,
 }
 
 pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(), CoreError> {
@@ -113,6 +117,8 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         sources: vec![],
         viewers: BTreeSet::new(),
         cinema: None,
+        has_shown_words: false,
+        disowned: None,
     };
     println!("Ты в группе. Команды покажет /help.");
     if core.phrase()?.is_some() {
@@ -145,6 +151,13 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
 
 impl Chat<'_> {
     async fn enter(&mut self, line: &str) -> Result<(), CoreError> {
+        if let Some(decision) = self.disowned.take() {
+            self.core.disown(&decision, line).await?;
+            println!(
+                "Готово. Всё, что тот компьютер написал начиная с этого, больше не считается."
+            );
+            return Ok(());
+        }
         match line {
             "/invite" => {
                 println!("Отправь эту ссылку другу лично. Она на одного и живёт семь дней:");
@@ -174,15 +187,36 @@ impl Chat<'_> {
             }
             "/phrase" => match self.core.phrase()? {
                 Some(words) => {
+                    self.has_shown_words = true;
                     println!("Запиши эти слова на бумагу. Кто их знает, тот и есть ты:");
                     println!("{words}");
                     println!("Когда запишешь, набери /phrase done, и программа их сотрёт.");
                 }
                 None => println!("Слов здесь уже нет, они только там, где ты их записал."),
             },
+            "/phrase done" if !self.has_shown_words && self.core.phrase()?.is_some() => {
+                println!("Ты их ещё не видел. Сначала набери /phrase и запиши слова.");
+            }
             "/phrase done" => {
                 self.core.forget_phrase()?;
                 println!("Слова стёрты с этого компьютера. Береги бумагу.");
+            }
+            "/stolen" => self.show_decisions().await?,
+            command if command.starts_with("/stolen ") => {
+                let number = command
+                    .trim_start_matches("/stolen ")
+                    .trim()
+                    .parse::<usize>();
+                let mut decisions = self.core.decisions_elsewhere().await?.into_iter();
+                let index = number.ok().and_then(|number| number.checked_sub(1));
+                self.disowned = index.and_then(|index| decisions.nth(index));
+                match &self.disowned {
+                    Some(decision) => {
+                        println!("Отменю «{}» и всё после.", aravan_words::decision(decision));
+                        println!("Введи свои 24 слова в одну строку:");
+                    }
+                    None => println!("Такого решения нет. Посмотри номера в /stolen."),
+                }
             }
             "/people" => {
                 for person in self.core.people().await? {
@@ -270,10 +304,26 @@ impl Chat<'_> {
         Ok(())
     }
 
+    async fn show_decisions(&self) -> Result<(), CoreError> {
+        let decisions = self.core.decisions_elsewhere().await?;
+        if decisions.is_empty() {
+            println!("С других твоих компьютеров группу никто не менял.");
+            return Ok(());
+        }
+        println!("Вот что решали с других твоих компьютеров:");
+        for (number, decision) in (1..).zip(&decisions) {
+            let ago = self.core.node().now_ms().saturating_sub(decision.at_ms);
+            let what = aravan_words::decision(decision);
+            println!("  {number}. {} назад, {what}", text::duration(ago));
+        }
+        println!("Если что-то из этого не ты, набери номер первого такого: /stolen 1.");
+        Ok(())
+    }
+
     /// By its number in `/invites` or by the link itself.
-    async fn find_invite(&self, which: &str) -> Result<Option<InviteId>, CoreError> {
+    async fn find_invite(&self, which: &str) -> Result<Option<EventId>, CoreError> {
         let Ok(number) = which.parse::<usize>() else {
-            return Ok(Some(Ticket::from_link(which)?.invite.id()));
+            return Ok(Some(Ticket::from_link(which)?.invite));
         };
         let open = self.core.invites().await?;
         let found = number.checked_sub(1).and_then(|i| open.get(i));

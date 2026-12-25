@@ -505,6 +505,28 @@ async fn second_look_at_a_still_screen_shows_it_too() {
     ends(&mut first).await;
 }
 
+/// A graphics card has only a few encoders, and closing one takes a while.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_leaves_and_comes_back_waits_for_the_old_encoder() {
+    let (mut all, room) = cinema(&["Аня", "Боря"], false).await;
+    let borya = all.pop().unwrap();
+    let anya = &all[0];
+    let take = seat(anya, anya).await.unwrap().screen.unwrap().take;
+    let mut borya = Stranger::instead_of(borya, &anya.core).await;
+    borya.sit(room, 1).await;
+    let codecs = Codecs::H264;
+    for _ in 0..10 {
+        let mut watching = ask(&borya, &Ask::Screen { take, codecs }).await;
+        assert!(shot(&mut watching.1).await.unwrap().is_whole);
+        drop(watching);
+        eventually("no viewers", || async {
+            anya.core.viewers().await.unwrap().is_empty()
+        })
+        .await;
+    }
+    assert_eq!(anya.board.most_encoders(), 1);
+}
+
 /// We would keep all of it for them otherwise, and that is megabytes in a
 /// second.
 #[tokio::test(flavor = "multi_thread")]

@@ -103,10 +103,13 @@ impl<'a> Easel<'a> {
         }
     }
 
+    fn at(&self, x: f32, y: f32) -> Point<Pixels> {
+        self.bounds.origin + point(px(x * self.height), px(y * self.height))
+    }
+
     fn square(&self, x: f32, y: f32, radius: f32) -> Bounds<Pixels> {
-        let pen = self.pen(PathBuilder::fill());
         let across = px(2. * radius * self.height);
-        Bounds::centered_at(pen.at(x, y), size(across, across))
+        Bounds::centered_at(self.at(x, y), size(across, across))
     }
 
     pub fn dot(&mut self, x: f32, y: f32, radius: f32, colour: Hsla) {
@@ -137,8 +140,7 @@ impl<'a> Easel<'a> {
     }
 
     pub fn bar(&mut self, x: f32, y: f32, width: f32, height: f32, colour: Hsla) {
-        let pen = self.pen(PathBuilder::fill());
-        let place = Bounds::from_corners(pen.at(x, y), pen.at(x + width, y + height));
+        let place = Bounds::from_corners(self.at(x, y), self.at(x + width, y + height));
         self.window.paint_quad(fill(place, colour));
     }
 
@@ -148,10 +150,9 @@ impl<'a> Easel<'a> {
         if from.a < 0.004 && to.a < 0.004 {
             return;
         }
-        let pen = self.pen(PathBuilder::fill());
         let scale = self.window.scale_factor();
         let snap = |place: Pixels| px((f32::from(place) * scale).round() / scale);
-        let corner = |x, y| pen.at(x, y).map(snap);
+        let corner = |x, y| self.at(x, y).map(snap);
         let place = Bounds::from_corners(corner(across[0], down[0]), corner(across[1], down[1]));
         let paint = linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
         self.window.paint_quad(fill(place, paint));
@@ -174,10 +175,9 @@ impl<'a> Easel<'a> {
 
     /// Over the whole width of the window.
     pub fn band(&mut self, top: f32, bottom: f32, from: Hsla, to: Hsla) {
-        let pen = self.pen(PathBuilder::fill());
         // Without the extra pixel a line shows between two bands.
-        let end = pen.at(self.width, bottom) + point(px(0.), px(1.));
-        let place = Bounds::from_corners(pen.at(0., top), end);
+        let end = self.at(self.width, bottom) + point(px(0.), px(1.));
+        let place = Bounds::from_corners(self.at(0., top), end);
         let paint = linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
         self.window.paint_quad(fill(place, paint));
     }

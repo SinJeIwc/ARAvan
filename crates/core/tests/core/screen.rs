@@ -478,3 +478,48 @@ async fn text_is_shown_with_all_its_letters() {
     let Painted { width, fps, .. } = viewers[0].picture.unwrap();
     assert_eq!((width, fps), (640, 30));
 }
+
+/// The window may be opened anew before the old one is closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn second_look_at_a_still_screen_shows_it_too() {
+    let (all, _) = cinema(&["Аня", "Боря"], false).await;
+    let [anya, borya] = &all[..] else {
+        unreachable!()
+    };
+    let device = anya.core.node().device();
+    let mut first = borya.core.watch(device).await.unwrap();
+    sees_number(&mut first, 0).await;
+    // A picture that does not move is repeated, but not for ever.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let mut second = borya.core.watch(device).await.unwrap();
+    sees_number(&mut second, 0).await;
+    ends(&mut first).await;
+}
+
+/// We would keep all of it for them otherwise, and that is megabytes in a
+/// second.
+#[tokio::test(flavor = "multi_thread")]
+async fn viewer_who_only_pretends_to_see_has_to_go() {
+    let (mut all, room) = cinema(&["Аня", "Боря"], false).await;
+    let borya = all.pop().unwrap();
+    let anya = &all[0];
+    anya.board.resize(1280, 720);
+    let take = seat(anya, anya).await.unwrap().screen.unwrap().take;
+    let mut borya = Stranger::instead_of(borya, &anya.core).await;
+    borya.sit(room, 1).await;
+    let codecs = Codecs::H264;
+    let (mut send, _recv) = ask(&borya, &Ask::Screen { take, codecs }).await;
+    eventually("a viewer", || async { anya.board.is_watched() }).await;
+    let start = Instant::now();
+    for n in 1.. {
+        anya.board.draw(n);
+        tokio::time::sleep(Duration::from_millis(16)).await;
+        write(&mut send, &Viewing::Seen(n).encode()).await;
+        // A whole picture is larger.
+        write(&mut send, &Viewing::Broken.encode()).await;
+        if anya.core.viewers().await.unwrap().is_empty() {
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(40), "still there");
+    }
+}

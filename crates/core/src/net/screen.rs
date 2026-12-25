@@ -26,6 +26,10 @@ use crate::CoreEvent;
 /// How long a friend may be gone before we stop to wait for the picture.
 const LOST: Duration = Duration::from_secs(30);
 
+/// Shots that the network has not taken yet. The pace keeps it to a few, as
+/// long as the viewer says the truth about what they have seen.
+const WAITING: usize = 128;
+
 /// Before we ask for the picture again.
 const PAUSES: [Duration; 2] = [Duration::from_millis(200), Duration::from_secs(3)];
 
@@ -283,11 +287,11 @@ impl Hub {
         }
         let (stay, leave) = oneshot::channel();
         let number = self.shows.next.fetch_add(1, Relaxed);
-        let before = show.viewers.remove(&device);
-        let easel = before.map(|before| before.easel).unwrap_or_default();
         if show.viewers.is_empty() {
             show.set_watched(true);
         }
+        let before = show.viewers.remove(&device);
+        let easel = before.map(|before| before.easel).unwrap_or_default();
         let viewer = Viewer {
             ticket: number,
             picture: None,
@@ -378,7 +382,7 @@ async fn play(
     drop(turn);
     let painter = &mut painter.get().0;
 
-    let (to_viewer, mut shots) = mpsc::unbounded_channel::<(Vec<u8>, Range<Instant>)>();
+    let (to_viewer, mut shots) = mpsc::channel::<(Vec<u8>, Range<Instant>)>(WAITING);
     let write = async {
         while let Some((shot, time)) = shots.recv().await {
             frame::write_over(send, &shot, time).await.ok()?;
@@ -422,7 +426,6 @@ async fn play(
                 } = shot;
                 let state = painter.state();
                 let codec = bit(state.codec);
-                // Its number is counted, so it cannot be left out.
                 let shot = Shot {
                     codec,
                     is_whole,
@@ -430,7 +433,11 @@ async fn play(
                     video,
                 }
                 .encode();
-                let _ = to_viewer.send((shot, time));
+                // Its number is counted, so it cannot be left out.
+                if to_viewer.try_send((shot, time)).is_err() {
+                    tracing::warn!("a viewer does not take what they say they have seen");
+                    return Ok(());
+                }
                 ticket.hub.shows.note(&ticket.device, ticket.number, state);
             }
         }

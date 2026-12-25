@@ -28,6 +28,11 @@ impl From<OrderKey> for Place {
 }
 
 impl Place {
+    /// Not behind the back of anyone.
+    fn is_plain(&self) -> bool {
+        self.0.len() == 1
+    }
+
     fn right_after(decision: &Place, time: OrderKey) -> Place {
         Place([&decision.0[..], &[time]].concat())
     }
@@ -94,6 +99,16 @@ impl PersonCut {
         let last = self.devices.get(&event.device);
         last.is_some_and(|last| event.seq <= *last)
     }
+
+    /// Whether an event that stands here has to go after this decision.
+    fn moves(&self, event: &EventContent, place: &Place, is_by_owner: bool) -> bool {
+        let start = match (&self.own_words, is_by_owner) {
+            (_, false) => &self.start,
+            (OwnWords::Stand, true) => return false,
+            (OwnWords::MovedSince(start), true) => start,
+        };
+        *place < self.at && is_after(place, start) && !self.has_seen(event)
+    }
 }
 
 /// How far into the past a decision reaches. Until then the person was senior to
@@ -154,13 +169,16 @@ impl Cuts {
 
     pub fn place(&self, event: &EventContent, time: OrderKey, is_by_owner: bool) -> Place {
         let mut place = Place::from(time);
-        for cut in self.of_person(&event.author) {
-            let covers = match (&cut.own_words, is_by_owner) {
-                (_, false) => is_after(&place, &cut.start),
-                (OwnWords::Stand, true) => false,
-                (OwnWords::MovedSince(start), true) => is_after(&place, start),
-            };
-            if !cut.has_seen(event) && place < cut.at && covers {
+        let cuts = self.of_person(&event.author);
+        let cuts = &cuts[cuts.partition_point(|cut| cut.at <= place)..];
+        // Every step only moves the event further. So if a decision moves it even
+        // from its own time, nothing that comes before this decision matters. There
+        // may be thousands of them, and this is asked again and again.
+        let is_certain =
+            |cut: &PersonCut| cut.at.is_plain() && cut.moves(event, &place, is_by_owner);
+        let last_certain = cuts.iter().rposition(is_certain).unwrap_or(0);
+        for cut in &cuts[last_certain..] {
+            if cut.moves(event, &place, is_by_owner) {
                 place = Place::right_after(&cut.at, time);
             }
         }
@@ -210,5 +228,82 @@ impl Cuts {
     pub fn about(&self, user: &UserId) -> impl PartialEq {
         let devices = self.devices.iter().filter(|((owner, _), _)| owner == user);
         (self.of_person(user), devices.collect::<Vec<_>>())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::hlc::Hlc;
+    use crate::ids::{BodyHash, GroupId};
+
+    fn time(ms: u64) -> OrderKey {
+        (Hlc { ms, c: 0 }, EventId([0; 32]))
+    }
+
+    fn places() -> impl Strategy<Value = Place> {
+        let times = prop::collection::vec(0u64..12, 1..4);
+        times.prop_map(|times| Place(times.into_iter().map(time).collect()))
+    }
+
+    fn cuts() -> impl Strategy<Value = PersonCut> {
+        let own_words = prop_oneof![
+            Just(OwnWords::Stand),
+            prop::option::of(places()).prop_map(OwnWords::MovedSince),
+        ];
+        let start = prop::option::weighted(0.4, places());
+        let cut = (places(), start, prop::option::of(0u64..4), own_words);
+        cut.prop_map(|(at, start, seen, own_words)| PersonCut {
+            at,
+            start,
+            devices: seen
+                .map(|seq| (DeviceId([2; 32]), seq))
+                .into_iter()
+                .collect(),
+            own_words,
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            failure_persistence: None,
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn place_is_the_same_as_if_every_decision_was_tried(
+            cuts in prop::collection::vec(cuts(), 0..8),
+            (ms, seq, is_by_owner) in (0u64..12, 1u64..4, any::<bool>()),
+        ) {
+            let user = UserId([1; 32]);
+            let mut all = Cuts::default();
+            for cut in cuts {
+                let turn = Turn::Nobody;
+                let cut = Cut::Person(user, cut);
+                all.add(Decision { id: EventId([3; 32]), turn, cut });
+            }
+            let event = EventContent {
+                v: 1,
+                group: GroupId([0; 32]),
+                author: user,
+                device: DeviceId([2; 32]),
+                seq,
+                prev: None,
+                hlc: Hlc { ms, c: 0 },
+                channel: None,
+                target: None,
+                kind: String::new(),
+                body: BodyHash([0; 32]),
+            };
+            let mut place = Place::from(time(ms));
+            for cut in all.of_person(&user) {
+                if cut.moves(&event, &place, is_by_owner) {
+                    place = Place::right_after(&cut.at, time(ms));
+                }
+            }
+            prop_assert_eq!(all.place(&event, time(ms), is_by_owner), place);
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Compresses the pictures for one viewer.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ const VP8_LINES: u32 = 720;
 /// Another size means a new beginning for the codec, which the viewer notices.
 const SIZE_STAYS: Duration = Duration::from_secs(3);
 
+const BUSY: Duration = Duration::from_millis(5);
+
 pub struct Painter {
     encoder: Box<dyn VideoEncoder>,
     codec: Codec,
@@ -28,8 +31,8 @@ pub struct Painter {
     formats: Formats,
     resized: Instant,
     pace: Pace,
-    /// The rate that the encoder knows.
-    rate: Rate,
+    /// Those that the encoder knows.
+    rates: Rates,
     start: Instant,
     /// Time of the last picture for the encoder, in microseconds. It has to
     /// grow.
@@ -38,6 +41,8 @@ pub struct Painter {
     last: Option<Picture>,
     beat: Beat,
     waiting: Option<Picture>,
+    /// The encoder has not taken the last one.
+    busy_until: Instant,
 }
 
 /// How the picture goes to the viewer now.
@@ -79,7 +84,8 @@ impl Painter {
             };
             let formats = Formats::new(plan.look, plan.lines, size.0, size.1);
             let pace = Pace::new(formats.most(), now);
-            for config in configs(codec, formats.chosen(), pace.rate()) {
+            let rates = Rates::new(pace.told().0, formats.chosen().fps);
+            for config in configs(codec, formats.chosen(), pace.told()) {
                 match screens.encoder(config, wake.clone()) {
                     Ok(encoder) => {
                         return Ok(Painter {
@@ -89,13 +95,14 @@ impl Painter {
                             size,
                             formats,
                             resized: now,
-                            rate: pace.rate(),
+                            rates,
                             pace,
                             start: now,
                             clock: 0,
                             last: None,
                             beat: Beat::new(now),
                             waiting: None,
+                            busy_until: now,
                         });
                     }
                     Err(e) => result = Err(e),
@@ -121,15 +128,17 @@ impl Painter {
         self.work(now)
     }
 
-    /// When to call [`Painter::work`], if nothing happens before.
-    pub fn due(&self) -> Option<Instant> {
-        self.waiting.is_some().then(|| self.beat.next())
+    /// When to call [`Painter::work`], if nothing happens before. `None` if
+    /// there is nothing to do, or if the viewer has to answer first.
+    pub fn due(&self, now: Instant) -> Option<Instant> {
+        self.waiting.as_ref()?;
+        let opens = self.pace.opens(now)?;
+        Some(opens.max(self.beat.next()).max(self.busy_until))
     }
 
     /// Compresses the waiting picture if it is time.
     pub fn work(&mut self, now: Instant) -> Result<(), ScreenError> {
-        let is_early = self.due().is_some_and(|due| due > now);
-        if is_early || !self.pace.is_open(now) {
+        if self.due(now).is_none_or(|due| due > now) {
             return Ok(());
         }
         let Some(picture) = self.waiting.take() else {
@@ -145,52 +154,64 @@ impl Painter {
         }
         let time = now.duration_since(self.start).as_micros() as u64;
         self.clock = time.max(self.clock + 1);
-        let frame = picture.clone().into_frame_at(self.clock);
+        let Format { width, height, .. } = self.formats.chosen();
+        let frame = picture.shrunk(width, height).into_frame_at(self.clock);
         match self.encoder.submit(&frame, EncodeOptions::default()) {
             Ok(()) => {
                 self.last = Some(picture);
                 self.beat.strike(self.formats.chosen().fps, now);
             }
-            // It will call us.
-            Err(VideoError::Busy) => self.waiting = Some(picture),
+            // It calls us when it is done, but better to be sure.
+            Err(VideoError::Busy) => {
+                self.waiting = Some(picture);
+                self.busy_until = now + BUSY;
+            }
             Err(e) => return Err(e.into()),
         }
         Ok(())
     }
 
-    /// The next shot. It has to go to the viewer at once.
-    pub fn next_shot(&mut self, now: Instant) -> Option<Result<Shot, ScreenError>> {
+    /// The next shot, and when to send it, little by little. None of them may
+    /// be left out.
+    pub fn next_shot(
+        &mut self,
+        now: Instant,
+    ) -> Option<Result<(Shot, Range<Instant>), ScreenError>> {
         let shot = match self.encoder.poll()? {
             Ok(shot) => shot,
             Err(e) => return Some(Err(e.into())),
         };
-        self.pace.sent(shot.data.len(), now);
+        let time = self.pace.sent(shot.data.len(), now);
         // It has time for another one now.
-        if let Err(e) = self.work(now) {
+        if let Err(e) = self.instruct().and_then(|()| self.work(now)) {
             return Some(Err(e));
         }
-        Some(Ok(Shot {
+        let shot = Shot {
             is_whole: shot.keyframe,
             at: (shot.capture_us / 1_000) as u32,
             video: shot.data.into(),
-        }))
+        };
+        Some(Ok((shot, time)))
     }
 
     /// The viewer has seen so many shots since the beginning.
     pub fn seen(&mut self, count: u32, now: Instant) -> Result<(), ScreenError> {
         self.pace.seen(count, now);
-        let rate = self.pace.rate();
         let may_resize = now.duration_since(self.resized) >= SIZE_STAYS;
-        let is_other = may_resize && self.formats.choose(rate);
-        if is_other {
+        if may_resize && self.formats.choose(self.pace.rate()) {
             self.resize(now)?;
         }
-        if is_other || rate != self.rate {
-            self.rate = rate;
-            let rates = Rates::new(rate.0, self.formats.chosen().fps);
+        self.instruct()?;
+        self.work(now)
+    }
+
+    fn instruct(&mut self) -> Result<(), ScreenError> {
+        let rates = Rates::new(self.pace.told().0, self.formats.chosen().fps);
+        if rates != self.rates {
+            self.rates = rates;
             self.encoder.set_rates(rates)?;
         }
-        self.work(now)
+        Ok(())
     }
 
     pub fn state(&self) -> Painted {

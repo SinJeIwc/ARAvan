@@ -1,13 +1,20 @@
 //! Pictures between the screen and the codec.
 
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use kessel_video::{ColorSpace, PixelFormat, Planes, VideoFrame};
+
+use super::shrink::shrink;
 
 /// Cheap to clone. Kept the way codecs like it, with the colours at half the
 /// size (NV12, BT.709), so both sides are even.
 #[derive(Clone)]
-pub struct Picture(VideoFrame);
+pub struct Picture {
+    frame: VideoFrame,
+    /// Made for friends with a slow network, who often need the same size.
+    smaller: Arc<Mutex<Vec<VideoFrame>>>,
+}
 
 impl Picture {
     /// Four bytes for a pixel: blue, green, red and one that means nothing.
@@ -40,7 +47,45 @@ impl Picture {
         let planes = Planes::tight(PixelFormat::Nv12, width, height, nv12).ok()?;
         let mut frame = VideoFrame::from_planes(planes, width, height, 0).ok()?;
         frame.color = ColorSpace::Bt709Limited;
-        Some(Picture(frame))
+        Some(Picture::over(frame))
+    }
+
+    fn over(frame: VideoFrame) -> Picture {
+        Picture {
+            frame,
+            smaller: Arc::default(),
+        }
+    }
+
+    /// The same in a smaller size with even sides.
+    pub fn shrunk(&self, width: u32, height: u32) -> Picture {
+        let side = |new: u32, old: u32| (new & !1).clamp(2, old);
+        let size = (side(width, self.width()), side(height, self.height()));
+        if size == (self.width(), self.height()) {
+            return self.clone();
+        }
+        let mut smaller = self.smaller.lock().unwrap_or_else(|e| e.into_inner());
+        let made = smaller
+            .iter()
+            .find(|frame| (frame.width, frame.height) == size);
+        if let Some(made) = made {
+            return Picture::over(made.clone());
+        }
+        let (w, h) = (self.width() as usize, self.height() as usize);
+        let (new_w, new_h) = (size.0 as usize, size.1 as usize);
+        let (light, colour) = self.nv12().split_at(w * h);
+        let mut nv12 = vec![0; new_w * new_h * 3 / 2];
+        let (new_light, new_colour) = nv12.split_at_mut(new_w * new_h);
+        shrink::<1>(light, (w, h), new_light, (new_w, new_h));
+        let halves = ((w / 2, h / 2), (new_w / 2, new_h / 2));
+        shrink::<2>(colour, halves.0, new_colour, halves.1);
+        let made = Picture::from_nv12(size.0, size.1, nv12).expect("both sides are even");
+        smaller.push(made.frame.clone());
+        made
+    }
+
+    fn nv12(&self) -> &[u8] {
+        &self.frame.planes().expect("always in memory").data
     }
 
     /// `None` for one that does not follow the rules above.
@@ -54,32 +99,27 @@ impl Picture {
         planes.validate(width, height).ok()?;
         let tight = planes.to_tight(width, height);
         let frame = VideoFrame::from_planes(tight, width, height, 0).ok()?;
-        Some(Picture(frame))
-    }
-
-    pub(super) fn into_frame(self) -> VideoFrame {
-        self.0
+        Some(Picture::over(frame))
     }
 
     pub(super) fn into_frame_at(self, micros: u64) -> VideoFrame {
-        let mut frame = self.0;
+        let mut frame = self.frame;
         frame.capture_us = micros;
         frame
     }
 
     pub fn width(&self) -> u32 {
-        self.0.width
+        self.frame.width
     }
 
     pub fn height(&self) -> u32 {
-        self.0.height
+        self.frame.height
     }
 
     /// For drawing. The fourth byte is 255.
     pub fn to_bgra(&self) -> Vec<u8> {
         let (w, h) = (self.width() as usize, self.height() as usize);
-        let planes = self.0.planes().expect("always in memory");
-        let (light, colour) = planes.data.split_at(w * h);
+        let (light, colour) = self.nv12().split_at(w * h);
         let mut bgra = vec![0; w * h * 4];
         let rows = light.chunks_exact(w).zip(bgra.chunks_exact_mut(w * 4));
         for (n, (light, bgra)) in rows.enumerate() {
@@ -174,7 +214,7 @@ mod tests {
             ([0, 0, 255], [32, 240, 118]),
         ] {
             let picture = Picture::from_bgra(4, 2, &flat(4, 2, rgb)).unwrap();
-            let bytes = &picture.0.planes().unwrap().data;
+            let bytes = picture.nv12();
             assert_eq!(bytes.len(), 12);
             let near = |a: u8, b: u8| a.abs_diff(b) <= 1;
             assert!(bytes[..8].iter().all(|y| near(*y, yuv[0])), "{rgb:?}");
@@ -200,6 +240,35 @@ mod tests {
         for (n, (back, sent)) in back.iter().zip(&bgra).enumerate() {
             assert!(back.abs_diff(*sent) <= 4, "{n}: {back} instead of {sent}");
         }
+    }
+
+    #[test]
+    fn smaller_picture_shows_the_same() {
+        let (red, blue) = ([0, 0, 255, 0], [255, 0, 0, 0]);
+        let row = [red.repeat(80), blue.repeat(80)].concat();
+        let picture = Picture::from_bgra(160, 90, &row.repeat(90)).unwrap();
+        let small = picture.shrunk(120, 66);
+        assert_eq!((small.width(), small.height()), (120, 66));
+        let bgra = small.to_bgra();
+        let at = |x: usize, y: usize| bgra[(y * 120 + x) * 4..][..3].to_vec();
+        let near = |a: &[u8], b: &[u8]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) <= 4);
+        for y in [0, 30, 65] {
+            assert!(near(&at(0, y), &red[..3]) && near(&at(55, y), &red[..3]));
+            assert!(near(&at(64, y), &blue[..3]) && near(&at(119, y), &blue[..3]));
+        }
+        // It cannot get larger.
+        assert_eq!(small.shrunk(400, 2).width(), 120);
+    }
+
+    /// Several friends may need the same size.
+    #[test]
+    fn work_is_done_once() {
+        let picture = Picture::from_bgra(64, 36, &flat(64, 36, [1, 2, 3])).unwrap();
+        let data = |picture: &Picture| picture.nv12().as_ptr();
+        let one = picture.shrunk(32, 18);
+        assert_eq!(data(&one), data(&picture.clone().shrunk(32, 18)));
+        assert_ne!(data(&one), data(&picture.shrunk(16, 10)));
+        assert_eq!(data(&picture), data(&picture.shrunk(64, 36)));
     }
 
     #[test]

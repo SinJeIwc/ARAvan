@@ -2,6 +2,9 @@
 
 #[path = "common/board.rs"]
 mod board;
+#[cfg(feature = "devices")]
+#[path = "../examples/common/film.rs"]
+mod film;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
@@ -203,11 +206,12 @@ impl Way {
 
     /// The next shot, as it goes to the network. Waits until it is time.
     fn shot(&mut self) -> Shot {
-        if let Some(due) = self.painter.due() {
+        if let Some(due) = self.painter.due(self.now) {
             self.now = self.now.max(due);
             self.painter.work(self.now).unwrap();
         }
-        eventually("shot", || self.painter.next_shot(self.now)).unwrap()
+        let shot = eventually("shot", || self.painter.next_shot(self.now));
+        shot.unwrap().0
     }
 
     fn view(&mut self, shot: Shot) -> Result<Seen, Broken> {
@@ -218,7 +222,7 @@ impl Way {
     /// Shows it and waits until it is seen, `late` after it was sent.
     fn show(&mut self, picture: &Picture, late: Duration) -> Option<Picture> {
         self.painter.show(picture.clone(), self.now).unwrap();
-        if self.painter.due().is_some_and(|due| due > self.now) {
+        if self.painter.due(self.now).is_some_and(|due| due > self.now) {
             return None;
         }
         let shot = self.shot();
@@ -286,7 +290,7 @@ fn skipped_picture_is_sent_as_soon_as_it_can() {
     let mut way = Way::new(Board::new(320, 180), Plan::default(), &drawn(320, 180, 0));
     let mut sent = 0;
     // Nobody answers.
-    for n in 0..400 {
+    for n in 0..100 {
         way.now += Duration::from_millis(17);
         way.painter.show(drawn(320, 180, n), way.now).unwrap();
         std::thread::sleep(Duration::from_millis(2));
@@ -295,7 +299,8 @@ fn skipped_picture_is_sent_as_soon_as_it_can() {
             sent += 1;
         }
     }
-    assert!((3..200).contains(&sent), "{sent}");
+    assert!((3..60).contains(&sent), "{sent}");
+    assert_eq!(way.painter.due(way.now), None, "time does not help");
     way.painter.seen(sent, way.now).unwrap();
     let last = way.shot();
     let broken = way.view(last);
@@ -303,7 +308,64 @@ fn skipped_picture_is_sent_as_soon_as_it_can() {
     way.painter.repair(way.now).unwrap();
     let last = way.shot();
     assert!(last.is_whole);
-    assert_eq!(number(&way.view(last).unwrap().picture), Some(399));
+    assert_eq!(number(&way.view(last).unwrap().picture), Some(99));
+}
+
+/// With more, the voices have to wait behind the picture. Without our change in
+/// `vendor/kessel-video`, the card of NVIDIA makes twice as much for several
+/// seconds.
+#[cfg(feature = "devices")]
+#[test]
+#[ignore = "needs a graphics card"]
+fn real_encoder_makes_as_much_as_it_is_told() {
+    use kessel_video::{
+        CodecConfig, EncodeOptions, EncoderConfig, PixelFormat, Planes, Rates, SystemConfig,
+        VideoFrame,
+    };
+    const SIZE: (u32, u32) = (2560, 1440);
+    const MEGABITS: [u32; 3] = [4, 12, 6];
+    let film = film::Film::new(SIZE.0, SIZE.1);
+    let codecs = kessel_video::system(SystemConfig::default()).unwrap();
+    let codec = CodecConfig::H264 {
+        profile: kessel_video::H264Profile::ConstrainedHigh,
+        level: kessel_video::H264Level::for_size(SIZE.0, SIZE.1, 60),
+    };
+    let mut config = EncoderConfig::new(codec, SIZE.0, SIZE.1, 60, MEGABITS[0] * 1_000_000);
+    config.content = kessel_video::ContentHint::Screen;
+    let mut encoder = codecs.encoder(config, Arc::new(|| ())).unwrap();
+    let start = Instant::now();
+    let mut made = [0.0; MEGABITS.len()];
+    for n in 0..120 * MEGABITS.len() as u32 {
+        let part = n as usize / 120;
+        if n % 120 == 0 {
+            let rates = Rates::new(MEGABITS[part] * 1_000_000, 60);
+            encoder.set_rates(rates).unwrap();
+        }
+        let planes = Planes::tight(PixelFormat::Bgra, SIZE.0, SIZE.1, film.picture(n));
+        let time = u64::from(n) * 16_667 + 1;
+        let frame = VideoFrame::from_planes(planes.unwrap(), SIZE.0, SIZE.1, time).unwrap();
+        let frame = codecs.convert(&frame, SIZE.0, SIZE.1, PixelFormat::Nv12);
+        let due = start + Duration::from_micros(time);
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        // It may be open for another rate right now, which takes a moment.
+        let _ = encoder.submit(&frame.unwrap(), EncodeOptions::default());
+        while let Some(shot) = encoder.poll() {
+            let bytes = shot.unwrap().data.len();
+            // It has a second to get used to it.
+            made[part] += if n % 120 < 60 {
+                0.0
+            } else {
+                bytes as f64 * 8.0 / 1e6
+            };
+        }
+    }
+    for (made, told) in made.iter().zip(MEGABITS) {
+        let share = made / f64::from(told);
+        assert!(
+            (0.75..1.25).contains(&share),
+            "{made} Mbit instead of {told}"
+        );
+    }
 }
 
 /// Nothing of what it sees is kept.
@@ -333,7 +395,7 @@ fn real_screen_goes_through_the_real_codecs() {
             painter.show(picture, Instant::now()).unwrap();
         }
         if let Some(shot) = painter.next_shot(Instant::now()) {
-            viewer.take(shot.unwrap()).unwrap();
+            viewer.take(shot.unwrap().0).unwrap();
         }
         viewer.next_picture().map(Result::unwrap)
     });
@@ -374,7 +436,11 @@ fn busy_encoder_loses_nothing_and_a_dead_one_says_so() {
     let first = drawn(320, 180, 1);
     let mut way = Way::new(Board::with(320, 180, faults), Plan::default(), &first);
     way.show(&first, Duration::from_millis(20));
+    // The first one was large.
+    way.now += Duration::from_secs(1);
     way.painter.show(drawn(320, 180, 2), way.now).unwrap();
+    // Not at once, or the computer would do nothing else than ask.
+    assert!(way.painter.due(way.now).is_some_and(|due| due > way.now));
     way.now += Duration::from_millis(20);
     way.painter.work(way.now).unwrap();
     let shot = way.shot();

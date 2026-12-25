@@ -10,6 +10,7 @@ mod format;
 mod pace;
 mod paint;
 mod picture;
+mod shrink;
 mod view;
 
 use std::fmt;

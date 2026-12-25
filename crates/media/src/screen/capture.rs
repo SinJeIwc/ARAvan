@@ -212,17 +212,19 @@ impl Camera {
         let planes = frame
             .planes()
             .filter(|planes| planes.format == PixelFormat::Bgra);
-        if let Some(planes) = planes {
-            let tight = planes.to_tight(frame.width, frame.height);
-            let picture = Picture::from_bgra(frame.width, frame.height, &tight.data)?;
-            if (picture.width(), picture.height()) == (width, height) {
-                return Some(picture);
+        let picture = match planes {
+            Some(planes) => {
+                let tight = planes.to_tight(frame.width, frame.height);
+                Picture::from_bgra(frame.width, frame.height, &tight.data)?
             }
-            frame = picture.into_frame();
-        }
-        frame.color = ColorSpace::Bt709Limited;
-        let video = &self.screens.video;
-        let frame = video.convert(&frame, width, height, PixelFormat::Nv12);
-        Picture::from_frame(frame.ok()?)
+            None => {
+                frame.color = ColorSpace::Bt709Limited;
+                let (width, height) = (frame.width & !1, frame.height & !1);
+                let video = &self.screens.video;
+                let frame = video.convert(&frame, width, height, PixelFormat::Nv12);
+                Picture::from_frame(frame.ok()?)?
+            }
+        };
+        Some(picture.shrunk(width, height))
     }
 }

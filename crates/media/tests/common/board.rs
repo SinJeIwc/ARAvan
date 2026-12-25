@@ -20,6 +20,8 @@ struct State {
     is_there: bool,
     /// Whoever takes pictures of it.
     source: Option<Open>,
+    encoders: usize,
+    most_encoders: usize,
 }
 
 struct Open {
@@ -40,6 +42,8 @@ impl Board {
             number: 0,
             is_there: true,
             source: None,
+            encoders: 0,
+            most_encoders: 0,
         };
         Board {
             codecs: FakeBackend::new(codecs),
@@ -68,6 +72,12 @@ impl Board {
             open.events.push_back(ended);
             (open.wake)();
         }
+    }
+
+    /// So many have been open at the same time.
+    #[allow(dead_code, reason = "not every test asks")]
+    pub fn most_encoders(&self) -> usize {
+        self.state.lock().unwrap().most_encoders
     }
 
     pub fn is_watched(&self) -> bool {
@@ -138,7 +148,15 @@ impl FrameSource for Source {
 }
 
 /// The size that the stand-in writes is only the beginning of one.
-struct Encoder(Box<dyn VideoEncoder>);
+struct Encoder(Box<dyn VideoEncoder>, Arc<Mutex<State>>);
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        // As long as a real one needs to close.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        self.1.lock().unwrap().encoders -= 1;
+    }
+}
 
 /// 640x368, which is of no importance: its decoder does not look at it.
 const SIZE: [u8; 9] = [0x67, 66, 0, 51, 0xDA, 0x02, 0x80, 0xBE, 0x40];
@@ -214,7 +232,11 @@ impl VideoBackend for Board {
     }
 
     fn encoder(&self, c: EncoderConfig, w: Wake) -> Result<Box<dyn VideoEncoder>, VideoError> {
-        Ok(Box::new(Encoder(self.codecs.encoder(c, w)?)))
+        let encoder = self.codecs.encoder(c, w)?;
+        let mut state = self.state.lock().unwrap();
+        state.encoders += 1;
+        state.most_encoders = state.most_encoders.max(state.encoders);
+        Ok(Box::new(Encoder(encoder, self.state.clone())))
     }
 
     fn decoder(&self, c: DecoderConfig, w: Wake) -> Result<Box<dyn VideoDecoder>, VideoError> {

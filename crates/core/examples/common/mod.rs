@@ -70,16 +70,19 @@ pub fn forget(mouth: &Beeper, ear: &Beeper) {
     ear.times.lock().unwrap().clear();
 }
 
+/// A beep that is later than this is lost.
+const LATEST: Duration = Duration::from_millis(900);
+
 pub fn report(what: &str, said: &Beeper, heard: &Beeper) {
-    let said = std::mem::take(&mut *said.times.lock().unwrap());
+    let mut said = std::mem::take(&mut *said.times.lock().unwrap());
+    // The last one may still be on its way.
+    said.retain(|said| said.elapsed() > LATEST);
     let heard = std::mem::take(&mut *heard.times.lock().unwrap());
     let delays = said.iter().filter_map(|said| {
         let delays = heard
             .iter()
             .filter_map(|heard| heard.checked_duration_since(*said));
-        delays
-            .min()
-            .filter(|delay| *delay < Duration::from_millis(900))
+        delays.min().filter(|delay| *delay < LATEST)
     });
     let mut delays: Vec<_> = delays.map(|delay| delay.as_millis()).collect();
     delays.sort_unstable();

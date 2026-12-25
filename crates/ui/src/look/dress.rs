@@ -40,7 +40,7 @@ pub fn mark() -> Hsla {
 /// Between the window and a picture that lies over all of it. White words are
 /// read on it whatever is behind.
 pub fn curtain() -> Hsla {
-    black().opacity(0.92)
+    black().opacity(0.95)
 }
 
 impl Air {

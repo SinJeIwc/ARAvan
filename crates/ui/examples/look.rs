@@ -378,6 +378,7 @@ struct History {
     last: (usize, u8),
     /// Files on their way: how much has come and how much there is.
     coming: HashMap<BlobHash, (u64, u64)>,
+    unread: HashMap<ChannelId, Unread>,
 }
 
 impl History {
@@ -388,6 +389,13 @@ impl History {
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
             coming: HashMap::new(),
+            unread: HashMap::from([(
+                channel(1),
+                Unread {
+                    messages: 3,
+                    mentions: 1,
+                },
+            )]),
         };
         if std::env::args().any(|arg| arg == "--long") {
             history.talks[0].splice(..0, long_talk());
@@ -404,6 +412,7 @@ impl History {
             };
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
+        history.tell(Update::Unread(history.unread.clone()));
         history
     }
 
@@ -476,6 +485,9 @@ impl History {
 
     fn obey(&mut self, order: Command) {
         match order {
+            Command::Look(Some(channel)) if self.unread.remove(&channel).is_some() => {
+                self.tell(Update::Unread(self.unread.clone()));
+            }
             Command::Load { channel, count } => {
                 let end = self.talks[number(channel)].len();
                 self.page(channel, end.saturating_sub(count.max(50))..end, |_| {
@@ -674,13 +686,6 @@ fn main() {
             let _ = updates.send(Update::Words(WORDS.into()));
         }
         let _ = updates.send(Update::Group(group()));
-        let _ = updates.send(Update::Unread(HashMap::from([(
-            channel(1),
-            Unread {
-                messages: 3,
-                mentions: 1,
-            },
-        )])));
     }
     if let Some(file) = after("--picture") {
         let photo = std::fs::read(file).expect("there is no such file");

@@ -80,6 +80,11 @@ impl Land {
         &self.layers[layer].1
     }
 
+    /// Of the highest hill, in heights of the window.
+    pub fn height(&self, layer: usize) -> f64 {
+        self.layers[layer].0
+    }
+
     /// How much the ground rises above the foot of its layer, in heights of
     /// the window.
     pub fn rise(&self, layer: usize, x: f64) -> f64 {

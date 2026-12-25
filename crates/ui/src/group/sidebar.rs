@@ -124,10 +124,11 @@ impl GroupScreen {
     /// Nothing but room for the caravan that walks behind the window.
     fn road(&self) -> impl IntoElement + use<> {
         let landscape = self.landscape.clone();
-        let measure = move |road: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+        let measure = move |road: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let height = window.viewport_size().height;
             // While the window is being drawn, nothing can ask to be redrawn.
             cx.defer(move |cx| {
-                landscape.update(cx, |landscape, cx| landscape.road(road, cx));
+                landscape.update(cx, |landscape, cx| landscape.road(road, height, cx));
             });
         };
         canvas(measure, |_, _, _, _| ())

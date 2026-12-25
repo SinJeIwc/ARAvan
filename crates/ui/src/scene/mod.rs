@@ -71,6 +71,16 @@ pub struct Scene {
     hours: Blend<{ Hour::ALL.len() }>,
     /// The camera runs back when the channel is above the last one.
     forward: bool,
+    room: Room,
+}
+
+/// The caravan walks between the words, so the ground under it has to fit in
+/// there.
+struct Room {
+    /// How much lower than usual the ground is.
+    lower: f64,
+    /// How much is left of the hills on the road.
+    hills: f64,
 }
 
 impl Scene {
@@ -80,7 +90,25 @@ impl Scene {
             places: Blend::still(place as usize),
             hours: Blend::still(hour as usize),
             forward: true,
+            room: Room {
+                lower: 0.,
+                hills: 1.,
+            },
         }
+    }
+
+    /// The caravan may walk only between these heights. In a large window that
+    /// changes nothing.
+    pub fn make_room(&mut self, [top, bottom]: [f32; 2]) {
+        let (top, bottom) = (f64::from(top), f64::from(bottom));
+        let hills = Place::ALL.map(|place| place.land().height(ROAD));
+        let highest = hills.into_iter().fold(0., f64::max);
+        let hills = ((bottom - top) / highest).clamp(0., 1.);
+        let foot = FOOT[ROAD].max(top + hills * highest).min(bottom);
+        self.room = Room {
+            lower: foot - FOOT[ROAD],
+            hills,
+        };
     }
 
     pub fn go(&mut self, place: Place, forward: bool) {
@@ -146,6 +174,14 @@ impl Scene {
         self.camera * NEARNESS[layer] * 1.2
     }
 
+    /// Where the lowest ground of a layer is.
+    fn foot(&self, layer: usize) -> f64 {
+        // What is behind the road can stay, and what is in front of it may
+        // not hide it.
+        let lower = if layer < ROAD { 0. } else { self.room.lower };
+        FOOT[layer] + lower
+    }
+
     /// How far from the top the ground of a layer is. Both this and `x` are
     /// counted in heights of the window.
     pub fn ground(&self, layer: usize, x: f32) -> f32 {
@@ -154,7 +190,8 @@ impl Scene {
         let rises = self
             .shown()
             .map(|(place, share)| rise(place) * f64::from(share));
-        (FOOT[layer] - rises.sum::<f64>()) as f32
+        let hills = if layer == ROAD { self.room.hills } else { 1. };
+        (self.foot(layer) - hills * rises.sum::<f64>()) as f32
     }
 
     pub fn colour(&self, layer: usize) -> Hsla {

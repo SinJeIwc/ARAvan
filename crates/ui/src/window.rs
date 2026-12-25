@@ -378,6 +378,74 @@ mod tests {
         assert!(orders.try_recv().is_err(), "nothing has changed");
     }
 
+    fn person(n: u8, online: bool) -> Person {
+        Person {
+            id: UserId([n; 32]),
+            name: format!("{n}"),
+            admin: false,
+            suspended: false,
+            online,
+            avatar: None,
+        }
+    }
+
+    fn group(channels: u8, people: Vec<Person>) -> Group {
+        Group {
+            name: "Наши".into(),
+            me: UserId([1; 32]),
+            channels: (1..=channels).map(channel).collect(),
+            people,
+        }
+    }
+
+    /// There are words above it and below it.
+    #[gpui_kit::test]
+    fn caravan_never_walks_over_the_words(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        for (width, height, text, channels, friends) in [
+            (720., 480., 18, 2, 2),
+            (1000., 700., 15, 4, 10),
+            (1360., 850., 15, 5, 8),
+            (1920., 1080., 15, 12, 10),
+            (1280., 1440., 13, 40, 10),
+            (3840., 2160., 15, 2, 3),
+        ] {
+            cx.update(|cx| look::change(cx, |taste| taste.text = text));
+            let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+            let link = Link {
+                commands,
+                updates: news,
+            };
+            let window = cx.open_window(size(px(width), px(height)), |window, cx| {
+                AppWindow::new(link, window, cx)
+            });
+            let people = (1..=friends).map(|n| person(n, true)).collect();
+            let group = group(channels, people);
+            updates.send(Update::Group(group)).unwrap();
+            cx.run_until_parked();
+            let landscape = window.root(cx).unwrap();
+            let landscape = landscape.read_with(cx, |root, _| root.landscape.clone());
+            for place in Place::ALL {
+                landscape.update(cx, |landscape, cx| landscape.go(place, true, cx));
+                for _ in 0..100 {
+                    cx.executor().advance_clock(Duration::from_millis(100));
+                    cx.run_until_parked();
+                    landscape.read_with(cx, |landscape, _| {
+                        let ([top, bottom], camels) = landscape.on_the_road(height);
+                        assert_eq!(camels.len(), usize::from(friends));
+                        for [head, feet] in camels {
+                            let (up, down) = (head - top, bottom - feet);
+                            let place = format!("{width}x{height} {place:?}");
+                            assert!(up >= 0. && down >= 0., "{place}: {up} {down}");
+                        }
+                    });
+                }
+            }
+            VisualTestContext::from_window(window.into(), cx)
+                .update(|window, _| window.remove_window());
+        }
+    }
+
     #[gpui_kit::test]
     fn landscape_lives_apart_from_the_messages(cx: &mut TestAppContext) {
         cx.update(look::init);
@@ -392,20 +460,8 @@ mod tests {
         let root = window.root(cx).unwrap();
         VisualTestContext::from_window(window.into(), cx)
             .update(|window, _| window.activate_window());
-        let person = |n: u8, online| Person {
-            id: UserId([n; 32]),
-            name: format!("{n}"),
-            admin: false,
-            suspended: false,
-            online,
-            avatar: None,
-        };
-        let group = Group {
-            name: "Наши".into(),
-            me: UserId([1; 32]),
-            channels: vec![channel(1), channel(2)],
-            people: vec![person(3, true), person(2, false), person(1, true)],
-        };
+        let people = vec![person(3, true), person(2, false), person(1, true)];
+        let group = group(2, people);
         updates.send(Update::Group(group)).unwrap();
         cx.run_until_parked();
 

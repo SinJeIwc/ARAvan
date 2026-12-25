@@ -6,7 +6,7 @@ use aravan_protocol::UserId;
 use gpui_kit::{Hsla, rgb};
 
 /// Measures here are in pixels.
-const LARGEST: f32 = 34.;
+pub(super) const LARGEST: f32 = 34.;
 const MARGIN: f32 = 4.;
 /// How fast a camel starts to hop and what pulls it back.
 const LEAP: f32 = 150.;

@@ -5,7 +5,7 @@ use gpui_kit::{Hsla, rgb};
 
 use super::easel::{Easel, blend};
 use super::place::{Shape, hash};
-use super::{FOOT, Place, Scene};
+use super::{FOOT, Place, ROAD, Scene};
 
 /// Shadows, snow and the light on the water. They follow from the shape of the
 /// ground, so a new place gets them by itself.
@@ -106,7 +106,7 @@ impl Ground<'_> {
     }
 
     fn dunes(&self, seed: f64, width: f64, easel: &mut Easel) {
-        let (width_, foot) = (width as f32, FOOT[self.layer] as f32);
+        let (width_, foot) = (width as f32, self.scene.foot(self.layer) as f32);
         let dunes: Vec<_> = self.repeated(seed, width, easel).collect();
         easel.shape(self.shade(0x140a28, 0.22), |pen| {
             for (_, left) in dunes {
@@ -127,7 +127,7 @@ impl Ground<'_> {
     }
 
     fn peaks(&self, seed: f64, width: f64, easel: &mut Easel) {
-        let (width_, foot) = (width as f32, FOOT[self.layer] as f32);
+        let (width_, foot) = (width as f32, self.scene.foot(self.layer) as f32);
         let peaks: Vec<_> = self.repeated(seed, width, easel).collect();
         let peaks = || peaks.iter().filter(|(k, _)| k.rem_euclid(2.) == 0.);
         easel.shape(self.shade(0x140a28, 0.17), |pen| {
@@ -166,7 +166,7 @@ impl Ground<'_> {
 
     fn water(&self, time: f64, easel: &mut Easel) {
         const GLINTS: usize = 26;
-        let (top, bottom) = (FOOT[0] as f32 + 0.004, FOOT[3] as f32 - 0.05);
+        let (top, bottom) = (FOOT[0] as f32 + 0.004, self.scene.foot(ROAD) as f32 - 0.05);
         let sun = self.scene.sun();
         for k in 0..GLINTS {
             let near = (k as f32 + 0.5) / GLINTS as f32;

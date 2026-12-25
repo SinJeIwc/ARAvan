@@ -6,10 +6,10 @@ use std::time::{Duration, Instant};
 
 use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Bounds, Context, Pixels, Subscription, Task, Window, canvas};
+use gpui_kit::{App, Bounds, Context, Pixels, Subscription, Task, Window, canvas, px};
 
 use super::camel::{Pose, camel};
-use super::caravan::{Caravan, Walker};
+use super::caravan::{Caravan, LARGEST, Walker};
 use super::easel::Easel;
 use super::veil::{Veil, Words};
 use super::weather::Fall;
@@ -24,6 +24,8 @@ const FRAME: Duration = Duration::from_micros(33_400);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than any change takes.
 const LONG: f32 = 60.;
+/// How far the words are kept from the feet, in pixels.
+const FEET: f32 = 6.;
 
 pub struct Landscape {
     scene: Scene,
@@ -125,9 +127,12 @@ impl Landscape {
         }
     }
 
-    /// Where the caravan has room. Above and below it there are words.
-    pub fn road(&mut self, road: Bounds<Pixels>, cx: &mut Context<Self>) {
+    /// Where the caravan has room in a window of this height. Above and below it
+    /// there are words.
+    pub fn road(&mut self, road: Bounds<Pixels>, height: Pixels, cx: &mut Context<Self>) {
         if self.road != Some(road) {
+            let feet = [road.top() + px(1.1 * LARGEST), road.bottom() - px(FEET)];
+            self.scene.make_room(feet.map(|feet| feet / height));
             let (left, width) = (f32::from(road.left()), f32::from(road.size.width));
             if !self.caravan.is_road(left, width) {
                 self.caravan.road(left, width);
@@ -151,6 +156,20 @@ impl Landscape {
     #[cfg(test)]
     pub(crate) fn caravan(&self) -> &Caravan {
         &self.caravan
+    }
+
+    /// The road and all the camels from head to feet, in pixels of a window of
+    /// this height.
+    #[cfg(test)]
+    pub(crate) fn on_the_road(&self, height: f32) -> ([f32; 2], Vec<[f32; 2]>) {
+        let road = self.road.unwrap();
+        let size = self.caravan.size();
+        let camels = self.caravan.camels.iter().map(|camel| {
+            let feet = self.scene.ground(ROAD, camel.x / height) * height + 0.06 * size;
+            [feet - 0.95 * size, feet]
+        });
+        let road = [road.top(), road.bottom()].map(f32::from);
+        (road, camels.collect())
     }
 
     /// Seconds it has been moving.
@@ -334,7 +353,7 @@ impl Render for Landscape {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Entity, TestAppContext, WindowHandle, px, size};
+    use gpui_kit::{Entity, TestAppContext, WindowHandle, size};
 
     use super::*;
 

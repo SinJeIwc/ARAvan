@@ -137,12 +137,16 @@ impl GroupScreen {
     }
 
     pub fn set_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        files::picture(file, prepare, window, cx, |screen, picture, _| {
-            screen.send(Command::Avatar(Some(picture)));
+        let prepared = files::picture(file, prepare, window, cx, |screen, picture, _| {
+            if picture.is_some() {
+                screen.send(Command::Avatar(picture));
+            }
         });
+        self.preparing = Some(prepared);
     }
 
     pub fn remove_picture(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.preparing = None;
         self.send(Command::Avatar(None));
     }
 }

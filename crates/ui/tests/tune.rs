@@ -7,7 +7,7 @@ use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Hour, Place, Weather};
 use common::{Desk, open_group};
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, TestAppContext, px};
 
 /// All settings fit into a window of this size.
@@ -292,7 +292,7 @@ fn look_of_a_friend_is_worn(cx: &mut TestAppContext) {
 const PICTURE: usize = Place::ALL.len() + 1;
 
 fn photo(colour: [u8; 3]) -> Vec<u8> {
-    let photo = image::RgbImage::from_pixel(1600, 900, image::Rgb(colour));
+    let photo = image::RgbImage::from_pixel(160, 90, image::Rgb(colour));
     let mut file = vec![];
     let format = image::ImageFormat::Png;
     photo
@@ -377,4 +377,78 @@ fn missing_picture_falls_back_to_the_landscape(cx: &mut TestAppContext) {
 fn complaints(desk: &mut Desk) -> usize {
     use gpui_kit::component::WindowExt as _;
     desk.at(|window, cx| window.notifications(cx).len())
+}
+
+/// Answers the question about a file, and stops while it is being prepared.
+fn give(desk: &mut Desk, file: &std::path::Path) {
+    let file = file.to_path_buf();
+    desk.cx.simulate_path_prompt_response(|_| Some(vec![file]));
+    for _ in 0..100 {
+        if desk.meanwhile(|window, _| window.try_find("preparing").is_some()) {
+            return;
+        }
+        desk.cx.executor().tick();
+    }
+    panic!("nothing says that the picture is being prepared");
+}
+
+fn pictures(desk: &mut Desk) -> usize {
+    let orders = desk.orders().into_iter();
+    let is_picture = |order: &Command| matches!(order, Command::Picture(_));
+    orders.filter(is_picture).count()
+}
+
+#[gpui_kit::test]
+fn picture_is_not_lost_while_it_is_prepared(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("meadow.png");
+    std::fs::write(&file, photo([40, 160, 60])).unwrap();
+    cx.executor().allow_parking();
+    let mut desk = open_panel(cx);
+    desk.orders();
+
+    desk.click(nth("place", PICTURE));
+    give(&mut desk, &file);
+    desk.meanwhile(|window, cx| window.press("escape", cx));
+    assert_eq!(pictures(&mut desk), 1, "the panel is closed");
+    assert!(desk.see("tune-panel").is_none());
+    assert!(taste(&mut desk).picture);
+
+    // The person has changed their mind before it was ready.
+    desk.at(|_, cx| look::change(cx, |taste| taste.picture = false));
+    desk.click("tune");
+    desk.settle();
+    desk.click(nth("place", PICTURE));
+    give(&mut desk, &file);
+    desk.meanwhile(|window, cx| window.click(nth("place", 2), cx));
+    assert_eq!(pictures(&mut desk), 0);
+    let taste = taste(&mut desk);
+    assert_eq!((taste.place, taste.picture), (Some(Place::ALL[1]), false));
+    assert!(desk.see("preparing").is_none());
+}
+
+/// Whichever of them is ready first.
+#[gpui_kit::test(iterations = 6)]
+fn last_chosen_picture_wins(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let files = [("meadow.png", [40, 160, 60]), ("sea.png", [30, 60, 200])];
+    let [meadow, sea] = files.map(|(name, colour)| {
+        let file = folder.path().join(name);
+        std::fs::write(&file, photo(colour)).unwrap();
+        file
+    });
+    cx.executor().allow_parking();
+    let mut desk = open_panel(cx);
+    desk.orders();
+    desk.click(nth("place", PICTURE));
+    give(&mut desk, &meadow);
+    desk.meanwhile(|window, cx| window.click(nth("place", PICTURE), cx));
+    desk.cx.simulate_path_prompt_response(|_| Some(vec![sea]));
+    let orders = desk.orders().into_iter();
+    let mut pictures = orders.filter_map(|order| match order {
+        Command::Picture(picture) => Some(picture),
+        _ => None,
+    });
+    let picture = image::load_from_memory(&pictures.next_back().unwrap()).unwrap();
+    assert!(picture.into_rgb8().get_pixel(0, 0).0[2] > 150, "it is blue");
 }

@@ -11,11 +11,12 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, Hsla, KeyDownEvent, Rgba, Subscription, Window, div, relative,
+    Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, FontWeight, Hsla, KeyDownEvent, Rgba, Subscription, Task, Window, div, relative,
 };
 
 use self::controls::{Choice, slider};
@@ -41,6 +42,9 @@ pub struct Tune {
     text: Entity<SliderState>,
     accent: Entity<ColorPickerState>,
     focus: FocusHandle,
+    /// The picture that will be behind the window, unless the person chooses
+    /// something else before it is ready.
+    preparing: Option<Task<()>>,
     _watching: Vec<Subscription>,
 }
 
@@ -118,21 +122,20 @@ impl Tune {
             }
         }));
         watching.push(look::on_change(cx, |_, cx| cx.notify()));
-        let tune = Tune {
+        Tune {
             tab: Tab::Window,
             glass,
             radius,
             text,
             accent,
             focus: cx.focus_handle(),
+            preparing: None,
             _watching: watching,
-        };
-        tune.follow(window, cx);
-        tune
+        }
     }
 
     /// The look may be changed by something else, such as a file of a friend.
-    fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
         let taste = look::taste(cx).clone();
         for (state, value) in [
             (&self.glass, taste.glass),
@@ -219,7 +222,10 @@ impl Tune {
         // The first colour is that of the sky, and it changes with it.
         let sun = Icon::from(IconName::Sun).text_color(cx.theme().primary_foreground);
         let views: Vec<_> = Outside::all()
-            .map(|outside| view(outside, hour, cx))
+            .map(|outside| match (outside, &self.preparing) {
+                (Outside::Picture, Some(_)) => preparing(cx),
+                _ => view(outside, hour, cx),
+            })
             .collect();
         let mut settings = vec![place.views(views, window, cx)];
         match now {
@@ -255,6 +261,9 @@ impl Tune {
     }
 
     fn look_at(&mut self, outside: Outside, window: &mut Window, cx: &mut Context<Self>) {
+        if outside != Outside::Picture {
+            self.preparing = None;
+        }
         match outside {
             Outside::Picture if look::picture(cx).is_none() => {
                 files::choose(window, cx, Self::take_picture);
@@ -270,10 +279,16 @@ impl Tune {
     }
 
     fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        files::picture(file, Picture::prepare, window, cx, |_, picture, cx| {
-            cx.emit(Event::Picture(picture));
-            look::change(cx, |taste| taste.picture = true);
+        let prepared = files::picture(file, Picture::prepare, window, cx, |tune, picture, cx| {
+            tune.preparing = None;
+            if let Some(picture) = picture {
+                cx.emit(Event::Picture(picture));
+                look::change(cx, |taste| taste.picture = true);
+            }
+            cx.notify();
         });
+        self.preparing = Some(prepared);
+        cx.notify();
     }
 
     fn other_picture(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -417,19 +432,37 @@ fn view(outside: Outside, hour: Hour, cx: &App) -> (AnyElement, Hsla) {
         (Outside::Place(place), _) => Vista::new(place, hour).named().into_any_element(),
         (Outside::Picture, Some(picture)) => Vista::picture(picture).named().into_any_element(),
         (Outside::Picture, None) => {
-            let theme = cx.theme();
-            let icon = Icon::from(IconName::ImagePlus).text_color(theme.muted_foreground);
-            let empty = v_flex()
-                .size_full()
-                .items_center()
-                .justify_end()
-                .pb(dp(12.))
-                .bg(theme.muted)
-                .child(icon.size(dp(22.)));
-            return (empty.into_any_element(), theme.foreground);
+            let icon = Icon::from(IconName::ImagePlus).size(dp(22.));
+            return (
+                empty(cx).child(icon).into_any_element(),
+                cx.theme().foreground,
+            );
         }
     };
     (vista, look::air(cx).text)
+}
+
+/// Instead of the picture, until it is ready.
+fn preparing(cx: &App) -> (AnyElement, Hsla) {
+    use gpui_kit::base::TestSupportExt as _;
+
+    let waiting = empty(cx)
+        .id("preparing")
+        .test_support()
+        .aria_label(say::PREPARING)
+        .child(Spinner::new());
+    (waiting.into_any_element(), cx.theme().foreground)
+}
+
+fn empty(cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_end()
+        .pb(dp(12.))
+        .bg(theme.muted)
+        .text_color(theme.muted_foreground)
 }
 
 /// A strip of every place.

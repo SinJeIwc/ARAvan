@@ -256,7 +256,7 @@ impl GroupScreen {
             .custom(air.button(cx))
             .icon(IconName::Settings)
             .tooltip(words::look::TITLE)
-            .selected(self.tune.is_some())
+            .selected(self.tuning)
             .size(dp(38.))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_tune(window, cx)));
         let button = Button::new("myself")

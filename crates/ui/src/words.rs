@@ -107,6 +107,7 @@ pub mod look {
     pub const PLACE: &str = "Место за окном";
     pub const OWN_PICTURE: &str = "Своя картинка";
     pub const OTHER_PICTURE: &str = "Выбрать другую картинку";
+    pub const PREPARING: &str = "Готовлю картинку";
     pub const HOUR: &str = "Который там час";
     pub const WEATHER: &str = "Погода";
     pub const SHEET: &str = "Лист";

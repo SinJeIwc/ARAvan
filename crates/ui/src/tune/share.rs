@@ -79,6 +79,7 @@ impl Tune {
             let read = read.await;
             let _ = tune.update_in(cx, |tune, window, cx| match read {
                 Some(new) => {
+                    tune.preparing = None;
                     look::change(cx, |taste| *taste = new);
                     tune.follow(window, cx);
                 }

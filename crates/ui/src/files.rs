@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{Context, PathPromptOptions, Window};
+use gpui_kit::{Context, PathPromptOptions, Task, Window};
 
 use crate::look::face::Unfit;
 use crate::words::group as say;
@@ -34,25 +34,28 @@ pub fn choose<V: 'static>(
     .detach();
 }
 
-/// Makes of a photo what is needed, or tells why it cannot.
+/// Makes of a photo what is needed, or tells why it cannot. It takes a second or
+/// two, and whoever drops the task does not need the picture any more.
+#[must_use]
 pub fn picture<V: 'static>(
     file: PathBuf,
     prepare: fn(&[u8]) -> Result<Vec<u8>, Unfit>,
     window: &Window,
     cx: &mut Context<V>,
-    then: impl FnOnce(&mut V, Vec<u8>, &mut Context<V>) + 'static,
-) {
+    then: impl FnOnce(&mut V, Option<Vec<u8>>, &mut Context<V>) + 'static,
+) -> Task<()> {
     let prepared = cx
         .background_executor()
         .spawn(async move { read(&file, prepare) });
     cx.spawn_in(window, async move |view, cx| {
         let prepared = prepared.await;
-        let _ = view.update_in(cx, |view, window, cx| match prepared {
-            Ok(picture) => then(view, picture, cx),
-            Err(why) => window.push_notification(Notification::error(why), cx),
+        let _ = view.update_in(cx, |view, window, cx| {
+            if let Err(why) = prepared {
+                window.push_notification(Notification::error(why), cx);
+            }
+            then(view, prepared.ok(), cx);
         });
     })
-    .detach();
 }
 
 fn read(

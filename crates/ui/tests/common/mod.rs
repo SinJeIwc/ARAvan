@@ -72,6 +72,15 @@ impl Desk<'_> {
         done.unwrap()
     }
 
+    /// The same, but whatever is being done in the background has to wait.
+    pub fn meanwhile<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let done = self.cx.update_window(self.window, |_, window, cx| {
+            window.render_frame(cx);
+            act(window, cx)
+        });
+        done.unwrap()
+    }
+
     pub fn resize(&mut self, width: f32, height: f32) {
         self.cx
             .simulate_window_resize(self.window, size(px(width), px(height)));

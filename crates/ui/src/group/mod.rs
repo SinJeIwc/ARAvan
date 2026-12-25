@@ -21,7 +21,7 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, Focusable as _, ListAlignment, Rems, SharedString,
-    StyleRefinement, Subscription, Window, div, px,
+    StyleRefinement, Subscription, Task, Window, div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -58,7 +58,11 @@ pub struct GroupScreen {
     /// The channel whose end the person has before their eyes.
     seen: Option<ChannelId>,
     secret: Option<Entity<Secret>>,
+    /// Lives on when it is closed: a picture may still be prepared there.
     tune: Option<Entity<Tune>>,
+    tuning: bool,
+    /// The picture that friends will see next to the name.
+    preparing: Option<Task<()>>,
     /// `None` where it cannot be changed.
     autostart: Option<bool>,
     _watching: Vec<Subscription>,
@@ -107,6 +111,8 @@ impl GroupScreen {
             seen: None,
             secret: None,
             tune: None,
+            tuning: false,
+            preparing: None,
             autostart: None,
             _watching: watching,
             #[cfg(test)]
@@ -133,23 +139,33 @@ impl GroupScreen {
     }
 
     fn toggle_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tune.is_some() {
+        if self.tuning {
             return self.close_tune(window, cx);
         }
+        let tune = match self.tune.clone() {
+            Some(tune) => tune,
+            None => self.make_tune(window, cx),
+        };
+        tune.update(cx, |tune, cx| tune.follow(window, cx));
+        window.focus(&tune.focus_handle(cx), cx);
+        self.tuning = true;
+        self.moments.begin(Moment::PanelOpened, cx);
+        cx.notify();
+    }
+
+    fn make_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tune> {
         let tune = cx.new(|cx| Tune::new(window, cx));
         cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
             tune::Event::Close => this.close_tune(window, cx),
             tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
         })
         .detach();
-        window.focus(&tune.focus_handle(cx), cx);
-        self.tune = Some(tune);
-        self.moments.begin(Moment::PanelOpened, cx);
-        cx.notify();
+        self.tune = Some(tune.clone());
+        tune
     }
 
     fn close_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tune = None;
+        self.tuning = false;
         self.composer
             .field()
             .update(cx, |field, cx| field.focus(window, cx));
@@ -381,7 +397,7 @@ impl Render for GroupScreen {
             .child(self.messages(cx))
             .child(self.composer(cx));
         let wide = window.viewport_size().width > ROOMY.to_pixels(window.rem_size());
-        let tune = self.tune.clone().map(|tune| {
+        let tune = self.tune.clone().filter(|_| self.tuning).map(|tune| {
             let panel = div().h_full().w(dp(tune::WIDTH)).flex_none();
             // The cursor in the field blinks, and the pictures in the panel
             // need not be drawn anew for that.
@@ -403,7 +419,7 @@ impl Render for GroupScreen {
         h_flex()
             .relative()
             .on_action(
-                cx.listener(|this, _: &Escape, window, cx| match this.tune.is_some() {
+                cx.listener(|this, _: &Escape, window, cx| match this.tuning {
                     true => this.close_tune(window, cx),
                     false => cx.propagate(),
                 }),

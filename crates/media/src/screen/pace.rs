@@ -250,16 +250,19 @@ impl Pace {
             self.room = None;
             self.set(self.rate.max(self.most.times(FIRST)), now);
         }
+        let came = self.came(PAUSE, now).min(self.rate);
         let (more, pause) = match self.room {
-            None => (0.3, PAUSE / 2),
+            None if came >= self.rate.times(0.87) => (0.3, PAUSE / 2),
+            // Perhaps this is all the network can take.
+            None => (0.1, PAUSE / 2),
             Some((room, _)) if self.rate < room.times(0.92) => (0.15, PAUSE),
             Some(_) if self.step < LAST_STEP => (self.step, LONG_PAUSE),
             // It has become better.
             Some(_) => (LAST_STEP, PAUSE),
         };
         // If the picture does not need that much, we learn nothing.
-        let came = self.came(PAUSE, now).min(self.rate);
-        if took.is_some() && queue < SHORT && came >= self.rate.times(0.8) && has_paused(pause) {
+        let is_used = came >= self.rate.times(0.8);
+        if took.is_some() && queue < SHORT && is_used && has_paused(pause) {
             if let Some((room, _)) = &mut self.room {
                 *room = came.max(*room);
                 self.step = (self.step * 1.5).min(LAST_STEP);
@@ -457,28 +460,32 @@ mod tests {
             (self.skipped, self.longest, self.bytes) = (0, Duration::ZERO, 0);
             self.waits.clear();
             for n in 0..seconds * 60 {
-                self.now += FRAME;
-                while self.coming.front().is_some_and(|at| *at <= self.now) {
-                    self.coming.pop_front();
-                    self.seen += 1;
-                    self.pace.seen(self.seen, self.now);
-                }
-                self.told.push_back((self.now, self.pace.told()));
-                if self.pace.opens(self.now).is_none_or(|at| at > self.now) {
-                    self.skipped += 1;
-                    continue;
-                }
-                while self.told.len() > 1 && self.told[1].0 + self.slowness <= self.now {
-                    self.told.pop_front();
-                }
-                // Now and then a picture is quite another one.
-                let size = if n % 300 == 150 { 5.0 } else { 1.0 };
-                let bits = (f64::from(self.told[0].1.0) * self.excess).min(self.needs);
-                let bytes = bits / 480.0 * size;
-                self.send(bytes as usize);
+                self.run_one(n);
             }
             self.waits.sort();
             self
+        }
+
+        fn run_one(&mut self, n: u32) {
+            self.now += FRAME;
+            while self.coming.front().is_some_and(|at| *at <= self.now) {
+                self.coming.pop_front();
+                self.seen += 1;
+                self.pace.seen(self.seen, self.now);
+            }
+            self.told.push_back((self.now, self.pace.told()));
+            if self.pace.opens(self.now).is_none_or(|at| at > self.now) {
+                self.skipped += 1;
+                return;
+            }
+            while self.told.len() > 1 && self.told[1].0 + self.slowness <= self.now {
+                self.told.pop_front();
+            }
+            // Now and then a picture is quite another one.
+            let size = if n % 300 == 150 { 5.0 } else { 1.0 };
+            let bits = (f64::from(self.told[0].1.0) * self.excess).min(self.needs);
+            let bytes = bits / 480.0 * size;
+            self.send(bytes as usize);
         }
 
         fn send(&mut self, bytes: usize) {
@@ -573,15 +580,34 @@ mod tests {
     /// Then nobody knows whether the network could take more.
     #[test]
     fn simple_picture_proves_nothing() {
-        let mut way = Way::new(15_000_000, 8_000_000);
+        for needs in (3_000_000..7_500_000).step_by(100_000) {
+            let mut way = Way::new(15_000_000, 8_000_000);
+            way.run(10);
+            way.needs = f64::from(needs);
+            way.run(60);
+            // It was allowed before, or the picture has come close to it.
+            let most = Rate(needs).times(1.7).max(Rate(9_000_000));
+            assert!(way.pace.rate() < most, "{needs}: {:?}", way.pace.rate());
+            way.needs = f64::INFINITY;
+            way.run(5);
+            let longest = way.waits[way.waits.len() - 1];
+            assert!(longest < Duration::from_millis(180), "{needs}: {longest:?}");
+        }
+    }
+
+    /// Either the network cannot take more, and we shall see a queue soon, or
+    /// this encoder is always a little behind.
+    #[test]
+    fn rate_that_is_not_quite_used_grows_carefully() {
+        let mut way = Way::new(15_000_000, 100_000_000);
+        way.excess = 0.83;
+        let begin = way.now;
+        while way.pace.rate() == Rate(3_750_000) && way.now - begin < PAUSE * 4 {
+            way.run_one(0);
+        }
+        assert!(way.pace.rate() < Rate(4_200_000), "{:?}", way.pace.rate());
         way.run(10);
-        way.needs = 5_000_000.0;
-        way.run(60);
-        assert!(way.megabits() < 9.0, "{}", way.megabits());
-        way.needs = f64::INFINITY;
-        way.run(5);
-        let longest = way.waits[way.waits.len() - 1];
-        assert!(longest < LONG * 3, "{longest:?}");
+        assert_eq!(way.pace.rate(), Rate(15_000_000));
     }
 
     /// Otherwise a text would stay small for ever.

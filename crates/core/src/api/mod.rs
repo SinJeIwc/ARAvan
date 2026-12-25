@@ -318,6 +318,11 @@ impl Core {
         self.read(|journal| journal.people()).await
     }
 
+    /// See [`Journal::everyone`].
+    pub async fn everyone(&self) -> Result<Vec<(UserId, String)>, CoreError> {
+        self.read(|journal| journal.everyone()).await
+    }
+
     /// `None` until a friend has sent it.
     pub async fn picture(&self, hash: BlobHash) -> Result<Option<Vec<u8>>, CoreError> {
         self.read(move |journal| journal.picture(&hash)).await

@@ -48,6 +48,7 @@ const HELP: &str = "\
   /quit    выйти";
 
 const ENTER_WORDS: &str = "Введи свои 24 слова в одну строку. Если передумал, просто нажми Enter.";
+const SAY_YES: &str = "Набери «да», если уверен. Если передумал, просто нажми Enter.";
 
 const DISOWNED: &str =
     "Готово. Всё, что тот компьютер написал начиная с этого, больше не считается.";
@@ -100,8 +101,9 @@ pub struct Chat<'a> {
     /// The 24 words are on the screen or were there. Until then there is nothing
     /// to erase.
     has_shown_words: bool,
-    /// Waits for the 24 words. Until they are right or the person has changed
-    /// their mind, no line goes into the chat: it may be a part of them.
+    /// Waits for the 24 words, or for a yes if it was a friend who decided this.
+    /// Until the words are right or the person has changed their mind, no line
+    /// goes into the chat: it may be a part of them.
     disowned: Option<Decision>,
 }
 
@@ -164,8 +166,14 @@ impl Chat<'_> {
                 println!("Хорошо, забыли. Ничего не отменено.");
                 return Ok(());
             }
-            if !line.starts_with('/') {
-                return self.disown(decision, line).await;
+            if line.starts_with('/') {
+                // They have changed their mind.
+            } else if decision.author == self.core.user() {
+                return self.disown(decision, Some(line)).await;
+            } else if line.to_lowercase() == "да" {
+                return self.disown(decision, None).await;
+            } else {
+                println!("Ничего не отменено.");
             }
         }
         match line {
@@ -305,26 +313,26 @@ impl Chat<'_> {
 
     /// A number from our own list, or a friend and maybe a number from theirs.
     async fn stolen(&mut self, what: &str) -> Result<(), CoreError> {
-        let (name, number) = match what.rsplit_once(' ') {
-            Some((name, last)) if last.parse::<usize>().is_ok() => (name.trim(), last.parse().ok()),
-            _ => match what.parse::<usize>() {
-                Ok(number) => ("", Some(number)),
-                Err(_) => (what, None),
-            },
-        };
         let me = self.core.user();
-        let user = match name {
-            "" => me,
-            name => match self.find_person(name).await? {
-                Some(user) => user,
-                None => return Ok(()),
-            },
+        let everyone = self.core.everyone().await?;
+        let find = |name: &str| {
+            let person = everyone.iter().find(|(_, known)| known == name);
+            person.map(|(user, _)| *user)
         };
-        let Some(number) = number else {
-            return match user == me {
-                true => self.show_own_decisions().await,
-                false => self.show_decisions_of(user, name).await,
-            };
+        let of_friend = what.rsplit_once(' ').and_then(|(name, number)| {
+            let user = find(name.trim())?;
+            Some((user, number.parse().ok()?))
+        });
+        // A name may end with a number too.
+        let (user, number): (_, usize) = match (what.parse(), find(what), of_friend) {
+            (Ok(number), _, _) => (me, number),
+            (_, Some(user), _) if user == me => return self.show_own_decisions().await,
+            (_, Some(user), _) => return self.show_decisions_of(user, what).await,
+            (_, _, Some(chosen)) => chosen,
+            _ => {
+                println!("Такого человека нет. Все имена покажет /people.");
+                return Ok(());
+            }
         };
         let mut decisions = self.core.decisions_of(user).await?.into_iter();
         let index = number.checked_sub(1);
@@ -332,22 +340,15 @@ impl Chat<'_> {
             println!("Такого решения нет. Посмотри номера в том же списке.");
             return Ok(());
         };
-        if user == me {
-            println!(
-                "Отменю «{}» и всё после.",
-                aravan_words::decision(&decision)
-            );
-            println!("{ENTER_WORDS}");
-            self.disowned = Some(decision);
-            return Ok(());
-        }
-        self.core.disown(&decision, None).await?;
-        println!("{DISOWNED}");
+        let what = aravan_words::decision(&decision);
+        println!("Отменю «{what}» и всё, что тот компьютер написал после.");
+        println!("{}", if user == me { ENTER_WORDS } else { SAY_YES });
+        self.disowned = Some(decision);
         Ok(())
     }
 
-    async fn disown(&mut self, decision: Decision, words: &str) -> Result<(), CoreError> {
-        let disowned = self.core.disown(&decision, Some(words)).await;
+    async fn disown(&mut self, decision: Decision, words: Option<&str>) -> Result<(), CoreError> {
+        let disowned = self.core.disown(&decision, words).await;
         if let Err(CoreError::Identity(IdentityError::BadPhrase)) = &disowned {
             self.disowned = Some(decision);
         }

@@ -177,6 +177,20 @@ impl Journal {
         Ok(people.collect())
     }
 
+    /// The names of the members and then of those who have left the group: what
+    /// they decided still counts, and one may want to look at it.
+    pub fn everyone(&self) -> Result<Vec<(UserId, String)>, JournalError> {
+        let people = self.people()?.into_iter();
+        let mut everyone: Vec<_> = people.map(|person| (person.user, person.name)).collect();
+        let is_member = |user: &UserId| self.timeline().members().contains_key(user);
+        let profiles = self.profiles()?.into_iter();
+        let left = profiles.filter(|(user, _)| !is_member(user));
+        let mut left: Vec<_> = left.map(|(user, (name, _))| (user, name)).collect();
+        left.sort();
+        everyone.extend(left);
+        Ok(everyone)
+    }
+
     /// Names and avatars, also of those who are not in the group any more.
     fn profiles(&self) -> Result<HashMap<UserId, (String, Option<BlobHash>)>, JournalError> {
         let updated = format!("{RARE} AND kind = 'profile.update' AND status = ?1 ORDER BY pos");
@@ -625,6 +639,26 @@ mod tests {
         let people = chat.journal.people().unwrap();
         let borya = people.iter().find(|p| p.role == Role::Member).unwrap();
         assert_eq!(borya.name, "8139770e", "a name must not be empty");
+    }
+
+    #[test]
+    fn those_who_have_left_still_have_a_name() {
+        let mut chat = Chat::new();
+        let (name, avatar) = ("Боря".to_string(), None);
+        chat.emit(false, None, Body::ProfileUpdate { name, avatar });
+        let (anya, borya) = (chat.anya.user.id(), chat.borya.user.id());
+        let everyone = [(anya, "8a88e3dd".into()), (borya, "Боря".into())];
+        let mut names = chat.journal.everyone().unwrap();
+        names.sort_by_key(|(user, _)| *user != anya);
+        assert_eq!(names, everyone);
+        let removal = Body::MemberRemove {
+            user: borya,
+            seen: chat.borya.seen(),
+            owner_sig: None,
+        };
+        chat.emit(true, None, removal);
+        assert_eq!(chat.journal.people().unwrap().len(), 1);
+        assert_eq!(chat.journal.everyone().unwrap(), everyone);
     }
 
     /// U+202E makes `fdp.exe` look like `exe.pdf`.

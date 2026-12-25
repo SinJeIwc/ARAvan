@@ -124,7 +124,9 @@ const PARCELS: [Parcel; 3] = [
 
 /// In which message of which talk, its name, width and height, and the hour of
 /// the day in it.
-const PHOTOS: [(usize, usize, &str, (u32, u32), f32); 3] = [
+type Photo = (usize, usize, &'static str, (u32, u32), f32);
+
+const PHOTOS: [Photo; 3] = [
     (0, 4, "за_окном.jpg", (3000, 2000), 0.),
     (4, 2, "юрты_утром.jpg", (3000, 2000), 0.35),
     (4, 2, "юрты_вечером.jpg", (1500, 2000), 0.8),

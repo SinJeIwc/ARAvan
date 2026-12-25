@@ -3,6 +3,7 @@
 mod cargo;
 mod composer;
 mod dialogs;
+mod enclose;
 mod faces;
 mod feed;
 mod gallery;
@@ -23,8 +24,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, ElementId, Entity, Focusable as _, ListAlignment, Rems, SharedString,
-    StyleRefinement, Subscription, Task, Window, div, px,
+    App, Context, ElementId, Entity, ExternalPaths, Focusable as _, ListAlignment, Rems,
+    SharedString, StyleRefinement, Subscription, Task, Window, div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -429,9 +430,18 @@ impl Render for GroupScreen {
             .rounded_t(round)
             .overflow_hidden()
             .bg(cx.theme().panel())
+            .group("chat")
+            .relative()
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(channel) = this.channel {
+                    this.attach_files(channel, files.paths().to_vec(), window, cx);
+                }
+            }))
             .child(self.header(cx))
             .child(self.messages(cx))
-            .child(self.composer(cx));
+            .child(self.aside(cx))
+            .child(self.composer(cx))
+            .child(enclose::drop_here(cx));
         let wide = window.viewport_size().width > ROOMY.to_pixels(window.rem_size());
         let tune = self.tune.clone().filter(|_| self.tuning).map(|tune| {
             let panel = div().h_full().w(dp(tune::WIDTH)).flex_none();

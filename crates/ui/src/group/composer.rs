@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use aravan_protocol::{ChannelId, EventId};
+use aravan_protocol::{ChannelId, EventId, MAX_ATTACHMENTS};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -12,6 +12,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Entity, SharedString, Window, div};
 
 use super::GroupScreen;
+use super::enclose::Attachment;
 use super::moments::Moment;
 use crate::link::Command;
 use crate::look::{Look, dp, gives_way};
@@ -21,6 +22,8 @@ use crate::words::group as say;
 pub struct Composer {
     field: Entity<TextareaState>,
     purpose: Purpose,
+    /// They go with the next message, and stay while another is corrected.
+    pub files: Vec<Attachment>,
     /// What was not finished in other channels.
     drafts: HashMap<ChannelId, Draft>,
     /// Messages that may still come back.
@@ -33,16 +36,19 @@ pub struct Composer {
 struct Draft {
     text: String,
     purpose: Purpose,
+    files: Vec<Attachment>,
 }
 
 impl Draft {
     /// Together with what has been written since.
-    fn before(mut self, written: String) -> Draft {
+    fn before(mut self, written: String, mut files: Vec<Attachment>) -> Draft {
         match &mut self.purpose {
             Purpose::Edit { aside, .. } => *aside = written,
             _ if written.trim().is_empty() => {}
+            _ if self.text.is_empty() => self.text = written,
             _ => self.text = format!("{}\n{written}", self.text),
         }
+        self.files.append(&mut files);
         self
     }
 }
@@ -69,6 +75,7 @@ impl Composer {
         Composer {
             field,
             purpose: Purpose::Say,
+            files: vec![],
             drafts: HashMap::new(),
             sending: HashMap::new(),
             next: 0,
@@ -82,6 +89,28 @@ impl Composer {
 
     pub fn sent(&mut self, draft: u64) {
         self.sending.remove(&draft);
+    }
+
+    pub fn is_editing(&self) -> bool {
+        matches!(self.purpose, Purpose::Edit { .. })
+    }
+
+    /// Of a channel that is not open.
+    pub fn files_of(&mut self, channel: ChannelId) -> &mut Vec<Attachment> {
+        &mut self.drafts.entry(channel).or_default().files
+    }
+
+    pub fn all_files(&mut self) -> impl Iterator<Item = &mut Attachment> {
+        let drafts = self.drafts.values_mut();
+        let sending = self.sending.values_mut().map(|(_, draft)| draft);
+        let kept = drafts.chain(sending).flat_map(|draft| &mut draft.files);
+        self.files.iter_mut().chain(kept)
+    }
+
+    /// The program is still making copies of the files.
+    fn is_preparing(&self, channel: Option<ChannelId>) -> bool {
+        let mut sending = self.sending.values();
+        sending.any(|(to, draft)| Some(*to) == channel && !draft.files.is_empty())
     }
 
     fn text(&self, cx: &App) -> String {
@@ -112,16 +141,27 @@ impl GroupScreen {
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else { return };
         let text = self.composer.text(cx).trim().to_string();
-        if text.is_empty() {
+        let is_editing = self.composer.is_editing();
+        if text.is_empty() && (is_editing || self.composer.files.is_empty()) {
             return;
+        }
+        if !is_editing && self.composer.files.len() > MAX_ATTACHMENTS {
+            self.composer.trouble = Some(words::files::TOO_MANY.into());
+            return cx.notify();
         }
         let draft = self.composer.next;
         self.composer.next += 1;
         self.composer.trouble = None;
         let purpose = std::mem::take(&mut self.composer.purpose);
+        let files = match is_editing {
+            true => vec![],
+            false => std::mem::take(&mut self.composer.files),
+        };
+        let enclosed = files.iter().map(|file| file.what.clone()).collect();
         let kept = Draft {
             text: text.clone(),
             purpose: purpose.clone(),
+            files,
         };
         self.composer.sending.insert(draft, (channel, kept));
         match purpose {
@@ -134,7 +174,7 @@ impl GroupScreen {
                 self.rows.update(cx, |rows, cx| rows.scroll_to_end(cx));
                 self.moments.begin(Moment::Sent, cx);
                 self.send(Command::Send {
-                    files: vec![],
+                    files: enclosed,
                     draft,
                     channel,
                     text,
@@ -161,12 +201,14 @@ impl GroupScreen {
         };
         if self.channel != Some(channel) {
             let written = self.composer.drafts.remove(&channel).unwrap_or_default();
-            let draft = returned.before(written.text);
+            let draft = returned.before(written.text, written.files);
             self.composer.drafts.insert(channel, draft);
             return;
         }
-        let draft = returned.before(self.composer.text(cx));
+        let files = std::mem::take(&mut self.composer.files);
+        let draft = returned.before(self.composer.text(cx), files);
         self.composer.purpose = draft.purpose;
+        self.composer.files = draft.files;
         self.composer.set(&draft.text, window, cx);
         self.composer.trouble = Some(trouble.into());
     }
@@ -176,6 +218,7 @@ impl GroupScreen {
             let draft = Draft {
                 text: self.composer.text(cx),
                 purpose: std::mem::take(&mut self.composer.purpose),
+                files: std::mem::take(&mut self.composer.files),
             };
             self.composer.drafts.insert(channel, draft);
         }
@@ -186,6 +229,7 @@ impl GroupScreen {
         let draft = channel.and_then(|channel| self.composer.drafts.remove(&channel));
         let draft = draft.unwrap_or_default();
         self.composer.purpose = draft.purpose;
+        self.composer.files = draft.files;
         self.composer.trouble = None;
         self.composer.set(&draft.text, window, cx);
         let name = self.current().map(|channel| words::write_to(&channel.name));
@@ -215,7 +259,8 @@ impl GroupScreen {
     }
 
     fn edit_last(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.composer.purpose != Purpose::Say || !self.composer.text(cx).is_empty() {
+        let is_empty = self.composer.text(cx).is_empty() && self.composer.files.is_empty();
+        if self.composer.purpose != Purpose::Say || !is_empty {
             return false;
         }
         let mut last = self.feed.messages().iter().rev();
@@ -286,7 +331,8 @@ impl GroupScreen {
                 .text_color(cx.theme().danger)
                 .child(trouble)
         });
-        let empty = self.composer.text(cx).trim().is_empty();
+        let is_empty = self.composer.text(cx).trim().is_empty()
+            && (self.composer.files.is_empty() || self.composer.is_editing());
         let arrow = self.arrow(cx);
         let flies = arrow.is_some();
         let send = Button::new("send")
@@ -299,8 +345,18 @@ impl GroupScreen {
             .size(dp(34.))
             .mb(dp(2.))
             .tooltip(words::group::SEND)
-            .disabled(empty && !flies)
+            .disabled(is_empty && !flies)
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let attach = Button::new("attach")
+            .active(gives_way)
+            .ghost()
+            .icon(IconName::Paperclip)
+            .size(dp(34.))
+            .mb(dp(2.))
+            .tooltip(words::files::ATTACH)
+            .disabled(self.composer.is_editing())
+            .on_click(cx.listener(|this, _, window, cx| this.ask_for_files(window, cx)));
+        let screen = cx.weak_entity();
         let line = h_flex()
             .w_full()
             .items_end()
@@ -314,15 +370,20 @@ impl GroupScreen {
                     Textarea::new(&self.composer.field)
                         .aria_label(say::MESSAGE)
                         .appearance(false)
-                        .text_size(dp(15.)),
+                        .text_size(dp(15.))
+                        .on_paste(move |what, window, cx| {
+                            let pasted =
+                                screen.update(cx, |screen, cx| screen.paste(what, window, cx));
+                            pasted.unwrap_or(false)
+                        }),
                 ),
             )
+            .child(attach)
             .child(send);
         v_flex()
             .flex_none()
             .mx(dp(16.))
             .mb(dp(16.))
-            .mt(dp(4.))
             .rounded(cx.theme().radius)
             .bg(cx.theme().faint().opacity(0.07))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
@@ -336,7 +397,27 @@ impl GroupScreen {
                 }
             }))
             .children(about)
+            .children(self.attached(cx))
             .child(line)
             .children(trouble)
+    }
+
+    /// A line between the talk and the field. Its place is always there, so
+    /// that nothing jumps when there is something to say.
+    pub fn aside(&self, cx: &App) -> impl IntoElement + use<> {
+        let preparing = self.composer.is_preparing(self.channel).then(|| {
+            div()
+                .id("preparing")
+                .test_support()
+                .aria_label(words::files::PREPARING)
+                .child(words::files::PREPARING)
+        });
+        h_flex()
+            .flex_none()
+            .h(dp(26.))
+            .px(dp(24.))
+            .text_size(dp(13.))
+            .text_color(cx.theme().muted_foreground)
+            .children(preparing)
     }
 }

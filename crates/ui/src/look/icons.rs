@@ -18,6 +18,7 @@ icon_assets!(
         KeyRound,
         MonitorSmartphone,
         Palette,
+        Paperclip,
         Pencil,
         Reply,
         ShieldAlert,

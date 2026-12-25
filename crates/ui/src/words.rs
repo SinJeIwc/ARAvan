@@ -111,6 +111,13 @@ pub mod files {
     pub const MORE: &str = "Что сделать с файлом";
     pub const CLOSE: &str = "Закрыть";
 
+    pub const ATTACH: &str = "Файл";
+    pub const DETACH: &str = "Не прикреплять";
+    pub const DROP: &str = "Отпускай, файлы прикрепятся к сообщению";
+    pub const PREPARING: &str = "Готовлю файлы";
+    pub const TOO_MANY: &str = "В одном сообщении поместится не больше десяти файлов.";
+    pub const FINISH_FIRST: &str = "Сначала закончи исправлять сообщение.";
+
     pub const OPEN_ASK: &str = "Точно открыть?";
     pub const OPEN_ANYWAY: &str = "Всё равно открыть";
 
@@ -170,6 +177,11 @@ pub mod files {
 
     pub fn named(name: &str) -> String {
         format!("Файл «{name}»")
+    }
+
+    /// Colons are not allowed in the names of files.
+    pub fn snapshot(at: &jiff::ZonedDateTime) -> String {
+        at.strftime("Снимок %Y-%m-%d %H.%M.%S.png").to_string()
     }
 
     pub fn picture(name: &str) -> String {

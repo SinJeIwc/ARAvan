@@ -83,6 +83,8 @@ pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 
 /// Twice as large as the largest frame in the chat.
 const IN_CHAT: [u32; 2] = [800, 640];
+/// Of a picture over the field for messages.
+const SMALL: u32 = 68;
 /// Of a picture over the whole window.
 const IN_VIEW: u32 = 2560;
 /// All that moves in one GIF.
@@ -105,6 +107,21 @@ pub(crate) fn in_chat(bytes: &[u8], [tall, wide]: [f32; 2]) -> Option<Arc<Render
         picture = picture.thumbnail(width, height);
     }
     Some(shown(picture.into_rgba8()))
+}
+
+/// A picture that the person is about to send.
+pub(crate) fn small(file: &[u8]) -> Result<Arc<RenderImage>, Unfit> {
+    Ok(shown(square(open(file)?, SMALL)))
+}
+
+/// Makes a PNG of what was copied to the clipboard, and a small picture of it.
+pub(crate) fn snapshot(copied: &[u8]) -> Result<(Vec<u8>, Arc<RenderImage>), Unfit> {
+    use ImageFormat::{Bmp, Gif, Jpeg, Png, WebP};
+    let picture = decode(copied, &[Bmp, Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)?;
+    let mut png = vec![];
+    let written = picture.write_to(&mut Cursor::new(&mut png), Png);
+    written.map_err(|_| Unfit::NotAPicture)?;
+    Ok((png, shown(square(picture, SMALL))))
 }
 
 /// The same for the whole window. What moves comes with all its frames if they

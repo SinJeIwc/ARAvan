@@ -14,8 +14,9 @@ test NAME="":
 lint:
     cargo clippy --workspace --all-targets --all-features -- -D warnings
 
+# Tidy up our code; --all would go through vendor too
 fmt:
-    cargo fmt --all
+    cargo fmt
 
 # Install the chat in the terminal; after that run it as aravan-cli
 install:

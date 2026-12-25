@@ -5106,8 +5106,6 @@ dependencies = [
 [[package]]
 name = "kessel-video"
 version = "0.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1342abe9b09fd0857239e30cf627a60dc758c856517c7f3bf1e66582771278d2"
 dependencies = [
  "block2 0.6.2",
  "bytes",

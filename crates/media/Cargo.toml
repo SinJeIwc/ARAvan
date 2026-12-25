@@ -11,8 +11,9 @@ devices = ["dep:cpal", "dep:wasapi", "kessel-video/system"]
 
 [dependencies]
 cpal = { version = "0.18", optional = true }
-# Young, so nothing outside of `screen` knows about it.
-kessel-video = { version = "=0.1.10", default-features = false }
+# Young, so nothing outside of `screen` knows about it. `vendor/README.md` says
+# why this is a copy.
+kessel-video = { path = "../../vendor/kessel-video", default-features = false }
 neteq = { version = "1.0", default-features = false, features = ["ropus"] }
 ropus = "0.12"
 sonora = "0.3"

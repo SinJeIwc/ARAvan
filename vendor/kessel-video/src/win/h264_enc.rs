@@ -81,6 +81,8 @@ pub(crate) struct MfEncoder {
     profile: eAVEncH264VProfile,
     /// A keyframe was asked for and the MFT gave a delta: ask again.
     owed_key: bool,
+    /// The bitrate at the opening, which the buffer fits.
+    first_bitrate: u32,
 }
 
 // SAFETY: the MFT and its ICodecAPI are free-threaded (see `Mft`); one
@@ -132,6 +134,7 @@ impl MfEncoder {
             low_latency: false,
             profile: eAVEncH264VProfile_Base,
             owed_key: false,
+            first_bitrate: cfg.bitrate_bps,
         };
         // Rate control and latency before the media types: Microsoft's
         // encoder reads them when its output type is set.
@@ -224,6 +227,12 @@ impl MfEncoder {
             &CODECAPI_AVEncCommonMaxBitRate,
             &var_u32(cfg.max_bitrate_bps),
         );
+        // By default the encoder of NVIDIA has a buffer for several seconds: it
+        // begins with twice the bitrate, and follows a new one only after a
+        // while. With this one it obeys at once. The numbers are measured: with
+        // less it does not use the whole bitrate.
+        let buffer = (cfg.bitrate_bps / 14).min(cfg.width * cfg.height / 7);
+        set_codec_value(api, &CODECAPI_AVEncCommonBufferSize, &var_u32(buffer));
         set_codec_value(api, &CODECAPI_AVEncMPVDefaultBPictureCount, &var_u32(0));
         // Keyframes come on request; the GOP is only a safety net then.
         let gop = cfg
@@ -402,13 +411,16 @@ impl EncoderCore for MfEncoder {
         // The frame rate only sets the sample durations: Media Foundation
         // has no frame-rate change inside a stream.
         cfg.fps = rates.fps;
-        if took {
+        // The encoder of NVIDIA takes another buffer only when it is opened.
+        // That lasts as long as four frames.
+        let fits = self.first_bitrate / 2..=self.first_bitrate.saturating_mul(2);
+        if took && fits.contains(&rates.bitrate_bps) {
             self.cfg = cfg;
             Ok(())
         } else {
-            // An MFT that takes no bitrate while streaming gets a new
-            // session at the new rate (whose first frame is an IDR) rather
-            // than keep the old one.
+            // An MFT that takes no bitrate while streaming, or has a buffer
+            // for another one, gets a new session at the new rate (whose
+            // first frame is an IDR) rather than keep the old one.
             self.reopen(cfg)
         }
     }

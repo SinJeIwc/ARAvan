@@ -668,7 +668,7 @@ async fn decisions_name_those_who_came_in_with_a_link() {
     let decisions = borya.decisions_of(anya.user()).await.unwrap();
     let used = decisions
         .iter()
-        .filter(|d| matches!(d.what, Body::InviteUsed { .. }));
+        .filter(|d| matches!(d.what, Body::InviteSeen { .. }));
     let about: Vec<_> = used.flat_map(|d| &d.about).collect();
     assert_eq!(about, ["Боря", "Вася"]);
     drop(vasya);

@@ -8,8 +8,11 @@
 //! seen is less than what an admin has decided, and the first to see it is right:
 //! someone who was offline for a month may have heard of the wrong guest first.
 
-use super::{Invite, Place, Reject, Timeline};
-use crate::body::{Body, Closings, MAX_CLOSINGS, Role, Uses};
+use std::collections::BTreeSet;
+
+use super::cuts::Cut;
+use super::{Place, Reject, Timeline};
+use crate::body::{Admission, Body, Closings, MAX_CLOSINGS, Role};
 use crate::event::VerifiedEvent;
 use crate::ids::{DeviceId, EventId, UserId};
 
@@ -52,11 +55,6 @@ impl Closing {
         }
     }
 
-    /// Whether an admin with this rank may decide otherwise.
-    fn yields_to(&self, rank: &Place) -> bool {
-        !self.is_decided || rank <= &self.rank
-    }
-
     /// Why nobody else comes in with the invite.
     pub fn reason(&self) -> Reject {
         match self.door {
@@ -87,10 +85,12 @@ impl Timeline {
             _ => None,
         };
         let known = without.as_ref().unwrap_or(self);
-        let Some(rank) = known.ranks.get(author) else {
+        if !known.ranks.contains_key(author) {
             return vec![];
-        };
-        let closings = match decision {
+        }
+        let mut seen = known.not_said_by(author);
+        let mut closed = vec![];
+        match decision {
             Some(
                 Body::MemberRemove { user, .. }
                 | Body::MemberSuspend {
@@ -103,73 +103,94 @@ impl Timeline {
                     role: Role::Member,
                     ..
                 },
-            ) => known.loose_ends(rank, |theirs, _| theirs == user),
-            Some(Body::MemberRole { user, .. }) => known.unconfirmed(rank, user),
+            ) => {
+                let is_theirs = |by: &UserId, _: &DeviceId| by == user;
+                seen.extend(known.unused(is_theirs));
+                closed.extend(known.kept_in_reserve(is_theirs));
+            }
+            Some(Body::MemberRole { user, .. }) => closed.extend(known.way_in(author, user)),
             Some(Body::DeviceRevoke {
                 user,
                 device,
                 last_valid_seq,
                 ..
             }) => {
-                let mut closings = known.loose_ends(rank, |by, on| (by, on) == (user, device));
-                let is_later = |door: &Door| {
-                    (door.author, door.device) == (*user, *device) && door.seq > *last_valid_seq
-                };
-                closings.extend(self.doors_to_undo(known, rank, is_later));
-                closings.sort();
-                closings.dedup();
-                closings
+                let is_theirs = |by: &UserId, on: &DeviceId| (by, on) == (user, device);
+                seen.extend(known.unused(is_theirs));
+                closed.extend(known.kept_in_reserve(is_theirs));
+                let by_thief = events.iter().filter(|event| {
+                    is_theirs(&event.content.author, &event.content.device)
+                        && event.content.seq > *last_valid_seq
+                });
+                closed.extend(known.opened_by(by_thief));
+                closed.sort();
+                closed.dedup();
             }
-            _ => vec![],
-        };
-        let used = known.left_open();
-        let used = used.chunks(MAX_CLOSINGS).map(|part| Body::InviteUsed {
+            _ => {}
+        }
+        let seen = seen.chunks(MAX_CLOSINGS).map(|part| Body::InviteSeen {
             invites: part.to_vec(),
         });
-        let closed = closings.chunks(MAX_CLOSINGS).map(|part| Body::InviteClose {
+        let closed = closed.chunks(MAX_CLOSINGS).map(|part| Body::InviteClose {
             invites: part.to_vec(),
         });
-        used.chain(closed).collect()
+        seen.chain(closed).collect()
     }
 
-    /// Those who have come in with an invite while no admin has said so yet.
-    fn left_open(&self) -> Uses {
-        let open = |id: &EventId| self.cuts.closing(id).is_none();
-        let invites = self.invites.iter().filter(|(id, _)| open(id));
-        let used = invites.filter_map(|(id, invite)| Some((*id, invite.door()?)));
+    /// Those who have come in with an invite while this admin has not said so yet.
+    /// It does not matter that another one has: they may turn out to be a thief.
+    fn not_said_by(&self, author: &UserId) -> Closings {
+        let said = self.said_by(author, |_| true);
+        let invites = self.invites.iter().filter(|(id, _)| !said.contains(id));
+        let used = invites.filter_map(|(id, invite)| Some((*id, Some(invite.door()?))));
         used.collect()
     }
 
-    /// The invites that this person could still misuse, because they have made
-    /// them, or have said that someone came in, and nobody has seen it.
-    fn loose_ends(&self, rank: &Place, is_theirs: impl Fn(&UserId, &DeviceId) -> bool) -> Closings {
-        let unused = self
-            .invites
+    /// The invites with which someone has come in according to this admin.
+    fn said_by(&self, author: &UserId, counts: impl Fn(&Closing) -> bool) -> BTreeSet<&EventId> {
+        let words = self
+            .decisions
             .iter()
-            .filter(|(_, invite)| invite.door.is_none());
-        let loose = unused.filter(|(id, invite)| match self.cuts.closing(id) {
-            None => is_theirs(&invite.author, &invite.device),
-            Some(closing) => {
-                let may_open = closing.door.is_some() && closing.yields_to(rank);
-                may_open && is_theirs(&closing.author, &closing.device)
-            }
+            .filter_map(|decision| match &decision.cut {
+                Cut::Invites(closings) => Some(closings),
+                _ => None,
+            });
+        let own = words.flatten().filter(|(_, closing)| {
+            closing.author == *author && closing.door.is_some() && counts(closing)
         });
-        loose.map(|(id, _)| (*id, None)).collect()
+        own.map(|(id, _)| id).collect()
     }
 
-    /// The way this person has come in, if it takes a word of this admin to make
-    /// them an admin too.
-    fn unconfirmed(&self, rank: &Place, user: &UserId) -> Closings {
+    /// The invites that this person has made and nobody has used. An admin who was
+    /// offline may be wrong about that, so it is not a decision.
+    fn unused(&self, is_theirs: impl Fn(&UserId, &DeviceId) -> bool) -> Closings {
+        let unused = self.invites.iter().filter(|(id, invite)| {
+            invite.door.is_none()
+                && self.cuts.closing(id).is_none()
+                && is_theirs(&invite.author, &invite.device)
+        });
+        unused.map(|(id, _)| (*id, None)).collect()
+    }
+
+    /// The invites with which someone has come in according to this person, while
+    /// nobody has heard of it. The event could still turn up.
+    fn kept_in_reserve(&self, is_theirs: impl Fn(&UserId, &DeviceId) -> bool) -> Closings {
+        let unused = self.invites.iter().filter(|(_, i)| i.door.is_none());
+        let reserved = unused.filter(|(id, _)| {
+            self.cuts.closing(id).is_some_and(|closing| {
+                closing.door.is_some() && is_theirs(&closing.author, &closing.device)
+            })
+        });
+        reserved.map(|(id, _)| (*id, None)).collect()
+    }
+
+    /// How this person has come in, for the admin who makes them an admin too.
+    fn way_in(&self, author: &UserId, user: &UserId) -> Closings {
+        let said = self.said_by(author, |closing| closing.is_decided);
         let entrances = self.entrances.get(user).into_iter().flatten();
-        let mut confirmed = entrances
-            .clone()
-            .filter(|way| self.cuts.confirms(way, rank));
-        if confirmed.next().is_some() {
-            return vec![];
-        }
         let invites = entrances.filter_map(|way| match way {
-            Entrance::Invite(id) => Some((*id, self.invites.get(id)?.door())),
-            Entrance::ByAdmin => None,
+            Entrance::Invite(id) if !said.contains(id) => Some((*id, self.invites.get(id)?.door())),
+            _ => None,
         });
         invites.collect()
     }
@@ -190,21 +211,19 @@ impl Timeline {
         Timeline::build(self.group, &counted)
     }
 
-    /// Who had come in with the invites in truth, where the thief has let someone
-    /// in.
-    fn doors_to_undo(
-        &self,
-        known: &Timeline,
-        rank: &Place,
-        is_by_thief: impl Fn(&Door) -> bool,
-    ) -> Closings {
-        let by_thief = |invite: &Invite| invite.door.as_ref().is_some_and(&is_by_thief);
-        let opened = self.invites.iter().filter(|(_, invite)| by_thief(invite));
-        let may_decide = |id: &EventId| {
-            let closing = known.cuts.closing(id);
-            closing.is_none_or(|closing| closing.yields_to(rank))
-        };
-        let undo = opened.filter_map(|(id, _)| Some((*id, known.invites.get(id)?.door())));
-        undo.filter(|(id, _)| may_decide(id)).collect()
+    /// Who has come in in truth with the invites that a thief has used. That may
+    /// have been in vain, because the thief had closed the invite before. But the
+    /// right to come in does not go away with the stolen device, and it would
+    /// count as soon as the rest is undone.
+    fn opened_by<'a>(&self, thief: impl Iterator<Item = &'a VerifiedEvent>) -> Closings {
+        let opened = thief.filter_map(|event| match event.body() {
+            Ok(Body::MemberAdd {
+                via: Admission::Invite(pass),
+                ..
+            }) => Some(pass.invite),
+            _ => None,
+        });
+        let undone = opened.filter_map(|id| Some((id, self.invites.get(&id)?.door())));
+        undone.collect()
     }
 }

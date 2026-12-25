@@ -80,8 +80,8 @@ fn close(ticket: &Ticket, door: Option<&VerifiedEvent>) -> Body {
 
 /// What the program of an admin says by itself.
 fn saw(ticket: &Ticket, door: &VerifiedEvent) -> Body {
-    Body::InviteUsed {
-        invites: vec![(ticket.invite, door.id)],
+    Body::InviteSeen {
+        invites: vec![(ticket.invite, Some(door.id))],
     }
 }
 
@@ -1022,7 +1022,7 @@ fn friends_of_a_thief_go_with_the_stolen_computer() {
     events.extend(doors.clone());
     let t = Timeline::build(g, &events);
     let seen = t.about_invites(&events, &borya.user.id(), None);
-    assert!(matches!(&seen[..], [Body::InviteUsed { invites }] if invites.len() == 3));
+    assert!(matches!(&seen[..], [Body::InviteSeen { invites }] if invites.len() == 3));
     events.extend(
         seen.into_iter()
             .map(|body| borya.emit(g, None, body, 6_500)),
@@ -1078,6 +1078,197 @@ fn junior_admin_does_not_undo_the_way_a_senior_one_has_come_in() {
     let t = Timeline::build(g, &events);
     assert!(admins(&t).contains(&borya.user.id()));
     assert_eq!(t.members().len(), 3);
+}
+
+/// The thief of a computer of Borya cancels a link of Anya, or takes the rights
+/// of whoever has made it, and only then opens the door with it. That does not
+/// count, but it would once the rest is undone.
+#[test]
+fn undoing_a_theft_does_not_let_the_accomplice_in() {
+    let (g, [mut anya, mut borya, mut vasya], mut events) = three_admins();
+    let ((open, first), (later, second)) = (anya.invite(g, 6_000, 1), vasya.invite(g, 7_001, 2));
+    let last = borya.seq();
+    let friends = [4, 5].map(|seed| Actor::new(seed, seed));
+    events.extend([first, second]);
+    let theft = [
+        cancel(&open),
+        role(&vasya, Role::Member),
+        join(&friends[0], &open, &borya),
+        join(&friends[1], &later, &borya),
+    ];
+    let at = [7_000, 7_000, 7_002, 7_003];
+    let mut at = at.into_iter();
+    let stolen = theft.map(|body| borya.emit(g, None, body, at.next().unwrap()));
+    events.extend(stolen.clone());
+    let doors = |t: &Timeline| [2, 3].map(|n| verdict(t, &stolen[n]));
+    let t = Timeline::build(g, &events);
+    let why = [Reject::InviteRevoked, Reject::UnknownInvite].map(Err);
+    assert_eq!(doors(&t), why);
+
+    anya.decide(g, &mut events, revoke(&borya, last), 9_000);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &stolen[1]), Err(Reject::BadDevice));
+    assert_eq!(doors(&t), [Err(Reject::InviteRevoked); 2]);
+    assert_eq!(t.members().len(), 3);
+}
+
+#[test]
+fn links_of_an_admin_go_with_their_rights() {
+    let (g, [mut anya, mut borya, _], events) = three_admins();
+    let ((ticket, created), last) = (borya.invite(g, 6_000, 1), anya.head);
+    for decision in [
+        remove(&borya),
+        role(&borya, Role::Member),
+        suspend(&borya, true),
+        revoke(&borya, borya.seq()),
+    ] {
+        anya.head = last;
+        let mut events = [&events[..], std::slice::from_ref(&created)].concat();
+        anya.decide(g, &mut events, decision, 7_000);
+        let t = Timeline::build(g, &events);
+        let revoked = Err(Reject::InviteRevoked);
+        assert_eq!(t.check_invite(&ticket.invite), revoked);
+    }
+}
+
+/// Anya has seen a link of Borya, but was offline while Gena came in with it and
+/// became an admin. What Anya decides about Borya is not about Gena.
+#[test]
+fn an_admin_who_was_away_throws_nobody_else_out() {
+    let decisions = [
+        remove as fn(&Actor) -> Body,
+        |borya| role(borya, Role::Member),
+        |borya| suspend(borya, true),
+        |borya| revoke(borya, borya.seq()),
+    ];
+    for decision in decisions {
+        let (g, [mut anya, mut borya, mut vasya], mut events) = three_admins();
+        let (ticket, created) = borya.invite(g, 6_000, 1);
+        events.push(created);
+        let mut known_to_anya = events.clone();
+        let mut gena = Actor::new(4, 4);
+        let welcome = vasya.emit(g, None, join(&gena, &ticket, &vasya), 7_000);
+        events.extend([welcome.clone(), gena.add_device(g, 7_001)]);
+        events.push(vasya.emit(g, None, saw(&ticket, &welcome), 7_002));
+        let mut alone = events.clone();
+        let promoted = vasya.decide(g, &mut events, role(&gena, Role::Admin), 8_000);
+
+        let since = known_to_anya.len();
+        anya.decide(g, &mut known_to_anya, decision(&borya), 90_000);
+        let news = &known_to_anya[since..];
+        alone.extend_from_slice(news);
+        events.extend_from_slice(news);
+        let t = Timeline::build(g, &alone);
+        assert_eq!(verdict(&t, &welcome), Ok(()));
+        let t = Timeline::build(g, &events);
+        assert_eq!(verdict(&t, &welcome), Ok(()));
+        assert_eq!(verdict(&t, &promoted), Ok(()));
+    }
+}
+
+/// Borya has said that a friend came in, and hides the event itself. Anya must
+/// not leave him this way in when she removes him.
+#[test]
+fn removed_admin_keeps_no_door_in_reserve() {
+    let (g, [mut anya, mut borya, _], mut events) = three_admins();
+    let friends = [4, 5].map(|seed| Actor::new(seed, seed));
+    let ((own, first), (other, second)) = (borya.invite(g, 6_000, 1), anya.invite(g, 6_000, 2));
+    // On a computer of his that nobody has heard of.
+    let mut hidden = Actor::new(2, 9);
+    let device = hidden.add_device(g, 6_100);
+    let doors = [
+        hidden.emit(g, None, join(&friends[0], &own, &hidden), 7_000),
+        hidden.emit(g, None, join(&friends[1], &other, &hidden), 7_001),
+    ];
+    events.extend([first, second]);
+    events.push(borya.emit(g, None, saw(&own, &doors[0]), 7_002));
+    events.push(borya.emit(g, None, close(&other, Some(&doors[1])), 7_003));
+    anya.decide(g, &mut events, remove(&borya), 8_000);
+    events.push(device);
+    events.extend(doors.clone());
+    let t = Timeline::build(g, &events);
+    let why = doors.map(|door| verdict(&t, &door));
+    assert_eq!(why, [Err(Reject::InviteRevoked); 2]);
+}
+
+/// The word that Gena has come in may have been written on a computer that was
+/// stolen by then. Vasya, who has the link too, waits until it is undone.
+#[test]
+fn every_admin_says_what_they_have_seen() {
+    let (g, [mut anya, mut borya, mut vasya], mut events) = three_admins();
+    let (gena, friend) = (Actor::new(4, 4), Actor::new(5, 5));
+    let (ticket, created) = anya.invite(g, 6_000, 1);
+    let last = borya.seq();
+    let welcome = anya.emit(g, None, join(&gena, &ticket, &anya), 7_000);
+    events.extend([created, welcome.clone()]);
+    events.push(borya.emit(g, None, saw(&ticket, &welcome), 7_001));
+    let t = Timeline::build(g, &events);
+    assert_eq!(t.about_invites(&events, &borya.user.id(), None), []);
+    let by_anya = t.about_invites(&events, &anya.user.id(), None);
+    assert_eq!(by_anya, [saw(&ticket, &welcome)]);
+    events.push(anya.emit(g, None, by_anya[0].clone(), 7_002));
+    let t = Timeline::build(g, &events);
+    assert_eq!(t.about_invites(&events, &anya.user.id(), None), []);
+
+    let early = Hlc { ms: 6_500, c: 0 };
+    let trick = vasya.emit_at(g, None, join(&friend, &ticket, &vasya), early);
+    events.push(trick.clone());
+    anya.decide(g, &mut events, revoke(&borya, last), 9_000);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &trick), Err(Reject::InviteUsed));
+    assert_eq!(verdict(&t, &welcome), Ok(()));
+}
+
+/// Whoever makes someone an admin has to know themselves how they came in. The
+/// one who has said it already may turn out to be a thief.
+#[test]
+fn promotion_does_not_rest_on_the_word_of_a_thief() {
+    let (g, [mut anya, mut borya, _], mut events) = three_admins();
+    let gena = Actor::new(4, 4);
+    let (ticket, created) = anya.invite(g, 6_000, 1);
+    let welcome = anya.emit(g, None, join(&gena, &ticket, &anya), 7_000);
+    events.extend([created, welcome.clone()]);
+    let last = anya.seq();
+    // The thief adds Gena once more and decides how she came in.
+    events.push(anya.emit(g, None, add(&gena), 7_100));
+    anya.decide(g, &mut events, role(&gena, Role::Admin), 7_200);
+    anya.decide(g, &mut events, role(&gena, Role::Member), 7_300);
+    let promoted = borya.decide(g, &mut events, role(&gena, Role::Admin), 8_000);
+    let mut new = Actor::new(1, 9);
+    events.push(new.add_device(g, 9_000));
+    new.decide(g, &mut events, revoke(&anya, last), 9_001);
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &promoted), Ok(()));
+    assert!(admins(&t).contains(&gena.user.id()));
+}
+
+/// Gena was removed and has come back with another link. That she was known the
+/// first time says nothing about the second one.
+#[test]
+fn whoever_comes_back_is_confirmed_again() {
+    let (g, [mut anya, mut borya, _], mut events) = three_admins();
+    let (mut gena, mut dima) = (Actor::new(4, 4), Actor::new(5, 5));
+    let ((first, made), (second, too)) = (anya.invite(g, 6_000, 1), anya.invite(g, 6_000, 2));
+    let came = anya.emit(g, None, join(&gena, &first, &anya), 6_100);
+    events.extend([made, too, came.clone(), gena.add_device(g, 6_101)]);
+    events.push(anya.emit(g, None, close(&first, Some(&came)), 6_200));
+    events.push(anya.emit(g, None, remove(&gena), 6_300));
+    events.push(anya.emit(g, None, join(&gena, &second, &anya), 6_400));
+    let hasty = borya.emit(g, None, role(&gena, Role::Admin), 6_500);
+    events.push(hasty.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &hasty), Err(Reject::NotConfirmed));
+
+    // So she has never been above Dima, and cannot say that she had left before
+    // he removed her.
+    events.push(anya.emit(g, None, add(&dima), 6_600));
+    events.push(dima.add_device(g, 6_601));
+    events.push(anya.emit(g, None, role(&dima, Role::Admin), 6_700));
+    events.push(dima.emit(g, None, remove(&gena), 8_000));
+    let left = gena.declare(g, remove(&gena), 7_000);
+    events.push(left.clone());
+    let t = Timeline::build(g, &events);
+    assert_eq!(verdict(&t, &left), Err(Reject::NotMember));
 }
 
 #[test]

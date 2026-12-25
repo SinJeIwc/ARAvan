@@ -513,12 +513,11 @@ impl Timeline {
                 };
                 self.invites.insert(claim.event.id, invite);
             }
-            Body::InviteUsed { invites } => {
-                let invites = invites.iter().map(|(id, door)| (*id, Some(*door)));
+            Body::InviteSeen { invites } => {
                 self.close_invites(claim, at, invites, false);
             }
             Body::InviteClose { invites } => {
-                self.close_invites(claim, at, invites.iter().copied(), true);
+                self.close_invites(claim, at, invites, true);
             }
             _ => unreachable!("build passes only control events, the rest is handled above"),
         }
@@ -668,7 +667,7 @@ impl Timeline {
         &mut self,
         claim: &Claim,
         at: &Place,
-        invites: impl Iterator<Item = (EventId, Option<EventId>)>,
+        invites: &[(EventId, Option<EventId>)],
         is_decided: bool,
     ) {
         let EventContent { author, device, .. } = claim.event.content;
@@ -680,7 +679,8 @@ impl Timeline {
             rank: self.ranks[&author].clone(),
             at: at.clone(),
         };
-        let closings = invites.map(|(id, door)| (id, closing(door))).collect();
+        let closings = invites.iter().map(|(id, door)| (*id, closing(*door)));
+        let closings = closings.collect();
         self.decide(claim, Cut::Invites(closings));
     }
 

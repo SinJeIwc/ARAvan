@@ -32,7 +32,7 @@ pub const KINDS: [&str; 20] = [
     "member.role",
     "member.suspend",
     "invite.create",
-    "invite.used",
+    "invite.seen",
     "invite.close",
     "channel.create",
     "channel.rename",
@@ -103,9 +103,8 @@ pub struct Attachment {
     pub pixels: Option<(u32, u32)>,
 }
 
-/// Invites, and the `member.add` that has let someone in with each of them.
-pub type Uses = Vec<(EventId, EventId)>;
-/// The same, or `None` if nobody comes in with the invite.
+/// Invites, and the `member.add` that has let someone in with each of them, or
+/// `None` if nobody has come in.
 pub type Closings = Vec<(EventId, Option<EventId>)>;
 
 /// What an admin knew about a person when they decided about them. Whatever is
@@ -166,11 +165,12 @@ pub enum Body {
         key: [u8; 32],
         expires_ms: u64,
     },
-    /// The program of an admin has seen who has come in with these invites. From
-    /// then on they are of no use to anyone else, whatever time is on the event
-    /// that lets them in. If admins have seen different things, the first is right.
-    InviteUsed {
-        invites: Uses,
+    /// The program of an admin has seen who has come in with these invites, or that
+    /// nobody has. From then on they are of no use to anyone else, whatever time is
+    /// on the event that lets them in. If admins have seen different things, the
+    /// first is right.
+    InviteSeen {
+        invites: Closings,
     },
     /// An admin decides who comes in with these invites, whatever anyone has seen.
     /// The most senior one is right, and what they have said last.
@@ -337,7 +337,7 @@ impl Body {
                 | Body::MemberRole { .. }
                 | Body::MemberSuspend { .. }
                 | Body::InviteCreate { .. }
-                | Body::InviteUsed { .. }
+                | Body::InviteSeen { .. }
                 | Body::InviteClose { .. }
         )
     }
@@ -370,8 +370,9 @@ impl Body {
             Body::MemberRemove { seen, .. }
             | Body::MemberRole { seen, .. }
             | Body::MemberSuspend { seen, .. } => limit("devices", seen.devices.len(), MAX_DEVICES),
-            Body::InviteUsed { invites } => limit("invites", invites.len(), MAX_CLOSINGS),
-            Body::InviteClose { invites } => limit("invites", invites.len(), MAX_CLOSINGS),
+            Body::InviteSeen { invites } | Body::InviteClose { invites } => {
+                limit("invites", invites.len(), MAX_CLOSINGS)
+            }
             Body::DeviceAdd { .. }
             | Body::DeviceRevoke { .. }
             | Body::MemberAdd { .. }
@@ -476,7 +477,7 @@ mod tests {
                 "member.role",
                 "member.suspend",
                 "invite.create",
-                "invite.used",
+                "invite.seen",
                 "invite.close",
                 "channel.create",
                 "channel.rename",
@@ -594,8 +595,8 @@ mod tests {
             pair("name", MAX_FILE_NAME_BYTES, &|n| with(file(n, 0))),
             pair("mime", MAX_MIME_BYTES, &|n| with(file(0, n))),
             pair("devices", MAX_DEVICES, &suspend),
-            pair("invites", MAX_CLOSINGS, &|n| Body::InviteUsed {
-                invites: vec![(target, target); n],
+            pair("invites", MAX_CLOSINGS, &|n| Body::InviteSeen {
+                invites: vec![(target, Some(target)); n],
             }),
             pair("invites", MAX_CLOSINGS, &|n| Body::InviteClose {
                 invites: vec![(target, Some(target)); n],

@@ -555,10 +555,8 @@ fn removal_closes_the_invites_of_the_person() {
         .rev()
         .map(|event| event.body().unwrap());
     said.next();
-    let invites = vec![(open.invite, None)];
-    assert_eq!(said.next(), Some(Body::InviteClose { invites }));
-    let invites = vec![(used.invite, came.id)];
-    assert_eq!(said.next(), Some(Body::InviteUsed { invites }));
+    let invites = vec![(used.invite, Some(came.id)), (open.invite, None)];
+    assert_eq!(said.next(), Some(Body::InviteSeen { invites }));
     assert_eq!(journal.confirm_guests(&me, NOW).unwrap(), []);
     let refused = journal.timeline().check_invite(&open.invite);
     assert_eq!(refused, Err(Reject::InviteRevoked));
@@ -577,10 +575,10 @@ fn only_an_admin_confirms_guests_and_only_once() {
     let via = Admission::Invite(ticket.pass(user, borya.device.id()));
     let door = borya.emit(group, None, Body::MemberAdd { user, via }, 4_000);
     events.extend([created, door.clone()]);
-    let invites = vec![(ticket.invite, door.id)];
+    let invites = vec![(ticket.invite, Some(door.id))];
     for (who, said) in [
         (&borya, vec![]),
-        (&anya, vec![Body::InviteUsed { invites }]),
+        (&anya, vec![Body::InviteSeen { invites }]),
     ] {
         let store = Store::open_in_memory().unwrap();
         let mut journal = Journal::empty(store, group, who.device.id()).unwrap();

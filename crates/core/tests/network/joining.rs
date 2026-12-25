@@ -116,8 +116,8 @@ async fn confirmed(node: &Node) -> Vec<EventId> {
     let read = |journal: &mut Journal| {
         let mut doors = vec![];
         let look = |event: VerifiedEvent, status| match event.body() {
-            Ok(Body::InviteUsed { invites }) if status == Stored::Accepted => {
-                doors.extend(invites.into_iter().map(|(_, door)| door));
+            Ok(Body::InviteSeen { invites }) if status == Stored::Accepted => {
+                doors.extend(invites.into_iter().filter_map(|(_, door)| door));
             }
             _ => {}
         };

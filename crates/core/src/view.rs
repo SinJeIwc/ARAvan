@@ -238,11 +238,7 @@ impl Journal {
                 | Body::MemberRole { user, .. }
                 | Body::MemberSuspend { user, .. }
                 | Body::DeviceRevoke { user, .. } => vec![*user],
-                Body::InviteUsed { invites } => {
-                    let doors = invites.iter().map(|(_, door)| door);
-                    doors.filter_map(|door| self.guest_of(door)).collect()
-                }
-                Body::InviteClose { invites } => {
+                Body::InviteSeen { invites } | Body::InviteClose { invites } => {
                     let doors = invites.iter().filter_map(|(_, door)| door.as_ref());
                     doors.filter_map(|door| self.guest_of(door)).collect()
                 }

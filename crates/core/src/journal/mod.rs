@@ -310,8 +310,8 @@ impl Journal {
         self.write_exactly(identity, owner, channel, all, now_ms)
     }
 
-    /// If we are an admin, says who has come in with the invites, unless someone
-    /// has said it already. Nobody has asked for this, so a refusal is no reason to
+    /// If we are an admin, says who has come in with the invites, unless we have
+    /// said it already. Nobody has asked for this, so a refusal is no reason to
     /// stop whatever else is going on.
     pub fn confirm_guests(
         &mut self,

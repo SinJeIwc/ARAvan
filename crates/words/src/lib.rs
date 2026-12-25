@@ -14,7 +14,7 @@ use aravan_core::store::StoreError;
 use aravan_core::view::Decision;
 use aravan_core::{CoreError, CoreEvent};
 use aravan_protocol::{
-    Body, BodyError, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
+    Body, BodyError, Closings, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
 };
 
 pub fn explain(error: &CoreError) -> String {
@@ -80,8 +80,11 @@ pub fn decision(decision: &Decision) -> String {
         },
         Body::DeviceRevoke { .. } => "отключение компьютера",
         Body::InviteCreate { .. } => "новое приглашение",
-        Body::InviteUsed { .. } => "кто вошёл по приглашению",
-        Body::InviteClose { invites } => match invites.iter().all(|(_, door)| door.is_none()) {
+        Body::InviteSeen { invites } => match names_nobody(invites) {
+            true => "закрыты приглашения, по которым никто не вошёл",
+            false => "кто вошёл по приглашению",
+        },
+        Body::InviteClose { invites } => match names_nobody(invites) {
             true => "отмена приглашения",
             false => "решение, кто вошёл по приглашению",
         },
@@ -91,6 +94,10 @@ pub fn decision(decision: &Decision) -> String {
         names if names.is_empty() => what.into(),
         names => format!("{what}: {names}"),
     }
+}
+
+fn names_nobody(invites: &Closings) -> bool {
+    invites.iter().all(|(_, door)| door.is_none())
 }
 
 fn screen(error: &ScreenError) -> String {
@@ -304,9 +311,38 @@ mod tests {
     use aravan_core::journal::JournalError;
     use aravan_core::net::{JoinError, NodeError};
     use aravan_core::store::StoreError;
-    use aravan_protocol::{JoinRefusal, Reject};
+    use aravan_core::view::Decision;
+    use aravan_protocol::{Body, DeviceId, EventId, JoinRefusal, Reject, UserId};
 
-    use super::{clock, explain, size};
+    use super::{clock, decision, explain, size};
+
+    #[test]
+    fn words_about_invites_in_words() {
+        let id = EventId([1; 32]);
+        let say = |what: Body, about: &[&str]| {
+            decision(&Decision {
+                id,
+                author: UserId([2; 32]),
+                about: about.iter().map(|name| name.to_string()).collect(),
+                device: DeviceId([3; 32]),
+                seq: 4,
+                at_ms: 5,
+                what,
+            })
+        };
+        let seen = |doors: &[Option<EventId>]| Body::InviteSeen {
+            invites: doors.iter().map(|door| (id, *door)).collect(),
+        };
+        let used = say(seen(&[None, Some(id)]), &["Гена"]);
+        assert_eq!(used, "кто вошёл по приглашению: Гена");
+        assert_eq!(
+            say(seen(&[None]), &[]),
+            "закрыты приглашения, по которым никто не вошёл"
+        );
+        let invites = vec![(id, None)];
+        let cancelled = say(Body::InviteClose { invites }, &[]);
+        assert_eq!(cancelled, "отмена приглашения");
+    }
 
     #[test]
     fn clock_error_in_words() {

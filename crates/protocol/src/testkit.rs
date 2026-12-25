@@ -224,8 +224,8 @@ pub fn sample_bodies() -> Vec<Body> {
             key: invite_key(&[5; 32]),
             expires_ms: 1_800_000_000_000,
         },
-        Body::InviteUsed {
-            invites: vec![(target, target)],
+        Body::InviteSeen {
+            invites: vec![(target, None), (target, Some(target))],
         },
         Body::InviteClose {
             invites: vec![(target, None), (target, Some(target))],

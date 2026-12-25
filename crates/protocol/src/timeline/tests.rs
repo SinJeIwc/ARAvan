@@ -181,8 +181,8 @@ impl World {
                 let doors = self.doors.iter().filter(|(used, _)| *used == invite);
                 let doors: Vec<_> = doors.map(|(_, door)| *door).collect();
                 match (doors.get(number % (doors.len() + 1)), second % 2) {
-                    (Some(door), 0) => Body::InviteUsed {
-                        invites: vec![(invite, *door)],
+                    (Some(door), 0) => Body::InviteSeen {
+                        invites: vec![(invite, Some(*door))],
                     },
                     (door, _) => Body::InviteClose {
                         invites: vec![(invite, door.copied())],

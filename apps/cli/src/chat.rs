@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 
 use aravan_core::files::{Attached, Choice, FileState};
+use aravan_core::identity::IdentityError;
 use aravan_core::room::Seated;
 use aravan_core::screen::Source;
 use aravan_core::view::{Decision, Message, clean, short_id};
@@ -44,6 +45,8 @@ const HELP: &str = "\
   /people  кто в группе
   /peers   кто сейчас на связи и как
   /quit    выйти";
+
+const ENTER_WORDS: &str = "Введи свои 24 слова в одну строку. Если передумал, просто нажми Enter.";
 
 /// How many messages to look through for news and to show at the start.
 const RECENT: usize = 50;
@@ -93,7 +96,8 @@ pub struct Chat<'a> {
     /// The 24 words are on the screen or were there. Until then there is nothing
     /// to erase.
     has_shown_words: bool,
-    /// Waits for the 24 words, which come as the next line.
+    /// Waits for the 24 words. Until they are right or the person has changed
+    /// their mind, no line goes into the chat: it may be a part of them.
     disowned: Option<Decision>,
 }
 
@@ -129,7 +133,7 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         tokio::select! {
             line = input.line() => match line.as_deref().map(str::trim) {
                 None | Some("/quit") => return Ok(()),
-                Some("") => {}
+                Some("") if chat.disowned.is_none() => {}
                 Some(line) => {
                     if let Err(e) = chat.enter(line).await {
                         println!("{}", text::explain(&e));
@@ -152,11 +156,13 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
 impl Chat<'_> {
     async fn enter(&mut self, line: &str) -> Result<(), CoreError> {
         if let Some(decision) = self.disowned.take() {
-            self.core.disown(&decision, line).await?;
-            println!(
-                "Готово. Всё, что тот компьютер написал начиная с этого, больше не считается."
-            );
-            return Ok(());
+            if line.is_empty() {
+                println!("Хорошо, забыли. Ничего не отменено.");
+                return Ok(());
+            }
+            if !line.starts_with('/') {
+                return self.disown(decision, line).await;
+            }
         }
         match line {
             "/invite" => {
@@ -200,6 +206,7 @@ impl Chat<'_> {
             "/phrase done" => {
                 self.core.forget_phrase()?;
                 println!("Слова стёрты с этого компьютера. Береги бумагу.");
+                println!("Выше в этом окне они ещё видны, поэтому потом закрой его.");
             }
             "/stolen" => self.show_decisions().await?,
             command if command.starts_with("/stolen ") => {
@@ -213,7 +220,7 @@ impl Chat<'_> {
                 match &self.disowned {
                     Some(decision) => {
                         println!("Отменю «{}» и всё после.", aravan_words::decision(decision));
-                        println!("Введи свои 24 слова в одну строку:");
+                        println!("{ENTER_WORDS}");
                     }
                     None => println!("Такого решения нет. Посмотри номера в /stolen."),
                 }
@@ -301,6 +308,16 @@ impl Chat<'_> {
                 self.shown.insert(id, Some(clean(text)));
             }
         }
+        Ok(())
+    }
+
+    async fn disown(&mut self, decision: Decision, words: &str) -> Result<(), CoreError> {
+        let disowned = self.core.disown(&decision, words).await;
+        if let Err(CoreError::Identity(IdentityError::BadPhrase)) = &disowned {
+            self.disowned = Some(decision);
+        }
+        disowned?;
+        println!("Готово. Всё, что тот компьютер написал начиная с этого, больше не считается.");
         Ok(())
     }
 

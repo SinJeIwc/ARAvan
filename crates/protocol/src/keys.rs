@@ -143,6 +143,20 @@ impl InviteKey {
     }
 }
 
+/// Whether the text has a recovery phrase in it, or half of one, or one with a
+/// typo. Whoever writes that into a chat did not mean to. In a sentence so many
+/// words of the list do not come in a row: it has no "the", "to" or "and".
+pub fn has_phrase(text: &str) -> bool {
+    const IN_A_ROW: usize = 12;
+    let mut row = 0;
+    let words = text.split(|c: char| !c.is_alphabetic());
+    words.filter(|word| !word.is_empty()).any(|word| {
+        let is_listed = bip39::Language::English.find_word(&word.to_lowercase());
+        row = is_listed.map_or(0, |_| row + 1);
+        row == IN_A_ROW
+    })
+}
+
 /// `false` for a wrong signature and for bytes that are not a public key.
 /// Strict verification: weak keys and malleable signatures are refused, so
 /// all peers agree on what is valid.
@@ -212,6 +226,35 @@ mod tests {
             UserKey::from_phrase(short).unwrap_err(),
             KeyError::BadPhrase
         );
+    }
+
+    #[test]
+    fn words_are_noticed_in_a_text() {
+        let phrase = UserKey::from_seed([7; 32]).to_phrase();
+        let words: Vec<&str> = phrase.split(' ').collect();
+        let numbered: Vec<_> = (1..)
+            .zip(&words)
+            .map(|(n, w)| format!("{n}. {w}"))
+            .collect();
+        let mut typo = words.clone();
+        typo[11] = "abuot";
+        for text in [
+            phrase.clone(),
+            phrase.to_uppercase(),
+            format!("мои слова:\n{phrase}"),
+            numbered.join("\n"),
+            words.join(", "),
+            typo.join(" "),
+            words[..12].join(" "),
+            words[12..].join(" "),
+        ] {
+            assert!(has_phrase(&text), "{text}");
+        }
+        let story = "I will be there in about an hour, wait for me near the old station \
+                     and bring the red umbrella, it is going to rain all day long";
+        for text in ["", "привет", story, &words[..11].join(" ")] {
+            assert!(!has_phrase(text), "{text}");
+        }
     }
 
     #[test]

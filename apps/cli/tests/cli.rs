@@ -365,13 +365,36 @@ fn owner_of_a_stolen_computer_undoes_what_the_thief_has_done() {
     anya.wait_for("новый человек в группе: Боря");
     let last = anya.wait_for("новое приглашение");
     let number = last.trim().split('.').next().unwrap().to_string();
-    anya.enter(&format!("/stolen {number}"));
+    let ask = format!("/stolen {number}");
+    anya.enter(&ask);
+    anya.wait_for("24 слова");
+    let (first, second) = words.split_at(words.len() / 2);
+    for wrong in [words.replacen(' ', " x", 1).as_str(), first, second] {
+        anya.enter(wrong);
+        anya.wait_for("Фраза не подходит");
+    }
+    anya.enter("");
+    anya.wait_for("Ничего не отменено");
+    anya.enter(&words);
+    anya.wait_for("не отправлено");
+    anya.enter(&ask);
+    anya.wait_for("24 слова");
+    // A command is not a phrase.
+    anya.enter("/people");
+    anya.wait_for("Аня, админ");
+    anya.enter("привет");
+    borya.wait_for("привет");
+    anya.enter(&ask);
     anya.wait_for("24 слова");
     anya.enter(&words);
     anya.wait_for("больше не считается");
     anya.enter(&format!("/cancel {bad}"));
     anya.wait_for("Такого приглашения нет");
     borya.asks_until("/invites", "Открытых приглашений нет");
+    // The greeting is the only thing that has come from there.
+    let start = words.split(' ').next().unwrap();
+    borya.enter(&format!("/find {start}"));
+    borya.wait_for("Ничего не нашлось");
 }
 
 #[test]

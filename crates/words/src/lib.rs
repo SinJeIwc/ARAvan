@@ -24,6 +24,11 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::KeysLost => {
             "История на месте, а ключей от неё нет. Вернись по своим 24 словам.".into()
         }
+        CoreError::PhraseInText => {
+            "Это похоже на твои 24 слова, поэтому сообщение не отправлено. Кто их узнает, \
+             сможет стать тобой."
+                .into()
+        }
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
         CoreError::TooManyFiles => {

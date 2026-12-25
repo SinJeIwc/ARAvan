@@ -1187,3 +1187,24 @@ async fn avatar_can_be_replaced_and_taken_back() {
     assert_eq!(anya.people().await.unwrap()[0].avatar, None);
     assert_eq!(anya.people().await.unwrap()[0].name, "Аня");
 }
+
+/// Someone may type them into the wrong field.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_24_words_are_never_sent() {
+    let home = Home::new();
+    let anya = home.create().await;
+    let words = phrase(&anya);
+    let channel = anya.channels().await.unwrap()[0].id;
+    let sent = anya.send(channel, "привет", None).await.unwrap();
+    let refused = [
+        anya.send(channel, &words, None).await.map(drop),
+        anya.send_files(channel, &words, None, vec![])
+            .await
+            .map(drop),
+        anya.edit(sent, &words).await,
+    ];
+    for refused in refused {
+        assert!(matches!(refused, Err(CoreError::PhraseInText)));
+    }
+    assert_eq!(texts(&anya).await, ["привет"]);
+}

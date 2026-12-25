@@ -14,7 +14,7 @@ use aravan_media::sound::Sound;
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId, GroupId,
     INVITE_TTL_MS, InviteError, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
-    OrderKey, Role, Seen, Ticket, UserId, UserKey, invite_key,
+    OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase, invite_key,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -52,6 +52,8 @@ pub enum CoreError {
     KeysLost,
     #[error("this needs the 24 words of the person")]
     PhraseNeeded,
+    #[error("the text has the 24 words in it")]
+    PhraseInText,
     #[error("the message or the person is not known")]
     Unknown,
     #[error("the picture is over the size limit")]
@@ -447,7 +449,7 @@ impl Core {
         reply_to: Option<EventId>,
         attachments: Vec<Attachment>,
     ) -> Result<EventId, CoreError> {
-        let text = text.to_string();
+        let text = harmless(text)?;
         let (names, me) = (text.clone(), self.user());
         let find = move |journal: &mut Journal| {
             let mut called = mentioned(&names, &journal.people()?);
@@ -473,7 +475,7 @@ impl Core {
     }
 
     pub async fn edit(&self, target: EventId, text: &str) -> Result<(), CoreError> {
-        let text = text.into();
+        let text = harmless(text)?;
         self.change(target, Body::MessageEdit { target, text })
             .await
     }
@@ -688,6 +690,14 @@ fn lock(folder: &Path) -> Result<File, CoreError> {
         Ok(()) => Ok(file),
         Err(TryLockError::WouldBlock) => Err(CoreError::AlreadyRunning),
         Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// What is sent stays with everyone, so the 24 words must not get into a chat.
+fn harmless(text: &str) -> Result<String, CoreError> {
+    match has_phrase(text) {
+        true => Err(CoreError::PhraseInText),
+        false => Ok(text.into()),
     }
 }
 

@@ -152,8 +152,8 @@ struct Encoder(Box<dyn VideoEncoder>, Arc<Mutex<State>>);
 
 impl Drop for Encoder {
     fn drop(&mut self) {
-        // As long as a real one needs to close.
-        std::thread::sleep(std::time::Duration::from_millis(20));
+        // A real one takes a while to close, too.
+        std::thread::sleep(std::time::Duration::from_millis(100));
         self.1.lock().unwrap().encoders -= 1;
     }
 }

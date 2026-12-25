@@ -1,5 +1,6 @@
 //! The root of the window: decides which screen to show and passes news to it.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, Disableable, TitleBar, h_flex, v_flex};
@@ -13,7 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::group::GroupScreen;
 use crate::link::{Command, Link, Question, Update};
 use crate::look::{self, BAR, dp};
-use crate::scene::{Badge, Hour, Landscape, Place};
+use crate::scene::{Badge, Hour, Landscape, Picture, Place};
 use crate::secret::Secret;
 use crate::welcome::Welcome;
 use crate::words;
@@ -41,6 +42,8 @@ pub struct AppWindow {
     badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
     stop: usize,
+    /// Opens the person's own picture.
+    unpacking: Option<Task<()>>,
     _listening: Task<()>,
     _clock: Task<()>,
     _system: Subscription,
@@ -67,6 +70,9 @@ impl AppWindow {
             taste.hour.unwrap_or_else(Hour::now),
         );
         look::overlook(place, hour, cx);
+        // It takes as much memory as all the rest, and the program may stay
+        // for days without a window.
+        cx.on_release(|_, cx| drop(look::hang(None, cx))).detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
@@ -79,6 +85,7 @@ impl AppWindow {
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             stop: 0,
+            unpacking: None,
             _listening: Self::listen(link.updates, window, cx),
             _clock: Self::watch_the_clock(cx),
             _system: system,
@@ -126,6 +133,7 @@ impl AppWindow {
                 welcome.update(cx, |welcome, cx| welcome.wait(cx));
             }
             Update::Broken(why) => self.screen = Screen::Broken(why.into()),
+            Update::Picture(file) => self.hang(file, window, cx),
             Update::Group(group) => match &self.screen {
                 Screen::Group(screen) => {
                     screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
@@ -155,6 +163,24 @@ impl AppWindow {
         }
         self.look_around(cx);
         cx.notify();
+    }
+
+    fn hang(&mut self, file: Arc<[u8]>, window: &Window, cx: &mut Context<Self>) {
+        let picture = cx
+            .background_executor()
+            .spawn(async move { Picture::read(&file).map(Arc::new) });
+        self.unpacking = Some(cx.spawn_in(window, async move |this, cx| {
+            let picture = picture.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(old) = look::hang(picture, cx) {
+                    // Otherwise it would stay in the memory of the video card.
+                    for image in old.images() {
+                        let _ = window.drop_image(image);
+                    }
+                }
+                this.look_around(cx);
+            });
+        }));
     }
 
     fn welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Welcome> {
@@ -189,6 +215,7 @@ impl AppWindow {
         );
         look::overlook(place, hour, cx);
         self.landscape.update(cx, |landscape, cx| {
+            landscape.hang(look::worn_picture(cx), cx);
             landscape.go(place, forward, cx);
             landscape.turn_to(hour, cx);
             landscape.weather(taste.weather, cx);

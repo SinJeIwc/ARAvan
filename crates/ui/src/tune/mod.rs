@@ -5,6 +5,7 @@ mod controls;
 mod share;
 
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,19 +15,24 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, KeyDownEvent, Rgba, Subscription, Window, div, relative,
+    FontWeight, Hsla, KeyDownEvent, Rgba, Subscription, Window, div, relative,
 };
 
 use self::controls::{Choice, slider};
+use crate::files;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp};
 use crate::motion::Motion;
-use crate::scene::{Hour, Place, Vista, Weather};
+use crate::scene::{Hour, Picture, Place, Vista, Weather};
 use crate::words::look as say;
 
 pub const WIDTH: f32 = 348.;
 
-/// The person has seen enough of it.
-pub struct Close;
+pub enum Event {
+    /// The person has seen enough of it.
+    Close,
+    /// To be behind the window. It has to be kept.
+    Picture(Vec<u8>),
+}
 
 pub struct Tune {
     tab: Tab,
@@ -44,7 +50,42 @@ enum Tab {
     Motion,
 }
 
-impl EventEmitter<Close> for Tune {}
+/// What can be behind the window.
+#[derive(Clone, Copy, PartialEq)]
+enum Outside {
+    /// Every channel has its own place.
+    Road,
+    Place(Place),
+    Picture,
+}
+
+impl Outside {
+    fn all() -> impl Iterator<Item = Outside> {
+        let places = Place::ALL.into_iter().map(Outside::Place);
+        [Outside::Road]
+            .into_iter()
+            .chain(places)
+            .chain([Outside::Picture])
+    }
+
+    fn now(cx: &App) -> Outside {
+        match (look::worn_picture(cx), look::taste(cx).place) {
+            (Some(_), _) => Outside::Picture,
+            (None, Some(place)) => Outside::Place(place),
+            (None, None) => Outside::Road,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Outside::Road => say::place(None),
+            Outside::Place(place) => say::place(Some(place)),
+            Outside::Picture => say::OWN_PICTURE,
+        }
+    }
+}
+
+impl EventEmitter<Event> for Tune {}
 
 impl Focusable for Tune {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -108,13 +149,17 @@ impl Tune {
     fn window_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let taste = look::taste(cx).clone();
         let hour = taste.hour.unwrap_or_else(Hour::now);
+        let now = Outside::now(cx);
+        let this = cx.weak_entity();
         let place = Choice::new(
             "place",
             say::PLACE,
-            taste.place,
-            or_none(Place::ALL),
-            say::place,
-            |place, cx| look::change(cx, |taste| taste.place = place),
+            now,
+            Outside::all(),
+            Outside::name,
+            move |outside, window, cx| {
+                let _ = this.update(cx, |tune, cx| tune.look_at(outside, window, cx));
+            },
         );
         let hours = Choice::new(
             "hour",
@@ -122,7 +167,7 @@ impl Tune {
             taste.hour,
             or_none(Hour::ALL),
             say::hour,
-            |hour, cx| look::change(cx, |taste| taste.hour = hour),
+            set(|taste, hour| taste.hour = hour),
         );
         let weather = Choice::new(
             "weather",
@@ -130,7 +175,7 @@ impl Tune {
             taste.weather,
             or_none(Weather::ALL),
             say::weather,
-            |weather, cx| look::change(cx, |taste| taste.weather = weather),
+            set(|taste, weather| taste.weather = weather),
         );
         let sheet = Choice::new(
             "sheet",
@@ -138,15 +183,18 @@ impl Tune {
             taste.sheet,
             [Sheet::Dark, Sheet::Light, Sheet::System],
             say::sheet,
-            |sheet, cx| look::change(cx, |taste| taste.sheet = sheet),
+            set(|taste, sheet| taste.sheet = sheet),
         );
         let paint = Choice::new(
             "paint",
             say::ACCENT,
             taste.accent,
             or_none(PAINTS),
-            say::paint,
-            |accent, cx| look::change(cx, |taste| taste.accent = accent),
+            |accent| match (accent, now) {
+                (None, Outside::Picture) => say::FROM_PICTURE.into(),
+                _ => say::paint(accent),
+            },
+            set(|taste, accent| taste.accent = accent),
         );
         let talk = Choice::new(
             "talk",
@@ -154,9 +202,8 @@ impl Tune {
             taste.talk,
             [Talk::Roomy, Talk::Dense, Talk::Bubbles],
             say::talk,
-            |talk, cx| look::change(cx, |taste| taste.talk = talk),
+            set(|taste, talk| taste.talk = talk),
         );
-        let outside = look::outside(cx).0;
         let colours: Vec<_> = or_none(PAINTS)
             .map(|accent| (accent, look::painted(accent, cx)))
             .collect();
@@ -171,14 +218,21 @@ impl Tune {
             .into_any_element();
         // The first colour is that of the sky, and it changes with it.
         let sun = Icon::from(IconName::Sun).text_color(cx.theme().primary_foreground);
-        vec![
-            place.views(move |place| view(place, hour), window, cx),
-            title(say::HOUR),
-            hours.discs(
-                move |hour| Vista::new(outside, hour.unwrap_or_else(Hour::now)),
-                window,
-                cx,
-            ),
+        let views: Vec<_> = Outside::all()
+            .map(|outside| view(outside, hour, cx))
+            .collect();
+        let mut settings = vec![place.views(views, window, cx)];
+        match now {
+            Outside::Picture => settings.push(self.other_picture(cx)),
+            // A picture has no hours.
+            _ => {
+                let place = look::outside(cx).0;
+                let disc =
+                    move |hour: Option<Hour>| Vista::new(place, hour.unwrap_or_else(Hour::now));
+                settings.extend([title(say::HOUR), hours.discs(disc, window, cx)]);
+            }
+        }
+        settings.extend([
             title(say::WEATHER),
             weather.pills(window, cx),
             title(say::SHEET),
@@ -196,7 +250,42 @@ impl Tune {
             title(say::THEME),
             note(say::THEME_ABOUT, cx),
             self.share(cx),
-        ]
+        ]);
+        settings
+    }
+
+    fn look_at(&mut self, outside: Outside, window: &mut Window, cx: &mut Context<Self>) {
+        match outside {
+            Outside::Picture if look::picture(cx).is_none() => {
+                files::choose(window, cx, Self::take_picture);
+            }
+            Outside::Picture => look::change(cx, |taste| taste.picture = true),
+            Outside::Road => look::change(cx, |taste| {
+                (taste.place, taste.picture) = (None, false);
+            }),
+            Outside::Place(place) => look::change(cx, |taste| {
+                (taste.place, taste.picture) = (Some(place), false);
+            }),
+        }
+    }
+
+    fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        files::picture(file, Picture::prepare, window, cx, |_, picture, cx| {
+            cx.emit(Event::Picture(picture));
+            look::change(cx, |taste| taste.picture = true);
+        });
+    }
+
+    fn other_picture(&self, cx: &mut Context<Self>) -> AnyElement {
+        let button = Button::new("other-picture")
+            .icon(IconName::ImagePlus)
+            .label(say::OTHER_PICTURE)
+            .h(dp(40.))
+            .w_full()
+            .on_click(cx.listener(|_, _, window, cx| {
+                files::choose(window, cx, Self::take_picture);
+            }));
+        div().pt(dp(10.)).child(button).into_any_element()
     }
 
     fn motion_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -207,7 +296,7 @@ impl Tune {
             motion,
             [Motion::All, Motion::Calm, Motion::Still],
             say::motion,
-            |motion, cx| look::change(cx, |taste| taste.motion = motion),
+            set(|taste, motion| taste.motion = motion),
         );
         let about = match motion.allowed(cx) == motion {
             true => say::motion_about(motion),
@@ -240,7 +329,7 @@ impl Tune {
                     .ghost()
                     .icon(IconName::X)
                     .tooltip(say::CLOSE)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Close))),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
             )
     }
 }
@@ -259,7 +348,7 @@ impl Render for Tune {
                 Tab::Window => say::MY_WINDOW,
                 Tab::Motion => say::MOTION,
             },
-            move |tab, cx| {
+            move |tab, _, cx| {
                 let _ = this.update(cx, |tune, cx| {
                     tune.tab = tab;
                     cx.notify();
@@ -286,13 +375,13 @@ impl Render for Tune {
             .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
-                    cx.emit(Close);
+                    cx.emit(Event::Close);
                 }
             }))
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(accent))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 if let Some(file) = files.paths().first() {
-                    this.wear(file.clone(), window, cx);
+                    this.take(file.clone(), window, cx);
                 }
             }))
             .child(self.header(cx))
@@ -315,11 +404,34 @@ fn or_none<T>(all: impl IntoIterator<Item = T>) -> impl Iterator<Item = Option<T
     [None].into_iter().chain(all.into_iter().map(Some))
 }
 
-/// A place, or a strip of every one.
-fn view(place: Option<Place>, hour: Hour) -> AnyElement {
-    if let Some(place) = place {
-        return Vista::new(place, hour).named().into_any_element();
-    }
+fn set<T: 'static>(set: fn(&mut Taste, T)) -> impl Fn(T, &mut Window, &mut App) + 'static {
+    move |value, _, cx| look::change(cx, |taste| set(taste, value))
+}
+
+/// What is outside in small, and what colour is read on it.
+fn view(outside: Outside, hour: Hour, cx: &App) -> (AnyElement, Hsla) {
+    let vista = match (outside, look::picture(cx)) {
+        (Outside::Road, _) => road(hour),
+        (Outside::Place(place), _) => Vista::new(place, hour).named().into_any_element(),
+        (Outside::Picture, Some(picture)) => Vista::picture(picture).named().into_any_element(),
+        (Outside::Picture, None) => {
+            let theme = cx.theme();
+            let icon = Icon::from(IconName::ImagePlus).text_color(theme.muted_foreground);
+            let empty = v_flex()
+                .size_full()
+                .items_center()
+                .justify_end()
+                .pb(dp(12.))
+                .bg(theme.muted)
+                .child(icon.size(dp(22.)));
+            return (empty.into_any_element(), theme.foreground);
+        }
+    };
+    (vista, look::air(cx).text)
+}
+
+/// A strip of every place.
+fn road(hour: Hour) -> AnyElement {
     let share = 1. / Place::ALL.len() as f32;
     let last = Place::ALL.len() - 1;
     let strips = Place::ALL.into_iter().enumerate().map(|(number, place)| {

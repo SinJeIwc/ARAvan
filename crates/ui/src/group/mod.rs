@@ -127,8 +127,9 @@ impl GroupScreen {
             return self.close_tune(window, cx);
         }
         let tune = cx.new(|cx| Tune::new(window, cx));
-        cx.subscribe_in(&tune, window, |this, _, _: &tune::Close, window, cx| {
-            this.close_tune(window, cx);
+        cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
+            tune::Event::Close => this.close_tune(window, cx),
+            tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
         })
         .detach();
         window.focus(&tune.focus_handle(cx), cx);

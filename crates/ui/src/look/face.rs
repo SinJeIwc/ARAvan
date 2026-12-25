@@ -76,12 +76,10 @@ pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 /// Makes an avatar of a file: a small square without the place and the time
 /// that phones write into photos.
 pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
-    use ImageFormat::{Gif, Jpeg, Png, WebP};
-    let picture = decode(file, &[Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)?;
-    let picture = square(picture, SENT);
+    let picture = square(open(file)?, SENT);
     if picture.pixels().any(|dot| dot.0[3] < 255) {
         let mut png = vec![];
-        let written = picture.write_to(&mut Cursor::new(&mut png), Png);
+        let written = picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png);
         if written.is_ok() && png.len() <= MAX_AVATAR_BYTES {
             return Ok(png);
         }
@@ -95,7 +93,17 @@ pub fn prepare(file: &[u8]) -> Result<Vec<u8>, NotAPicture> {
     Ok(jpeg)
 }
 
-fn decode(bytes: &[u8], formats: &[ImageFormat], side: u32) -> Result<DynamicImage, NotAPicture> {
+/// Opens a file that the person has chosen.
+pub(crate) fn open(file: &[u8]) -> Result<DynamicImage, NotAPicture> {
+    use ImageFormat::{Gif, Jpeg, Png, WebP};
+    decode(file, &[Png, Jpeg, WebP, Gif], MAX_FILE_SIDE)
+}
+
+pub(crate) fn decode(
+    bytes: &[u8],
+    formats: &[ImageFormat],
+    side: u32,
+) -> Result<DynamicImage, NotAPicture> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| NotAPicture)?;
@@ -131,7 +139,7 @@ pub(super) fn drawn_by_us(png: &[u8]) -> RgbaImage {
 }
 
 /// GPUI wants blue first.
-pub(super) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
+pub(crate) fn shown(mut picture: RgbaImage) -> Arc<RenderImage> {
     for Rgba([r, _, b, _]) in picture.pixels_mut() {
         std::mem::swap(r, b);
     }

@@ -1,12 +1,14 @@
 //! The window with made-up friends, for working on how it looks: `just look`.
 //! Everything that is typed is really shown, but goes nowhere. With `--first`
 //! it is the first screen, as someone without a group sees it, and with
-//! `--look FILE` it wears what is written there.
+//! `--look FILE` it wears what is written there. `--picture FILE` is what the
+//! person has chosen to be behind the window.
 
 use std::collections::HashMap;
 
 use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
 use aravan_ui::link::{Channel, Command, Group, Link, Message, Person, Reply, Update};
+use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
 use tokio::sync::mpsc::unbounded_channel;
@@ -153,6 +155,11 @@ fn group() -> Group {
     }
 }
 
+/// What is written after this word on the command line.
+fn after(word: &str) -> Option<String> {
+    std::env::args().skip_while(|arg| arg != word).nth(1)
+}
+
 fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
@@ -161,6 +168,11 @@ fn main() {
     } else {
         let _ = updates.send(Update::Group(group()));
         let _ = updates.send(Update::Unread(HashMap::from([(channel(1), 3)])));
+    }
+    if let Some(file) = after("--picture") {
+        let photo = std::fs::read(file).expect("there is no such file");
+        let picture = Picture::prepare(&photo).expect("it is not a picture");
+        let _ = updates.send(Update::Picture(picture.into()));
     }
     std::thread::spawn(move || {
         let mut sent = 0;
@@ -190,6 +202,7 @@ fn main() {
                     };
                     Update::Message { channel, message }
                 }
+                Command::Picture(picture) => Update::Picture(picture.into()),
                 _ => continue,
             };
             if updates.send(answer).is_err() {
@@ -204,8 +217,7 @@ fn main() {
     let app = gpui_kit::application().with_assets(look::Icons);
     app.run(move |cx| {
         look::init(cx);
-        let mut args = std::env::args().skip_while(|arg| arg != "--look");
-        if let Some(file) = args.nth(1) {
+        if let Some(file) = after("--look") {
             let saved = std::fs::read_to_string(file).expect("there is no such file");
             look::change(cx, |taste| *taste = look::Taste::from_json(&saved));
         }

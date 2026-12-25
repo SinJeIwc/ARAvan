@@ -2,6 +2,7 @@
 //! from the taste of the person. The reasons are in `docs/design`.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui_kit::component::button::ButtonCustomVariant;
 use gpui_kit::component::{Theme, ThemeConfig};
@@ -10,7 +11,7 @@ use serde_json::json;
 
 use super::contrast::{brightness, contrast, legible, over};
 use super::{Sheet, Taste, taste};
-use crate::scene::{Hour, Place, Scene};
+use crate::scene::{Backdrop, Hour, Picture, Place, Scene};
 
 /// How well everything must be read, the way WCAG counts it.
 const TEXT: f32 = 7.;
@@ -54,6 +55,8 @@ impl Air {
 
 struct Wardrobe {
     outside: (Place, Hour),
+    /// Of one's own. It may be there and not be worn.
+    picture: Option<Arc<Picture>>,
     system: WindowAppearance,
     air: Air,
     mine: Hsla,
@@ -64,6 +67,7 @@ impl Global for Wardrobe {}
 pub(super) fn init(cx: &mut App) {
     cx.set_global(Wardrobe {
         outside: (Place::Dunes, Hour::Evening),
+        picture: None,
         system: cx.window_appearance(),
         air: Air::new(white()),
         mine: transparent_black(),
@@ -83,11 +87,38 @@ pub fn outside(cx: &App) -> (Place, Hour) {
     cx.global::<Wardrobe>().outside
 }
 
+/// Gives the person's own picture to the window, or takes it away. Returns the
+/// one that was there.
+pub fn hang(picture: Option<Arc<Picture>>, cx: &mut App) -> Option<Arc<Picture>> {
+    let old = std::mem::replace(&mut cx.global_mut::<Wardrobe>().picture, picture);
+    dress(cx);
+    old
+}
+
+pub fn picture(cx: &App) -> Option<Arc<Picture>> {
+    cx.global::<Wardrobe>().picture.clone()
+}
+
+/// The picture, if it is what the person wants to see now.
+pub fn worn_picture(cx: &App) -> Option<Arc<Picture>> {
+    picture(cx).filter(|_| taste(cx).picture)
+}
+
+fn with_backdrop<R>(cx: &App, act: impl FnOnce(&dyn Backdrop) -> R) -> R {
+    match worn_picture(cx) {
+        Some(picture) => act(&picture.whole()),
+        None => {
+            let (place, hour) = outside(cx);
+            act(&Scene::new(place, hour))
+        }
+    }
+}
+
 /// What a main colour looks like, and `None` is the one of the sky.
 pub fn painted(accent: Option<u32>, cx: &App) -> Hsla {
-    let (place, hour) = outside(cx);
     let own = accent.map(|accent| rgb(accent).into());
-    own.unwrap_or_else(|| Scene::new(place, hour).accents()[usize::from(is_light(cx))])
+    let light = usize::from(is_light(cx));
+    own.unwrap_or_else(|| with_backdrop(cx, |backdrop| backdrop.accents()[light]))
 }
 
 /// The person has switched the whole computer to light or to dark.
@@ -119,8 +150,7 @@ fn is_light(cx: &App) -> bool {
 
 /// Changes the clothes of all windows.
 pub(super) fn dress(cx: &mut App) {
-    let (place, hour) = cx.global::<Wardrobe>().outside;
-    let clothes = sewn(taste(cx), is_light(cx), &Scene::new(place, hour));
+    let clothes = with_backdrop(cx, |behind| sewn(taste(cx), is_light(cx), behind));
     let wardrobe = cx.global_mut::<Wardrobe>();
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
     Theme::update(cx, |theme| theme.apply_config(&clothes.theme));
@@ -132,11 +162,11 @@ struct Clothes {
     mine: Hsla,
 }
 
-fn sewn(taste: &Taste, light: bool, scene: &Scene) -> Clothes {
+fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
     let own = taste.accent.map(|accent| Hsla::from(rgb(accent)));
-    let [on_dark, on_light] = scene.accents().map(|accent| own.unwrap_or(accent));
+    let [on_dark, on_light] = backdrop.accents().map(|accent| own.unwrap_or(accent));
     let accent = if light { on_light } else { on_dark };
-    let cloth = Cloth::new(light, f32::from(taste.glass) / 100., accent, scene);
+    let cloth = Cloth::new(light, f32::from(taste.glass) / 100., accent, backdrop);
     let radius = usize::from(taste.radius);
     let theme = json!({
         "name": "ARAvan",
@@ -166,15 +196,16 @@ struct Cloth {
 }
 
 impl Cloth {
-    fn new(light: bool, glass: f32, accent: Hsla, scene: &Scene) -> Cloth {
+    fn new(light: bool, glass: f32, accent: Hsla, backdrop: &dyn Backdrop) -> Cloth {
+        let [on_dark, on_light] = backdrop.tints();
         // A little of what is outside, so that the sheet belongs there.
         let (paper, ink) = match light {
             true => (
-                over(scene.haze().opacity(0.1), rgb(0xfbf8f3).into()),
+                over(on_light.opacity(0.1), rgb(0xfbf8f3).into()),
                 rgb(0x1d1a22),
             ),
             false => (
-                over(scene.ground_near().opacity(0.06), rgb(0x15101f).into()),
+                over(on_dark.opacity(0.06), rgb(0x15101f).into()),
                 rgb(0xf7f3ee),
             ),
         };
@@ -189,8 +220,8 @@ impl Cloth {
         // Text is read worst where the landscape is least like the paper.
         let dark = |a: &Hsla, b: &Hsla| brightness(*a).total_cmp(&brightness(*b));
         let behind = match light {
-            true => scene.colours().into_iter().min_by(dark),
-            false => scene.colours().into_iter().max_by(dark),
+            true => backdrop.colours().into_iter().min_by(dark),
+            false => backdrop.colours().into_iter().max_by(dark),
         };
         let behind = behind.unwrap_or(paper);
         while !cloth.is_read_on(cloth.on(behind)) && cloth.dense < 1. {
@@ -353,9 +384,8 @@ mod tests {
     }
 
     fn check(cx: &gpui_kit::App, whose: &str) {
-        let (place, hour) = cx.global::<Wardrobe>().outside;
         let theme = Theme::global(cx);
-        for behind in Scene::new(place, hour).colours() {
+        for behind in with_backdrop(cx, |backdrop| backdrop.colours()) {
             is_read(cx, over(theme.panel(), behind), whose);
         }
         is_read(cx, theme.popover, whose);
@@ -389,6 +419,23 @@ mod tests {
                             check(cx, &format!("{place:?} {hour:?} {sheet:?} {glass}"));
                         });
                     }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn any_picture_keeps_the_text_readable(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        cx.update(|cx| change(cx, |taste| taste.picture = true));
+        for (name, picture) in crate::scene::worst_pictures() {
+            cx.update(|cx| hang(Some(Arc::new(picture)), cx));
+            for sheet in [Sheet::Dark, Sheet::Light] {
+                for glass in [70, 100] {
+                    cx.update(|cx| {
+                        change(cx, |taste| (taste.sheet, taste.glass) = (sheet, glass));
+                        check(cx, &format!("{name} {sheet:?} {glass}"));
+                    });
                 }
             }
         }

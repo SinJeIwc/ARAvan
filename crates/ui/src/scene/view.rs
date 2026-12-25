@@ -1,6 +1,7 @@
 //! The landscape as a view of its own: it redraws only itself and rests when
 //! nobody looks.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use aravan_protocol::UserId;
@@ -12,7 +13,7 @@ use super::caravan::{Caravan, Walker};
 use super::easel::Easel;
 use super::veil::{Veil, Words};
 use super::weather::Fall;
-use super::{Hour, LAYERS, Place, ROAD, Scene, Weather, paint};
+use super::{Hour, LAYERS, Picture, Place, ROAD, Scene, Weather, paint};
 use crate::look::{BAR, GAP};
 use crate::motion::Motion;
 
@@ -26,6 +27,8 @@ const LONG: f32 = 60.;
 
 pub struct Landscape {
     scene: Scene,
+    /// Instead of the scene and of those who walk there.
+    picture: Option<Arc<Picture>>,
     /// The weather and what is left of the last one.
     falls: Vec<Fall>,
     /// `None` is as the place has it.
@@ -51,6 +54,7 @@ impl Landscape {
         let now = cx.background_executor().now();
         let mut landscape = Landscape {
             scene: Scene::new(place, hour),
+            picture: None,
             falls: Vec::new(),
             weather: None,
             caravan: Caravan::default(),
@@ -88,6 +92,22 @@ impl Landscape {
     pub fn weather(&mut self, weather: Option<Weather>, cx: &mut Context<Self>) {
         self.weather = weather;
         self.changed(cx);
+    }
+
+    pub fn hang(&mut self, picture: Option<Arc<Picture>>, cx: &mut Context<Self>) {
+        if self.picture.as_ref().map(Arc::as_ptr) != picture.as_ref().map(Arc::as_ptr) {
+            self.picture = picture;
+            cx.notify();
+            self.changed(cx);
+        }
+    }
+
+    fn falling(&self) -> Weather {
+        let natural = match self.picture {
+            Some(_) => Weather::Clear,
+            None => self.scene.place().weather(),
+        };
+        self.weather.unwrap_or(natural)
     }
 
     /// Who is online.
@@ -145,11 +165,10 @@ impl Landscape {
     /// The place, the hour, the weather and the pace that have been asked for.
     #[cfg(test)]
     pub(crate) fn order(&self, cx: &App) -> (Place, Hour, Weather, Motion) {
-        let weather = self.weather.unwrap_or(self.scene.place().weather());
         (
             self.scene.place(),
             self.scene.hour(),
-            weather,
+            self.falling(),
             self.motion(cx),
         )
     }
@@ -172,7 +191,7 @@ impl Landscape {
     }
 
     fn change_the_weather(&mut self) {
-        let weather = self.weather.unwrap_or(self.scene.place().weather());
+        let weather = self.falling();
         for fall in &mut self.falls {
             match fall.weather() == weather {
                 true => fall.go_on(),
@@ -240,6 +259,21 @@ impl Landscape {
 }
 
 impl Landscape {
+    fn paint_the_scene(&self, words: Option<Words>, easel: &mut Easel) {
+        let veil = Veil::over(&self.scene, words);
+        paint::sky(&self.scene, self.time, easel);
+        paint::sun(&self.scene.sun(), &self.scene, &veil, easel);
+        for fall in &self.falls {
+            if fall.weather() == Weather::Rain {
+                paint::clouds(fall.strength(), &self.scene, easel);
+            }
+        }
+        paint::land(&self.scene, 0..ROAD + 1, self.time, easel);
+        self.paint_the_caravan(easel);
+        paint::land(&self.scene, ROAD + 1..LAYERS, self.time, easel);
+        veil.paint(easel);
+    }
+
     fn paint_the_caravan(&self, easel: &mut Easel) {
         let width = easel.pixels(self.caravan.size());
         let walks = self.motion != Motion::Still;
@@ -281,18 +315,14 @@ impl Render for Landscape {
                     return;
                 };
                 let this = this.read(cx);
-                let veil = Veil::over(&this.scene, this.words(rem, &easel));
-                paint::sky(&this.scene, this.time, &mut easel);
-                paint::sun(&this.scene.sun(), &this.scene, &veil, &mut easel);
-                for fall in &this.falls {
-                    if fall.weather() == Weather::Rain {
-                        paint::clouds(fall.strength(), &this.scene, &mut easel);
+                let words = this.words(rem, &easel);
+                match &this.picture {
+                    Some(picture) => {
+                        easel.picture(&picture.image, picture.wide);
+                        Veil::over(&picture.seen(easel.width), words).paint(&mut easel);
                     }
+                    None => this.paint_the_scene(words, &mut easel),
                 }
-                paint::land(&this.scene, 0..ROAD + 1, this.time, &mut easel);
-                this.paint_the_caravan(&mut easel);
-                paint::land(&this.scene, ROAD + 1..LAYERS, this.time, &mut easel);
-                veil.paint(&mut easel);
                 for fall in &this.falls {
                     paint::fall(fall, &mut easel);
                 }

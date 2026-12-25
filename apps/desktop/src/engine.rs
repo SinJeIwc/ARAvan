@@ -179,6 +179,9 @@ impl Worker {
                     self.finish_commands().await;
                     self.seen = None;
                     self.window = Some(window);
+                    if let Some(picture) = self.taste.picture() {
+                        self.tell(Update::Picture(picture.into()));
+                    }
                     self.tell_everything().await;
                 }
                 Next::Request(Some(Request::Show(channel))) => {
@@ -337,7 +340,7 @@ impl Worker {
     // ---------- commands ----------
 
     async fn obey(&mut self, command: Command) {
-        // These two do not need a group.
+        // These do not need a group.
         match command {
             Command::Autostart(on) => {
                 if self.autostart.set(on).is_err() {
@@ -346,6 +349,12 @@ impl Worker {
                 return self.tell_autostart();
             }
             Command::Taste(taste) => return self.taste.put(taste),
+            Command::Picture(picture) => {
+                if self.taste.hang(&picture).is_err() {
+                    self.tell(Update::Trouble(words::look::PICTURE_NOT_KEPT.into()));
+                }
+                return self.tell(Update::Picture(picture.into()));
+            }
             _ => {}
         }
         let draft = match &command {
@@ -375,7 +384,7 @@ impl Worker {
                 return Err(CoreError::AlreadyInGroup);
             }
             // Work outside of a group too, so they have been done already.
-            Command::Autostart(_) | Command::Taste(_) => {}
+            Command::Autostart(_) | Command::Taste(_) | Command::Picture(_) => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {
@@ -821,6 +830,32 @@ mod tests {
         };
         timeout(Duration::from_secs(10), written).await.unwrap();
         program.engine.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn picture_survives_a_restart() {
+        let home = Home::new();
+        let picture = |update| match update {
+            Update::Picture(picture) => Some(picture.to_vec()),
+            _ => None,
+        };
+        for number in [1, 2] {
+            let program = start(&home, &[]);
+            let mut link = program.engine.attach();
+            order(&link, Command::Picture(vec![number; 1000]));
+            // The one before it may come first.
+            let new = |update| picture(update).filter(|picture| picture[0] == number);
+            assert_eq!(hear(&mut link, new).await, [number; 1000]);
+            // It is not kept in memory, so another window reads it anew.
+            let mut link = program.engine.attach();
+            assert_eq!(hear(&mut link, picture).await, [number; 1000]);
+            program.engine.stop();
+            let program = start(&home, &[]);
+            let mut link = program.engine.attach();
+            assert_eq!(hear(&mut link, picture).await, [number; 1000]);
+            drop(link);
+            program.engine.stop();
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

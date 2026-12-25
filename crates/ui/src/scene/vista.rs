@@ -1,11 +1,14 @@
 //! Small landscapes on the buttons that choose between them.
 
+use std::sync::Arc;
+
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Hsla, Pixels, Window, canvas, white};
 
 use super::easel::Easel;
+use super::picture::SMALL_WIDTH;
 use super::veil::{Veil, deep};
-use super::{Hour, LAYERS, Place, Scene, paint};
+use super::{Backdrop, Hour, LAYERS, Picture, Place, Scene, paint};
 use crate::look::contrast::{contrast, over};
 
 /// How well the name of a place must be read, the way WCAG counts it.
@@ -16,15 +19,28 @@ const NAME_HEIGHT: f32 = 30.;
 /// It stands still: there may be a dozen of them.
 #[derive(IntoElement)]
 pub struct Vista {
-    scene: Scene,
+    view: View,
     named: bool,
     sun: bool,
 }
 
+enum View {
+    Scene(Scene),
+    Picture(Arc<Picture>),
+}
+
 impl Vista {
     pub fn new(place: Place, hour: Hour) -> Vista {
+        Vista::of(View::Scene(Scene::new(place, hour)))
+    }
+
+    pub fn picture(picture: Arc<Picture>) -> Vista {
+        Vista::of(View::Picture(picture))
+    }
+
+    fn of(view: View) -> Vista {
         Vista {
-            scene: Scene::new(place, hour),
+            view,
             named: false,
             sun: true,
         }
@@ -51,36 +67,52 @@ impl RenderOnce for Vista {
                 let Some(mut easel) = Easel::new(bounds, window) else {
                     return;
                 };
-                paint::sky(&self.scene, 0., &mut easel);
-                if self.named {
-                    let name = easel.pixels(NAME_HEIGHT).min(1.);
-                    let shade = shade(&self.scene, name);
-                    let (wide, end) = ([0., easel.width], (name * 1.6).min(1.));
-                    easel.patch(wide, [0., name], shade, shade);
-                    easel.patch(wide, [name, end], shade, shade.opacity(0.));
-                }
-                if self.sun {
-                    let mut sun = self.scene.sun();
-                    if self.named && sun.y < 0.5 {
-                        // Not under the name.
-                        sun.x = 0.86;
+                match &self.view {
+                    View::Scene(scene) => {
+                        paint::sky(scene, 0., &mut easel);
+                        if self.named {
+                            paint_the_shade(scene, &mut easel);
+                        }
+                        if self.sun {
+                            let mut sun = scene.sun();
+                            if self.named && sun.y < 0.5 {
+                                // Not under the name.
+                                sun.x = 0.86;
+                            }
+                            let veil = Veil::over(scene, None);
+                            paint::sun(&sun, scene, &veil, &mut easel);
+                        }
+                        paint::land(scene, 0..LAYERS, 0., &mut easel);
                     }
-                    let veil = Veil::over(&self.scene, None);
-                    paint::sun(&sun, &self.scene, &veil, &mut easel);
+                    View::Picture(picture) => {
+                        easel.picture(&picture.small, SMALL_WIDTH);
+                        if self.named {
+                            paint_the_shade(&picture.seen(easel.width), &mut easel);
+                        }
+                    }
                 }
-                paint::land(&self.scene, 0..LAYERS, 0., &mut easel);
             },
         )
         .size_full()
     }
 }
 
-/// As dark as it takes to read white letters over the sky down to there.
-fn shade(scene: &Scene, down: f32) -> Hsla {
-    let colour = deep(scene.sky()[0]);
+fn paint_the_shade(view: &dyn Backdrop, easel: &mut Easel) {
+    let name = easel.pixels(NAME_HEIGHT).min(1.);
+    let shade = shade(view, name);
+    let (wide, end) = ([0., easel.width], (name * 1.6).min(1.));
+    easel.patch(wide, [0., name], shade, shade);
+    easel.patch(wide, [name, end], shade, shade.opacity(0.));
+}
+
+/// As dark as it takes to read white letters over what is above that height.
+fn shade(view: &dyn Backdrop, down: f32) -> Hsla {
+    let colour = deep(view.tone(0.));
+    let heights = (0..=10).map(|part| down * part as f32 / 10.);
+    let behind: Vec<_> = heights.flat_map(|y| view.behind(y, [y, y])).collect();
     let is_read = |shade: &Hsla| {
-        let mut heights = (0..=10).map(|part| down * part as f32 / 10.);
-        heights.all(|y| contrast(white(), over(*shade, scene.sky_at(y))) >= NAME + 0.1)
+        let mut behind = behind.iter();
+        behind.all(|behind| contrast(white(), over(*shade, *behind)) >= NAME + 0.1)
     };
     let mut shades = (0..=50).map(|part| colour.opacity(part as f32 / 50.));
     shades.find(is_read).unwrap_or(colour)
@@ -139,6 +171,14 @@ mod tests {
                     let read = contrast(white(), over(shade, scene.sky_at(y)));
                     assert!(read >= NAME, "{place:?} {hour:?} {y}: {read}");
                 }
+            }
+        }
+        for (name, picture) in super::super::picture::tests::worst() {
+            let seen = picture.seen(2.);
+            let shade = shade(&seen, 0.4);
+            for behind in seen.behind(0.2, [0., 0.4]) {
+                let read = contrast(white(), over(shade, behind));
+                assert!(read >= NAME, "{name}: {read}");
             }
         }
     }

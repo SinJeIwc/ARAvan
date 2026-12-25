@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::Command;
+use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Hour, Place, Weather};
@@ -111,7 +111,9 @@ fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
             let kept = kept(&mut desk).expect("nobody has told the program");
             assert_eq!(&read(&kept), value);
         }
-        assert!(desk.see(nth(kind, values.len())).is_none(), "{kind}");
+        // There are no others, except for one's own picture.
+        let more = values.len() + usize::from(kind == "place");
+        assert!(desk.see(nth(kind, more)).is_none(), "{kind}");
     }
     assert_eq!(taste(&mut desk), Taste::default());
 }
@@ -279,6 +281,92 @@ fn look_of_a_friend_is_worn(cx: &mut TestAppContext) {
         complained += 1;
         assert_eq!(complaints(&mut desk), complained, "{name}");
     }
+}
+
+/// The button after the road and all the places.
+const PICTURE: usize = Place::ALL.len() + 1;
+
+fn photo(colour: [u8; 3]) -> Vec<u8> {
+    let photo = image::RgbImage::from_pixel(1600, 900, image::Rgb(colour));
+    let mut file = vec![];
+    let format = image::ImageFormat::Png;
+    photo
+        .write_to(&mut std::io::Cursor::new(&mut file), format)
+        .unwrap();
+    file
+}
+
+#[gpui_kit::test]
+fn own_picture_is_behind_the_window(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let choose = |desk: &mut Desk, name: &str, file: &[u8]| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, file).unwrap();
+        desk.cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        desk.orders()
+    };
+    cx.executor().allow_parking();
+    let mut desk = open_panel(cx);
+    desk.orders();
+
+    desk.click(nth("place", PICTURE));
+    assert_eq!(taste(&mut desk), Taste::default(), "nothing is chosen yet");
+    assert!(choose(&mut desk, "film.mp4", b"not a picture").is_empty());
+    assert_eq!(complaints(&mut desk), 1);
+
+    desk.click(nth("place", PICTURE));
+    let mut orders = choose(&mut desk, "meadow.png", &photo([40, 160, 60]));
+    let kept = orders.iter_mut().find_map(|order| match order {
+        Command::Picture(picture) => Some(std::mem::take(picture)),
+        _ => None,
+    });
+    let kept: std::sync::Arc<[u8]> = kept.expect("it has to be kept").into();
+    assert!(taste(&mut desk).picture);
+    desk.hear(Update::Picture(kept.clone()));
+    assert_eq!(desk.is_chosen(nth("place", PICTURE)), Some(true));
+    assert!(desk.see(nth("hour", 0)).is_none(), "it is always the same");
+    let green = desk.at(|_, cx| look::air(cx).accent.h);
+    assert!((0.25..0.45).contains(&green), "{green}");
+
+    // It is still there after a journey.
+    desk.click(nth("place", 2));
+    let there = taste(&mut desk);
+    assert_eq!((there.place, there.picture), (Some(Place::ALL[1]), false));
+    assert!(desk.see(nth("hour", 0)).is_some());
+    desk.click(nth("place", PICTURE));
+    assert!(taste(&mut desk).picture);
+    assert_eq!(desk.is_chosen(nth("place", PICTURE)), Some(true));
+
+    desk.orders();
+    desk.click("other-picture");
+    let orders = choose(&mut desk, "sea.png", &photo([30, 60, 200]));
+    assert!(matches!(&orders[..], [Command::Picture(_)]));
+
+    desk.at(|window, _| window.remove_window());
+    let left = desk.cx.update(|cx| look::picture(cx).is_some());
+    assert!(!left, "nobody sees it, and it is large");
+}
+
+#[gpui_kit::test]
+fn missing_picture_falls_back_to_the_landscape(cx: &mut TestAppContext) {
+    let mut desk = open_panel(cx);
+    let sea = Taste {
+        place: Some(Place::Sea),
+        picture: true,
+        ..Taste::default()
+    };
+    desk.at(|_, cx| look::change(cx, |taste| *taste = sea));
+    let number = 1 + Place::ALL
+        .iter()
+        .position(|place| *place == Place::Sea)
+        .unwrap();
+    assert_eq!(desk.is_chosen(nth("place", number)), Some(true));
+    assert!(desk.see(nth("hour", 0)).is_some());
+    let landscape = desk.at(|_, cx| look::air(cx).accent);
+    // Something has happened to the file.
+    desk.hear(Update::Picture((*b"garbage").into()));
+    assert_eq!(desk.is_chosen(nth("place", number)), Some(true));
+    assert_eq!(desk.at(|_, cx| look::air(cx).accent), landscape);
 }
 
 fn complaints(desk: &mut Desk) -> usize {

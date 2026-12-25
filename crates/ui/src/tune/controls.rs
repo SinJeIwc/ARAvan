@@ -18,7 +18,7 @@ use crate::look::{self, dp};
 use crate::motion::Motion;
 use crate::scene::round_corners;
 
-type Act<T> = Rc<dyn Fn(T, &mut App)>;
+type Act<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
 
 pub struct Choice<T> {
     kind: &'static str,
@@ -35,7 +35,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
         chosen: T,
         items: impl IntoIterator<Item = T>,
         name: impl Fn(T) -> N,
-        act: impl Fn(T, &mut App) + 'static,
+        act: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> Choice<T> {
         Choice {
             kind,
@@ -73,7 +73,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                     .set_position(number + 1, self.items.len())
                     .relative()
                     .cursor_pointer()
-                    .on_change(move |_, _, _, cx| act(item, cx));
+                    .on_change(move |_, _, window, cx| act(item, window, cx));
                 Button {
                     radio,
                     item,
@@ -169,25 +169,27 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
-    /// Pictures with their names on them. The first one is twice as wide.
-    pub fn views<V: IntoElement>(
+    /// Pictures with their names on them, in the colour that is read there.
+    /// The first one is twice as wide.
+    pub fn views(
         self,
-        view: impl Fn(T) -> V,
+        views: impl IntoIterator<Item = (AnyElement, Hsla)>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let radius = cx.theme().radius;
-        let buttons = self.buttons(radius, window, cx).into_iter().enumerate();
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(views);
         let buttons: Vec<_> = buttons
-            .map(|(number, button)| {
+            .enumerate()
+            .map(|(number, (button, (view, colour)))| {
                 let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
                 let name = div()
                     .absolute()
                     .left(dp(11.))
                     .top(dp(6.))
-                    .text_color(look::air(cx).text)
+                    .text_color(colour)
                     .child(button.name.clone());
-                let view = frame.around(view(button.item));
+                let view = frame.around(view);
                 button.with(view).with(name).radio(|radio| {
                     radio
                         .h(dp(74.))

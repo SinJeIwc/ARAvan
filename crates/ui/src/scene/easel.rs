@@ -1,9 +1,11 @@
 //! What everything on the landscape is painted with. All measures are in
 //! heights of the window, so that the picture is the same in any of them.
 
+use std::sync::Arc;
+
 use gpui_kit::{
     Bounds, BoxShadow, Corners, FillOptions, FillRule, Hsla, LineCap, LineJoin, PathBuilder,
-    PathStyle, Pixels, Point, Rgba, StrokeOptions, Window, fill, linear_color_stop,
+    PathStyle, Pixels, Point, RenderImage, Rgba, StrokeOptions, Window, fill, linear_color_stop,
     linear_gradient, point, px, size,
 };
 
@@ -153,6 +155,21 @@ impl<'a> Easel<'a> {
         let place = Bounds::from_corners(corner(across[0], down[0]), corner(across[1], down[1]));
         let paint = linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
         self.window.paint_quad(fill(place, paint));
+    }
+
+    /// Fills everything and keeps its shape, so some of it may not fit.
+    pub fn picture(&mut self, picture: &Arc<RenderImage>, wide: f32) {
+        let height = self.bounds.size.height.max(self.bounds.size.width / wide);
+        let whole = Bounds::centered_at(self.bounds.center(), size(height * wide, height));
+        // It only fails when the video card has no room for it.
+        let _ = self.window.paint_image(
+            self.bounds,
+            whole,
+            Corners::default(),
+            picture.clone(),
+            0,
+            false,
+        );
     }
 
     /// Over the whole width of the window.

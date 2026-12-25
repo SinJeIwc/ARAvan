@@ -15,6 +15,9 @@ const FILE: &str = "look.json";
 const OLD_FILE: &str = "theme";
 /// Ours takes less than a page.
 const LARGEST: u64 = 64 << 10;
+const PICTURE: &str = "background.jpg";
+/// Ours takes a couple of megabytes.
+const LARGEST_PICTURE: u64 = 32 << 20;
 /// Someone who drags a slider changes their mind a hundred times.
 const PATIENCE: Duration = Duration::from_millis(500);
 
@@ -34,11 +37,18 @@ fn text(path: &Path) -> io::Result<String> {
 }
 
 fn write(folder: &Path, taste: &Taste) -> io::Result<()> {
-    fs::create_dir_all(folder)?;
-    // Whatever happens in the middle, one of the two files is whole.
-    let new = folder.join("look.json.new");
-    fs::write(&new, taste.to_json())?;
-    fs::rename(new, folder.join(FILE))
+    replace(&folder.join(FILE), taste.to_json().as_bytes())
+}
+
+/// Whatever happens in the middle, the file is whole: the old one or the new
+/// one.
+fn replace(file: &Path, with: &[u8]) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = file.with_added_extension("new");
+    fs::write(&new, with)?;
+    fs::rename(new, file)
 }
 
 /// Writes the taste a moment after it has changed.
@@ -67,6 +77,18 @@ impl Keeper {
             Some((_, due)) => sleep_until(*due).await,
             None => std::future::pending().await,
         }
+    }
+
+    /// The person's own picture behind the window.
+    pub fn picture(&self) -> Option<Vec<u8>> {
+        let file = File::open(self.folder.join(PICTURE)).ok()?;
+        let mut picture = vec![];
+        let read = file.take(LARGEST_PICTURE + 1).read_to_end(&mut picture);
+        (read.ok()? as u64 <= LARGEST_PICTURE).then_some(picture)
+    }
+
+    pub fn hang(&self, picture: &[u8]) -> io::Result<()> {
+        replace(&self.folder.join(PICTURE), picture)
     }
 
     pub fn write(&mut self) -> io::Result<()> {
@@ -111,6 +133,18 @@ mod tests {
         let endless = vec![b' '; 100 << 20];
         std::fs::write(folder.join(FILE), endless).unwrap();
         assert_eq!(read(&folder), Taste::default());
+    }
+
+    #[test]
+    fn picture_is_replaced_and_a_huge_one_is_not_read() {
+        let folder = tempfile::tempdir().unwrap();
+        let keeper = Keeper::new(&folder.path().join("not here yet"));
+        assert_eq!(keeper.picture(), None);
+        keeper.hang(b"first").unwrap();
+        keeper.hang(b"second").unwrap();
+        assert_eq!(keeper.picture().unwrap(), b"second");
+        keeper.hang(&vec![0; 33 << 20]).unwrap();
+        assert_eq!(keeper.picture(), None);
     }
 
     #[test]

@@ -3,8 +3,8 @@
 
 use gpui_kit::{Hsla, white};
 
+use super::Backdrop;
 use super::easel::{Easel, blend};
-use super::{LAYERS, Scene};
 use crate::look::contrast::{brightness, contrast, over};
 
 /// Where the words are, in heights of the window.
@@ -22,10 +22,6 @@ pub(super) struct Words {
 
 /// The veil is counted at these heights and changes evenly between them.
 const HEIGHTS: [f32; 9] = [0., 0.1, 0.2, 0.327, 0.45, 0.55, 0.636, 0.86, 1.];
-/// The highest mountains begin here.
-const LAND: f32 = 0.45;
-/// No sky can be seen below that.
-const HORIZON: f32 = 0.87;
 /// White text is read well when nothing behind it is brighter than this lets.
 const LEAST: f32 = 7.4;
 /// How soon the light comes back below the bar and at the road.
@@ -38,20 +34,14 @@ pub(super) struct Veil {
 }
 
 impl Veil {
-    pub fn over(scene: &Scene, words: Option<Words>) -> Veil {
-        let land: [Hsla; LAYERS] = std::array::from_fn(|layer| scene.colour(layer));
-        let dense = HEIGHTS.map(|y| {
+    pub fn over(backdrop: &dyn Backdrop, words: Option<Words>) -> Veil {
+        let dense = std::array::from_fn(|k| {
             // As dark as it takes, but of the colour of what it covers, or it
             // looks like dirt.
-            let colour = deep(match y {
-                ..0.6 => scene.sky()[0],
-                ..0.8 => land[1],
-                ..0.9 => land[3],
-                _ => land[4],
-            });
-            let sky = (y < HORIZON).then(|| scene.sky_at(y));
-            let land = land.iter().filter(|_| y >= LAND).copied();
-            let behind = sky.into_iter().chain(land);
+            let colour = deep(backdrop.tone(HEIGHTS[k]));
+            let next = (k + 1).min(HEIGHTS.len() - 1);
+            let reach = [HEIGHTS[k.saturating_sub(1)], HEIGHTS[next]];
+            let behind = backdrop.behind(HEIGHTS[k], reach).into_iter();
             let dense = behind.map(|behind| enough(colour, behind));
             colour.opacity(dense.fold(0., f32::max))
         });
@@ -140,7 +130,8 @@ fn is_read(on: Hsla) -> bool {
 /// Of the same colour, but as dark as a night.
 pub(super) fn deep(colour: Hsla) -> Hsla {
     let mut deep = Hsla {
-        s: colour.s.max(0.5),
+        // Grey stays grey.
+        s: (3. * colour.s).min(colour.s.max(0.5)),
         l: 0.6,
         ..colour
     };
@@ -167,14 +158,14 @@ fn enough(veil: Hsla, behind: Hsla) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use gpui_kit::{Hsla, white};
 
     use super::super::{Hour, LAYERS, Place, Scene};
     use super::*;
     use crate::look::contrast::{contrast, over};
 
-    const WORDS: Option<Words> = Some(Words {
+    pub const WORDS: Option<Words> = Some(Words {
         bar: 0.06,
         column: 0.32,
         road: [0.68, 0.9],

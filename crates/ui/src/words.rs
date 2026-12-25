@@ -104,6 +104,8 @@ pub mod look {
     pub const MOTION: &str = "Движение";
 
     pub const PLACE: &str = "Место за окном";
+    pub const OWN_PICTURE: &str = "Своя картинка";
+    pub const OTHER_PICTURE: &str = "Выбрать другую картинку";
     pub const HOUR: &str = "Который там час";
     pub const WEATHER: &str = "Погода";
     pub const SHEET: &str = "Лист";
@@ -112,6 +114,7 @@ pub mod look {
     pub const TEXT: &str = "Размер текста";
     pub const ACCENT: &str = "Главный цвет";
     pub const OWN_COLOUR: &str = "Свой цвет";
+    pub const FROM_PICTURE: &str = "Взять с картинки";
     pub const TALK: &str = "Сообщения";
     pub const HOW_MUCH: &str = "Сколько движения";
     pub const RESTS: &str =
@@ -121,13 +124,15 @@ pub mod look {
 
     pub const THEME: &str = "Своя тема";
     pub const THEME_ABOUT: &str = "Всё, что выбрано здесь, можно сохранить в файл и отдать другу. Он откроет его и увидит \
-         такое же окно.";
+         такое же окно. Твоя картинка в файл не попадает.";
     pub const SAVE: &str = "Сохранить";
     pub const OPEN: &str = "Открыть";
     pub const FILE: &str = "моё окно";
     pub const NOT_A_LOOK: &str = "Это не похоже на вид окна.";
     pub const NOT_SAVED: &str = "Не получилось сохранить файл.";
     pub const NOT_KEPT: &str = "Не получилось запомнить вид окна.";
+    pub const PICTURE_NOT_KEPT: &str =
+        "Картинку не получилось запомнить, она останется до закрытия окна.";
 
     pub fn place(place: Option<Place>) -> &'static str {
         match place {

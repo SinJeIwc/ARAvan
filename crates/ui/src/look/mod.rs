@@ -10,7 +10,9 @@ mod taste;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{App, BoxShadow, Hsla, Rems, black, point, px, rems};
 
-pub use dress::{Air, air, mine, outside, overlook, painted, system_is};
+pub use dress::{
+    Air, air, hang, mine, outside, overlook, painted, picture, system_is, worn_picture,
+};
 pub use icons::Icons;
 pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
 

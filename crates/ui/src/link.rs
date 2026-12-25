@@ -63,6 +63,10 @@ pub enum Command {
     Autostart(bool),
     /// The window wears it already, it only has to be remembered.
     Taste(Taste),
+    /// Keep it to be behind the window. Made by
+    /// [`crate::scene::Picture::prepare`], and answered with
+    /// [`Update::Picture`].
+    Picture(Vec<u8>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,6 +117,8 @@ pub enum Update {
     Autostart(bool),
     /// Open this channel.
     Show(ChannelId),
+    /// The person's own picture to be behind the window.
+    Picture(Arc<[u8]>),
 }
 
 #[derive(Clone, PartialEq)]

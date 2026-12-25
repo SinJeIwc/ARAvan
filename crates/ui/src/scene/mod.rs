@@ -2,6 +2,7 @@
 //! follows the clock. Here is only where things are and what colour they have;
 //! nothing is painted.
 
+mod backdrop;
 mod badge;
 mod camel;
 mod caravan;
@@ -10,6 +11,7 @@ mod hour;
 mod logo;
 mod outline;
 mod paint;
+mod picture;
 mod place;
 mod scenery;
 mod veil;
@@ -19,14 +21,20 @@ mod weather;
 
 use gpui_kit::{Hsla, Rgba, rgb};
 
+use hour::Light;
 use place::Tones;
 
+pub use backdrop::Backdrop;
 pub use badge::Badge;
 pub use caravan::{Walker, rug};
 pub use hour::Hour;
+pub use picture::Picture;
 pub use place::{Place, Weather};
 pub use view::Landscape;
 pub use vista::{Vista, round_corners};
+
+#[cfg(test)]
+pub(crate) use picture::tests::worst as worst_pictures;
 
 /// From the farthest hills to the ground under the feet.
 pub const LAYERS: usize = 5;
@@ -204,20 +212,8 @@ impl Scene {
         easel::blend(sky[band], sky[band + 1], (y - top) / (bottom - top))
     }
 
-    /// Everything large that can be seen.
-    pub fn colours(&self) -> Vec<Hsla> {
-        let land = (0..LAYERS).map(|layer| self.colour(layer));
-        self.sky().into_iter().chain(land).collect()
-    }
-
-    /// The ground under the feet.
-    pub fn ground_near(&self) -> Hsla {
-        self.colour(LAYERS - 1)
-    }
-
-    /// What is far away fades into it.
-    pub fn haze(&self) -> Hsla {
-        paint(self.by_hour(|hour| hour.light().haze))
+    fn land(&self) -> [Hsla; LAYERS] {
+        std::array::from_fn(|layer| self.colour(layer))
     }
 
     /// How well the stars are seen, from 0 to 1.
@@ -242,13 +238,12 @@ impl Scene {
         }
     }
 
-    /// For what should stand out on something dark and on something light.
-    pub fn accents(&self) -> [Hsla; 2] {
-        [0, 1].map(|on| paint(self.by_hour(|hour| hour.light().accents[on])))
-    }
-
     fn by_hour(&self, colour: impl Fn(Hour) -> u32) -> [f32; 3] {
         self.hours.mix(Hour::ALL.map(|hour| parts(colour(hour))))
+    }
+
+    fn by_the_clock(&self, colour: impl Fn(&Light) -> u32) -> Hsla {
+        paint(self.by_hour(|hour| colour(hour.light())))
     }
 }
 

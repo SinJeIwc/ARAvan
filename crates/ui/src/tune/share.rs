@@ -9,9 +9,10 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, PathPromptOptions, Window};
+use gpui_kit::{AnyElement, Context, Window};
 
 use super::Tune;
+use crate::files;
 use crate::look::{self, Taste, dp};
 use crate::words::look as say;
 
@@ -27,7 +28,7 @@ impl Tune {
         let save = button("save-look", IconName::Download, say::SAVE)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
         let open = button("open-look", IconName::FolderOpen, say::OPEN)
-            .on_click(cx.listener(|this, _, window, cx| this.choose(window, cx)));
+            .on_click(cx.listener(|_, _, window, cx| files::choose(window, cx, Self::wear)));
         h_flex()
             .gap(dp(8.))
             .child(save)
@@ -58,24 +59,16 @@ impl Tune {
         .detach();
     }
 
-    fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: None,
-        });
-        cx.spawn_in(window, async move |tune, cx| {
-            if let Ok(Ok(Some(files))) = chosen.await
-                && let Some(file) = files.into_iter().next()
-            {
-                let _ = tune.update_in(cx, |tune, window, cx| tune.wear(file, window, cx));
-            }
-        })
-        .detach();
+    /// A file that has been dropped here: a look or a picture.
+    pub(super) fn take(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let extension = file.extension().unwrap_or_default().to_ascii_lowercase();
+        match extension == EXTENSION || extension == "json" {
+            true => self.wear(file, window, cx),
+            false => self.take_picture(file, window, cx),
+        }
     }
 
-    pub(super) fn wear(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    fn wear(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let read = cx.background_executor().spawn(async move { read(file) });
         cx.spawn_in(window, async move |tune, cx| {
             let read = read.await;

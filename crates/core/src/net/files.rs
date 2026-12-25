@@ -1,4 +1,4 @@
-//! Downloads the         queue.retain(|file| running.contains_key(&file.hash) || !here.contains(&file.hash));s that this computer should have and deletes the others.
+//! Downloads the files that this computer should have and deletes the others.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -108,6 +108,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
     loop {
         changed.mark_unchanged();
         let calm = Instant::now() + CALM;
+        hub.files.shelf.before_the_list();
         let Ok(wanted) = hub.try_journal(|journal| journal.wanted_files()).await else {
             return;
         };
@@ -123,7 +124,8 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         let shelf = hub.files.shelf.clone();
         let (deleted, here) = blocking(move || (shelf.keep_only(&all), shelf.here())).await;
         let mut queue = wanted;
-        queue.retain(|file| !here.contains(&file.hash));
+        // One that has just come is still being looked into.
+        queue.retain(|file| running.contains_key(&file.hash) || !here.contains(&file.hash));
         let expected = queue.iter().map(|file| {
             let expected = Expected {
                 size: file.size,

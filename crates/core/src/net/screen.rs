@@ -38,8 +38,14 @@ pub(crate) struct Shows {
     own: Mutex<Option<Show>>,
     /// Friends whose screens we watch.
     watched: Mutex<HashMap<DeviceId, Watched>>,
+    easels: Mutex<HashMap<DeviceId, Easel>>,
     next: AtomicU64,
 }
+
+/// Held while there is a painter for a friend: whoever asks again and again
+/// gets one after the other. It outlives the viewer, because a painter needs a
+/// while to go away.
+type Easel = Arc<tokio::sync::Mutex<()>>;
 
 /// Our own screen.
 struct Show {
@@ -66,9 +72,6 @@ struct Viewer {
     picture: Option<Painted>,
     /// The viewer has to go when this is dropped.
     _stay: oneshot::Sender<()>,
-    /// Held while there is a painter for them: whoever asks again and again
-    /// gets one after the other.
-    easel: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Watched {
@@ -83,6 +86,7 @@ impl Shows {
             screens,
             own: Mutex::default(),
             watched: Mutex::default(),
+            easels: Mutex::default(),
             next: AtomicU64::new(0),
         }
     }
@@ -126,6 +130,11 @@ impl Shows {
         let own = self.own.lock().unwrap().take();
         drop(own);
         self.watched.lock().unwrap().clear();
+    }
+
+    fn easel(&self, device: DeviceId) -> Easel {
+        let mut easels = self.easels.lock().unwrap();
+        easels.entry(device).or_default().clone()
     }
 
     /// Only if they watch with this ticket, or with any.
@@ -290,13 +299,11 @@ impl Hub {
         if show.viewers.is_empty() {
             show.set_watched(true);
         }
-        let before = show.viewers.remove(&device);
-        let easel = before.map(|before| before.easel).unwrap_or_default();
+        let easel = self.shows.easel(device);
         let viewer = Viewer {
             ticket: number,
             picture: None,
             _stay: stay,
-            easel: easel.clone(),
         };
         show.viewers.insert(device, viewer);
         let ticket = Ticket {
@@ -318,7 +325,7 @@ struct Ticket {
     hub: Arc<Hub>,
     device: DeviceId,
     number: u64,
-    easel: Arc<tokio::sync::Mutex<()>>,
+    easel: Easel,
     plan: Plan,
     pictures: watch::Receiver<Option<Picture>>,
 }

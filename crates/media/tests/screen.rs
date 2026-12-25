@@ -135,6 +135,12 @@ fn pictures_come_as_often_as_planned_and_the_last_one_always() {
     while shown.pictures.try_recv().is_ok() {}
     std::thread::sleep(Duration::from_secs(1));
     assert!(shown.pictures.try_recv().is_err(), "still going on");
+
+    // One viewer leaves, and at the same moment another one comes. They have
+    // seen nothing yet, even if the screen stands still.
+    shown.capture.set_watched(false);
+    shown.capture.set_watched(true);
+    shown.comes(last);
 }
 
 #[test]

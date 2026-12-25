@@ -319,7 +319,7 @@ impl Filler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) mod testing {
     use super::*;
 

@@ -43,8 +43,14 @@ fn lines() -> Vec<String> {
     edit.raw.body = None;
     add("event.erased", &edit.raw.to_bytes());
 
-    let ticket = Ticket::new(user.id(), &key, group, hlc, vec![device], [5; 32]).unwrap();
-    add("invite.id", &ticket.invite.id().0);
+    let leave = Body::MemberRemove {
+        user: user.id(),
+        seen: Seen::default(),
+        owner_sig: None,
+    };
+    let signed = leave.sign_by_owner(&user, group, device, hlc);
+    add("owner", &signed.seal([8; SALT_BYTES]).unwrap().bytes);
+    let ticket = Ticket::new(group, event.id, [5; 32], vec![device]).unwrap();
 
     let mut vector = VersionVector::default();
     let first = Actor::new(1, 2).emit_at(group, None, Body::ChannelDelete, hlc);

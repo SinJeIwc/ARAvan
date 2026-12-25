@@ -42,10 +42,6 @@ id32!(
     BodyHash
 );
 id32!(
-    /// BLAKE3 of an encoded invite.
-    InviteId
-);
-id32!(
     /// BLAKE3 of a file.
     BlobHash
 );

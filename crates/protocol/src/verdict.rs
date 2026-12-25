@@ -201,7 +201,16 @@ mod tests {
         let before = borya.emit(g, CHANNEL, message(), 4_000);
         let user = borya.user.id();
         let seen = borya.seen();
-        events.push(anya.emit(g, None, Body::MemberRemove { user, seen }, 5_000));
+        events.push(anya.emit(
+            g,
+            None,
+            Body::MemberRemove {
+                user,
+                seen,
+                owner_sig: None,
+            },
+            5_000,
+        ));
         let after = borya.emit(g, CHANNEL, message(), 6_000);
         let t = Timeline::build(g, &events);
         assert_eq!(t.verdict(&before, None), Verdict::Accept);
@@ -217,7 +226,16 @@ mod tests {
         let user = borya.user.id();
         let known = borya.emit(g, CHANNEL, message(), 4_000);
         let seen = borya.seen();
-        events.push(anya.emit(g, None, Body::MemberRemove { user, seen }, 60_000));
+        events.push(anya.emit(
+            g,
+            None,
+            Body::MemberRemove {
+                user,
+                seen,
+                owner_sig: None,
+            },
+            60_000,
+        ));
         let late = borya.emit(g, CHANNEL, message(), 4_001);
         let back = Body::MemberAdd {
             user,
@@ -235,8 +253,13 @@ mod tests {
     fn unseen_events_of_a_demoted_admin_are_those_of_a_member() {
         let (g, mut anya, mut borya, mut events) = two_member_group();
         let user = borya.user.id();
-        let role = |role, seen| Body::MemberRole { user, role, seen };
-        events.push(anya.emit(g, None, role(Role::Admin, vec![]), 4_000));
+        let role = |role, seen| Body::MemberRole {
+            user,
+            role,
+            seen,
+            owner_sig: None,
+        };
+        events.push(anya.emit(g, None, role(Role::Admin, Seen::default()), 4_000));
         let known = borya.emit(g, CHANNEL, Body::ChannelDelete, 5_000);
         events.push(anya.emit(g, None, role(Role::Member, borya.seen()), 60_000));
         let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 5_001);
@@ -316,7 +339,8 @@ mod tests {
         let body = Body::MemberRole {
             user: borya.user.id(),
             role: Role::Admin,
-            seen: vec![],
+            seen: Seen::default(),
+            owner_sig: None,
         };
         events.push(anya.emit(g, None, body, 5_000));
         let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 6_000);
@@ -343,7 +367,15 @@ mod tests {
     fn control_event_of_a_newer_schema_is_hidden() {
         let (g, _, mut borya, mut events) = two_member_group();
         let user = borya.user.id();
-        let leave = borya.emit(g, None, Body::MemberRemove { user, seen: vec![] }, 4_000);
+        let leave = borya.declare(
+            g,
+            Body::MemberRemove {
+                user,
+                seen: borya.seen(),
+                owner_sig: None,
+            },
+            4_000,
+        );
         let newer = borya.alter(&leave, |content, _| content.v += 1);
         events.push(newer.clone());
         let t = Timeline::build(g, &events);
@@ -407,6 +439,7 @@ mod tests {
         let body = Body::DeviceRevoke {
             device: borya.device.id(),
             last_valid_seq: kept.content.seq,
+            guests: vec![],
             owner_sig: None,
         };
         events.push(anya.emit(g, None, body, 5_000));
@@ -442,7 +475,16 @@ mod tests {
     fn control_event_outside_the_timeline_is_not_accepted() {
         let (g, mut anya, borya, events) = two_member_group();
         let user = borya.user.id();
-        let missing = anya.emit(g, None, Body::MemberRemove { user, seen: vec![] }, 4_000);
+        let missing = anya.emit(
+            g,
+            None,
+            Body::MemberRemove {
+                user,
+                seen: Seen::default(),
+                owner_sig: None,
+            },
+            4_000,
+        );
         let t = Timeline::build(g, &events);
         let verdict = t.verdict(&missing, None);
         assert_eq!(verdict, Verdict::Reject(Reject::NoGroup));

@@ -23,10 +23,6 @@ pub struct DeviceLink {
 
 /// `version` comes first in every protocol version, like in `Hello`.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[allow(
-    clippy::large_enum_variant,
-    reason = "one request per connection, never kept"
-)]
 pub enum JoinRequest {
     /// A new person with an invite.
     Invite {
@@ -72,6 +68,9 @@ pub enum JoinRefusal {
     NotMember,
     #[error("the invite was revoked")]
     InviteRevoked,
+    /// They have not heard of it yet, somebody else may have.
+    #[error("the invite is not known here")]
+    UnknownInvite,
 }
 
 impl DeviceLink {
@@ -122,7 +121,7 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, SyncError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DeviceKey, Hlc, PROTOCOL_VERSION, Ticket, UserId, UserKey};
+    use crate::{DeviceKey, EventId, PROTOCOL_VERSION, Ticket, UserKey};
 
     fn cert() -> DeviceCert {
         let device = DeviceKey::from_seed([2; 32]).id();
@@ -130,17 +129,8 @@ mod tests {
     }
 
     fn ticket() -> Ticket {
-        let (admin, device) = (UserId([3; 32]), DeviceKey::from_seed([4; 32]));
         let peers = (0..8).map(|i| DeviceKey::from_seed([i; 32]).id()).collect();
-        Ticket::new(
-            admin,
-            &device,
-            GroupId([9; 32]),
-            Hlc::default(),
-            peers,
-            [5; 32],
-        )
-        .unwrap()
+        Ticket::new(GroupId([9; 32]), EventId([3; 32]), [5; 32], peers).unwrap()
     }
 
     fn requests() -> [JoinRequest; 2] {
@@ -177,6 +167,8 @@ mod tests {
             JoinRefusal::InviteExpired,
             JoinRefusal::InviteUsed,
             JoinRefusal::NotMember,
+            JoinRefusal::InviteRevoked,
+            JoinRefusal::UnknownInvite,
         ] {
             let version = PROTOCOL_VERSION;
             replies.push(JoinReply::Refused {
@@ -211,7 +203,7 @@ mod tests {
     fn device_link_round_trips_and_differs_from_invite() {
         let link = DeviceLink {
             group: GroupId([9; 32]),
-            peers: ticket().invite.invite.peers,
+            peers: ticket().peers,
         };
         let text = link.to_link();
         assert!(text.starts_with("aravan://device/"));

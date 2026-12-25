@@ -2,10 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::EVENT_SCHEMA_V;
-use crate::ids::{BlobHash, DeviceId, EventId, InviteId, UserId};
+use crate::event::{EVENT_SCHEMA_V, EventContent};
+use crate::hlc::Hlc;
+use crate::ids::{BlobHash, DeviceId, EventId, GroupId, UserId};
 use crate::invite::Pass;
-use crate::keys::{DeviceCert, Signature};
+use crate::keys::{DOMAIN_OWNER, DeviceCert, Signature, UserKey, verify_sig};
 use crate::timeline::MAX_DEVICES;
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -16,11 +17,13 @@ pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
+/// How many people one admin can have invited.
+pub const MAX_GUESTS: usize = 256;
 /// Avatars are sent whole and kept by everyone, so they have to be small.
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 18] = [
+pub const KINDS: [&str; 19] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -28,6 +31,7 @@ pub const KINDS: [&str; 18] = [
     "member.remove",
     "member.role",
     "member.suspend",
+    "invite.create",
     "invite.revoke",
     "channel.create",
     "channel.rename",
@@ -78,10 +82,6 @@ pub enum ChannelKind {
 }
 
 /// Why a new member is let in.
-#[allow(
-    clippy::large_enum_variant,
-    reason = "bodies are decoded one at a time, never kept in bulk"
-)]
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum Admission {
     ByAdmin,
@@ -102,10 +102,19 @@ pub struct Attachment {
     pub pixels: Option<(u32, u32)>,
 }
 
-/// The last event of every device of a person that an admin had seen when they
-/// decided about this person. Whatever is not here comes after the decision,
-/// even if its time says otherwise.
-pub type Seen = Vec<(DeviceId, u64)>;
+/// Who has come in with which invite.
+pub type Guests = Vec<(EventId, UserId)>;
+
+/// What an admin knew about a person when they decided about them. Whatever is
+/// not here comes after the decision, even if its time says otherwise.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Seen {
+    /// The last event of every device.
+    pub devices: Vec<(DeviceId, u64)>,
+    /// Those who have come in with an invite of this person. Nobody else comes
+    /// in with one any more.
+    pub guests: Guests,
+}
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -118,12 +127,14 @@ pub enum Body {
     DeviceAdd {
         cert: DeviceCert,
     },
-    /// Events of the device after `last_valid_seq` do not count.
+    /// Events of the device after `last_valid_seq` do not count, and nobody but
+    /// `guests` comes in with an invite that was made on it.
     DeviceRevoke {
         device: DeviceId,
         last_valid_seq: u64,
-        /// From the owner of the device: `UserKey::sign_revocation`. An admin
-        /// revokes the device of someone else without it.
+        guests: Guests,
+        /// See [`Body::sign_by_owner`]. An admin revokes the device of someone
+        /// else without it.
         owner_sig: Option<Signature>,
     },
     MemberAdd {
@@ -133,20 +144,31 @@ pub enum Body {
     MemberRemove {
         user: UserId,
         seen: Seen,
+        /// Needed to leave: see [`Body::sign_by_owner`].
+        owner_sig: Option<Signature>,
     },
     MemberRole {
         user: UserId,
         role: Role,
         seen: Seen,
+        /// Needed to stop being an admin oneself.
+        owner_sig: Option<Signature>,
     },
     MemberSuspend {
         user: UserId,
         suspended: bool,
         seen: Seen,
     },
-    /// Nobody can come in with this invite any more.
+    /// Lets one person in. The invite is named by this event.
+    InviteCreate {
+        /// The other half of the secret in the link. Everyone sees it, but only
+        /// those who have the link can use the invite.
+        key: [u8; 32],
+        expires_ms: u64,
+    },
+    /// Nobody comes in with this invite, not even whoever already has.
     InviteRevoke {
-        invite: InviteId,
+        invite: EventId,
     },
     ChannelCreate {
         name: String,
@@ -244,6 +266,58 @@ impl Body {
         Ok(body)
     }
 
+    /// Signs a decision about oneself with the key of the person. A thief who has
+    /// a computer of theirs does not have that key. The signature covers the
+    /// whole decision and holds only for one device at one moment, so nobody can
+    /// use it again in another event.
+    pub fn sign_by_owner(
+        mut self,
+        owner: &UserKey,
+        group: GroupId,
+        device: DeviceId,
+        at: Hlc,
+    ) -> Body {
+        let msg = self.owner_message(group, owner.id(), device, at);
+        if let Some(sig) = self.owner_sig() {
+            *sig = Some(owner.sign(DOMAIN_OWNER, &msg));
+        }
+        self
+    }
+
+    pub fn is_signed_by_owner(&self, content: &EventContent) -> bool {
+        let EventContent {
+            group,
+            author,
+            device,
+            hlc,
+            ..
+        } = *content;
+        let msg = self.owner_message(group, author, device, hlc);
+        let sig = self.clone().owner_sig().and_then(|sig| *sig);
+        sig.is_some_and(|sig| verify_sig(&author.0, DOMAIN_OWNER, &msg, &sig))
+    }
+
+    fn owner_sig(&mut self) -> Option<&mut Option<Signature>> {
+        match self {
+            Body::DeviceRevoke { owner_sig, .. }
+            | Body::MemberRemove { owner_sig, .. }
+            | Body::MemberRole { owner_sig, .. } => Some(owner_sig),
+            _ => None,
+        }
+    }
+
+    fn owner_message(&self, group: GroupId, user: UserId, device: DeviceId, at: Hlc) -> Vec<u8> {
+        let mut unsigned = self.clone();
+        if let Some(sig) = unsigned.owner_sig() {
+            *sig = None;
+        }
+        let mut msg = [group.0, user.0, device.0].concat();
+        msg.extend(at.ms.to_le_bytes());
+        msg.extend(at.c.to_le_bytes());
+        msg.extend(postcard::to_stdvec(&unsigned).expect("a body always encodes"));
+        msg
+    }
+
     /// Whether the event changes who is in the group and what they may do.
     pub fn is_control(&self) -> bool {
         matches!(
@@ -255,6 +329,7 @@ impl Body {
                 | Body::MemberRemove { .. }
                 | Body::MemberRole { .. }
                 | Body::MemberSuspend { .. }
+                | Body::InviteCreate { .. }
                 | Body::InviteRevoke { .. }
         )
     }
@@ -286,10 +361,14 @@ impl Body {
             }
             Body::MemberRemove { seen, .. }
             | Body::MemberRole { seen, .. }
-            | Body::MemberSuspend { seen, .. } => limit("devices", seen.len(), MAX_DEVICES),
+            | Body::MemberSuspend { seen, .. } => {
+                limit("devices", seen.devices.len(), MAX_DEVICES)?;
+                limit("guests", seen.guests.len(), MAX_GUESTS)
+            }
+            Body::DeviceRevoke { guests, .. } => limit("guests", guests.len(), MAX_GUESTS),
             Body::DeviceAdd { .. }
-            | Body::DeviceRevoke { .. }
             | Body::MemberAdd { .. }
+            | Body::InviteCreate { .. }
             | Body::InviteRevoke { .. }
             | Body::ChannelDelete
             | Body::MessageDelete { .. }
@@ -302,7 +381,7 @@ impl Body {
 
 /// Tells a control event apart even if its body cannot be decoded.
 pub fn is_control_kind(kind: &str) -> bool {
-    KINDS[..8].contains(&kind)
+    KINDS[..9].contains(&kind)
 }
 
 fn has_target(kind: &str) -> bool {
@@ -328,8 +407,8 @@ fn limit(field: &'static str, len: usize, max: usize) -> Result<(), BodyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::sample_bodies;
-    use crate::{DeviceKey, EventId, GroupId, UserKey};
+    use crate::DeviceKey;
+    use crate::testkit::{Actor, sample_bodies};
 
     const SALT: [u8; SALT_BYTES] = [9; SALT_BYTES];
 
@@ -390,6 +469,7 @@ mod tests {
                 "member.remove",
                 "member.role",
                 "member.suspend",
+                "invite.create",
                 "invite.revoke",
                 "channel.create",
                 "channel.rename",
@@ -416,7 +496,7 @@ mod tests {
 
     #[test]
     fn unknown_kind_or_newer_schema_is_unknown() {
-        let sealed = sample_bodies()[11].seal(SALT).unwrap();
+        let sealed = sample_bodies()[12].seal(SALT).unwrap();
         for bytes in [Some(&sealed.bytes[..]), None] {
             let kind = Body::open("poll.create", EVENT_SCHEMA_V, None, bytes);
             assert_eq!(kind.unwrap(), Body::Unknown);
@@ -459,6 +539,15 @@ mod tests {
             mentions: vec![],
             attachments: vec![file],
         };
+        let seen = |devices, guests| Seen {
+            devices: vec![(DeviceId([2; 32]), 1); devices],
+            guests: vec![(target, UserId([1; 32])); guests],
+        };
+        let suspend = |seen| Body::MemberSuspend {
+            user: UserId([1; 32]),
+            suspended: true,
+            seen,
+        };
         let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
             text: "a".repeat(text),
             reply_to: None,
@@ -499,6 +588,14 @@ mod tests {
             }),
             pair("name", MAX_FILE_NAME_BYTES, &|n| with(file(n, 0))),
             pair("mime", MAX_MIME_BYTES, &|n| with(file(0, n))),
+            pair("devices", MAX_DEVICES, &|n| suspend(seen(n, 0))),
+            pair("guests", MAX_GUESTS, &|n| suspend(seen(0, n))),
+            pair("guests", MAX_GUESTS, &|n| Body::DeviceRevoke {
+                device: DeviceId([2; 32]),
+                last_valid_seq: 1,
+                guests: seen(0, n).guests,
+                owner_sig: None,
+            }),
         ]
     }
 
@@ -528,6 +625,51 @@ mod tests {
         assert!(matches!(body, Body::MemberAdd { .. }));
         let shown = format!("{body:?}");
         assert!(!shown.contains("5, 5, 5"), "{shown}");
+    }
+
+    #[test]
+    fn owner_signature_holds_for_one_decision_in_one_event() {
+        let owner = UserKey::from_seed([1; 32]);
+        let mut content = Actor::new(1, 2)
+            .emit(GroupId([9; 32]), None, Body::ChannelDelete, 300)
+            .content;
+        let EventContent {
+            group, device, hlc, ..
+        } = content.clone();
+        for body in sample_bodies() {
+            let is_decision = body.clone().owner_sig().is_some();
+            let signed = body.sign_by_owner(&owner, group, device, hlc);
+            assert_eq!(signed.is_signed_by_owner(&content), is_decision);
+        }
+        let leave = |devices| Body::MemberRemove {
+            user: owner.id(),
+            seen: Seen {
+                devices,
+                guests: vec![],
+            },
+            owner_sig: None,
+        };
+        let mut signed = leave(vec![]).sign_by_owner(&owner, group, device, hlc);
+        assert!(!leave(vec![]).is_signed_by_owner(&content));
+        for change in [
+            |c: &mut EventContent| c.group = GroupId([0; 32]),
+            |c: &mut EventContent| c.author = UserId([3; 32]),
+            |c: &mut EventContent| c.device = DeviceId([3; 32]),
+            |c: &mut EventContent| c.hlc.ms -= 1,
+            |c: &mut EventContent| c.hlc.c += 1,
+        ] {
+            let mut other = content.clone();
+            change(&mut other);
+            assert!(!signed.is_signed_by_owner(&other));
+        }
+        assert!(signed.is_signed_by_owner(&content));
+        let sig = *signed.owner_sig().unwrap();
+        let mut other = leave(vec![(device, 1)]);
+        *other.owner_sig().unwrap() = sig;
+        assert!(!other.is_signed_by_owner(&content));
+        // Of somebody else.
+        content.author = UserKey::from_seed([2; 32]).id();
+        assert!(!signed.is_signed_by_owner(&content));
     }
 
     #[test]

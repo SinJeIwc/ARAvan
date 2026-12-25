@@ -1,11 +1,11 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES, Seen};
+use crate::body::{Admission, Attachment, Body, ChannelKind, Guests, Role, SALT_BYTES, Seen};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
 use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
-use crate::invite::Ticket;
-use crate::keys::{DeviceKey, UserKey};
+use crate::invite::{INVITE_TTL_MS, Ticket, invite_key};
+use crate::keys::{DOMAIN_OWNER, DeviceKey, UserKey};
 
 /// One person on one device.
 pub struct Actor {
@@ -32,26 +32,37 @@ impl Actor {
     }
 
     /// What an admin puts into a decision about this person after seeing
-    /// everything they have written.
+    /// everything they have written. Nobody has come in with their invites.
     pub fn seen(&self) -> Seen {
-        vec![(self.device.id(), self.seq())]
+        Seen {
+            devices: vec![(self.device.id(), self.seq())],
+            guests: Guests::new(),
+        }
     }
 
-    /// An invite that this person has made on this device.
-    pub fn invite(&self, group: GroupId, issued_ms: u64, secret: u8) -> Ticket {
-        let issued = Hlc {
-            ms: issued_ms,
-            c: 0,
+    /// Makes an invite. The others have to get the event before anyone can come
+    /// in with the link.
+    pub fn invite(&mut self, group: GroupId, now_ms: u64, secret: u8) -> (Ticket, VerifiedEvent) {
+        let body = Body::InviteCreate {
+            key: invite_key(&[secret; 32]),
+            expires_ms: now_ms + INVITE_TTL_MS,
         };
-        Ticket::new(
-            self.user.id(),
-            &self.device,
-            group,
-            issued,
-            vec![],
-            [secret; 32],
-        )
-        .expect("no peers")
+        let created = self.emit(group, None, body, now_ms);
+        let ticket = Ticket::new(group, created.id, [secret; 32], vec![]).expect("no peers");
+        (ticket, created)
+    }
+
+    /// Like [`emit_at`](Actor::emit_at), but signed also with the key of the
+    /// person: revoking a device of theirs, leaving, not being an admin any more.
+    pub fn declare_at(&mut self, group: GroupId, body: Body, hlc: Hlc) -> VerifiedEvent {
+        let body = body.sign_by_owner(&self.user, group, self.device.id(), hlc);
+        self.emit_at(group, None, body, hlc)
+    }
+
+    /// Like [`emit`](Actor::emit), but signed also with the key of the person.
+    pub fn declare(&mut self, group: GroupId, body: Body, now_ms: u64) -> VerifiedEvent {
+        let hlc = self.clock.tick(now_ms);
+        self.declare_at(group, body, hlc)
     }
 
     pub fn emit(
@@ -140,13 +151,15 @@ pub fn sample_bodies() -> Vec<Body> {
     let key = DeviceKey::from_seed([2; 32]);
     let device = key.id();
     let group = GroupId([9; 32]);
-    let seen = vec![(device, 300)];
     let cert = user.certify(group, device);
-    let issued = Hlc { ms: 1, c: 2 };
-    let ticket =
-        Ticket::new(user.id(), &key, group, issued, vec![device], [5; 32]).expect("one peer");
-    let invite_id = ticket.invite.id();
     let (target, hash) = (EventId([3; 32]), BlobHash([4; 32]));
+    let ticket = Ticket::new(group, target, [5; 32], vec![device]).expect("one peer");
+    let guests = vec![(target, user.id())];
+    let seen = Seen {
+        devices: vec![(device, 300)],
+        guests: guests.clone(),
+    };
+    let owner_sig = Some(user.sign(DOMAIN_OWNER, &[]));
     let emoji = String::from("🔥");
     vec![
         Body::GroupCreate {
@@ -158,7 +171,8 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::DeviceRevoke {
             device,
             last_valid_seq: 300,
-            owner_sig: Some(user.sign_revocation(group, device, 300)),
+            guests,
+            owner_sig,
         },
         Body::MemberAdd {
             user: user.id(),
@@ -167,18 +181,24 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::MemberRemove {
             user: user.id(),
             seen: seen.clone(),
+            owner_sig: None,
         },
         Body::MemberRole {
             user: user.id(),
             role: Role::Member,
             seen: seen.clone(),
+            owner_sig,
         },
         Body::MemberSuspend {
             user: user.id(),
             suspended: true,
             seen,
         },
-        Body::InviteRevoke { invite: invite_id },
+        Body::InviteCreate {
+            key: invite_key(&[5; 32]),
+            expires_ms: 1_800_000_000_000,
+        },
+        Body::InviteRevoke { invite: target },
         Body::ChannelCreate {
             name: "игры".into(),
             kind: ChannelKind::Voice,

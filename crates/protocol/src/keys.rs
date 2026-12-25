@@ -12,10 +12,9 @@ pub use ed25519_dalek::Signature;
 /// Every signature covers `domain ‖ 0x00 ‖ msg`, so a signature made for one
 /// purpose cannot be replayed for another.
 pub const DOMAIN_DEVICE_CERT: &[u8] = b"aravan/device-cert/v1";
-pub const DOMAIN_DEVICE_REVOKE: &[u8] = b"aravan/device-revoke/v1";
 pub const DOMAIN_EVENT: &[u8] = b"aravan/event/v1";
-pub const DOMAIN_INVITE: &[u8] = b"aravan/invite/v2";
-pub const DOMAIN_PASS: &[u8] = b"aravan/pass/v1";
+pub const DOMAIN_OWNER: &[u8] = b"aravan/owner/v1";
+pub const DOMAIN_PASS: &[u8] = b"aravan/pass/v2";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, thiserror::Error)]
 pub enum KeyError {
@@ -29,7 +28,7 @@ pub enum KeyError {
 #[derive(Clone)]
 pub struct UserKey(SigningKey);
 
-/// The key of one device. Signs events and invites.
+/// The key of one device. Signs events.
 #[derive(Clone)]
 pub struct DeviceKey(SigningKey);
 
@@ -74,18 +73,6 @@ impl UserKey {
             device,
             sig,
         }
-    }
-
-    /// Revokes a device of this person: its events after `last_valid_seq` do
-    /// not count. The thief of a device does not have this key.
-    pub fn sign_revocation(
-        &self,
-        group: GroupId,
-        device: DeviceId,
-        last_valid_seq: u64,
-    ) -> Signature {
-        let msg = revocation_message(group, self.id(), device, last_valid_seq);
-        self.sign(DOMAIN_DEVICE_REVOKE, &msg)
     }
 
     pub fn sign(&self, domain: &[u8], msg: &[u8]) -> Signature {
@@ -156,18 +143,6 @@ impl InviteKey {
     }
 }
 
-/// Checks a signature made by [`UserKey::sign_revocation`].
-pub fn verify_revocation(
-    group: GroupId,
-    user: UserId,
-    device: DeviceId,
-    last_valid_seq: u64,
-    sig: &Signature,
-) -> bool {
-    let msg = revocation_message(group, user, device, last_valid_seq);
-    verify_sig(&user.0, DOMAIN_DEVICE_REVOKE, &msg, sig)
-}
-
 /// `false` for a wrong signature and for bytes that are not a public key.
 /// Strict verification: weak keys and malleable signatures are refused, so
 /// all peers agree on what is valid.
@@ -182,17 +157,6 @@ fn signed_bytes(domain: &[u8], msg: &[u8]) -> Vec<u8> {
 
 fn cert_message(group: GroupId, user: UserId, device: DeviceId) -> Vec<u8> {
     [group.0, user.0, device.0].concat()
-}
-
-fn revocation_message(
-    group: GroupId,
-    user: UserId,
-    device: DeviceId,
-    last_valid_seq: u64,
-) -> Vec<u8> {
-    let mut msg = cert_message(group, user, device);
-    msg.extend(last_valid_seq.to_le_bytes());
-    msg
 }
 
 #[cfg(test)]
@@ -268,20 +232,8 @@ mod tests {
         let dev = DeviceKey::from_seed([2; 32]);
         let sig = dev.sign(DOMAIN_EVENT, b"msg");
         assert!(verify_sig(&dev.id().0, DOMAIN_EVENT, b"msg", &sig));
-        assert!(!verify_sig(&dev.id().0, DOMAIN_INVITE, b"msg", &sig));
+        assert!(!verify_sig(&dev.id().0, DOMAIN_PASS, b"msg", &sig));
         assert!(!verify_sig(&dev.id().0, DOMAIN_EVENT, b"other", &sig));
-    }
-
-    #[test]
-    fn revocation_is_bound_to_everything_it_names() {
-        let (user, other) = (UserKey::from_seed([1; 32]), UserKey::from_seed([2; 32]));
-        let (g, d) = (GroupId([9; 32]), DeviceId([3; 32]));
-        let sig = user.sign_revocation(g, d, 7);
-        assert!(verify_revocation(g, user.id(), d, 7, &sig));
-        assert!(!verify_revocation(GroupId([0; 32]), user.id(), d, 7, &sig));
-        assert!(!verify_revocation(g, other.id(), d, 7, &sig));
-        assert!(!verify_revocation(g, user.id(), DeviceId([4; 32]), 7, &sig));
-        assert!(!verify_revocation(g, user.id(), d, 8, &sig));
     }
 
     /// Anyone can make signatures for a key of small order that a lenient

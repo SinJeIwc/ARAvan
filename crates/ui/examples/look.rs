@@ -1,6 +1,7 @@
 //! The window with made-up friends, for working on how it looks: `just look`.
 //! Everything that is typed is really shown, but goes nowhere. With `--first`
-//! it is the first screen, as someone without a group sees it.
+//! it is the first screen, as someone without a group sees it, and with
+//! `--look FILE` it wears what is written there.
 
 use std::collections::HashMap;
 
@@ -203,6 +204,11 @@ fn main() {
     let app = gpui_kit::application().with_assets(look::Icons);
     app.run(move |cx| {
         look::init(cx);
+        let mut args = std::env::args().skip_while(|arg| arg != "--look");
+        if let Some(file) = args.nth(1) {
+            let saved = std::fs::read_to_string(file).expect("there is no such file");
+            look::change(cx, |taste| *taste = look::Taste::from_json(&saved));
+        }
         let behind = std::env::args().any(|arg| arg == "--behind");
         let options = WindowOptions {
             focus: !behind,

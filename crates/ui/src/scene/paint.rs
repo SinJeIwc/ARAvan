@@ -4,22 +4,23 @@ use gpui_kit::{Hsla, hsla, rgb};
 
 use super::easel::{Easel, blend};
 use super::place::hash;
+use super::veil::Veil;
 use super::weather::{Bit, Fall, Look};
 use super::{LAYERS, Scene, scenery};
 
 /// Where the colours of the sky lie, from the top to the horizon.
-const SKY: [f32; 4] = [0., 0.327, 0.636, 0.86];
+pub(super) const SKY: [f32; 4] = [0., 0.327, 0.636, 0.86];
 const STARS: usize = 110;
 /// How far apart the points of the ground are, in pixels.
 const STEP: f32 = 6.;
 
-pub(super) fn sky(scene: &Scene, time: f64, easel: &mut Easel) {
+pub(super) fn sky(scene: &Scene, veil: &Veil, time: f64, easel: &mut Easel) {
     let colours = scene.sky();
     for band in 0..SKY.len() - 1 {
         easel.band(SKY[band], SKY[band + 1], colours[band], colours[band + 1]);
     }
     stars(scene.stars(), time, easel);
-    sun(scene, easel);
+    sun(scene, veil, easel);
 }
 
 /// Rain does not come from a clear sky.
@@ -48,16 +49,22 @@ fn stars(brightness: f32, time: f64, easel: &mut Easel) {
     }
 }
 
-fn sun(scene: &Scene, easel: &mut Easel) {
+fn sun(scene: &Scene, veil: &Veil, easel: &mut Easel) {
     let sun = scene.sun();
     // On a tall screen it would take up half the sky.
     let radius = sun.radius.min(easel.pixels(900. * sun.radius));
     // In a narrow window it would hide behind the edge.
     let x = (sun.x * easel.width).max(easel.pixels(60.));
     let rays = [(4.5, 0.18), (2.2, 0.24), (0.8, 0.34)];
-    let rays = rays.map(|(far, light)| (far, sun.halo.opacity(light)));
+    let bright = 1. - 0.8 * veil.written(x, sun.y);
+    let rays = rays.map(|(far, light)| (far, sun.halo.opacity(light * bright)));
     easel.glow(x, sun.y, radius, &rays);
-    easel.dot(x, sun.y, radius, sun.disc);
+    easel.dot(
+        x,
+        sun.y,
+        radius,
+        veil.dimmed(x, sun.y, sun.disc, scene.sky_at(sun.y)),
+    );
     // At night it is the moon.
     let stain = sun.halo.opacity(0.7 * (scene.stars() - 0.5).max(0.));
     for (dx, dy, size) in [(-0.35, -0.2, 0.24), (0.25, 0.35, 0.17), (0.3, -0.35, 0.11)] {

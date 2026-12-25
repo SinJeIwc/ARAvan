@@ -155,7 +155,7 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Taste)) {
     let new = new.fitted();
     if new != *taste(cx) {
         cx.set_global(Chosen(new));
-        super::dress(cx);
+        super::dress::dress(cx);
     }
 }
 

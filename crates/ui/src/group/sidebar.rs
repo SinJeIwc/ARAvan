@@ -1,4 +1,4 @@
-//! The left column: channels, friends and the person themselves.
+//! Channels, friends and the person themselves, right on the landscape.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -11,10 +11,10 @@ use gpui_kit::{
     canvas, div,
 };
 
-use super::{GroupScreen, id, themes};
+use super::{GroupScreen, id};
 use crate::link::{Channel, Command, Person, Question};
 use crate::look::face::face;
-use crate::look::{Look, dp};
+use crate::look::{self, dp};
 use crate::words::{self, group as say};
 
 impl GroupScreen {
@@ -31,13 +31,13 @@ impl GroupScreen {
             .map(|friend| self.friend(friend, cx))
             .collect();
 
+        let air = look::air(cx);
         let new_channel = Button::new("new-channel")
-            .ghost()
+            .custom(air.button(cx))
             .accessibility_label(say::NEW_CHANNEL)
             .h(dp(38.))
             .w_full()
-            .px(dp(12.))
-            .text_color(cx.theme().faint())
+            .px(dp(14.))
             .child(
                 h_flex()
                     .w_full()
@@ -48,7 +48,7 @@ impl GroupScreen {
             .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
         let invite = self.am_admin().then(|| {
             Button::new("invite")
-                .ghost()
+                .custom(air.button(cx))
                 .icon(IconName::UserPlus)
                 .tooltip(say::INVITE)
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -66,21 +66,21 @@ impl GroupScreen {
             .child(
                 h_flex()
                     .justify_between()
-                    .pl(dp(12.))
+                    .pl(dp(14.))
                     .pr(dp(4.))
-                    .pt(dp(18.))
+                    .pt(dp(14.))
                     .pb(dp(4.))
                     .text_size(dp(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(cx.theme().faint())
+                    .text_color(air.faint)
                     .child(say::FRIENDS)
                     .children(invite),
             )
             .children(friends);
         v_flex()
-            .size_full()
-            .p(dp(10.))
-            .gap(dp(8.))
+            .h_full()
+            .pb(dp(12.))
+            .text_color(air.text)
             .child(everyone)
             .child(self.road())
             .child(self.myself(cx))
@@ -90,10 +90,9 @@ impl GroupScreen {
     fn road(&self) -> impl IntoElement + use<> {
         let landscape = self.landscape.clone();
         let measure = move |road: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-            let (left, width) = (f32::from(road.left()), f32::from(road.size.width));
             // While the window is being drawn, nothing can ask to be redrawn.
             cx.defer(move |cx| {
-                landscape.update(cx, |landscape, cx| landscape.road(left, width, cx));
+                landscape.update(cx, |landscape, cx| landscape.road(road, cx));
             });
         };
         canvas(measure, |_, _, _, _| ())
@@ -106,7 +105,7 @@ impl GroupScreen {
     fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let open = self.channel == Some(channel.id);
         let unread = self.unread.get(&channel.id).copied().unwrap_or(0);
-        let theme = cx.theme();
+        let (air, theme) = (look::air(cx), cx.theme());
         let count = (unread > 0).then(|| {
             let count = if unread > 99 {
                 "99+".into()
@@ -123,8 +122,8 @@ impl GroupScreen {
                 .min_w(dp(20.))
                 .px(dp(6.))
                 .rounded_full()
-                .bg(theme.primary)
-                .text_color(theme.primary_foreground)
+                .bg(air.accent)
+                .text_color(air.on_accent)
                 .text_size(dp(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(count)
@@ -137,18 +136,18 @@ impl GroupScreen {
             .aria_label(channel.name.clone())
             .h(dp(38.))
             .flex_none()
-            .px(dp(12.))
+            .px(dp(14.))
             .gap(dp(8.))
             .rounded(theme.radius)
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(match bright {
-                true => theme.foreground,
-                false => theme.muted_foreground,
+            .font_weight(match bright {
+                true => FontWeight::SEMIBOLD,
+                false => FontWeight::MEDIUM,
             })
+            .text_color(if bright { air.text } else { air.muted })
             .cursor_pointer()
             .map(|row| match open {
-                true => row.bg(theme.accent),
-                false => row.hover(|row| row.bg(theme.muted)),
+                true => row.bg(air.hover),
+                false => row.hover(|row| row.bg(air.hover.opacity(0.5))),
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open(channel_id, window, cx)))
             .child(
@@ -162,6 +161,7 @@ impl GroupScreen {
     }
 
     fn friend(&self, person: &Person, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let air = look::air(cx);
         let status = match (person.suspended, person.online) {
             (true, _) => say::SUSPENDED,
             (_, true) => say::ONLINE,
@@ -171,12 +171,17 @@ impl GroupScreen {
             .id(id("friend", &person.id.0))
             .test_support()
             .aria_label(format!("{}, {status}", person.name))
-            .h(dp(42.))
+            .h(dp(38.))
             .flex_none()
-            .px(dp(12.))
+            .px(dp(14.))
             .gap(dp(11.))
-            .when(!person.online, |row| row.opacity(0.5))
-            .child(face(self.faces.of(person.id), 28.))
+            .font_weight(FontWeight::MEDIUM)
+            .when(!person.online, |row| row.text_color(air.faint))
+            .child(
+                div()
+                    .when(!person.online, |face| face.opacity(0.5))
+                    .child(face(self.faces.of(person.id), 26.)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -188,7 +193,8 @@ impl GroupScreen {
                 div()
                     .flex_none()
                     .text_size(dp(13.))
-                    .text_color(cx.theme().faint())
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(air.faint)
                     .child(status),
             )
     }
@@ -202,12 +208,13 @@ impl GroupScreen {
         let autostart = self.autostart;
         let screen = cx.weak_entity();
         let label: SharedString = format!("{}: {name}", say::ME).into();
+        let air = look::air(cx);
         let button = Button::new("myself")
-            .ghost()
+            .custom(air.button(cx).foreground(air.text))
             .accessibility_label(label)
             .w_full()
             .h(dp(50.))
-            .px(dp(8.))
+            .px(dp(12.))
             .child(
                 h_flex()
                     .w_full()
@@ -222,7 +229,7 @@ impl GroupScreen {
                             .font_weight(FontWeight(600.))
                             .child(name),
                     )
-                    .child(Icon::from(IconName::Settings).text_color(cx.theme().faint())),
+                    .child(Icon::from(IconName::Settings).text_color(air.faint)),
             )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let item = |label: &'static str,
@@ -247,9 +254,6 @@ impl GroupScreen {
                         Self::remove_picture,
                     ))
                 })
-                .item(item(say::THEME, IconName::Palette, |_, window, cx| {
-                    themes::choose(window, cx);
-                }))
                 .separator()
                 .item(item(
                     say::DEVICE,
@@ -271,13 +275,12 @@ impl GroupScreen {
                     menu.separator().item(item)
                 })
             });
-        let accent = cx.theme().primary;
         div()
             .id("drop-picture")
             .flex_none()
             .w_full()
             .rounded(cx.theme().radius)
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(accent.opacity(0.25)))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(air.accent.opacity(0.25)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 if let Some(file) = files.paths().first() {
                     this.set_picture(file.clone(), window, cx);

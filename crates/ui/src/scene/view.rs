@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 
 use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Context, Hsla, Subscription, Task, Window, canvas};
+use gpui_kit::{App, Bounds, Context, Pixels, Subscription, Task, Window, canvas};
 
 use super::camel::{Pose, camel};
 use super::caravan::{Caravan, Walker};
 use super::easel::Easel;
+use super::veil::{Veil, Words};
 use super::weather::Fall;
 use super::{Hour, LAYERS, Place, ROAD, Scene, Weather, paint};
+use crate::look::{BAR, GAP};
 use crate::motion::Motion;
 
 /// A timer and not the frames of the screen: at 240 Hz those cost five times
@@ -29,6 +31,7 @@ pub struct Landscape {
     /// `None` is as the place has it.
     weather: Option<Weather>,
     caravan: Caravan,
+    road: Option<Bounds<Pixels>>,
     /// Which way the camels look, from -1 to 1.
     facing: f32,
     motion: Motion,
@@ -51,6 +54,7 @@ impl Landscape {
             falls: Vec::new(),
             weather: None,
             caravan: Caravan::default(),
+            road: None,
             facing: 1.,
             motion: Motion::default(),
             time: 0.,
@@ -101,13 +105,27 @@ impl Landscape {
         }
     }
 
-    /// Where the caravan has room, in pixels from the left edge.
-    pub fn road(&mut self, left: f32, width: f32, cx: &mut Context<Self>) {
-        if !self.caravan.is_road(left, width) {
-            self.caravan.road(left, width);
-            self.caravan.arrive();
+    /// Where the caravan has room. Above and below it there are words.
+    pub fn road(&mut self, road: Bounds<Pixels>, cx: &mut Context<Self>) {
+        if self.road != Some(road) {
+            let (left, width) = (f32::from(road.left()), f32::from(road.size.width));
+            if !self.caravan.is_road(left, width) {
+                self.caravan.road(left, width);
+                self.caravan.arrive();
+            }
+            self.road = Some(road);
             cx.notify();
         }
+    }
+
+    fn words(&self, rem: Pixels, easel: &Easel) -> Option<Words> {
+        let road = self.road?;
+        let heights = |pixels: Pixels| easel.pixels(pixels.into());
+        Some(Words {
+            bar: heights(BAR.to_pixels(rem)),
+            column: heights(road.right() + GAP.to_pixels(rem)),
+            road: [road.top(), road.bottom()].map(heights),
+        })
     }
 
     #[cfg(test)]
@@ -122,11 +140,6 @@ impl Landscape {
 
     pub(super) fn motion(&self, cx: &App) -> Motion {
         self.motion.allowed(cx)
-    }
-
-    /// For what should stand out.
-    pub fn accent(&self) -> Hsla {
-        self.scene.accent()
     }
 
     /// The place, the hour, the weather and the pace that have been asked for.
@@ -263,11 +276,13 @@ impl Render for Landscape {
         canvas(
             |_, _, _| (),
             move |bounds, (), window, cx| {
+                let rem = window.rem_size();
                 let Some(mut easel) = Easel::new(bounds, window) else {
                     return;
                 };
                 let this = this.read(cx);
-                paint::sky(&this.scene, this.time, &mut easel);
+                let veil = Veil::over(&this.scene, this.words(rem, &easel));
+                paint::sky(&this.scene, &veil, this.time, &mut easel);
                 for fall in &this.falls {
                     if fall.weather() == Weather::Rain {
                         paint::clouds(fall.strength(), &this.scene, &mut easel);
@@ -276,6 +291,7 @@ impl Render for Landscape {
                 paint::land(&this.scene, 0..ROAD + 1, this.time, &mut easel);
                 this.paint_the_caravan(&mut easel);
                 paint::land(&this.scene, ROAD + 1..LAYERS, this.time, &mut easel);
+                veil.paint(&mut easel);
                 for fall in &this.falls {
                     paint::fall(fall, &mut easel);
                 }

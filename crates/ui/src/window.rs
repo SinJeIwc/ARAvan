@@ -12,7 +12,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::group::GroupScreen;
 use crate::link::{Command, Link, Question, Update};
-use crate::look::{self, Light, dp};
+use crate::look::{self, BAR, dp};
 use crate::scene::{Badge, Hour, Landscape, Place};
 use crate::secret::Secret;
 use crate::welcome::Welcome;
@@ -37,7 +37,6 @@ pub struct AppWindow {
     screen: Screen,
     /// The person has just got their 24 words and has to write them down.
     words: Option<Entity<Secret>>,
-    light: &'static Light,
     landscape: Entity<Landscape>,
     badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
@@ -64,6 +63,7 @@ impl AppWindow {
         });
         let taste = look::taste(cx).clone();
         let (place, hour) = (taste.place.unwrap_or(START), taste.hour.unwrap_or(hour()));
+        look::overlook(place, hour, cx);
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
@@ -73,7 +73,6 @@ impl AppWindow {
             commands: link.commands,
             screen: Screen::Waiting,
             words: None,
-            light: Light::home(),
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             stop: 0,
@@ -172,25 +171,20 @@ impl AppWindow {
 
     /// Every channel is another place on the road.
     fn look_around(&mut self, cx: &mut Context<Self>) {
-        let (light, channel) = match &self.screen {
-            Screen::Group(screen) if self.words.is_none() => {
-                let screen = screen.read(cx);
-                (screen.light(), screen.open_channel())
-            }
-            _ => (Light::home(), None),
+        let channel = match &self.screen {
+            Screen::Group(screen) if self.words.is_none() => screen.read(cx).open_channel(),
+            _ => None,
         };
-        if light.name != self.light.name {
-            self.light = light;
-            light.shine(cx);
-        }
         let taste = look::taste(cx).clone();
         let stop = channel.map_or(self.stop, |(_, stop)| stop);
         let forward = stop >= self.stop;
         self.stop = stop;
         let place = channel.map_or(START, |(channel, _)| Place::of(&channel));
+        let (place, hour) = (taste.place.unwrap_or(place), taste.hour.unwrap_or(hour()));
+        look::overlook(place, hour, cx);
         self.landscape.update(cx, |landscape, cx| {
-            landscape.go(taste.place.unwrap_or(place), forward, cx);
-            landscape.turn_to(taste.hour.unwrap_or(hour()), cx);
+            landscape.go(place, forward, cx);
+            landscape.turn_to(hour, cx);
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);
         });
@@ -252,14 +246,20 @@ impl Render for AppWindow {
         let first = matches!(self.screen, Screen::Welcome(_)) && self.words.is_none();
         // Left to itself, the bar adds a gradient of its own.
         let clear = cx.theme().title_bar;
-        let bar = TitleBar::new().bg(clear).h(dp(44.)).pl(dp(12.)).child(
-            h_flex()
-                .min_w_0()
-                .gap(dp(16.))
-                // The first screen has a large one.
-                .children((!first).then(|| self.badge.clone()))
-                .children(name.map(|name| div().truncate().child(name))),
-        );
+        let air = look::air(cx);
+        let bar = TitleBar::new()
+            .bg(clear)
+            .h(BAR)
+            .pl(dp(20.))
+            .text_color(air.text)
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(dp(16.))
+                    // The first screen has a large one.
+                    .children((!first).then(|| self.badge.clone()))
+                    .children(name.map(|name| div().truncate().text_color(air.muted).child(name))),
+            );
         v_flex()
             .relative()
             .size_full()

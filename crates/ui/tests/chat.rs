@@ -6,9 +6,8 @@ use std::collections::HashMap;
 
 use aravan_protocol::EventId;
 use aravan_ui::link::{Avatar, Command, Group, Message, Question, Update};
-use aravan_ui::look::Taste;
+use aravan_ui::look::{self, Talk};
 use common::{BORYA, Desk, ME, channel_id, group, id, open, open_group, person, said, user};
-use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
@@ -314,7 +313,14 @@ fn older_page_is_asked_for_once(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn long_words_do_not_widen_the_window(cx: &mut TestAppContext) {
+    for talk in [Talk::Roomy, Talk::Dense, Talk::Bubbles] {
+        long_words_fit(talk, cx);
+    }
+}
+
+fn long_words_fit(talk: Talk, cx: &mut TestAppContext) {
     let mut desk = open(cx);
+    desk.at(|_, cx| look::change(cx, |taste| taste.talk = talk));
     let mut long = group();
     long.name = "Г".repeat(120);
     long.channels[0].name = "к".repeat(60);
@@ -331,10 +337,47 @@ fn long_words_do_not_widen_the_window(cx: &mut TestAppContext) {
     let elements = desk.at(|window, _| window.elements());
     for element in elements.iter().filter(|element| element.visible()) {
         let right = f32::from(element.bounds().right());
-        assert!(right <= 720.5, "{:?} ends at {right}", element.path());
+        assert!(
+            right <= 720.5,
+            "{talk:?}: {:?} ends at {right}",
+            element.path()
+        );
     }
     let field = desk.at(|window, _| window.find_by_label("Сообщение").bounds());
     assert!(field.bottom() <= px(480.));
+}
+
+#[gpui_kit::test]
+fn messages_are_shown_as_the_person_likes(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.page(
+        1,
+        vec![said(BORYA, 0, "Привет"), said(ME, 9, "Ну привет")],
+        true,
+    );
+    let mut places = |talk| {
+        desk.at(|_, cx| look::change(cx, |taste| taste.talk = talk));
+        [0, 9].map(|number| {
+            desk.see(id("words", said(ME, number, "").id.0))
+                .unwrap()
+                .bounds()
+        })
+    };
+    let [theirs, mine] = places(Talk::Roomy);
+    assert_eq!(theirs.left(), mine.left());
+    let roomy = mine.top() - theirs.top();
+    let [theirs, mine] = places(Talk::Dense);
+    assert_eq!(theirs.left(), mine.left());
+    assert!(mine.top() - theirs.top() < roomy);
+    let [theirs, mine] = places(Talk::Bubbles);
+    assert!(
+        mine.left() > theirs.right(),
+        "one's own are on the other side"
+    );
+    assert!(
+        mine.size.width < px(200.),
+        "a bubble is as wide as the words"
+    );
 }
 
 #[gpui_kit::test]
@@ -458,27 +501,6 @@ fn avatar_can_be_taken_away(cx: &mut TestAppContext) {
     desk.click("myself");
     desk.click_label("Убрать аву");
     assert!(matches!(desk.orders()[..], [Command::Avatar(None)]));
-}
-
-#[gpui_kit::test]
-fn theme_is_chosen_by_its_picture(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    desk.click("myself");
-    desk.click_label("Тема…");
-    assert_eq!(desk.is_chosen("theme-glow"), Some(true));
-    for (id, dark) in [
-        ("theme-day", false),
-        ("theme-midnight", true),
-        ("theme-hearth", true),
-        ("theme-system", false),
-    ] {
-        desk.click(id);
-        let expected = Taste::from_theme(id.trim_start_matches("theme-"));
-        assert!(matches!(&desk.orders()[..], [Command::Taste(taste)] if *taste == expected));
-        assert_eq!(desk.at(|_, cx| cx.theme().is_dark()), dark, "{id}");
-        assert_eq!(desk.is_chosen(id), Some(true));
-        assert_eq!(desk.is_chosen("theme-glow"), Some(false));
-    }
 }
 
 #[gpui_kit::test]

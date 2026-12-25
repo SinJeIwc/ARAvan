@@ -14,7 +14,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::Command;
 use crate::look::face::{drawn, face};
-use crate::look::{Look, dp};
+use crate::look::{self, Look, dp};
 use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
@@ -300,12 +300,16 @@ impl Render for Welcome {
         v_flex()
             .items_center()
             .gap(dp(28.))
-            .child(self.badge.clone())
+            .child(
+                div()
+                    .text_color(look::air(cx).text)
+                    .child(self.badge.clone()),
+            )
             .child(card(cx).child(inside.w_full()).children(self.trouble(cx)))
     }
 }
 
-/// Dark glass in the middle of the window.
+/// A sheet in the middle of the window.
 pub fn card(cx: &App) -> Div {
     v_flex()
         .w(dp(460.))
@@ -313,8 +317,6 @@ pub fn card(cx: &App) -> Div {
         .gap(dp(20.))
         .p(dp(32.))
         .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
         .bg(cx.theme().panel())
 }
 

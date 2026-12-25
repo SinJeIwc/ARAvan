@@ -12,7 +12,7 @@ use gpui_kit::{
 
 use super::easel::{Easel, blend};
 use super::{Landscape, logo};
-use crate::look::dp;
+use crate::look::{self, dp};
 use crate::motion::Motion;
 use crate::words;
 
@@ -62,7 +62,7 @@ impl Render for Badge {
         }
         let landscape = self.landscape.read(cx);
         let mood = Mood::at(landscape.time(), landscape.motion(cx));
-        let accent = landscape.accent();
+        let accent = look::air(cx).accent;
         let small = self.size == Size::Small;
         let (camel, text, gap) = match self.size {
             Size::Small => (28., 16., 10.),

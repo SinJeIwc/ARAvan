@@ -12,6 +12,7 @@ mod outline;
 mod paint;
 mod place;
 mod scenery;
+mod veil;
 mod view;
 mod weather;
 
@@ -191,6 +192,32 @@ impl Scene {
         std::array::from_fn(|k| paint(self.by_hour(|hour| hour.light().sky[k])))
     }
 
+    pub fn sky_at(&self, y: f32) -> Hsla {
+        let sky = self.sky();
+        let band = paint::SKY.windows(2).position(|band| y <= band[1]);
+        let Some(band) = band else {
+            return sky[3];
+        };
+        let (top, bottom) = (paint::SKY[band], paint::SKY[band + 1]);
+        easel::blend(sky[band], sky[band + 1], (y - top) / (bottom - top))
+    }
+
+    /// Everything large that can be seen.
+    pub fn colours(&self) -> Vec<Hsla> {
+        let land = (0..LAYERS).map(|layer| self.colour(layer));
+        self.sky().into_iter().chain(land).collect()
+    }
+
+    /// The ground under the feet.
+    pub fn ground_near(&self) -> Hsla {
+        self.colour(LAYERS - 1)
+    }
+
+    /// What is far away fades into it.
+    pub fn haze(&self) -> Hsla {
+        paint(self.by_hour(|hour| hour.light().haze))
+    }
+
     /// How well the stars are seen, from 0 to 1.
     pub fn stars(&self) -> f32 {
         let [stars, ..] = self
@@ -213,9 +240,9 @@ impl Scene {
         }
     }
 
-    /// For what should stand out on the sheet.
-    pub fn accent(&self) -> Hsla {
-        paint(self.by_hour(|hour| hour.light().accent))
+    /// For what should stand out on something dark and on something light.
+    pub fn accents(&self) -> [Hsla; 2] {
+        [0, 1].map(|on| paint(self.by_hour(|hour| hour.light().accents[on])))
     }
 
     fn by_hour(&self, colour: impl Fn(Hour) -> u32) -> [f32; 3] {

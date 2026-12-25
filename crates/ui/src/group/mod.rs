@@ -7,7 +7,6 @@ mod feed;
 mod messages;
 mod sidebar;
 mod text;
-mod themes;
 
 use std::collections::HashMap;
 
@@ -17,16 +16,14 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    App, Context, Div, ElementId, Entity, ListAlignment, SharedString, Subscription, Window, px,
-};
+use gpui_kit::{Context, ElementId, Entity, ListAlignment, SharedString, Subscription, Window, px};
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::composer::Composer;
 use self::faces::Faces;
 use self::feed::{Change, Feed};
 use crate::link::{Channel, Command, Group, Person, Update};
-use crate::look::{Light, Look, dp};
+use crate::look::{GAP, Look, dp};
 use crate::scene::{Landscape, Walker, rug};
 use crate::secret::Secret;
 use crate::words;
@@ -104,10 +101,6 @@ impl GroupScreen {
 
     pub fn name(&self) -> SharedString {
         self.group.name.clone().into()
-    }
-
-    pub fn light(&self) -> &'static Light {
-        self.channel.as_ref().map_or(Light::home(), Light::of)
     }
 
     /// The open channel and which one it is from the top.
@@ -295,31 +288,24 @@ impl Render for GroupScreen {
             self.drawn += 1;
         }
         self.load_older(cx);
-        let sidebar = panel(cx).w(dp(244.)).flex_none().child(self.sidebar(cx));
-        let chat = panel(cx)
+        let round = cx.theme().radius_lg;
+        let chat = v_flex()
             .flex_1()
             .min_w_0()
+            .rounded_t(round)
+            .overflow_hidden()
+            .bg(cx.theme().panel())
             .child(self.header(cx))
             .child(self.messages(window, cx))
             .child(self.composer(cx));
         h_flex()
             .size_full()
             .items_stretch()
-            .gap(dp(10.))
-            .px(dp(10.))
-            .pb(dp(10.))
-            .child(sidebar)
+            .gap(GAP)
+            .px(GAP)
+            .child(self.sidebar(cx).w(dp(232.)).flex_none())
             .child(chat)
     }
-}
-
-fn panel(cx: &App) -> Div {
-    v_flex()
-        .rounded(cx.theme().radius_lg)
-        .border_1()
-        .border_color(cx.theme().border)
-        .bg(cx.theme().panel())
-        .overflow_hidden()
 }
 
 /// A stable name for an element that shows something with a hash.

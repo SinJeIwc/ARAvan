@@ -10,7 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, FontWeight, HighlightStyle, InteractiveText,
-    SharedString, StyleRefinement, StyledText, WeakEntity, Window, div, transparent_black,
+    SharedString, StyleRefinement, StyledText, UnderlineStyle, WeakEntity, Window, div, px,
+    transparent_black,
 };
 use jiff::ZonedDateTime;
 
@@ -19,7 +20,7 @@ use super::text::links;
 use super::{GroupScreen, id};
 use crate::link::{Command, Message, Reply};
 use crate::look::face::face;
-use crate::look::{Look, dp};
+use crate::look::{self, Look, Talk, dp};
 use crate::words;
 use crate::words::group as say;
 
@@ -40,9 +41,11 @@ impl GroupScreen {
         let name = self.current().map(|channel| channel.name.clone());
         let online = self.group.people.iter().filter(|person| person.online);
         h_flex()
-            .h(dp(58.))
+            .items_baseline()
             .flex_none()
-            .px(dp(20.))
+            .pt(dp(18.))
+            .pb(dp(10.))
+            .px(dp(24.))
             .gap(dp(12.))
             .child(
                 div()
@@ -52,8 +55,9 @@ impl GroupScreen {
                     .flex_shrink_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(dp(18.))
-                    .font_weight(FontWeight(650.))
+                    .text_size(dp(24.))
+                    .line_height(dp(28.))
+                    .font_weight(FontWeight(750.))
                     .child(name.unwrap_or_default()),
             )
             .child(
@@ -116,9 +120,14 @@ impl GroupScreen {
             None => say::DELETED.into(),
         };
         let group: SharedString = format!("row-{row}").into();
-        let left = match place.named {
-            true => face(self.faces.of(message.author), 40.).into_any_element(),
+        let talk = look::taste(cx).talk;
+        let size = if talk == Talk::Dense { 24. } else { 40. };
+        let mine = talk == Talk::Bubbles && message.author == self.group.me;
+        let face = match place.named {
+            true => face(self.faces.of(message.author), size).into_any_element(),
             false => div()
+                // Beside a small face the time takes some of the margin.
+                .ml(dp(size - 40.))
                 .w(dp(40.))
                 .flex_none()
                 .pt(dp(3.))
@@ -130,12 +139,53 @@ impl GroupScreen {
                 .into_any_element(),
         };
         let name = place.named.then(|| self.name_and_time(&message, time, cx));
-        let body = v_flex()
-            .flex_1()
+        let words = v_flex()
             .min_w_0()
-            .children(name)
-            .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)))
-            .child(self.text(&message, cx));
+            .children(message.reply.as_ref().map(|reply| self.quote(reply, cx)));
+        let body = match talk {
+            Talk::Roomy => v_flex()
+                .flex_1()
+                .min_w_0()
+                .children(name)
+                .child(words.child(self.text(&message, false, cx))),
+            // The name stands before the words, as in a script.
+            Talk::Dense => h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_start()
+                .gap(dp(10.))
+                .child(div().flex_none().w(dp(150.)).children(name))
+                .child(words.flex_1().child(self.text(&message, false, cx))),
+            Talk::Bubbles => {
+                let corner = cx.theme().radius + px(5.);
+                let bubble = words
+                    .max_w_full()
+                    .px(dp(15.))
+                    .py(dp(8.))
+                    .rounded(corner)
+                    .bg(match mine {
+                        true => look::mine(cx),
+                        false => cx.theme().muted,
+                    })
+                    .when(place.named, |bubble| match mine {
+                        true => bubble.rounded_tr(px(4.)),
+                        false => bubble.rounded_tl(px(4.)),
+                    });
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(dp(4.))
+                    .map(|body| {
+                        if mine {
+                            body.items_end()
+                        } else {
+                            body.items_start()
+                        }
+                    })
+                    .children(name)
+                    .child(bubble.child(self.text(&message, mine, cx)))
+            }
+        };
         let can = self.can(&message);
         let screen = cx.weak_entity();
         let line = h_flex()
@@ -146,14 +196,17 @@ impl GroupScreen {
             .relative()
             .items_start()
             .w_full()
-            .gap(dp(14.))
-            .px(dp(20.))
+            .gap(dp(if talk == Talk::Dense { 10. } else { 14. }))
+            .px(dp(24.))
             .py(dp(2.))
-            .when(place.named, |line| line.mt(dp(14.)).pt(dp(4.)))
+            .when(mine, |line| line.flex_row_reverse())
+            .when(place.named && talk != Talk::Dense, |line| {
+                line.mt(dp(14.)).pt(dp(4.))
+            })
             .hover(|line| line.bg(cx.theme().faint().opacity(0.04)))
-            .child(left)
+            .child(face)
             .child(body)
-            .children(can.clone().map(|can| self.actions(can, group, cx)));
+            .children(can.clone().map(|can| self.actions(can, mine, group, cx)));
         let line = match can {
             Some(can) => line
                 .context_menu(move |menu, _, _| menu_of(menu, &can, &screen))
@@ -238,8 +291,13 @@ impl GroupScreen {
             .child(quoted)
     }
 
-    fn text(&self, message: &Message, cx: &mut Context<Self>) -> AnyElement {
-        let line = div().w_full().min_w_0().line_height(dp(23.));
+    fn text(&self, message: &Message, mine: bool, cx: &mut Context<Self>) -> AnyElement {
+        let line = div()
+            .id(id("words", &message.id.0))
+            .test_support()
+            .max_w_full()
+            .min_w_0()
+            .line_height(dp(23.));
         let Some(text) = message.text.clone() else {
             return line
                 .text_color(cx.theme().faint())
@@ -248,7 +306,17 @@ impl GroupScreen {
         };
         let text = SharedString::from(text);
         let links = links(&text);
-        let accent = HighlightStyle::color(cx.theme().primary);
+        // On a tinted bubble the accent can hardly be seen.
+        let accent = match mine {
+            true => HighlightStyle {
+                underline: Some(UnderlineStyle {
+                    thickness: px(1.),
+                    ..UnderlineStyle::default()
+                }),
+                ..HighlightStyle::default()
+            },
+            false => HighlightStyle::color(cx.theme().primary),
+        };
         let highlights = links.iter().map(|link| (link.clone(), accent));
         let shown = SelectableText::new(id("text", &message.id.0), text.clone())
             .highlights(highlights.collect::<Vec<_>>());
@@ -277,7 +345,7 @@ impl GroupScreen {
                 .child(say::EDITED)
         });
         line.text_color(cx.theme().foreground.opacity(0.92))
-            .child(div().relative().w_full().child(shown).children(clicks))
+            .child(div().relative().child(shown).children(clicks))
             .children(edited)
             .into_any_element()
     }
@@ -296,6 +364,7 @@ impl GroupScreen {
     fn actions(
         &self,
         can: Can,
+        mine: bool,
         group: SharedString,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -304,7 +373,11 @@ impl GroupScreen {
         h_flex()
             .absolute()
             .top(dp(-14.))
-            .right(dp(20.))
+            // Not over the words.
+            .map(|actions| match mine {
+                true => actions.left(dp(20.)),
+                false => actions.right(dp(20.)),
+            })
             .p(dp(2.))
             .rounded(cx.theme().radius)
             .border_1()

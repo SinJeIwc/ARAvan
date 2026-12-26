@@ -13,7 +13,7 @@ use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
 /// All settings fit into a window of this size.
 fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open_group(cx);
-    desk.resize(1200., 1600.);
+    desk.resize(1200., 1900.);
     desk.click("tune");
     desk.settle();
     desk

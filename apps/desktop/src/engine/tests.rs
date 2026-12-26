@@ -7,7 +7,7 @@ use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
 use aravan_protocol::{Look, OrderKey};
 use aravan_ui::link::File;
-use aravan_ui::look::{Sheet, Taste};
+use aravan_ui::look::{Set, Sheet, Taste};
 use tokio::time::timeout;
 
 use crate::fingers::Fingers;
@@ -290,6 +290,23 @@ async fn taste_is_written_while_the_program_works() {
     };
     timeout(PATIENCE, written).await.unwrap();
     program.engine.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_sets_survive_a_restart() {
+    let home = Home::new();
+    let sets = |update| match update {
+        Update::Sets(sets) => Some(sets),
+        _ => None,
+    };
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    assert_eq!(hear(&mut link, sets).await, []);
+    let evening = Set::named("Вечер", Taste::default()).unwrap();
+    order(&link, Command::Sets(vec![evening.clone()]));
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert_eq!(hear(&mut link, sets).await, [evening]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

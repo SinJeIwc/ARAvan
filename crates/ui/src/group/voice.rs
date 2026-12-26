@@ -15,11 +15,11 @@ use gpui_kit::{
     div, point, px,
 };
 
-use super::dialogs::Naming;
 use super::{Event, GroupScreen, id};
 use crate::link::{Command, Room};
 use crate::look::face::face;
 use crate::look::{self, dp, gives_way};
+use crate::naming::Naming;
 use crate::words::{self, room as say};
 
 /// How far a face goes over the one before it.

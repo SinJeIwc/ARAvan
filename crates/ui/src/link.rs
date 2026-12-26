@@ -15,7 +15,7 @@ use smallvec::smallvec;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
-use crate::look::Taste;
+use crate::look::{Set, Taste};
 use crate::words::group::UNKNOWN;
 
 /// The window's end. When the window is gone, the program goes on without it.
@@ -215,6 +215,8 @@ pub enum Command {
     /// [`crate::scene::Picture::prepare`], and answered with
     /// [`Update::Picture`].
     Picture(Vec<u8>),
+    /// Keep these looks of the person's own instead of those that were there.
+    Sets(Vec<Set>),
 }
 
 /// What to send with a message.
@@ -346,6 +348,8 @@ pub enum Update {
     Show(ChannelId),
     /// The person's own picture to be behind the window.
     Picture(Arc<[u8]>),
+    /// The looks that they have made.
+    Sets(Vec<Set>),
 }
 
 /// Which messages of a channel these are.

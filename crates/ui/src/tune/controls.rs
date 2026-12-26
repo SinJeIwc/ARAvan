@@ -221,6 +221,59 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
+    /// Pictures with their names below, three in a row. Something else may lie
+    /// on the corner of a picture and be pressed.
+    pub fn cards(
+        self,
+        cards: impl IntoIterator<Item = (AnyElement, Option<AnyElement>)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let radius = cx.theme().radius;
+        let (on, off) = (cx.theme().foreground, cx.theme().muted_foreground);
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(cards);
+        let buttons: Vec<_> = buttons
+            .enumerate()
+            .map(|(number, (button, (card, corner)))| {
+                let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
+                let name = button.name.clone();
+                let words = if button.chosen { on } else { off };
+                let card = div()
+                    .relative()
+                    .w_full()
+                    .h(dp(60.))
+                    .child(frame.around(card));
+                let name = div().w_full().truncate().text_center().child(name);
+                let radio = button.with(card).with(name).radio(|radio| {
+                    radio
+                        .flex()
+                        .flex_col()
+                        .gap(dp(4.))
+                        .w_full()
+                        .text_color(words)
+                });
+                let corner = corner.map(|corner| {
+                    div()
+                        .occlude()
+                        .absolute()
+                        .top(dp(5.))
+                        .right(dp(5.))
+                        .child(corner)
+                });
+                div().relative().min_w_0().child(radio).children(corner)
+            })
+            .collect();
+        self.group()
+            .grid()
+            .grid_cols(3)
+            .gap(dp(9.))
+            .text_size(dp(12.5))
+            .line_height(dp(17.))
+            .font_weight(FontWeight::MEDIUM)
+            .children(buttons)
+            .into_any_element()
+    }
+
     /// Small pictures with their names below, four in a row.
     pub fn samples(
         self,

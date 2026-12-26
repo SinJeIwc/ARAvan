@@ -183,6 +183,7 @@ impl AppWindow {
                 self.screen = Screen::Broken(why.into());
             }
             Update::Picture(file) => self.hang(file, window, cx),
+            Update::Sets(sets) => look::keep_sets(sets, cx),
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             Update::Film(film) => self.watch(film, window, cx),

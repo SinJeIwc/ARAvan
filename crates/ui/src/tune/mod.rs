@@ -3,6 +3,7 @@
 
 pub mod controls;
 mod me;
+mod sets;
 mod share;
 
 use std::ops::RangeInclusive;
@@ -26,7 +27,7 @@ use self::me::Me;
 use crate::faces::Faces;
 use crate::files;
 use crate::guise::Layer;
-use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
+use crate::look::{self, GLASS, PAINTS, RADIUS, Set, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Picture, Place, Vista, Weather};
 use crate::words::look as say;
@@ -38,6 +39,8 @@ pub enum Event {
     Close,
     /// To be behind the window. It has to be kept.
     Picture(Vec<u8>),
+    /// All that the person has now.
+    Sets(Vec<Set>),
 }
 
 pub struct Tune {
@@ -131,6 +134,7 @@ impl Tune {
             }
         }));
         watching.push(look::on_change(cx, |_, cx| cx.notify()));
+        watching.push(look::on_new_sets(cx, |_, cx| cx.notify()));
         let scroll = ScrollHandle::new();
         let me = {
             let (faces, scroll) = (faces.clone(), scroll.clone());
@@ -252,7 +256,11 @@ impl Tune {
                 _ => view(outside, hour, cx),
             })
             .collect();
-        let mut settings = vec![place.views(views, window, cx)];
+        let mut settings = vec![
+            self.sets(window, cx),
+            title(say::PLACE),
+            place.views(views, window, cx),
+        ];
         match now {
             Outside::Picture => settings.push(self.other_picture(cx)),
             // A picture has no hours.

@@ -274,6 +274,7 @@ impl Worker {
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
                     self.window = Some(window);
+                    self.tell(Update::Sets(self.taste.sets()));
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
                     }
@@ -522,6 +523,12 @@ impl Worker {
                 return self.tell_autostart();
             }
             Command::Taste(taste) => return self.taste.put(taste),
+            Command::Sets(sets) => {
+                if self.taste.write_sets(&sets).is_err() {
+                    self.tell(Update::Trouble(words::look::NOT_KEPT.into()));
+                }
+                return;
+            }
             Command::Picture(picture) => {
                 if self.taste.hang(&picture).is_err() {
                     self.tell(Update::Trouble(words::look::PICTURE_NOT_KEPT.into()));
@@ -559,7 +566,7 @@ impl Worker {
                 return Err(CoreError::AlreadyInGroup);
             }
             // Work outside of a group too, so they have been done already.
-            Command::Autostart(_) | Command::Taste(_) | Command::Picture(_) => {}
+            Command::Autostart(_) | Command::Taste(_) | Command::Sets(_) | Command::Picture(_) => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {

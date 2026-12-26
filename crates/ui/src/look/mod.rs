@@ -5,6 +5,7 @@ pub(crate) mod contrast;
 mod dress;
 pub mod face;
 mod icons;
+mod sets;
 mod taste;
 
 use gpui_kit::component::input::Search;
@@ -14,10 +15,14 @@ use gpui_kit::{
 };
 
 pub use dress::{
-    Air, Ground, air, called, curtain, darkness, hang, lit, mark, mine, outside, overlook, painted,
-    picture, system_is, tile, worn_picture, written,
+    Air, Ground, Swatch, air, called, curtain, darkness, hang, lit, mark, mine, outside, overlook,
+    painted, picture, swatch, system_is, tile, worn_picture, written,
 };
 pub use icons::Icons;
+pub use sets::{
+    MOST_SETS, SET_NAME, Set, add_set, keep_sets, on_new_sets, own_sets, ready_sets,
+    sets_from_json, sets_to_json,
+};
 pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
 
 /// Call it once, before the first window.
@@ -32,6 +37,7 @@ pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(find, Search, None)]);
     gpui_kit::component::set_locale("ru");
     taste::init(cx);
+    sets::init(cx);
     dress::init(cx);
 }
 

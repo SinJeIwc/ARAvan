@@ -20,7 +20,8 @@ use aravan_ui::link::{
     Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link,
     Message, Part, Path, Person, Reaction, Reply, Shape, Standing, Unread, Update,
 };
-use aravan_ui::scene::Picture;
+use aravan_ui::look::{Sheet, Taste};
+use aravan_ui::scene::{Hour, Picture, Place, Weather};
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -421,6 +422,30 @@ struct History {
     decisions: Vec<Decision>,
 }
 
+fn own_sets() -> Vec<look::Set> {
+    let rainy = Taste {
+        place: Some(Place::Forest),
+        hour: Some(Hour::Morning),
+        weather: Some(Weather::Rain),
+        accent: Some(0x5fd38d),
+        glass: 88,
+        ..Taste::default()
+    };
+    let bright = Taste {
+        place: Some(Place::Steppe),
+        hour: Some(Hour::Day),
+        sheet: Sheet::Light,
+        accent: Some(0xa97bff),
+        radius: 0,
+        ..Taste::default()
+    };
+    let set = |name: &str, taste| look::Set {
+        name: name.into(),
+        taste,
+    };
+    vec![set("Лес под дождём", rainy), set("Степь", bright)]
+}
+
 impl History {
     fn new(updates: UnboundedSender<Update>) -> History {
         let mut history = History {
@@ -455,6 +480,7 @@ impl History {
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
         history.tell(Update::Unread(history.unread.clone()));
+        history.tell(Update::Sets(own_sets()));
         history
     }
 

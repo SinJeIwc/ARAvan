@@ -10,6 +10,7 @@ mod household;
 pub mod link;
 pub mod look;
 pub mod motion;
+mod naming;
 mod paper;
 mod room;
 pub mod scene;

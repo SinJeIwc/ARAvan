@@ -8,9 +8,9 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, WeakEntity, Window};
 
-use super::dialogs::Naming;
 use super::{Feed, GroupScreen};
 use crate::link::Command;
+use crate::naming::Naming;
 use crate::words::group as say;
 
 /// It lies over a row of the sidebar and is made when it is opened, so it

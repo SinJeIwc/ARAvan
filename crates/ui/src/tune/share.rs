@@ -75,17 +75,9 @@ impl Tune {
             let read = read.await;
             let _ = tune.update_in(cx, |tune, window, cx| match read {
                 Some(new) => {
-                    tune.preparing = None;
-                    look::change(cx, |taste| {
-                        *taste = Taste {
-                            // It has stayed with the friend.
-                            picture: false,
-                            // Not everybody can bear as much as the friend.
-                            motion: taste.motion,
-                            ..new
-                        };
-                    });
-                    tune.follow(window, cx);
+                    // The picture has stayed with the friend.
+                    let picture = false;
+                    tune.put_on(&Taste { picture, ..new }, window, cx);
                 }
                 None => window.push_notification(Notification::error(say::NOT_A_LOOK), cx),
             });

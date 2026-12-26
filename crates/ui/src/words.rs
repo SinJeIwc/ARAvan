@@ -410,6 +410,26 @@ pub mod look {
     pub const ME: &str = "Я";
     pub const MOTION: &str = "Движение";
 
+    pub const SETS: &str = "Готовые виды";
+    pub const USUAL: &str = "Караван";
+    pub const CLEAR_DAY: &str = "Ясный день";
+    pub const MIDNIGHT: &str = "Полночь";
+    pub const CAMPFIRE: &str = "Костёр";
+    pub const FROST: &str = "Мороз";
+    pub const BY_THE_SEA: &str = "У моря";
+    pub const KEEP_SET: &str = "Сохранить этот вид";
+    pub const SET_NAME: &str = "Как его назвать";
+    pub const SAVE_SET: &str = "Сохранить";
+    pub const TOO_MANY_SETS: &str =
+        "Двадцать видов уже есть. Удали какой-нибудь, и появится место для нового.";
+    pub const DELETE_SET_ABOUT: &str = "Окно останется таким, как сейчас.";
+    pub const DELETE_SET: &str = "Удалить";
+    pub const KEEP: &str = "Оставить";
+
+    pub fn delete_set(name: &str) -> String {
+        format!("Удалить вид «{name}»")
+    }
+
     pub const PLACE: &str = "Место за окном";
     pub const OWN_PICTURE: &str = "Своя картинка";
     pub const OTHER_PICTURE: &str = "Выбрать другую картинку";
@@ -430,11 +450,11 @@ pub mod look {
     pub const SYSTEM_STILL: &str =
         "В настройках компьютера анимации выключены, поэтому и здесь всё стоит на месте.";
 
-    pub const THEME: &str = "Своя тема";
+    pub const THEME: &str = "Поделиться видом";
     pub const THEME_ABOUT: &str = "Всё, что выбрано здесь, можно сохранить в файл и отдать другу. Он откроет его и увидит \
          такое же окно. Твоя картинка в файл не попадает.";
-    pub const SAVE: &str = "Сохранить";
-    pub const OPEN: &str = "Открыть";
+    pub const SAVE: &str = "Сохранить в файл";
+    pub const OPEN: &str = "Открыть файл";
     pub const FILE: &str = "моё окно";
     pub const NOT_A_LOOK: &str = "Это не похоже на вид окна.";
     pub const NOT_SAVED: &str = "Не получилось сохранить файл.";

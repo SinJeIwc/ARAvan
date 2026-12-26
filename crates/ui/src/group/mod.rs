@@ -353,6 +353,7 @@ impl GroupScreen {
         cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
             tune::Event::Close => this.close_panel(window, cx),
             tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
+            tune::Event::Sets(sets) => this.send(Command::Sets(sets.clone())),
         })
         .detach();
         self.tune = Some(tune.clone());

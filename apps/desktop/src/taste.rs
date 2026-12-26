@@ -7,10 +7,11 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use aravan_ui::look::Taste;
+use aravan_ui::look::{Set, Taste, sets_from_json, sets_to_json};
 use tokio::time::{Instant, sleep_until};
 
 const FILE: &str = "look.json";
+const SETS: &str = "looks.json";
 /// There was only a name of a theme in it.
 const OLD_FILE: &str = "theme";
 /// Ours takes less than a page.
@@ -83,6 +84,15 @@ impl Keeper {
         }
     }
 
+    pub fn sets(&self) -> Vec<Set> {
+        let text = text(&self.folder.join(SETS)).unwrap_or_default();
+        sets_from_json(&text)
+    }
+
+    pub fn write_sets(&self, sets: &[Set]) -> io::Result<()> {
+        replace(&self.folder.join(SETS), sets_to_json(sets).as_bytes())
+    }
+
     /// The person's own picture behind the window.
     pub fn picture(&self) -> Option<Vec<u8>> {
         let file = File::open(self.folder.join(PICTURE)).ok()?;
@@ -105,7 +115,7 @@ impl Keeper {
 
 #[cfg(test)]
 mod tests {
-    use aravan_ui::look::Sheet;
+    use aravan_ui::look::{MOST_SETS, SET_NAME, Sheet};
     use tokio::time::sleep;
 
     use super::*;
@@ -137,6 +147,22 @@ mod tests {
         let endless = vec![b' '; 100 << 20];
         std::fs::write(folder.join(FILE), endless).unwrap();
         assert_eq!(read(&folder), Taste::default());
+    }
+
+    #[test]
+    fn as_many_sets_as_there_may_be_are_read_back() {
+        let folder = tempfile::tempdir().unwrap();
+        let keeper = Keeper::new(&folder.path().join("not here yet"));
+        assert_eq!(keeper.sets(), []);
+        let sets = (0..MOST_SETS).map(|number| {
+            let name = format!("{number}{}", "\u{1f42a}".repeat(SET_NAME));
+            Set::named(&name, dense(75)).unwrap()
+        });
+        let sets: Vec<_> = sets.collect();
+        keeper.write_sets(&sets).unwrap();
+        assert_eq!(keeper.sets(), sets);
+        keeper.write_sets(&[]).unwrap();
+        assert_eq!(keeper.sets(), []);
     }
 
     #[test]

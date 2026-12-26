@@ -63,3 +63,11 @@ run *ARGS:
 # The window with made-up friends, for working on how it looks
 look:
     cargo run --release -p aravan-ui --example look
+
+# Make the key that releases are signed with; its closed half goes to FILE
+release-key FILE:
+    cargo run -p aravan-release -- key "{{ FILE }}"
+
+# Is everything ready for a release? TAG is like v0.2.0
+release-check TAG:
+    cargo run -p aravan-release -- check {{ TAG }}

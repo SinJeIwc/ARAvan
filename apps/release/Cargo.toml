@@ -6,3 +6,12 @@ publish = false
 
 [dependencies]
 aravan-updates = { path = "../../crates/updates" }
+clap = { version = "4", features = ["derive"] }
+data-encoding = "2"
+ed25519-dalek = "3"
+getrandom = "0.4"
+semver = "1"
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"

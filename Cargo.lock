@@ -480,6 +480,13 @@ name = "aravan-release"
 version = "0.1.0"
 dependencies = [
  "aravan-updates",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "semver",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

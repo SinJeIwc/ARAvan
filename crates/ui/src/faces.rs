@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, Look, UserId};
-use gpui_kit::{Context, Div, RenderImage, Styled as _, Window};
+use gpui_kit::{App, Context, Div, RenderImage, SharedString, Styled as _, Window};
 
 use crate::guise::{Finery, Guise, Layer};
 use crate::link::Person;
-use crate::look::dp;
 use crate::look::face::{face, hand_out, read};
+use crate::look::{Ground, dp};
 
 #[derive(Default)]
 pub struct Faces {
@@ -46,6 +46,17 @@ impl Faces {
 
     pub fn guise(&self, user: UserId) -> Guise {
         Guise::new(user, self.looks.get(&user))
+    }
+
+    /// The name in their colours.
+    pub fn nick(
+        &self,
+        (user, name): (UserId, SharedString),
+        place: (Layer, Ground),
+        seen: f32,
+        cx: &App,
+    ) -> Div {
+        self.finery.nick(name, &self.guise(user), place, seen, cx)
     }
 
     pub fn meet(&mut self, people: &[Person], window: &mut Window, cx: &mut Context<Self>) {

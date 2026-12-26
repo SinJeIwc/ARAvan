@@ -9,7 +9,8 @@ use aravan_protocol::{Look, UserId};
 use gpui_kit::{Hsla, SharedString, rgb, white};
 
 pub use finery::{Finery, Layer};
-pub use name::{nick, shades};
+#[cfg(test)]
+pub(crate) use name::shades;
 
 use crate::scene::{blend, rug};
 

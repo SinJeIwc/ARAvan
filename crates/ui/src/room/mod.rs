@@ -473,7 +473,7 @@ impl Render for RoomView {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
-        self.faces.read(cx).finery().begin(Layer::Room);
+        self.faces.read(cx).finery().begin(Layer::Room, true);
         self.forget_the_gone(cx);
         match is_beside(window) {
             true => self.column(window, cx),

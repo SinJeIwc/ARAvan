@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::{GroupScreen, Panel, id};
-use crate::guise::{Guise, Layer, nick};
+use crate::guise::{Guise, Layer};
 use crate::link::{Channel, Command, Person, Question, Unread};
 use crate::look::face::face;
 use crate::look::{self, Ground, dp, gives_way};
@@ -304,7 +304,11 @@ impl GroupScreen {
         }
         let name = SharedString::from(person.name.clone());
         let name = match person.online {
-            true => nick(name, &guise, Ground::Air, cx).into_any_element(),
+            true => {
+                let (faces, place) = (self.faces.read(cx), (Layer::Group, Ground::Air));
+                let name = faces.nick((person.id, name), place, 1., cx);
+                name.into_any_element()
+            }
             false => name.into_any_element(),
         };
         h_flex()
@@ -344,6 +348,9 @@ impl GroupScreen {
         let me = self.group.me;
         let name = self.name_of(me);
         let guise = self.faces.read(cx).guise(me);
+        let place = (Layer::Group, Ground::Air);
+        let faces = self.faces.read(cx);
+        let nick = faces.nick((me, name.clone()), place, 1., cx);
         let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
         let autostart = self.autostart;
         let screen = cx.weak_entity();
@@ -380,7 +387,7 @@ impl GroupScreen {
                     .gap(dp(11.))
                     .child(self.faces.read(cx).dressed(me, 34., Layer::Group, 1.))
                     .child(
-                        named(nick(name, &guise, Ground::Air, cx), &guise, cx)
+                        named(nick, &guise, cx)
                             .text_left()
                             .font_weight(FontWeight(600.)),
                     ),

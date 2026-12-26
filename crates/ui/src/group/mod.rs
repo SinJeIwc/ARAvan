@@ -639,7 +639,8 @@ impl Render for GroupScreen {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
-        self.faces.read(cx).finery().begin(Layer::Group);
+        let lives = self.viewer.is_none();
+        self.faces.read(cx).finery().begin(Layer::Group, lives);
         self.cargo.begin_frame();
         self.forget_pictures(window);
         self.lively = false;

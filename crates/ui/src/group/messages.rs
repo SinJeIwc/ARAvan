@@ -19,7 +19,7 @@ use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
 use super::{GroupScreen, Panel, id};
-use crate::guise::{Layer, nick};
+use crate::guise::Layer;
 use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
@@ -433,7 +433,9 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let name = self.name_of(message.author);
-        let guise = self.faces.read(cx).guise(message.author);
+        let place = (Layer::Group, Ground::Sheet);
+        let (faces, seen) = (self.faces.read(cx), self.presence(message.id, cx));
+        let nick = faces.nick((message.author, name.clone()), place, seen, cx);
         h_flex()
             .items_baseline()
             .gap(dp(8.))
@@ -441,11 +443,11 @@ impl GroupScreen {
                 div()
                     .id(id("name", &message.id.0))
                     .test_support()
-                    .aria_label(name.clone())
+                    .aria_label(name)
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(nick(name, &guise, Ground::Sheet, cx)),
+                    .child(nick),
             )
             .child(
                 div()

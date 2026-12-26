@@ -4,13 +4,18 @@
 //! a second. The screens only leave marks here: where a face is and what is
 //! around it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{Bounds, ContentMask, Div, Hsla, Pixels, Window, canvas, div, point, px, size};
+use gpui_kit::{
+    App, Bounds, ContentMask, Div, Hsla, Pixels, Point, SharedString, StyledText, TextAlign,
+    TextStyle, Window, canvas, div, point, px, size, transparent_black,
+};
 
-use super::{Frame, frames};
+use super::name::{self, Shades};
+use super::{Frame, Guise, frames};
+use crate::look::Ground;
 use crate::scene::Easel;
 
 /// A view that is drawn on its own. Its marks stay while it is not.
@@ -26,24 +31,40 @@ const LAYERS: usize = 3;
 #[derive(Clone, Default)]
 pub struct Finery {
     marks: Rc<RefCell<[Vec<Mark>; LAYERS]>>,
+    rests: Rc<[Cell<bool>; LAYERS]>,
     #[cfg(test)]
-    pub(crate) painted: Rc<std::cell::Cell<usize>>,
+    pub(crate) painted: Rc<Cell<usize>>,
 }
 
-#[derive(Clone)]
 struct Mark {
-    frame: Frame,
-    colours: [Hsla; 2],
-    face: Bounds<Pixels>,
+    what: What,
     /// Nothing is painted beside it.
     seen: Bounds<Pixels>,
     opacity: f32,
 }
 
+enum What {
+    Frame {
+        frame: Frame,
+        colours: [Hsla; 2],
+        face: Bounds<Pixels>,
+    },
+    /// Over it the light runs.
+    Name {
+        name: SharedString,
+        shades: Shades,
+        style: TextStyle,
+        place: Point<Pixels>,
+        height: Pixels,
+    },
+}
+
 impl Finery {
-    /// This view is being drawn anew.
-    pub fn begin(&self, layer: Layer) {
+    /// This view is being drawn anew. While something lies over all of it,
+    /// nothing in it lives.
+    pub fn begin(&self, layer: Layer, lives: bool) {
         self.marks.borrow_mut()[layer as usize].clear();
+        self.rests[layer as usize].set(!lives);
     }
 
     fn mark(&self, layer: Layer, mark: Mark) {
@@ -64,7 +85,7 @@ impl Finery {
     /// To be the first in everything that lies over faces of the same view.
     pub fn cover(&self, layer: Layer) -> impl IntoElement + use<> {
         let finery = self.clone();
-        let hide = move |bounds, (), _: &mut Window, _: &mut gpui_kit::App| {
+        let hide = move |bounds, (), _: &mut Window, _: &mut App| {
             finery.hide(layer, bounds);
         };
         canvas(|_, _, _| (), hide).absolute().inset_0()
@@ -79,15 +100,18 @@ impl Finery {
         opacity: f32,
     ) -> Div {
         let finery = self.clone();
-        let mark = move |face: Bounds<Pixels>, (), window: &mut Window, _: &mut gpui_kit::App| {
+        let mark = move |face: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
             let reach = face.size.width * (frames::REACH - 1.) / 2.;
+            let what = What::Frame {
+                frame,
+                colours,
+                face,
+            };
             let seen = face.dilate(reach).intersect(&window.content_mask().bounds);
             finery.mark(
                 layer,
                 Mark {
-                    frame,
-                    colours,
-                    face,
+                    what,
                     seen,
                     opacity,
                 },
@@ -98,32 +122,121 @@ impl Finery {
         place.child(face.into_any_element()).children(mark)
     }
 
+    /// A name in the colours of its owner.
+    pub fn nick(
+        &self,
+        name: SharedString,
+        guise: &Guise,
+        (layer, on): (Layer, Ground),
+        opacity: f32,
+        cx: &App,
+    ) -> Div {
+        let shades = name::shades(guise.colours, on, cx);
+        if !guise.shines(&name, cx) || self.rests[layer as usize].get() {
+            return div().child(name::nick(name, &shades));
+        }
+        let words = StyledText::new(name);
+        let (layout, finery) = (words.layout().clone(), self.clone());
+        let mark = move |_, (), window: &mut Window, _: &mut App| {
+            let bounds = layout.bounds();
+            let what = What::Name {
+                // The end of a long one may be cut off.
+                name: layout.text().into(),
+                shades,
+                style: window.text_style(),
+                place: bounds.origin,
+                height: layout.line_height(),
+            };
+            let seen = bounds.intersect(&window.content_mask().bounds);
+            finery.mark(
+                layer,
+                Mark {
+                    what,
+                    seen,
+                    opacity,
+                },
+            );
+        };
+        div()
+            .relative()
+            // It only holds the place, or every letter would be there twice.
+            .text_color(transparent_black())
+            .child(words)
+            .child(canvas(|_, _, _| (), mark).absolute().inset_0())
+    }
+
     /// The layer itself. `time` is that of the landscape: when it stands, all
     /// this stands too.
     pub fn over(&self, layers: Vec<Layer>, time: f64) -> impl IntoElement + use<> {
         let finery = self.clone();
-        let paint = move |_, (), window: &mut Window, _: &mut gpui_kit::App| {
+        let paint = move |_, (), window: &mut Window, cx: &mut App| {
             #[cfg(test)]
             finery.painted.set(finery.painted.get() + 1);
             let marks = finery.marks.borrow();
             for mark in layers.iter().flat_map(|layer| &marks[*layer as usize]) {
                 let mask = Some(ContentMask { bounds: mark.seen });
-                window.with_content_mask(mask, |window| {
-                    if let Some(easel) = Easel::new(mark.face, window) {
-                        let mut easel = easel.faint(mark.opacity);
-                        frames::paint(mark.frame, mark.colours, time, &mut easel);
-                    }
-                });
+                window.with_content_mask(mask, |window| mark.paint(time, window, cx));
             }
         };
         canvas(|_, _, _| (), paint).absolute().inset_0()
     }
 
-    /// The frames of this view and where they are seen.
+    /// The frames of this view.
     #[cfg(test)]
-    pub(crate) fn frames(&self, layer: Layer) -> Vec<(Frame, Bounds<Pixels>)> {
+    pub(crate) fn frames(&self, layer: Layer) -> Vec<Frame> {
         let marks = &self.marks.borrow()[layer as usize];
-        marks.iter().map(|mark| (mark.frame, mark.seen)).collect()
+        let frames = marks.iter().filter_map(|mark| match &mark.what {
+            What::Frame { frame, .. } => Some(*frame),
+            What::Name { .. } => None,
+        });
+        frames.collect()
+    }
+
+    /// The names of this view over which the light runs.
+    #[cfg(test)]
+    pub(crate) fn names(&self, layer: Layer) -> Vec<SharedString> {
+        let marks = &self.marks.borrow()[layer as usize];
+        let names = marks.iter().filter_map(|mark| match &mark.what {
+            What::Name { name, .. } => Some(name.clone()),
+            What::Frame { .. } => None,
+        });
+        names.collect()
+    }
+}
+
+impl Mark {
+    fn paint(&self, time: f64, window: &mut Window, cx: &mut App) {
+        match &self.what {
+            What::Frame {
+                frame,
+                colours,
+                face,
+            } => {
+                if let Some(easel) = Easel::new(*face, window) {
+                    frames::paint(*frame, *colours, time, &mut easel.faint(self.opacity));
+                }
+            }
+            What::Name {
+                name,
+                shades,
+                style,
+                place,
+                height,
+            } => {
+                let count = name.chars().count();
+                let runs = name.chars().enumerate().map(|(at, letter)| {
+                    let mut run = style.to_run(letter.len_utf8());
+                    run.color = name::shining(shades, at, count, time).opacity(self.opacity);
+                    run
+                });
+                let runs: Vec<_> = runs.collect();
+                let size = style.font_size.to_pixels(window.rem_size());
+                let system = window.text_system().clone();
+                let line = system.shape_line(name.clone(), size, &runs, None);
+                // If a name cannot be drawn, the others still can.
+                let _ = line.paint(*place, *height, TextAlign::Left, None, window, cx);
+            }
+        }
     }
 }
 

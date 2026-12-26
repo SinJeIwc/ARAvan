@@ -750,6 +750,7 @@ mod tests {
         let dressed = |n, frame: Frame, online| Person {
             look: Some(aravan_protocol::Look {
                 frame: frame.number(),
+                shines: n > 1,
                 ..Default::default()
             }),
             ..person(n, online)
@@ -801,9 +802,7 @@ mod tests {
             std::array::from_fn::<_, 3, _>(|k| after[k] - before[k])
         };
         let frames = |cx: &mut TestAppContext, layer| {
-            let frames = root.read_with(cx, |root, cx| root.faces.read(cx).finery().frames(layer));
-            let frames = frames.into_iter().map(|(frame, _)| frame);
-            frames.collect::<Vec<_>>()
+            root.read_with(cx, |root, cx| root.faces.read(cx).finery().frames(layer))
         };
         watch(cx);
         // The room has come from behind the edge of the window, but nobody
@@ -819,10 +818,19 @@ mod tests {
         assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
         assert_eq!(frames(cx, Layer::Room), [Frame::Snow, Frame::Fire]);
 
+        // The light runs only over the names whose owners want it.
+        let names = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| {
+                root.faces.read(cx).finery().names(Layer::Group)
+            })
+        };
+        assert_eq!(names(cx), ["2"]);
+
         cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
         watch(cx);
         let [.., painted] = watch(cx);
         assert!(painted <= 2, "{painted}: nothing moves");
+        assert_eq!(names(cx), [""; 0]);
         assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
     }
 

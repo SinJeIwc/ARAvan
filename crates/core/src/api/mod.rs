@@ -136,6 +136,13 @@ pub struct Core {
     _lock: File,
 }
 
+/// What happens to a group in which the person still seems to be.
+#[derive(Clone, Copy, PartialEq)]
+enum Here {
+    Stays,
+    GivenUp,
+}
+
 impl Core {
     /// Continues where the last run has stopped. `None` if this profile is not
     /// in a group yet.
@@ -155,10 +162,35 @@ impl Core {
         Ok(Some(Core::run(node, identity, config.keys, lock)))
     }
 
+    /// Whether [`Core::open`] has something to open.
+    pub fn has_group(config: &Config) -> Result<bool, CoreError> {
+        Ok(match Keys::load(&*config.keys)? {
+            Some(keys) => joined(config, &keys.identity)?.is_some(),
+            None => false,
+        })
+    }
+
     /// Founds a group.
     pub async fn create(config: Config, group: &str, name: &str) -> Result<Core, CoreError> {
+        Core::found(config, group, name, Here::Stays).await
+    }
+
+    /// The same, although there is a group here in which the person still seems
+    /// to be: whoever was removed does not hear of it. Its history gets another
+    /// name.
+    pub async fn create_instead(
+        config: Config,
+        group: &str,
+        name: &str,
+    ) -> Result<Core, CoreError> {
+        Core::found(config, group, name, Here::GivenUp).await
+    }
+
+    async fn found(config: Config, group: &str, name: &str, here: Here) -> Result<Core, CoreError> {
         let lock = lock(&config.data_dir)?;
-        leftover_keys(&config, |_| false)?;
+        if here == Here::Stays {
+            leftover_keys(&config, |_| false)?;
+        }
         set_aside(&config.data_dir).await?;
         let store = Store::open(&config.data_dir.join(HISTORY))?;
         let now_ms = (config.net.now_ms)();
@@ -175,6 +207,21 @@ impl Core {
 
     /// Joins a group with an invite link. When it returns, the history is here.
     pub async fn join(config: Config, link: &str, name: &str) -> Result<Core, CoreError> {
+        Core::come_in(config, link, name, Here::Stays).await
+    }
+
+    /// The same, although there is a group here in which the person still seems
+    /// to be. If it does not work, that group is still here.
+    pub async fn join_instead(config: Config, link: &str, name: &str) -> Result<Core, CoreError> {
+        Core::come_in(config, link, name, Here::GivenUp).await
+    }
+
+    async fn come_in(
+        config: Config,
+        link: &str,
+        name: &str,
+        here: Here,
+    ) -> Result<Core, CoreError> {
         let ticket = Ticket::from_link(link)?;
         let lock = lock(&config.data_dir)?;
         let link = DeviceLink {
@@ -189,7 +236,11 @@ impl Core {
         has_history(&config.data_dir)?;
         // If the last attempt has failed, the invite may be used already, and
         // only the same person can come in with it again.
-        let left = leftover_keys(&config, same_group)?;
+        let left = leftover_keys(&config, |keys| here == Here::GivenUp || same_group(keys))?;
+        let old = match here {
+            Here::Stays => None,
+            Here::GivenUp => config.keys.load()?,
+        };
         let identity = match left.filter(|keys| same_group(&keys.identity)) {
             Some(keys) => keys.identity,
             None => {
@@ -199,8 +250,15 @@ impl Core {
             }
         };
         let how = How::Invite(ticket);
-        let node = Core::enter(&config, &identity, link, how, Some(name)).await?;
-        Ok(Core::run(node, identity, config.keys, lock))
+        match Core::enter(&config, &identity, link, how, Some(name)).await {
+            Ok(node) => Ok(Core::run(node, identity, config.keys, lock)),
+            Err(e) => {
+                if let Some(old) = old {
+                    config.keys.save(&old)?;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Restores a member on a new computer. The old one is revoked. If it was

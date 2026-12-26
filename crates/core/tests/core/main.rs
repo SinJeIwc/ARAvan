@@ -701,6 +701,50 @@ async fn removed_person_comes_back_on_the_same_computer() {
     assert_eq!(anya.invites().await.unwrap().len(), 1);
 }
 
+/// In their own history they are still a member: nobody has told them.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_can_go_to_another_group() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    borya.stop().await;
+    let vasya = Core::create(at_vasya.config(&[]), "Другие", "Вася");
+    let vasya = vasya.await.unwrap();
+    let link = vasya.invite().await.unwrap();
+    let refused = Core::join(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::AlreadyInGroup)));
+
+    // Nobody is there to let him in, so he still has the group that he had.
+    let nobody = Core::join_instead(at_borya.config(&[]), "aravan://?", "Боря").await;
+    assert!(nobody.is_err());
+    let cancelled = Ticket::from_link(&link).unwrap().invite;
+    vasya.cancel_invite(cancelled).await.unwrap();
+    let refused = Core::join_instead(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::Join(_))));
+    assert!(Core::has_group(&at_borya.config(&[])).unwrap());
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    borya.stop().await;
+
+    let link = vasya.invite().await.unwrap();
+    let borya = Core::join_instead(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert_eq!(borya.unwrap().group_name().await.unwrap(), "Другие");
+    assert!(at_borya.dir.path().join("history-old-1.db").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_can_found_a_group() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let config = || at_borya.config(&[]);
+    assert!(!Core::has_group(&config()).unwrap());
+    let anya = at_anya.create().await;
+    at_borya.join(&anya, "Боря").await.stop().await;
+    let refused = Core::create(config(), "Другие", "Боря").await;
+    assert!(matches!(refused, Err(CoreError::AlreadyInGroup)));
+    let borya = Core::create_instead(config(), "Другие", "Боря").await;
+    assert_eq!(borya.unwrap().group_name().await.unwrap(), "Другие");
+}
+
 /// That puts an end to what may still come from them.
 #[tokio::test(flavor = "multi_thread")]
 async fn someone_who_has_left_can_be_removed() {

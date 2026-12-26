@@ -19,7 +19,7 @@ use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
 use aravan_core::view::{Decision, Message};
-use aravan_core::{Config, Core, CoreError, CoreEvent};
+use aravan_core::{Config, Core, CoreError, CoreEvent, Standing};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
     EventId, GroupId, Hlc, JoinRefusal, Look, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES,
@@ -770,6 +770,65 @@ async fn admin_actions_work() {
     eventually("the role", || async { borya.invite().await.is_ok() }).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_is_known() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let vasya = at_vasya.join(&anya, "Вася").await;
+    let standing = async |core: &Core| core.standing().await.unwrap();
+    assert_eq!(standing(&borya).await, Standing::Member);
+    eventually("both friends", || async {
+        anya.juniors().await.unwrap() == sorted([borya.user(), vasya.user()])
+    })
+    .await;
+    assert!(borya.juniors().await.unwrap().is_empty());
+
+    anya.suspend(borya.user(), true).await.unwrap();
+    eventually("the suspension", || async {
+        standing(&borya).await == Standing::Suspended
+    })
+    .await;
+    anya.suspend(borya.user(), false).await.unwrap();
+    eventually("the end of it", || async {
+        standing(&borya).await == Standing::Member
+    })
+    .await;
+
+    borya.leave(&phrase(&borya)).await.unwrap();
+    assert_eq!(standing(&borya).await, Standing::Out);
+    let device = vasya.node().device();
+    vasya.revoke(device, Some(&phrase(&vasya))).await.unwrap();
+    assert_eq!(standing(&vasya).await, Standing::CutOff);
+}
+
+fn sorted<const N: usize>(mut people: [UserId; N]) -> [UserId; N] {
+    people.sort();
+    people
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anybody_renames_a_channel() {
+    let at_borya = Home::new();
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let games = anya.add_channel("ирги", ChannelKind::Text).await.unwrap();
+    let names = async |core: &Core| {
+        let channels = core.channels().await.unwrap().into_iter();
+        channels.map(|channel| channel.name).collect::<Vec<_>>()
+    };
+    eventually("the channel", || async { names(&borya).await.len() == 2 }).await;
+    borya.rename_channel(games, " игры ").await.unwrap();
+    eventually("the name", || async {
+        names(&anya).await == ["общий", "игры"]
+    })
+    .await;
+    let nameless = anya.rename_channel(games, " ").await;
+    assert!(matches!(nameless, Err(CoreError::NoName)));
+    let refused = borya.delete_channel(games).await;
+    assert!(matches!(refused, Err(e) if is(&e, Reject::NotAdmin)));
+}
+
 /// No direct way between the two, like behind the worst home routers.
 #[tokio::test(flavor = "multi_thread")]
 async fn peers_meet_through_a_relay_only() {
@@ -1343,6 +1402,24 @@ async fn look_reaches_friends_and_is_written_once() {
         ..look
     };
     assert!(borya.set_look(long).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_name_keeps_the_picture() {
+    let at_borya = Home::new();
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    borya.set_avatar(Some(b"face".to_vec())).await.unwrap();
+    borya.set_name(" Борис ").await.unwrap();
+    eventually("the name and the picture", || async {
+        avatar(&anya, "Борис").await == Some(b"face".to_vec())
+    })
+    .await;
+
+    let mut own = borya.subscribe();
+    borya.set_name("Борис").await.unwrap();
+    assert!(own.try_recv().is_err(), "nothing has changed");
+    assert!(matches!(borya.set_name("  ").await, Err(CoreError::NoName)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

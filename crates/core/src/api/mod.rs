@@ -25,7 +25,7 @@ use crate::journal::{Journal, JournalError};
 use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
 use crate::store::{Store, StoreError};
 use crate::unread::{Unread, mentioned};
-use crate::view::{Channel, Decision, Message, OpenInvite, Person};
+use crate::view::{Channel, Decision, Message, OpenInvite, Person, clean_line};
 
 const HISTORY: &str = "history.db";
 const FILES: &str = "files";
@@ -61,6 +61,8 @@ pub enum CoreError {
     Unknown,
     #[error("the picture is over the size limit")]
     PictureTooLarge,
+    #[error("there is nothing in the name")]
+    NoName,
     #[error("a message can have at most {MAX_ATTACHMENTS} files")]
     TooManyFiles,
     #[error("`{0}` cannot be sent: {1}")]
@@ -101,6 +103,17 @@ impl From<Stopped> for CoreError {
     fn from(stopped: Stopped) -> CoreError {
         CoreError::Node(stopped.into())
     }
+}
+
+/// What we are in the group, as far as this computer knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Standing {
+    Member,
+    /// Nobody listens to us until an admin takes it back.
+    Suspended,
+    /// This computer is, not the person: they can come back with their words.
+    CutOff,
+    Out,
 }
 
 /// Another device we are talking to.
@@ -562,6 +575,20 @@ impl Core {
         Ok(())
     }
 
+    /// What friends call us from now on. The picture stays.
+    pub async fn set_name(&self, name: &str) -> Result<(), CoreError> {
+        let (name, me) = (named(name)?, self.user());
+        let known = self.people().await?.into_iter();
+        let mut known = known.filter(|person| person.user == me);
+        let Some(me) = known.find(|me| me.name != name) else {
+            return Ok(());
+        };
+        let avatar = me.avatar;
+        self.write(None, Body::ProfileUpdate { name, avatar })
+            .await?;
+        Ok(())
+    }
+
     /// How friends see us. It stays in the history for ever, so nothing is
     /// written if it is the same already.
     pub async fn set_look(&self, look: Look) -> Result<(), CoreError> {
@@ -578,6 +605,13 @@ impl Core {
         let name = name.into();
         let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
         Ok(ChannelId(created))
+    }
+
+    pub async fn rename_channel(&self, channel: ChannelId, name: &str) -> Result<(), CoreError> {
+        let name = named(name)?;
+        self.write(Some(channel), Body::ChannelRename { name })
+            .await?;
+        Ok(())
     }
 
     /// With everything that was said there.
@@ -608,6 +642,32 @@ impl Core {
             true => Ok(owner),
             false => Err(CoreError::PhraseNeeded),
         }
+    }
+
+    pub async fn standing(&self) -> Result<Standing, CoreError> {
+        let (me, device) = (self.user(), self.node.device());
+        let find = move |journal: &mut Journal| {
+            let timeline = journal.timeline();
+            Ok(match timeline.members().get(&me) {
+                None => Standing::Out,
+                Some(_) if timeline.last_valid_seq(&me, &device).is_some() => Standing::CutOff,
+                Some(member) if member.suspended => Standing::Suspended,
+                Some(_) => Standing::Member,
+            })
+        };
+        self.read(find).await
+    }
+
+    /// The members about whom we may decide.
+    pub async fn juniors(&self) -> Result<Vec<UserId>, CoreError> {
+        let me = self.user();
+        let find = move |journal: &mut Journal| {
+            let timeline = journal.timeline();
+            let everyone = timeline.members().keys().copied();
+            let juniors = everyone.filter(|user| timeline.may_decide_about(&me, user));
+            Ok(juniors.collect())
+        };
+        self.read(find).await
     }
 
     /// An admin decides about those who became admins later, and about everyone
@@ -768,6 +828,14 @@ fn harmless(text: &str) -> Result<String, CoreError> {
     match has_phrase(text) {
         true => Err(CoreError::PhraseInText),
         false => Ok(text.into()),
+    }
+}
+
+fn named(name: &str) -> Result<String, CoreError> {
+    let name = clean_line(name);
+    match name.is_empty() {
+        true => Err(CoreError::NoName),
+        false => Ok(name),
     }
 }
 

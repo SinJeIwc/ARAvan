@@ -31,6 +31,7 @@ pub fn explain(error: &CoreError) -> String {
         }
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
+        CoreError::NoName => "Имя не может быть пустым.".into(),
         CoreError::TooManyFiles => {
             format!("В одном сообщении может быть не больше {MAX_ATTACHMENTS} файлов.")
         }

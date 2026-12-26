@@ -450,6 +450,30 @@ fn admin_decides_only_about_those_who_became_admins_later() {
 }
 
 #[test]
+fn it_is_known_who_decides_about_whom() {
+    let (g, [mut anya, borya, vasya], mut events) = three_admins();
+    let galya = Actor::new(4, 4);
+    let everyone = [&anya, &borya, &vasya, &galya].map(|person| person.user.id());
+    events.push(anya.emit(g, None, add(&galya), 6_000));
+    let t = Timeline::build(g, &events);
+    let juniors = |admin| everyone.map(|user| t.may_decide_about(&admin, &user));
+    assert_eq!(
+        everyone.map(juniors),
+        [
+            [false, true, true, true],
+            [false, false, true, true],
+            [false, false, false, true],
+            [false; 4],
+        ]
+    );
+
+    events.push(anya.emit(g, None, suspend(&borya, true), 7_000));
+    let t = Timeline::build(g, &events);
+    let still = t.may_decide_about(&borya.user.id(), &galya.user.id());
+    assert!(!still, "a suspended admin is not one");
+}
+
+#[test]
 fn an_admin_made_admin_again_does_not_become_junior() {
     let (g, [anya, mut borya, _], mut events) = three_admins();
     let again = borya.emit(g, None, role(&anya, Role::Admin), 6_000);

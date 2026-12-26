@@ -346,6 +346,23 @@ async fn key_has_to_be_held_to_talk() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn nobody_hears_the_moment_of_coming_in() {
+    let all = friends(&["Аня"]).await;
+    let anya = &all[0].core;
+    let room = room(&all).await;
+    let settings = VoiceSettings {
+        hold_to_talk: true,
+        ..VoiceSettings::default()
+    };
+    anya.set_voice_settings(settings).await.unwrap();
+    anya.join_room(room).await.unwrap();
+    for _ in 0..80 {
+        assert_eq!(anya.loudness()[0].1, 0.0);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn settings_and_volumes_are_remembered() {
     let mut all = friends(&["Аня", "Боря"]).await;
     let room = room(&all).await;

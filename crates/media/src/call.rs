@@ -51,7 +51,9 @@ enum Sounded {
 }
 
 impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
-    /// `out` gets the frames for the friends, on a thread of its own.
+    /// `out` gets the frames for the friends, on a thread of its own. The
+    /// microphone stays closed until [`Call::open_microphone`]: the person may be
+    /// muted, and the devices do not wait to be told.
     pub fn start(
         sound: &dyn Sound,
         choice: Choice,
@@ -62,7 +64,7 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
         let ears = Arc::new(Mutex::new(Ears::default()));
         let mouth = Arc::new(Mouth {
             settings: Mutex::new(settings),
-            microphone: Mutex::new(Microphone::Open),
+            microphone: Mutex::new(Microphone::Closed),
             loudness: AtomicU32::new(0),
         });
         let (from_microphone, ticks) = sync_channel(QUEUE);

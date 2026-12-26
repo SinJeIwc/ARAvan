@@ -9,7 +9,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels,
-    SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px, white,
+    SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px,
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
@@ -377,8 +377,16 @@ impl RoomView {
         let round = cx.theme().radius + px(2.);
         let picture = self.faces.read(cx).of(seat.user);
         let lively = self.motion(cx) == Motion::All;
-        let face =
-            |points: f32| speaking(face_of(picture.clone(), points), points, loudness, lively);
+        let light = look::air(cx).text;
+        let face = |points: f32| {
+            speaking(
+                face_of(picture.clone(), points),
+                points,
+                loudness,
+                lively,
+                light,
+            )
+        };
         let name = h_flex()
             .min_w_0()
             .gap(dp(7.))
@@ -454,7 +462,7 @@ impl RoomView {
             .overflow_hidden()
             .rounded(round)
             .bg(wall)
-            .text_color(white())
+            .text_color(look::air(cx).text)
             .child(ground(floor, round))
             .child(inside)
             .children(ring);
@@ -598,7 +606,7 @@ fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_
 }
 
 /// The face moves with the voice, and the voice is seen around it.
-fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Div {
+fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool, light: Hsla) -> Div {
     let voice = if lively { loudness } else { 0. };
     let up = 7. * voice * points / 64.;
     let circle = |more: f32| {
@@ -608,7 +616,7 @@ fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Di
     };
     let halo = |width: f32, dense: f32| {
         let width = width * voice * points / 64.;
-        circle(width).bg(white().opacity(dense))
+        circle(width).bg(light.opacity(dense))
     };
     div()
         .relative()

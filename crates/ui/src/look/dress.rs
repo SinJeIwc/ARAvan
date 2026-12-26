@@ -46,6 +46,11 @@ pub fn curtain() -> Hsla {
     black().opacity(0.95)
 }
 
+/// Around a film that takes the whole monitor.
+pub fn darkness() -> Hsla {
+    black()
+}
+
 impl Air {
     pub fn button(&self, cx: &App) -> ButtonCustomVariant {
         ButtonCustomVariant::new(cx)

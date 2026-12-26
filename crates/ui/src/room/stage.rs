@@ -404,7 +404,7 @@ impl Stage {
         div()
             .relative()
             .size_full()
-            .bg(gpui_kit::black())
+            .bg(look::darkness())
             .on_mouse_move(cx.listener(|this, moved: &MouseMoveEvent, _, cx| {
                 // Windows tells about a mouse that rests, too.
                 if this.line.mouse != moved.position {

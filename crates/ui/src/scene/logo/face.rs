@@ -1,18 +1,12 @@
-//! The camel that has seen everything and is surprised at nothing. The sheet
-//! is 512 by 512; `docs/design/logo` has the original and the other ideas.
+//! The camel that has seen everything and is surprised at nothing.
 
-use gpui_kit::{Hsla, rgb};
+use super::sketch::Sketch;
+use super::{SHEET, SQUARE, turn};
+use crate::scene::badge::Mood;
+use crate::scene::outline::Spot;
 
-use super::badge::Mood;
-use super::easel::Easel;
-use super::outline::{Spot, trace};
-
-const SHEET: f32 = 512.;
 const COAT: u32 = 0xffe2b3;
 const INK: u32 = 0x5a2136;
-
-const SQUARE: &str = "M256 0C76 0 0 76 0 256C0 436 76 512 256 512C436 512 512 436 512 256\
-    C512 76 436 0 256 0Z";
 
 /// The right half has a mirrored twin.
 struct Drawing {
@@ -66,28 +60,15 @@ const SMALL: Drawing = Drawing {
     reach: 1.8,
 };
 
-/// Turns around a point.
-fn turn([x, y]: Spot, [cx, cy]: Spot, angle: f32) -> Spot {
-    let (sin, cos) = angle.sin_cos();
-    let (x, y) = (x - cx, y - cy);
-    [cx + x * cos - y * sin, cy + x * sin + y * cos]
-}
-
-/// It fills the easel, which is as wide as it is high.
-pub(super) fn paint(mood: &Mood, small: bool, easel: &mut Easel) {
+pub fn draw(mood: &Mood, small: bool, sketch: &mut Sketch) {
     let head = if small { &SMALL } else { &LARGE };
-    let (coat, ink) = (Hsla::from(rgb(COAT)), Hsla::from(rgb(INK)));
-    easel.shape(ink, |pen| {
-        trace(SQUARE, pen, |[x, y]| [x / SHEET, y / SHEET]);
-    });
-
     let place = |spot: Spot| {
         let [x, y] = turn(spot, [256., 470.], 0.05 * head.reach * mood.sway);
         let x = x + 9. * head.reach * mood.sway;
         let y = y + 8. * head.reach * mood.bob;
         [
-            0.5 + (x - 256.) * head.size / SHEET,
-            0.5 + ((y - 248.) * head.size - 8. + head.lower) / SHEET,
+            256. + (x - 256.) * head.size,
+            248. + (y - 248.) * head.size + head.lower,
         ]
     };
     // Camels chew sideways.
@@ -98,30 +79,21 @@ pub(super) fn paint(mood: &Mood, small: bool, easel: &mut Easel) {
     };
     let mirror = |[x, y]: Spot, left: bool| if left { [SHEET - x, y] } else { [x, y] };
 
-    easel.shape(coat, |pen| {
-        let lags = |spot| turn(spot, [256., 104.], -0.16 * mood.lag);
-        trace(head.crest, pen, |spot| place(lags(spot)));
-    });
+    sketch.fill(INK, SQUARE, |spot| spot);
+    let lags = |spot| turn(spot, [256., 104.], -0.16 * mood.lag);
+    sketch.fill(COAT, head.crest, |spot| place(lags(spot)));
     for left in [false, true] {
         let ear = |spot: Spot| match spot[0] >= 350. && spot[1] <= 178. {
             true => turn(spot, [332., 152.], 0.5 * mood.ears[usize::from(left)]),
             false => spot,
         };
         let side = |spot| place(jaw(mirror(spot, left)));
-        easel.shape(coat, |pen| {
-            trace(head.half, pen, |spot| side(ear(spot)));
-        });
-        easel.shape(ink, |pen| {
-            let open = 1. - 0.8 * mood.blink;
-            trace(head.eye, pen, |[x, y]| {
-                side([x, head.lid + (y - head.lid) * open])
-            });
-        });
-        for (outline, colour, line) in [(head.lashes, coat, 9.), (head.nostril, ink, 13.)] {
-            easel.stroke(line / SHEET, colour, |pen| trace(outline, pen, side));
-        }
+        sketch.cut(COAT, head.half, |spot| side(ear(spot)));
+        let open = 1. - 0.8 * mood.blink;
+        let lid = |[x, y]: Spot| [x, head.lid + (y - head.lid) * open];
+        sketch.fill(INK, head.eye, |spot| side(lid(spot)));
+        sketch.line(9., COAT, head.lashes, side);
+        sketch.line(13., INK, head.nostril, side);
     }
-    easel.stroke(head.line / SHEET, ink, |pen| {
-        trace(head.mouth, pen, |spot| place(jaw(spot)));
-    });
+    sketch.line(head.line, INK, head.mouth, |spot| place(jaw(spot)));
 }

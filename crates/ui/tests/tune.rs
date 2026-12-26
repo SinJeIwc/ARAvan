@@ -5,7 +5,7 @@ mod common;
 use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
-use aravan_ui::scene::{Hour, Place, Weather};
+use aravan_ui::scene::{Hour, Logo, Place, Weather};
 use common::{Desk, open_group};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
@@ -13,7 +13,7 @@ use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
 /// All settings fit into a window of this size.
 fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open_group(cx);
-    desk.resize(1200., 1900.);
+    desk.resize(1200., 2300.);
     desk.click("tune");
     desk.settle();
     desk
@@ -40,7 +40,7 @@ fn nth(kind: &'static str, number: usize) -> ElementId {
 fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
     let mut desk = open_panel(cx);
     type Read = fn(&Taste) -> String;
-    let settings: [(&'static str, Vec<String>, Read); 7] = [
+    let settings: [(&'static str, Vec<String>, Read); 8] = [
         (
             "place",
             [None]
@@ -91,6 +91,9 @@ fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
                 .to_vec(),
             |taste| debug(taste.talk),
         ),
+        ("logo", Logo::ALL.map(debug).to_vec(), |taste| {
+            debug(taste.logo)
+        }),
         (
             "motion",
             [Motion::All, Motion::Calm, Motion::Still]

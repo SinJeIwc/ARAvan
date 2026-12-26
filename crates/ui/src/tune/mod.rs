@@ -29,7 +29,7 @@ use crate::files;
 use crate::guise::Layer;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Set, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
-use crate::scene::{Hour, Picture, Place, Vista, Weather};
+use crate::scene::{Hour, Logo, Picture, Place, Vista, Weather, still};
 use crate::words::look as say;
 
 pub const WIDTH: f32 = 348.;
@@ -236,6 +236,18 @@ impl Tune {
             say::talk,
             set(|taste, talk| taste.talk = talk),
         );
+        let logo = Choice::new(
+            "logo",
+            say::LOGO,
+            taste.logo,
+            Logo::ALL,
+            say::logo,
+            set(|taste, logo| taste.logo = logo),
+        );
+        let logos = Logo::ALL.map(|logo| {
+            let picture = div().flex_none().size(dp(40.)).child(still(logo));
+            picture.into_any_element()
+        });
         let colours: Vec<_> = or_none(PAINTS)
             .map(|accent| (accent, look::painted(accent, cx)))
             .collect();
@@ -286,6 +298,12 @@ impl Tune {
             paint.paints(colour, Some(sun), Some(any), window, cx),
             title(say::TALK),
             talk.segments(window, cx),
+            title(say::LOGO),
+            logo.samples(logos, window, cx),
+            div()
+                .pt(dp(10.))
+                .child(note(say::LOGO_ABOUT, cx))
+                .into_any_element(),
             title(say::THEME),
             note(say::THEME_ABOUT, cx),
             self.share(cx),

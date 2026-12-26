@@ -1,4 +1,4 @@
-//! The logo with the name. It lives a little: the camel shifts from foot to
+//! The logo and the name. They live a little: the camel shifts from foot to
 //! foot, blinks and chews, and now and then light runs over the letters.
 
 use std::f32::consts::{PI, TAU};
@@ -7,11 +7,11 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, Entity, FontWeight, Hsla, Subscription, TextAlign, Window, canvas, div, point,
+    Canvas, Context, Entity, FontWeight, Hsla, Subscription, TextAlign, Window, canvas, div, point,
 };
 
 use super::easel::{Easel, blend};
-use super::{Landscape, logo};
+use super::{Landscape, Logo};
 use crate::look::{self, dp};
 use crate::motion::Motion;
 use crate::words;
@@ -64,20 +64,12 @@ impl Render for Badge {
         let mood = Mood::at(landscape.time(), landscape.motion(cx));
         let accent = look::air(cx).accent;
         let small = self.size == Size::Small;
-        let (camel, text, gap) = match self.size {
+        let (camel_size, text, gap) = match self.size {
             Size::Small => (28., 16., 10.),
             Size::Large => (84., 46., 22.),
         };
-        let camel = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                if let Some(mut easel) = Easel::new(bounds, window) {
-                    logo::paint(&mood, small, &mut easel);
-                }
-            },
-        )
-        .flex_none()
-        .size(dp(camel));
+        let camel = picture(look::taste(cx).logo, mood, small);
+        let camel = camel.flex_none().size(dp(camel_size));
         h_flex()
             .id("badge")
             .test_support()
@@ -90,6 +82,22 @@ impl Render for Badge {
             .child(camel)
             .child(letters(mood, accent))
     }
+}
+
+/// The logo as it is when nothing happens.
+pub fn still(logo: Logo) -> impl IntoElement {
+    picture(logo, Mood::default(), false).size_full()
+}
+
+fn picture(logo: Logo, mood: Mood, small: bool) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            if let Some(mut easel) = Easel::new(bounds, window) {
+                logo.paint(&mood, small, &mut easel);
+            }
+        },
+    )
 }
 
 /// The name, letter by letter.

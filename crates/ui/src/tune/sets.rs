@@ -69,10 +69,12 @@ impl Tune {
     }
 }
 
-/// How much may move is a matter of health and not of beauty.
 fn with(new: &Taste, old: &Taste) -> Taste {
     Taste {
+        // A matter of health and not of beauty.
         motion: old.motion,
+        // One camel is chosen for good, looks come and go.
+        logo: old.logo,
         ..new.clone()
     }
 }

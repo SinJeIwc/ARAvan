@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="ru"><head><meta charset="utf-8"><title>Картинки для программы</title></head><body><script src="art.js"></script><script src="../logo/logos.js"></script><script>
 // Draws the pictures the program carries: `faces` are avatars, `icon` is the
-// logo in all its sizes. See ../README.md.
+// logo in all its sizes, `tray` is every logo near the clock. See ../README.md.
 const blob = (name, canvas) => {
   const p = document.createElement('p');
   p.textContent = `@@${name} ${canvas.toDataURL('image/png').split(',')[1]}`;
@@ -19,5 +19,11 @@ const icons = [16, 20, 24, 32, 40, 48, 64, 256].map(side => new Promise(done => 
   image.onload = () => { c.getContext('2d').drawImage(image, 0, 0, side, side); blob(`icon/${side}`, c); done(); };
   image.src = 'data:image/svg+xml,' + encodeURIComponent(badge(side < 32 ? 'tiny' : 'face', PAL.face, side));
 }));
-Promise.all([...faces, ...icons]).then(() => document.body.append('@@done'));
+const tray = Object.keys(L).filter(name => name !== 'tiny').map(name => new Promise(done => {
+  const image = new Image(), c = document.createElement('canvas');
+  c.width = c.height = 64;
+  image.onload = () => { c.getContext('2d').drawImage(image, 0, 0, 64, 64); blob(`tray/${name}`, c); done(); };
+  image.src = 'data:image/svg+xml,' + encodeURIComponent(badge(name, PAL[name], 64));
+}));
+Promise.all([...faces, ...icons, ...tray]).then(() => document.body.append('@@done'));
 </script></body></html>

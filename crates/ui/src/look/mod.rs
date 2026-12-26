@@ -23,7 +23,7 @@ pub use sets::{
     MOST_SETS, SET_NAME, Set, add_set, keep_sets, on_new_sets, own_sets, ready_sets,
     sets_from_json, sets_to_json,
 };
-pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};
+pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste, watch};
 
 /// Call it once, before the first window.
 pub fn init(cx: &mut App) {

@@ -402,7 +402,7 @@ pub mod reactions {
 pub mod look {
     use crate::look::{Sheet, Talk};
     use crate::motion::Motion;
-    use crate::scene::{Hour, Place, Weather};
+    use crate::scene::{Hour, Logo, Place, Weather};
 
     pub const TITLE: &str = "Вид";
     pub const CLOSE: &str = "Закрыть";
@@ -444,6 +444,9 @@ pub mod look {
     pub const OWN_COLOUR: &str = "Свой цвет";
     pub const FROM_PICTURE: &str = "Взять с картинки";
     pub const TALK: &str = "Сообщения";
+    pub const LOGO: &str = "Логотип";
+    pub const LOGO_ABOUT: &str = "Меняется в окне и у значка рядом с часами. На рабочем столе остаётся первый: свой значок \
+         программа поменять не может.";
     pub const HOW_MUCH: &str = "Сколько движения";
     pub const RESTS: &str =
         "Когда ты смотришь в другое окно, всё замирает само и не тратит компьютер.";
@@ -508,6 +511,19 @@ pub mod look {
             Talk::Roomy => "Просторно",
             Talk::Dense => "Плотно",
             Talk::Bubbles => "Пузыри",
+        }
+    }
+
+    pub fn logo(logo: Logo) -> &'static str {
+        match logo {
+            Logo::Face => "Мудрец",
+            Logo::Bubble => "Пузырь",
+            Logo::Phones => "Меломан",
+            Logo::Humps => "Горбы",
+            Logo::Line => "Линия",
+            Logo::Sunset => "Закат",
+            Logo::Loaf => "Булочка",
+            Logo::Rock => "Пещера",
         }
     }
 

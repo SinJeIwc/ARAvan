@@ -26,11 +26,12 @@ use hour::Light;
 use place::Tones;
 
 pub use backdrop::Backdrop;
-pub use badge::Badge;
+pub use badge::{Badge, still};
 pub(crate) use camel::{Pose, camels};
 pub use caravan::{Walker, rug};
 pub(crate) use easel::{Easel, Pen, blend};
 pub use hour::Hour;
+pub use logo::Logo;
 pub use picture::Picture;
 pub(crate) use place::chance;
 pub use place::{Place, Weather};

@@ -5,7 +5,7 @@ mod common;
 use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, MOST_SETS, Set, Sheet, Talk, Taste, ready_sets};
 use aravan_ui::motion::Motion;
-use aravan_ui::scene::Place;
+use aravan_ui::scene::{Logo, Place};
 use common::{Desk, open_group};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::{ElementId, TestAppContext};
@@ -81,21 +81,21 @@ fn own_set_is_kept_and_worn(cx: &mut TestAppContext) {
         look::change(cx, |taste| {
             *taste = Taste {
                 motion: Motion::Still,
+                logo: Logo::Loaf,
                 ..Taste::default()
             }
         });
     });
     assert_eq!(desk.is_chosen(first.clone()), Some(false));
     desk.click(first.clone());
-    // How much may move is a matter of health and not of beauty.
-    let motion = Motion::Still;
-    assert_eq!(
-        taste(&mut desk),
-        Taste {
-            motion,
-            ..evening()
-        }
-    );
+    // Neither of the two comes with a set.
+    let (motion, logo) = (Motion::Still, Logo::Loaf);
+    let worn = Taste {
+        motion,
+        logo,
+        ..evening()
+    };
+    assert_eq!(taste(&mut desk), worn);
     assert_eq!(desk.is_chosen(first), Some(true));
     assert!(kept(&mut desk).is_none(), "the sets are the same");
 }

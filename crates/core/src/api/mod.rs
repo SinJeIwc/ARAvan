@@ -22,7 +22,9 @@ use tokio::task::JoinHandle;
 use crate::CoreEvent;
 use crate::identity::{Founding, Identity, IdentityError, KeyStore, Keys, random};
 use crate::journal::{Journal, JournalError};
-use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
+use crate::net::{
+    How, JoinError, NetConfig, Node, NodeError, Stopped, Surroundings, keep_connected,
+};
 use crate::store::{Store, StoreError};
 use crate::unread::{Unread, mentioned};
 use crate::view::{Channel, Decision, Message, OpenInvite, Person, clean_line};
@@ -477,6 +479,12 @@ impl Core {
             });
         }
         Ok(peers)
+    }
+
+    /// Whether friends can reach this computer. Asks the relays, so it takes a
+    /// few seconds.
+    pub async fn surroundings(&self) -> Surroundings {
+        self.node.surroundings().await
     }
 
     // ---------- links ----------

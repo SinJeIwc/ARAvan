@@ -9,6 +9,7 @@ mod frame;
 mod hub;
 mod join;
 mod pictures;
+mod reach;
 mod screen;
 mod session;
 mod voice;
@@ -38,6 +39,7 @@ pub(crate) use dialer::keep_connected;
 pub(crate) use files::Files;
 use hub::Hub;
 pub use join::{How, JoinError};
+pub use reach::{Reach, Surroundings};
 pub use screen::Watching;
 pub(crate) use voice::random_take;
 
@@ -309,6 +311,15 @@ impl Node {
     /// How the connected devices are reached.
     pub fn paths(&self) -> Vec<(DeviceId, PathInfo)> {
         self.hub.paths()
+    }
+
+    /// What this computer looks like from the internet. Takes a few seconds.
+    pub async fn surroundings(&self) -> Surroundings {
+        let (endpoint, config) = (self.router.endpoint(), &self.hub.config);
+        match config.network {
+            Network::Local => reach::nobody_around(),
+            _ => reach::look_around(endpoint, config.patience).await,
+        }
     }
 
     /// Number of open sessions. For a moment there can be two with one device.

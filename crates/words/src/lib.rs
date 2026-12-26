@@ -2,6 +2,8 @@
 //! same, so there is nothing here about commands or buttons.
 #![forbid(unsafe_code)]
 
+mod network;
+
 use std::io::ErrorKind;
 
 use aravan_core::files::Danger;
@@ -16,6 +18,8 @@ use aravan_core::{CoreError, CoreEvent};
 use aravan_protocol::{
     Body, BodyError, Closings, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
 };
+
+pub use network::{Network, network};
 
 pub fn explain(error: &CoreError) -> String {
     match error {

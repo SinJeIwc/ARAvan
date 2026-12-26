@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use aravan_core::identity::{IdentityError, KeyStore, Keys, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
-use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
+use aravan_core::net::{JoinError, NetConfig, Network, NodeError, Reach};
 use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
@@ -899,6 +899,40 @@ async fn peers_meet_through_a_relay_only() {
     })
     .await;
     assert!(!anya.peers().await.unwrap()[0].direct);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_without_a_network_ends() {
+    let nobody: RelayUrl = "https://127.0.0.1:1".parse().unwrap();
+    let networks = [
+        Network::OnlyRelay(RelayMap::from(nobody)),
+        // There is nobody to ask, so there is nothing to wait for.
+        Network::Local,
+    ];
+    for (network, patience) in networks.into_iter().zip([1, 60]) {
+        let home = Home::new();
+        let mut config = home.config(&[]);
+        config.net.network = network;
+        config.net.patience = Duration::from_secs(patience);
+        let anya = Core::create(config, "Друзья", "Аня").await.unwrap();
+        let before = std::time::Instant::now();
+        let around = anya.surroundings().await;
+        assert!(before.elapsed() < Duration::from_secs(3));
+        assert_eq!((around.reach, around.address), (Reach::Unknown, None));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_alone_is_not_the_whole_internet() {
+    let (map, _, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    let home = Home::new();
+    let mut config = home.config(&[]);
+    config.net.network = Network::OnlyRelay(map);
+    config.net.patience = Duration::from_secs(5);
+    let anya = Core::create(config, "Друзья", "Аня").await.unwrap();
+    let around = anya.surroundings().await;
+    assert_eq!(around.reach, Reach::Blocked);
+    assert!(around.relay_ms.is_some());
 }
 
 /// A relay that starts at this address again after it was stopped.

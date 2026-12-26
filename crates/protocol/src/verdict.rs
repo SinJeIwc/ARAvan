@@ -63,9 +63,10 @@ impl Timeline {
             Body::Unknown => return Ok(Verdict::AcceptHidden),
             // The timeline was built without it, so nobody has judged it.
             body if body.is_control() => return Err(Reject::NoGroup),
-            Body::ChannelCreate { .. } | Body::ProfileUpdate { .. } | Body::FileBlock { .. } => {
-                false
-            }
+            Body::ChannelCreate { .. }
+            | Body::ProfileUpdate { .. }
+            | Body::ProfileLook(_)
+            | Body::FileBlock { .. } => false,
             _ => true,
         };
         match (needs_channel, channel) {
@@ -167,6 +168,7 @@ mod tests {
             ),
             (None, profile()),
             (None, Body::FileBlock { hash }),
+            (None, Body::ProfileLook(Look::default())),
         ]
     }
 

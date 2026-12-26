@@ -1,6 +1,6 @@
 //! People for tests: they emit signed events the way the application does.
 
-use crate::body::{Admission, Attachment, Body, ChannelKind, Role, SALT_BYTES, Seen};
+use crate::body::{Admission, Attachment, Body, ChannelKind, Look, Role, SALT_BYTES, Seen};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
 use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
@@ -266,6 +266,13 @@ pub fn sample_bodies() -> Vec<Body> {
             avatar: Some(hash),
         },
         Body::FileBlock { hash },
+        Body::ProfileLook(Look {
+            frame: 2,
+            colours: [[255, 122, 168], [255, 179, 107]],
+            shines: true,
+            entrance: 300,
+            status: "в пути".into(),
+        }),
     ]
 }
 

@@ -15,6 +15,8 @@ pub const MAX_NAME_BYTES: usize = 128;
 pub const MAX_FILE_NAME_BYTES: usize = 255;
 pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
+/// Signs and not bytes, so that it is the same for every alphabet.
+pub const MAX_STATUS_SIGNS: usize = 40;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
 /// Invites closed by one event. Whoever has more to close writes several.
@@ -23,7 +25,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 20] = [
+pub const KINDS: [&str; 21] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -44,6 +46,7 @@ pub const KINDS: [&str; 20] = [
     "reaction.remove",
     "profile.update",
     "file.block",
+    "profile.look",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -113,6 +116,21 @@ pub type Closings = Vec<(EventId, Option<EventId>)>;
 pub struct Seen {
     /// The last event of every device.
     pub devices: Vec<(DeviceId, u64)>,
+}
+
+/// How a person wants to be seen by the others. The numbers are in docs/protocol;
+/// one that a program does not know is as good as zero.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Look {
+    /// Around the picture.
+    pub frame: u16,
+    /// Red, green and blue.
+    pub colours: [[u8; 3]; 2],
+    /// The colours run over the name.
+    pub shines: bool,
+    /// What the others see when this person enters a voice room.
+    pub entrance: u16,
+    pub status: String,
 }
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
@@ -213,6 +231,7 @@ pub enum Body {
     FileBlock {
         hash: BlobHash,
     },
+    ProfileLook(Look),
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -367,6 +386,9 @@ impl Body {
             Body::ReactionAdd { emoji, .. } | Body::ReactionRemove { emoji, .. } => {
                 limit("emoji", emoji.len(), MAX_EMOJI_BYTES)
             }
+            Body::ProfileLook(look) => {
+                limit("status", look.status.chars().count(), MAX_STATUS_SIGNS)
+            }
             Body::MemberRemove { seen, .. }
             | Body::MemberRole { seen, .. }
             | Body::MemberSuspend { seen, .. } => limit("devices", seen.devices.len(), MAX_DEVICES),
@@ -488,7 +510,8 @@ mod tests {
                 "reaction.add",
                 "reaction.remove",
                 "profile.update",
-                "file.block"
+                "file.block",
+                "profile.look"
             ]
         );
     }
@@ -576,6 +599,13 @@ mod tests {
             pair("name", MAX_NAME_BYTES, &|n| Body::ProfileUpdate {
                 name: "a".repeat(n),
                 avatar: None,
+            }),
+            // Signs are counted and not bytes: these take two each.
+            pair("status", MAX_STATUS_SIGNS, &|n| {
+                Body::ProfileLook(Look {
+                    status: "я".repeat(n),
+                    ..Look::default()
+                })
             }),
             pair("text", MAX_TEXT_BYTES, &|n| message(n, 0, 0)),
             pair("mentions", MAX_MENTIONS, &|n| message(0, n, 0)),

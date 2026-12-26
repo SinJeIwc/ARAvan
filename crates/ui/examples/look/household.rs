@@ -4,6 +4,18 @@ use super::*;
 
 const HOUR: u64 = 3_600_000;
 
+/// `--standing out` and so on.
+pub fn standing() -> Standing {
+    let mut said = std::env::args().skip_while(|arg| arg != "--standing");
+    match said.nth(1).as_deref() {
+        Some("suspended") => Standing::Suspended,
+        Some("cut-off") => Standing::CutOff,
+        Some("out") => Standing::Out,
+        Some("unwelcome") => Standing::Unwelcome,
+        _ => Standing::Member,
+    }
+}
+
 pub fn gone() -> Vec<(UserId, String)> {
     vec![(user(40), "Тимур".into())]
 }
@@ -41,6 +53,11 @@ impl History {
         self.tell(Update::Group(self.group.clone()));
     }
 
+    fn stand(&mut self, standing: Standing) {
+        self.group.standing = standing;
+        self.tell(Update::Group(self.group.clone()));
+    }
+
     pub fn manage(&mut self, order: Command) {
         match order {
             Command::SetAdmin { user, admin } => self.person(user, |person| person.admin = admin),
@@ -64,6 +81,24 @@ impl History {
                 let decisions = self.decisions.clone();
                 self.tell(Update::Decisions { by, decisions });
             }
+            // Every word is right, but three of them are too few.
+            Command::Swear { deed, words } => {
+                let is_long = words.split_whitespace().count() > 3;
+                let trouble = (!is_long).then(|| "Это не твои 24 слова.".to_string());
+                self.tell(Update::Sworn { trouble });
+                match deed {
+                    _ if !is_long => {}
+                    Deed::StepDown => self.person(user(ME), |me| me.admin = false),
+                    Deed::Leave => self.stand(Standing::Out),
+                    Deed::CutOffThisComputer => self.stand(Standing::CutOff),
+                    Deed::Disown(id) => self.decisions.retain(|made| made.id != id),
+                }
+            }
+            Command::StartOver => self.tell(Update::Outside {
+                trouble: None,
+                has_group: true,
+            }),
+            Command::GoBack => self.tell(Update::Group(self.group.clone())),
             Command::Disown { by, decision } => {
                 self.decisions.retain(|made| made.id != decision);
                 let decisions = self.decisions.clone();

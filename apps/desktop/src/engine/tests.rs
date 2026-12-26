@@ -246,7 +246,7 @@ async fn new_window_is_told_there_is_no_group() {
     let program = start(&home, &[]);
     let mut link = program.engine.attach();
     let trouble = hear(&mut link, |update| match update {
-        Update::Outside { trouble } => Some(trouble),
+        Update::Outside { trouble, .. } => Some(trouble),
         _ => None,
     });
     assert_eq!(trouble.await, None);
@@ -517,7 +517,7 @@ async fn failures_are_explained() {
     let (bad, name) = ("aravan://join/???".into(), "Аня".into());
     order(&link, Command::Join { link: bad, name });
     let trouble = hear(&mut link, |update| match update {
-        Update::Outside { trouble } => trouble,
+        Update::Outside { trouble, .. } => trouble,
         _ => None,
     });
     assert!(trouble.await.contains("Ссылка"));

@@ -35,6 +35,9 @@ pub struct Welcome {
     phrase: Entity<TextareaState>,
     autostart: bool,
     waiting: bool,
+    /// There is a group on this computer, although the person has left its
+    /// screen.
+    has_group: bool,
     trouble: Option<SharedString>,
     _typing: Vec<Subscription>,
 }
@@ -70,6 +73,7 @@ impl Welcome {
             phrase,
             autostart: true,
             waiting: false,
+            has_group: false,
             trouble: None,
             _typing: typing,
         }
@@ -81,8 +85,8 @@ impl Welcome {
         cx.notify();
     }
 
-    pub fn stop(&mut self, trouble: Option<String>, cx: &mut Context<Self>) {
-        self.waiting = false;
+    pub fn stop(&mut self, trouble: Option<String>, has_group: bool, cx: &mut Context<Self>) {
+        (self.waiting, self.has_group) = (false, has_group);
         self.trouble = trouble.map(Into::into);
         cx.notify();
     }
@@ -165,9 +169,22 @@ impl Welcome {
                 .border_3()
                 .border_color(cx.theme().background)
         }));
+        let back = self.has_group.then(|| {
+            Button::new("go-back")
+                .active(gives_way)
+                .ghost()
+                .icon(IconName::ArrowLeft)
+                .label(say::GO_BACK)
+                .loading(self.waiting)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.commands.send(Command::GoBack);
+                    this.wait(cx);
+                }))
+        });
         v_flex()
             .items_start()
             .gap(dp(24.))
+            .children(back.map(|back| div().ml(dp(-12.)).mb(dp(-6.)).child(back)))
             .child(friends)
             .child(title(say::HELLO, say::ABOUT, cx))
             .child(

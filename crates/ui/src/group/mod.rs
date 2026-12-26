@@ -1,5 +1,6 @@
 //! The group: channels and friends on the left, messages on the right.
 
+mod barred;
 mod calling;
 mod cargo;
 mod composer;
@@ -256,6 +257,11 @@ impl GroupScreen {
     }
 
     fn write(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_write() {
+            // The field is not there, and the shortcuts have to work.
+            window.focus(&self.focus, cx);
+            return;
+        }
         let field = self.composer.field();
         field.update(cx, |field, cx| field.focus(window, cx));
     }
@@ -432,7 +438,11 @@ impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.household
             .update(cx, |household, cx| household.show_group(group.clone(), cx));
+        let wrote = self.may_write();
         self.group = group;
+        if wrote != self.may_write() && self.panel.is_none() && !self.around.covered {
+            self.write(window, cx);
+        }
         self.gather_the_caravan(cx);
         if self.current().is_none()
             && let Some(first) = self.group.channels.first().map(|channel| channel.id)
@@ -460,7 +470,7 @@ impl GroupScreen {
             self.refresh_found(*channel, message, cx);
         }
         self.household
-            .update(cx, |household, cx| household.hear(&update, cx));
+            .update(cx, |household, cx| household.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
             Update::Stale => self.reload(cx),
@@ -697,15 +707,17 @@ impl Render for GroupScreen {
             .group("chat")
             .relative()
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                if let Some(channel) = this.channel {
+                if let Some(channel) = this.channel.filter(|_| this.may_write()) {
                     this.attach_files(channel, files.paths().to_vec(), window, cx);
                 }
             }))
             .child(self.header(cx))
             .child(self.messages(cx))
             .child(self.aside(cx))
-            .child(self.composer(cx))
-            .child(enclose::drop_here(self.faces.read(cx).finery(), cx));
+            .child(self.below(cx))
+            .when(self.may_write(), |chat| {
+                chat.child(enclose::drop_here(self.faces.read(cx).finery(), cx))
+            });
         let panel = self.panel.and_then(|panel| match panel {
             Panel::Tune => self.tune.clone().map(AnyView::from),
             Panel::Sound => Some(AnyView::from(self.sound.clone())),
@@ -762,7 +774,9 @@ impl Render for GroupScreen {
             .relative()
             // Otherwise every click beside the field would take the cursor out
             // of it.
-            .when(self.around.covered, |all| all.track_focus(&self.focus))
+            .when(self.around.covered || !self.may_write(), |all| {
+                all.track_focus(&self.focus)
+            })
             .on_action(
                 cx.listener(|this, _: &Escape, window, cx| match this.panel {
                     Some(_) => this.close_panel(window, cx),

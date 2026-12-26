@@ -174,6 +174,17 @@ pub enum Command {
         by: UserId,
         decision: EventId,
     },
+    /// Something that a thief at this computer must not be able to do.
+    /// Answered with [`Update::Sworn`].
+    Swear {
+        deed: Deed,
+        /// The 24 words of the person.
+        words: String,
+    },
+    /// To the first screen. Nothing that is here gets lost.
+    StartOver,
+    /// Back to the group that is still here.
+    GoBack,
     /// Answered with [`Update::Secret`].
     Ask(Question),
     /// The person has seen the 24 words. If they are written down, they have to
@@ -222,6 +233,8 @@ pub enum Update {
     /// Not in a group yet, perhaps because something went wrong.
     Outside {
         trouble: Option<String>,
+        /// There is a group here to go back to.
+        has_group: bool,
     },
     /// Looking for friends to get in.
     Busy,
@@ -300,6 +313,10 @@ pub enum Update {
         by: UserId,
         decisions: Vec<Decision>,
     },
+    /// Without a trouble, it is done.
+    Sworn {
+        trouble: Option<String>,
+    },
     /// The 24 words, which are not written down yet.
     Words(String),
     /// Something a person should know about, but can go on.
@@ -368,6 +385,19 @@ pub enum Standing {
     /// The person is in the group, and this computer is not.
     CutOff,
     Out,
+    /// Friends do not talk to this computer. Most likely the person was
+    /// removed: nobody tells them.
+    Unwelcome,
+}
+
+/// What a person decides about themselves.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Deed {
+    StepDown,
+    Leave,
+    CutOffThisComputer,
+    /// It was made in their name on another computer.
+    Disown(EventId),
 }
 
 /// Somebody can come in with it.

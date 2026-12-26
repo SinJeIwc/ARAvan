@@ -152,6 +152,14 @@ impl Landscape {
         }
     }
 
+    /// There is no group on the screen, and nobody walks here.
+    pub fn empty(&mut self, cx: &mut Context<Self>) {
+        self.caravan = Caravan::default();
+        (self.road, self.hall) = (None, None);
+        cx.notify();
+        self.changed(cx);
+    }
+
     pub fn hall(&mut self, hall: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
         if self.hall != hall {
             self.hall = hall;
@@ -185,6 +193,11 @@ impl Landscape {
     #[cfg(test)]
     pub(crate) fn caravan(&self) -> &Caravan {
         &self.caravan
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_road(&self) -> bool {
+        self.road.is_some()
     }
 
     /// The road and all the camels from head to feet, in pixels of a window of

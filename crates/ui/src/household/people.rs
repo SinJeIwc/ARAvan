@@ -15,7 +15,7 @@ use gpui_kit::{
 
 use super::{Event, Household, id};
 use crate::guise::Layer;
-use crate::link::{Command, Decision, Invite, Person};
+use crate::link::{Command, Decision, Deed, Invite, Person};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::slide;
 use crate::room::ground;
@@ -23,11 +23,11 @@ use crate::tune::{note, title};
 use crate::words::{group, household as say};
 
 /// Something that may be done about a person.
-struct Act {
-    id: &'static str,
-    icon: IconName,
-    title: &'static str,
-    about: &'static str,
+pub(super) struct Act {
+    pub id: &'static str,
+    pub icon: IconName,
+    pub title: &'static str,
+    pub about: &'static str,
 }
 
 impl Household {
@@ -288,7 +288,7 @@ impl Household {
         all
     }
 
-    fn act(
+    pub(super) fn act(
         &self,
         act: Act,
         cx: &mut Context<Self>,
@@ -373,32 +373,34 @@ impl Household {
             .enumerate()
             .map(|(number, decision)| self.decision(number, by, decision, cx))
             .collect();
-        Some(v_flex().children(rows).into_any_element())
+        Some(v_flex().pl(dp(44.)).children(rows).into_any_element())
     }
 
-    fn decision(
+    pub(super) fn decision(
         &self,
         number: usize,
         by: UserId,
         decision: &Decision,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl ParentElement + Styled + IntoElement + use<> {
         let (id, ago) = (decision.id, say::ago(decision.ago_ms));
         let undo = Button::new(("disown", number))
             .active(gives_way)
             .ghost()
             .icon(IconName::Undo2)
             .tooltip(say::DISOWN)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.ask_to_disown(by, id, window, cx);
-            }));
+            .on_click(
+                cx.listener(move |this, _, window, cx| match by == this.group.me {
+                    true => this.ask_for_words(Deed::Disown(id), window, cx),
+                    false => this.ask_to_disown(by, id, window, cx),
+                }),
+            );
         two_lines(
             ("decision", number),
             decision.what.clone().into(),
             ago.into(),
             cx,
         )
-        .pl(dp(44.))
         .child(undo)
     }
 

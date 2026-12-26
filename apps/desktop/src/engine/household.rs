@@ -3,8 +3,8 @@
 use aravan_core::view;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{EventId, UserId};
-use aravan_ui::link::{Decision, Invite, Standing, Update};
-use aravan_words::decision;
+use aravan_ui::link::{Decision, Deed, Invite, Standing, Update};
+use aravan_words::{decision, explain};
 
 use super::Worker;
 
@@ -33,16 +33,60 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) async fn disown(
-        &self,
-        core: &Core,
-        by: UserId,
-        decision: EventId,
-    ) -> Result<(), CoreError> {
-        let made: Vec<view::Decision> = core.decisions_of(by).await?;
-        let made = made.into_iter().find(|made| made.id == decision);
-        core.disown(&made.ok_or(CoreError::Unknown)?, None).await
+    /// The words come from the person and go nowhere but to the core.
+    pub(super) async fn swear(&self, core: &Core, deed: Deed, words: &str) {
+        let done = match deed {
+            Deed::StepDown => core.step_down(words).await,
+            Deed::Leave => core.leave(words).await,
+            Deed::CutOffThisComputer => core.revoke(core.node().device(), Some(words)).await,
+            Deed::Disown(decision) => disown(core, core.user(), decision, Some(words)).await,
+        };
+        let trouble = done.err().map(|e| explain(&e));
+        self.tell(Update::Sworn { trouble });
     }
+
+    /// To the first screen. The history stays where it is.
+    pub(super) async fn start_over(&mut self) {
+        self.leave().await;
+        self.words_wait = false;
+        self.typing = vec![];
+        self.look_for_a_group();
+        self.tell_everything().await;
+    }
+
+    /// There may be one, although the person is not in it now.
+    pub(super) fn look_for_a_group(&mut self) {
+        self.has_group = Core::has_group(&self.config).unwrap_or(false);
+    }
+
+    /// Nobody tells the person that they were removed. But if all who are here
+    /// refuse to talk, that must be it.
+    pub(super) async fn refused(&mut self, core: &Core) {
+        self.unwelcome = core.peers().await.is_ok_and(|peers| peers.is_empty());
+    }
+
+    pub(super) async fn standing(&self, core: &Core) -> Result<Standing, CoreError> {
+        use aravan_core::Standing as Own;
+        Ok(match core.standing().await? {
+            Own::Member | Own::Suspended if self.unwelcome => Standing::Unwelcome,
+            Own::Member => Standing::Member,
+            Own::Suspended => Standing::Suspended,
+            Own::CutOff => Standing::CutOff,
+            Own::Out => Standing::Out,
+        })
+    }
+}
+
+/// Our own decisions cannot be undone without the words.
+pub(super) async fn disown(
+    core: &Core,
+    by: UserId,
+    decision: EventId,
+    words: Option<&str>,
+) -> Result<(), CoreError> {
+    let made: Vec<view::Decision> = core.decisions_of(by).await?;
+    let made = made.into_iter().find(|made| made.id == decision);
+    core.disown(&made.ok_or(CoreError::Unknown)?, words).await
 }
 
 /// Whoever has been in the group and is not there any more.
@@ -51,14 +95,4 @@ pub(super) async fn gone(core: &Core) -> Result<Vec<(UserId, String)>, CoreError
     let mut everyone = core.everyone().await?;
     everyone.retain(|(user, _)| people.iter().all(|person| person.user != *user));
     Ok(everyone)
-}
-
-pub(super) async fn standing(core: &Core) -> Result<Standing, CoreError> {
-    use aravan_core::Standing as Own;
-    Ok(match core.standing().await? {
-        Own::Member => Standing::Member,
-        Own::Suspended => Standing::Suspended,
-        Own::CutOff => Standing::CutOff,
-        Own::Out => Standing::Out,
-    })
 }

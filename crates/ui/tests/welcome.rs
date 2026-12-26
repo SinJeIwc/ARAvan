@@ -9,7 +9,10 @@ use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
 
 fn outside(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open(cx);
-    desk.hear(Update::Outside { trouble: None });
+    desk.hear(Update::Outside {
+        trouble: None,
+        has_group: false,
+    });
     desk
 }
 
@@ -84,6 +87,7 @@ fn error_is_shown_and_the_text_stays(cx: &mut TestAppContext) {
     desk.hear(Update::Busy);
     desk.hear(Update::Outside {
         trouble: Some("Никто не отвечает".into()),
+        has_group: false,
     });
     assert_eq!(desk.label("trouble").unwrap(), "Никто не отвечает");
     assert_eq!(desk.see("link").unwrap().value(), Some("aravan://join/abc"));

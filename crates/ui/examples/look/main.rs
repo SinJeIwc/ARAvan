@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
-    Channel, Command, Decision, Delivery, Enclosure, File, Group, Invite, Link, Message, Part,
-    Person, Reaction, Reply, Shape, Standing, Unread, Update,
+    Channel, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link, Message,
+    Part, Person, Reaction, Reply, Shape, Standing, Unread, Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
@@ -385,7 +385,7 @@ fn group() -> Group {
             })
             .collect(),
         gone: household::gone(),
-        standing: Standing::Member,
+        standing: household::standing(),
     }
 }
 
@@ -730,7 +730,10 @@ fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
     if std::env::args().any(|arg| arg == "--first") {
-        let _ = updates.send(Update::Outside { trouble: None });
+        let _ = updates.send(Update::Outside {
+            trouble: None,
+            has_group: false,
+        });
     } else {
         if std::env::args().any(|arg| arg == "--words") {
             let _ = updates.send(Update::Words(WORDS.into()));

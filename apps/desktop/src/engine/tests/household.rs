@@ -1,6 +1,6 @@
 //! What an admin does with the group.
 
-use aravan_ui::link::{Decision, Invite, Standing};
+use aravan_ui::link::{Decision, Deed, Invite, Standing};
 
 use super::*;
 
@@ -186,4 +186,148 @@ async fn decision_is_undone() {
     until(&mut link, |group| find(group, galya).is_some()).await;
     let left = decisions(&mut link, thief).await;
     assert!(left.iter().all(|other| other.id != decision));
+}
+
+// ---------- what a person decides about themselves ----------
+
+async fn swear(link: &mut Link, deed: Deed, words: &str) -> Option<String> {
+    let words = words.into();
+    order(link, Command::Swear { deed, words });
+    hear(link, |update| match update {
+        Update::Sworn { trouble } => Some(trouble),
+        _ => None,
+    })
+    .await
+}
+
+async fn outside(link: &mut Link) -> (Option<String>, bool) {
+    hear(link, |update| match update {
+        Update::Outside { trouble, has_group } => Some((trouble, has_group)),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_admin_stays() {
+    let home = Home::new();
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    let phrase = words(&mut link).await.unwrap();
+    let before = group(&mut link).await;
+    for deed in [Deed::Leave, Deed::StepDown] {
+        let trouble = swear(&mut link, deed, &phrase).await;
+        assert!(trouble.unwrap().contains("админ"));
+        let trouble = swear(&mut link, deed, "не те слова").await;
+        assert!(trouble.unwrap().contains("слов"));
+    }
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert!(group(&mut link).await == before);
+}
+
+/// Anya has joined Borya, and these are her 24 words.
+async fn newcomer(home: &Home) -> (Program, Link, Core, String, UserId) {
+    let at_borya = Home::new();
+    let borya = Core::create(at_borya.config(&[]), "Наши", "Боря").await;
+    std::mem::forget(at_borya);
+    let borya = borya.unwrap();
+    let program = start(home, &[&borya]);
+    let mut link = program.engine.attach();
+    let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
+    order(&link, Command::Join { link: invite, name });
+    let phrase = words(&mut link).await.unwrap();
+    let me = group(&mut link).await.me;
+    (program, link, borya, phrase, me)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leaves_and_friends_hear() {
+    let home = Home::new();
+    let (_program, mut link, borya, phrase, me) = newcomer(&home).await;
+    assert_eq!(swear(&mut link, Deed::Leave, &phrase).await, None);
+    until(&mut link, |group| group.standing == Standing::Out).await;
+    let is_there = async || {
+        let people = borya.people().await.unwrap();
+        people.iter().any(|person| person.user == me)
+    };
+    while is_there().await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    order(&link, Command::StartOver);
+    assert_eq!(
+        outside(&mut link).await,
+        (None, false),
+        "nothing to go back to"
+    );
+    create(&link);
+    let new = group(&mut link).await;
+    assert!(new.me != me && new.standing == Standing::Member);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_off_computer_comes_back_with_words() {
+    let home = Home::new();
+    let (_program, mut link, borya, phrase, me) = newcomer(&home).await;
+    assert_eq!(
+        swear(&mut link, Deed::CutOffThisComputer, &phrase).await,
+        None
+    );
+    until(&mut link, |group| group.standing == Standing::CutOff).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let link_to_us = borya.device_link().await.unwrap();
+    order(
+        &link,
+        Command::Recover {
+            phrase,
+            link: link_to_us,
+        },
+    );
+    let back = until(&mut link, |group| group.standing == Standing::Member).await;
+    assert_eq!(back.me, me);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unwelcome_can_come_in_again() {
+    let home = Home::new();
+    let (_program, mut link, borya, _) = two_friends(&home).await;
+    let me = borya.people().await.unwrap();
+    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
+    borya.remove(me).await.unwrap();
+    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    order(&link, Command::StartOver);
+    assert_eq!(outside(&mut link).await, (None, true));
+
+    // One can think again.
+    order(&link, Command::GoBack);
+    assert_eq!(group(&mut link).await.me, me);
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let (bad, name) = ("aravan://join/???".into(), "Аня".into());
+    order(&link, Command::Join { link: bad, name });
+    let (trouble, has_group) = outside(&mut link).await;
+    assert!(trouble.unwrap().contains("Ссылка") && has_group);
+
+    let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
+    order(&link, Command::Join { link: invite, name });
+    let back = until(&mut link, |group| group.standing == Standing::Member).await;
+    assert!(back.me == me && back.people.len() == 2);
+}
+
+/// They are still a member in their own history.
+#[tokio::test(flavor = "multi_thread")]
+async fn unwelcome_can_found_a_group() {
+    let home = Home::new();
+    let (_program, mut link, borya, _) = two_friends(&home).await;
+    let me = borya.people().await.unwrap();
+    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
+    borya.remove(me).await.unwrap();
+    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    create(&link);
+    let new = group(&mut link).await;
+    assert!(new.me != me && new.people.len() == 1);
 }

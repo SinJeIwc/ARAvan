@@ -112,6 +112,8 @@ impl Engine {
             state: State::Outside(None),
             events: None,
             entering: JoinSet::new(),
+            has_group: false,
+            unwelcome: false,
             seen: None,
             show: None,
             words_wait: false,
@@ -183,6 +185,10 @@ struct Worker {
     state: State,
     events: Option<broadcast::Receiver<CoreEvent>>,
     entering: JoinSet<Result<Core, CoreError>>,
+    /// The person has gone to the first screen, and their group is still here.
+    has_group: bool,
+    /// Friends refuse to talk to this computer.
+    unwelcome: bool,
     /// The channel that is before the eyes of the person.
     seen: Option<ChannelId>,
     /// The channel to open as soon as there is a window.
@@ -288,7 +294,10 @@ impl Worker {
                 Next::Entered(result) => {
                     match *result {
                         Ok(core) => self.enter(core).await,
-                        Err(e) => self.state = State::Outside(Some(explain(&e))),
+                        Err(e) => {
+                            self.state = State::Outside(Some(explain(&e)));
+                            self.look_for_a_group();
+                        }
                     }
                     self.tell_everything().await;
                 }
@@ -320,6 +329,7 @@ impl Worker {
         self.unread = unread(&core).await.unwrap_or_default();
         // The history is ours, so there is no other program that needs it.
         self.porter.clean();
+        (self.has_group, self.unwelcome) = (false, false);
         self.state = State::Inside(Arc::new(core));
     }
 
@@ -369,6 +379,7 @@ impl Worker {
             }
             State::Outside(trouble) => self.tell(Update::Outside {
                 trouble: trouble.clone(),
+                has_group: self.has_group,
             }),
             State::Entering => self.tell(Update::Busy),
             State::Broken(why) => self.tell(Update::Broken(why.clone())),
@@ -475,7 +486,7 @@ impl Worker {
             rooms,
             people,
             gone: household::gone(core).await?,
-            standing: household::standing(core).await?,
+            standing: self.standing(core).await?,
         })
     }
 
@@ -650,7 +661,16 @@ impl Worker {
                 self.tell_invites(&core).await?;
             }
             Command::AskDecisions(by) => self.tell_decisions(&core, by).await?,
-            Command::Disown { by, decision } => self.disown(&core, by, decision).await?,
+            Command::Disown { by, decision } => {
+                household::disown(&core, by, decision, None).await?;
+            }
+            Command::Swear { deed, words } => self.swear(&core, deed, &words).await,
+            Command::StartOver => {
+                drop(core);
+                self.start_over().await;
+            }
+            // Nobody has left.
+            Command::GoBack => {}
             Command::Ask(question) => {
                 let answer = match question {
                     Question::Invite => core.invite().await?,
@@ -674,14 +694,28 @@ impl Worker {
             return;
         }
         let config = copy(&self.config);
+        // The person has decided to go on without the group that is here.
+        let instead = self.has_group;
         match command {
             Command::Create { group, name } => {
-                let create = async move { Core::create(config, &group, &name).await };
-                self.entering.spawn(create);
+                self.entering.spawn(async move {
+                    match instead {
+                        true => Core::create_instead(config, &group, &name).await,
+                        false => Core::create(config, &group, &name).await,
+                    }
+                });
             }
             Command::Join { link, name } => {
-                let join = async move { Core::join(config, &link, &name).await };
-                self.entering.spawn(join);
+                self.entering.spawn(async move {
+                    match instead {
+                        true => Core::join_instead(config, &link, &name).await,
+                        false => Core::join(config, &link, &name).await,
+                    }
+                });
+            }
+            Command::GoBack => {
+                let open = async move { Core::open(config).await?.ok_or(CoreError::Unknown) };
+                self.entering.spawn(open);
             }
             Command::Recover { phrase, link } => {
                 let recover = async move { Core::recover(config, &phrase, &link).await };
@@ -710,7 +744,15 @@ impl Worker {
                 Ok(CoreEvent::Message(id)) => remember(&mut said, id, true),
                 Ok(CoreEvent::MessageChanged(id)) => remember(&mut said, id, false),
                 Ok(CoreEvent::GroupChanged) => everything = true,
-                Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
+                Ok(CoreEvent::PeerConnected(_)) => {
+                    self.unwelcome = false;
+                    people = true;
+                }
+                Ok(CoreEvent::PeerDisconnected(_)) => people = true,
+                Ok(CoreEvent::NotWelcome(_)) => {
+                    self.refused(&core).await;
+                    people = true;
+                }
                 Ok(CoreEvent::Presence) => presence = true,
                 Ok(CoreEvent::Viewers) => viewers = true,
                 Ok(CoreEvent::File(file)) => {

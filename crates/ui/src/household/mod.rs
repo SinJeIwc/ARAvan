@@ -1,24 +1,28 @@
 //! The panel where the group is looked after: who is in it, what they may do,
 //! and who can still come in.
 
+mod oath;
 mod people;
+mod safety;
 
 use aravan_protocol::UserId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Subscription, Window, div,
+    KeyDownEvent, Point, ScrollHandle, Subscription, Window, div,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::oath::Oath;
 use crate::faces::Faces;
 use crate::guise::Layer;
 use crate::link::{Command, Decision, Group, Invite, Question, Update};
 use crate::look::{dp, gives_way};
+use crate::tune::controls::Choice;
 use crate::words::household as say;
 
 pub enum Event {
@@ -28,18 +32,29 @@ pub enum Event {
     Invite,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    People,
+    Safety,
+}
+
 pub struct Household {
     commands: UnboundedSender<Command>,
     faces: Entity<Faces>,
     group: Group,
     /// It is before the eyes.
     is_open: bool,
+    tab: Tab,
     /// Of whom more is told than of the others.
     card: Option<UserId>,
     /// What they have decided, if that was asked. `None` until the program has
     /// told.
     decisions: Option<Option<Vec<Decision>>>,
+    /// What was decided in our name on other computers.
+    own: Vec<Decision>,
     invites: Vec<Invite>,
+    oath: Option<Entity<Oath>>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     _watching: Subscription,
 }
@@ -65,9 +80,13 @@ impl Household {
             faces,
             group,
             is_open: false,
+            tab: Tab::People,
             card: None,
             decisions: None,
+            own: vec![],
             invites: vec![],
+            oath: None,
+            scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _watching: watching,
         }
@@ -94,11 +113,25 @@ impl Household {
 
     /// What may have changed since the last time.
     fn ask(&self) {
-        if self.am_admin() {
-            self.send(Command::AskInvites);
+        match self.tab {
+            Tab::People => {
+                if self.am_admin() {
+                    self.send(Command::AskInvites);
+                }
+                if let (Some(whose), Some(_)) = (self.card, &self.decisions) {
+                    self.send(Command::AskDecisions(whose));
+                }
+            }
+            Tab::Safety => self.send(Command::AskDecisions(self.group.me)),
         }
-        if let (Some(whose), Some(_)) = (self.card, &self.decisions) {
-            self.send(Command::AskDecisions(whose));
+    }
+
+    fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.scroll.set_offset(Point::default());
+            self.ask();
+            cx.notify();
         }
     }
 
@@ -115,14 +148,24 @@ impl Household {
         cx.notify();
     }
 
-    pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
+    pub fn hear(&mut self, update: &Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Invites(invites) => self.invites.clone_from(invites),
+            Update::Decisions { by, decisions } if *by == self.group.me => {
+                self.own.clone_from(decisions);
+            }
             Update::Decisions { by, decisions }
                 if self.card == Some(*by) && self.decisions.is_some() =>
             {
                 self.decisions = Some(Some(decisions.clone()));
             }
+            Update::Sworn { trouble } => match (trouble, &self.oath) {
+                (Some(trouble), Some(oath)) => {
+                    oath.update(cx, |oath, cx| oath.stop(trouble.clone(), cx));
+                }
+                (None, Some(_)) => window.close_dialog(cx),
+                (_, None) => {}
+            },
             // There is one more now.
             Update::Secret(Question::Invite, _) if self.is_open => self.ask(),
             _ => return,
@@ -132,6 +175,9 @@ impl Household {
 
     /// More about this friend.
     pub fn look_at(&mut self, whom: Option<UserId>, cx: &mut Context<Self>) {
+        if whom.is_some() {
+            self.show(Tab::People, cx);
+        }
         if self.card != whom {
             (self.card, self.decisions) = (whom, None);
             cx.notify();
@@ -166,7 +212,25 @@ impl Household {
 impl Render for Household {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.faces.read(cx).finery().begin(Layer::Panel, true);
-        let content = self.people(window, cx);
+        let this = cx.weak_entity();
+        let tabs = Choice::new(
+            "tab",
+            say::TITLE,
+            self.tab,
+            [Tab::People, Tab::Safety],
+            |tab| match tab {
+                Tab::People => say::PEOPLE,
+                Tab::Safety => say::SAFETY,
+            },
+            move |tab, _, cx| {
+                let _ = this.update(cx, |household, cx| household.show(tab, cx));
+            },
+        );
+        let tabs = tabs.segments(window, cx);
+        let (tab, content) = match self.tab {
+            Tab::People => ("people", self.people(window, cx)),
+            Tab::Safety => ("safety", self.safety(cx)),
+        };
         let theme = cx.theme();
         v_flex()
             .id("household-panel")
@@ -183,14 +247,16 @@ impl Render for Household {
                 }
             }))
             .child(self.header(cx))
+            .child(div().flex_none().px(dp(20.)).pb(dp(4.)).child(tabs))
             .child(
                 v_flex()
-                    .id("people")
+                    .id(tab)
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .px(dp(20.))
-                    .pt(dp(8.))
+                    .pt(dp(14.))
                     .pb(dp(24.))
                     .children(content),
             )

@@ -81,7 +81,8 @@ impl GroupScreen {
     }
 
     fn react(&mut self, message: EventId, emoji: &str, cx: &mut Context<Self>) {
-        let Some(found) = self.feed.get(message) else {
+        let found = self.feed.get(message).filter(|_| self.may_write());
+        let Some(found) = found else {
             return;
         };
         let mut reactions = found.reactions.iter();

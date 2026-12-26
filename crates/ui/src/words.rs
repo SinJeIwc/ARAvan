@@ -35,6 +35,7 @@ pub mod welcome {
     pub const DO_JOIN: &str = "Войти";
     pub const DO_RECOVER: &str = "Вернуться";
     pub const SEARCHING: &str = "Ищу, кто сейчас в сети…";
+    pub const GO_BACK: &str = "Назад к группе";
 }
 
 /// About the 24 words.
@@ -556,7 +557,53 @@ pub mod household {
         }
     }
 
-    pub const ABOUT_ONESELF: &str = "Решить о себе можно только с 24 словами.";
+    pub const PEOPLE: &str = "Люди";
+    pub const SAFETY: &str = "Защита";
+
+    pub const STOLEN: &str = "Компьютер украли или он потерялся";
+    pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Вернуться по 24 словам» и введи свои \
+                                    слова. Старый сразу отключится от группы, а переписка \
+                                    приедет от друзей.";
+    pub const INFECTED: &str = "Здесь завёлся вирус";
+    pub const INFECTED_ABOUT: &str = "Не вводи слова на этом компьютере, вирус их подсмотрит. \
+                                      Вернись по ним с чистого, и этот отключится сам. Пока \
+                                      чистого нет, попроси админа приостановить тебя.";
+    pub const OWN_DECISIONS: &str = "Решения с других твоих компьютеров";
+    pub const OWN_DECISIONS_ABOUT: &str = "Если чего-то ты не решал, отмени самое первое такое.";
+
+    pub const ONESELF: &str = "Для этого понадобятся 24 слова";
+    pub const STEP_DOWN: &str = "Перестать быть админом";
+    pub const STEP_DOWN_ABOUT: &str = "Вернуть права сможет другой админ";
+    pub const CUT_OFF: &str = "Отключить этот компьютер";
+    pub const CUT_OFF_ABOUT: &str = "Если больше им не пользуешься";
+    pub const LEAVE: &str = "Уйти из группы";
+    pub const LEAVE_ABOUT: &str = "Вернуться можно по новой ссылке";
+
+    pub const STEP_DOWN_DETAILS: &str = "Звать друзей и решать о них ты больше не сможешь. Вернуть \
+                                         права сможет только другой админ.";
+    pub const CUT_OFF_DETAILS: &str = "Писать и говорить отсюда больше не получится. Вернуться \
+                                       можно по 24 словам, с этого компьютера или с другого.";
+    pub const LEAVE_DETAILS: &str = "Твои сообщения останутся у друзей, а новых ты не увидишь. \
+                                     Вернуться можно по новой ссылке.";
+    pub const DISOWN_OWN_ABOUT: &str = "Пропадёт и всё, что потом написано с того компьютера, а \
+                                        сам он отключится от группы.";
+    pub const DO_STEP_DOWN: &str = "Отказаться от прав";
+    pub const DO_CUT_OFF: &str = "Отключить";
+    pub const DO_LEAVE: &str = "Уйти";
+    pub const WORDS: &str = "Твои 24 слова";
+    pub const WORDS_EXAMPLE: &str = "24 слова через пробел";
+
+    pub const SUSPENDED: &str =
+        "Админ приостановил тебя. Читать можно, а писать и говорить пока нет.";
+    pub const IS_CUT_OFF: &str = "Этот компьютер отключён от группы. Вернуться можно по 24 словам.";
+    pub const IS_OUT: &str = "Тебя больше нет в группе. Вернуться можно по новой ссылке.";
+    pub const UNWELCOME: &str = "Друзья не принимают соединение: похоже, тебя убрали из \
+                                 группы или отключили этот компьютер. Вернуться можно по новой \
+                                 ссылке или по 24 словам.";
+    pub const COME_BACK: &str = "Вернуться";
+    pub const START_OVER: &str = "Начать заново";
+
+    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Защита».";
     pub const IS_SENIOR: &str =
         "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
 

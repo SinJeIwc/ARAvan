@@ -6,8 +6,8 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, PathBuilder, Pixels,
-    SharedString, SpringConfig, Window, canvas, div, point, px, white,
+    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, PathBuilder, Pixels, SharedString,
+    SpringConfig, Window, canvas, div, point, px, white,
 };
 
 use super::{Moment, RoomView, Tile, id};
@@ -256,6 +256,8 @@ impl RoomView {
         Button::new(id)
             .active(gives_way)
             .custom(paint)
+            // The kit would only tint it.
+            .bg(back)
             .accessibility_label(label)
             .rounded(cx.theme().radius + px(2.))
             .child(
@@ -398,28 +400,25 @@ fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_
 
 /// The face moves with the voice, and the voice is seen around it.
 fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Div {
-    let halo = |width: f32, dense: f32| BoxShadow {
-        color: white().opacity(dense),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(width * loudness * points / 64.),
-        inset: false,
+    let voice = if lively { loudness } else { 0. };
+    let up = 7. * voice * points / 64.;
+    let circle = |more: f32| {
+        let aside = dp(-more);
+        let circle = div().absolute().left(aside).top(dp(-more - up));
+        circle.size(dp(points + 2. * more)).rounded_full()
     };
-    let (up, more) = match lively {
-        true => (7. * loudness * points / 64., 0.045 * points * loudness),
-        false => (0., 0.),
+    let halo = |width: f32, dense: f32| {
+        let width = width * voice * points / 64.;
+        circle(width).bg(white().opacity(dense))
     };
-    let halo = (loudness > 0.01 && lively).then(|| vec![halo(30., 0.1), halo(15., 0.2)]);
-    div().relative().flex_none().size(dp(points)).child(
-        div()
-            .absolute()
-            .left(dp(-more))
-            .top(dp(-more - up))
-            .size(dp(points + 2. * more))
-            .rounded_full()
-            .when_some(halo, |face, halo| face.shadow(halo))
-            .child(face),
-    )
+    div()
+        .relative()
+        .flex_none()
+        .size(dp(points))
+        .when(voice > 0.01, |place| {
+            place.child(halo(30., 0.1)).child(halo(15., 0.2))
+        })
+        .child(circle(0.045 * points * voice).child(face))
 }
 
 /// Why nobody hears them.
@@ -443,10 +442,11 @@ fn ground(colour: Hsla, round: Pixels) -> impl IntoElement {
         let mut path = PathBuilder::fill();
         path.move_to(at(px(0.), height * 0.7));
         path.curve_to(at(width, height * 0.7), at(width / 2., height * 0.52));
+        let corner = point(round, round);
         path.line_to(at(width, height - round));
-        path.curve_to(at(width - round, height), at(width, height));
+        path.arc_to(corner, px(0.), false, true, at(width - round, height));
         path.line_to(at(round, height));
-        path.curve_to(at(px(0.), height - round), at(px(0.), height));
+        path.arc_to(corner, px(0.), false, true, at(px(0.), height - round));
         path.close();
         if let Ok(path) = path.build() {
             window.paint_path(path, colour);

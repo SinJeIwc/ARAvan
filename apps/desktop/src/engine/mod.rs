@@ -306,7 +306,7 @@ impl Worker {
                         Ok(core) => self.enter(core).await,
                         Err(e) => {
                             self.state = State::Outside(Some(explain(&e)));
-                            self.look_for_a_group();
+                            self.look_for_a_group().await;
                         }
                     }
                     self.tell_everything().await;

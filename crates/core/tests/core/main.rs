@@ -721,7 +721,7 @@ async fn removed_person_can_go_to_another_group() {
     vasya.cancel_invite(cancelled).await.unwrap();
     let refused = Core::join_instead(at_borya.config(&[&vasya]), &link, "Боря").await;
     assert!(matches!(refused, Err(CoreError::Join(_))));
-    assert!(Core::has_group(&at_borya.config(&[])).unwrap());
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
     let borya = at_borya.open(&[]).await;
     assert_eq!(borya.group_name().await.unwrap(), "Друзья");
     borya.stop().await;
@@ -736,13 +736,131 @@ async fn removed_person_can_go_to_another_group() {
 async fn removed_person_can_found_a_group() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
     let config = || at_borya.config(&[]);
-    assert!(!Core::has_group(&config()).unwrap());
+    assert!(!Core::has_group(&config()).await.unwrap());
     let anya = at_anya.create().await;
     at_borya.join(&anya, "Боря").await.stop().await;
     let refused = Core::create(config(), "Другие", "Боря").await;
     assert!(matches!(refused, Err(CoreError::AlreadyInGroup)));
     let borya = Core::create_instead(config(), "Другие", "Боря").await;
     assert_eq!(borya.unwrap().group_name().await.unwrap(), "Другие");
+}
+
+/// A program that ends in the middle of `work`.
+async fn dies_during<F: Future>(work: impl FnOnce() -> F + Send + 'static) {
+    let life = move || {
+        let program = tokio::runtime::Runtime::new().unwrap();
+        let work = async { tokio::time::timeout(Duration::from_millis(700), work()).await };
+        assert!(program.block_on(work).is_err(), "it has come to an end");
+    };
+    tokio::task::spawn_blocking(life).await.unwrap();
+}
+
+/// Borya has a group with a message and a file in it.
+async fn borya_in_a_group(at_borya: &Home) -> UserId {
+    let at_anya = Home::new();
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&borya, "привет").await;
+    let user = borya.user();
+    borya.stop().await;
+    let files = at_borya.dir.path().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("mark"), "here").unwrap();
+    user
+}
+
+async fn still_has_it(at_borya: &Home, user: UserId) {
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    assert_eq!(borya.user(), user);
+    assert_eq!(texts(&borya).await, ["привет"]);
+    assert!(borya.phrase().unwrap().is_some());
+    borya.stop().await;
+    let mark = std::fs::read(at_borya.dir.path().join("files/mark"));
+    assert_eq!(mark.unwrap(), b"here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn way_to_another_group_may_be_cut_short() {
+    let at_borya = Home::new();
+    let user = borya_in_a_group(&at_borya).await;
+    for _ in 0..2 {
+        let config = at_borya.config(&[]);
+        dies_during(async || Core::join_instead(config, &dead_link(), "Боря").await).await;
+        still_has_it(&at_borya, user).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn impossible_group_does_not_cost_the_old_one() {
+    let at_borya = Home::new();
+    let user = borya_in_a_group(&at_borya).await;
+    let long = "ы".repeat(65);
+    for (group, name) in [(&*long, "Боря"), ("Другие", &*long)] {
+        let refused = Core::create_instead(at_borya.config(&[]), group, name).await;
+        assert!(refused.is_err());
+        still_has_it(&at_borya, user).await;
+        // The same with a computer that has no group at all.
+        let new = Home::new();
+        let refused = Core::create(new.config(&[]), group, name).await;
+        assert!(refused.is_err());
+        assert!(Core::open(new.config(&[])).await.unwrap().is_none());
+        new.create().await;
+    }
+}
+
+/// The system may refuse to keep the keys at any moment.
+struct Moody {
+    keys: Arc<MemoryKeyStore>,
+    /// So many times it still does.
+    patience: AtomicU64,
+}
+
+impl KeyStore for Moody {
+    fn load(&self) -> Result<Option<Vec<u8>>, IdentityError> {
+        self.keys.load()
+    }
+
+    fn save(&self, record: &[u8]) -> Result<(), IdentityError> {
+        if self.patience.load(SeqCst) == 0 {
+            return Err(IdentityError::Unavailable("not now".into()));
+        }
+        self.patience.fetch_sub(1, SeqCst);
+        self.keys.save(record)
+    }
+
+    fn delete(&self) -> Result<(), IdentityError> {
+        self.keys.delete()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_come_in_stays_in() {
+    let (at_vasya, at_borya) = (Home::new(), Home::new());
+    borya_in_a_group(&at_borya).await;
+    let vasya = Core::create(at_vasya.config(&[]), "Другие", "Вася");
+    let vasya = vasya.await.unwrap();
+    let link = vasya.invite().await.unwrap();
+    let moody = |patience| Config {
+        keys: Arc::new(Moody {
+            keys: at_borya.keys.clone(),
+            patience: AtomicU64::new(patience),
+        }),
+        ..at_borya.config(&[&vasya])
+    };
+    // Not even the first step is possible.
+    let refused = Core::join_instead(moody(0), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::Identity(_))));
+    assert_eq!(vasya.people().await.unwrap().len(), 1);
+    // The last step fails, but the friends know the new device already.
+    let borya = Core::join_instead(moody(1), &link, "Боря").await.unwrap();
+    let (user, words) = (borya.user(), phrase(&borya));
+    borya.stop().await;
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
+    let borya = at_borya.open(&[&vasya]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Другие");
+    assert_eq!((borya.user(), phrase(&borya)), (user, words));
 }
 
 /// That puts an end to what may still come from them.

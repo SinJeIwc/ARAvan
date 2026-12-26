@@ -64,10 +64,21 @@ pub struct Keys {
     pub user: Option<UserKey>,
 }
 
+/// What there was before the keys that a person has now. They need it if they
+/// do not reach the group that they are on their way to.
+pub struct Left {
+    /// Of the history that belongs to it.
+    pub number: u32,
+    pub record: Vec<u8>,
+}
+
 /// The record is written whole, so a power loss cannot leave half of it:
 /// version, device seed, group, user, signature of the certificate, and the
 /// user seed if it is still here.
 const RECORD_VERSION: u8 = 2;
+/// The number of the old history, the length of the new record, that record,
+/// and the old one.
+const LEAVING_VERSION: u8 = 3;
 /// Of protocol 2. The history of that group cannot be read any more either.
 const OUTDATED_VERSION: u8 = 1;
 
@@ -96,6 +107,10 @@ impl Keys {
         let Some(record) = store.load()? else {
             return Ok(None);
         };
+        let record = match leaving(&record)? {
+            Some((new, _)) => new,
+            None => &record,
+        };
         match record.split_first() {
             Some((&RECORD_VERSION, rest)) => {
                 Keys::read(rest).map(Some).ok_or(IdentityError::Damaged)
@@ -106,6 +121,27 @@ impl Keys {
     }
 
     pub fn save(&self, store: &dyn KeyStore) -> Result<(), IdentityError> {
+        self.save_leaving(store, None)
+    }
+
+    pub fn save_leaving(
+        &self,
+        store: &dyn KeyStore,
+        left: Option<&Left>,
+    ) -> Result<(), IdentityError> {
+        let new = self.record();
+        let Some(left) = left else {
+            return store.save(&new);
+        };
+        let mut record = vec![LEAVING_VERSION];
+        record.extend(left.number.to_le_bytes());
+        record.push(new.len() as u8);
+        record.extend(new);
+        record.extend(&left.record);
+        store.save(&record)
+    }
+
+    fn record(&self) -> Vec<u8> {
         let Identity { device, cert } = &self.identity;
         let mut record = vec![RECORD_VERSION];
         record.extend(device.seed());
@@ -113,7 +149,7 @@ impl Keys {
         record.extend(cert.user.0);
         record.extend(cert.sig.to_bytes());
         record.extend(self.user.iter().flat_map(UserKey::seed));
-        store.save(&record)
+        record
     }
 
     fn read(record: &[u8]) -> Option<Keys> {
@@ -136,6 +172,34 @@ impl Keys {
         let identity = Identity { device, cert };
         is_right.then_some(Keys { identity, user })
     }
+}
+
+impl Left {
+    /// `None` if the person is not on their way.
+    pub fn load(store: &dyn KeyStore) -> Result<Option<Left>, IdentityError> {
+        let Some(record) = store.load()? else {
+            return Ok(None);
+        };
+        Ok(leaving(&record)?.map(|(_, left)| left))
+    }
+}
+
+/// The new record and what was there before it.
+fn leaving(record: &[u8]) -> Result<Option<(&[u8], Left)>, IdentityError> {
+    let Some((&LEAVING_VERSION, rest)) = record.split_first() else {
+        return Ok(None);
+    };
+    let read = || {
+        let (number, rest) = rest.split_first_chunk()?;
+        let (&length, rest) = rest.split_first()?;
+        let (new, record) = rest.split_at_checked(length.into())?;
+        let left = Left {
+            number: u32::from_le_bytes(*number),
+            record: record.into(),
+        };
+        Some((new, left))
+    };
+    read().map(Some).ok_or(IdentityError::Damaged)
 }
 
 /// A group that is about to appear. Its id is made of its founder, so the two
@@ -278,6 +342,32 @@ mod tests {
     }
 
     #[test]
+    fn whoever_is_on_their_way_has_both_keys() {
+        let store = MemoryKeyStore::default();
+        let (old, new) = (Keys::of_newcomer(GROUP).unwrap(), GroupId([8; 32]));
+        let new = Keys::of_newcomer(new).unwrap();
+        old.save(&store).unwrap();
+        assert!(Left::load(&store).unwrap().is_none());
+        let record = store.load().unwrap().unwrap();
+        let left = Left { number: 7, record };
+        new.save_leaving(&store, Some(&left)).unwrap();
+        assert_eq!(ids(&Keys::load(&store).unwrap().unwrap()), ids(&new));
+        let both = store.load().unwrap().unwrap();
+        // Credential Manager does not take more.
+        assert!(both.len() < 2560);
+
+        let left = Left::load(&store).unwrap().unwrap();
+        assert_eq!(left.number, 7);
+        store.save(&left.record).unwrap();
+        assert_eq!(ids(&Keys::load(&store).unwrap().unwrap()), ids(&old));
+
+        for length in 1..6 + 193 {
+            store.save(&both[..length]).unwrap();
+            assert!(Keys::load(&store).is_err(), "{length}");
+        }
+    }
+
+    #[test]
     fn founder_is_a_part_of_the_group_id() {
         let founding = Founding::new(5).unwrap();
         let (user, device, group) = ids(&founding.keys);
@@ -291,7 +381,7 @@ mod tests {
         let store = MemoryKeyStore::default();
         Keys::of_newcomer(GROUP).unwrap().save(&store).unwrap();
         let good = store.load().unwrap().unwrap();
-        let mut records = vec![vec![], vec![1; 64], vec![9; 65], vec![2; 193]];
+        let mut records = vec![vec![], vec![1; 64], vec![9; 65], vec![2; 193], vec![3; 193]];
         records.extend((0..good.len()).map(|n| good[..n].to_vec()));
         // Without the key of the person the record is as good as before.
         records.retain(|record| record.len() != 161);

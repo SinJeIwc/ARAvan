@@ -50,13 +50,13 @@ impl Worker {
         self.leave().await;
         self.words_wait = false;
         self.typing = vec![];
-        self.look_for_a_group();
+        self.look_for_a_group().await;
         self.tell_everything().await;
     }
 
     /// There may be one, although the person is not in it now.
-    pub(super) fn look_for_a_group(&mut self) {
-        self.has_group = Core::has_group(&self.config).unwrap_or(false);
+    pub(super) async fn look_for_a_group(&mut self) {
+        self.has_group = Core::has_group(&self.config).await.unwrap_or(false);
     }
 
     /// Nobody tells the person that they were removed. But if all who are here

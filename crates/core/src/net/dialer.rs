@@ -19,6 +19,8 @@ struct Attempt {
     failed: usize,
     next: Instant,
     dialing: bool,
+    /// Since the last time that we talked, and it is known already.
+    refused: bool,
 }
 
 /// Dials every device of the group that we are not talking to. The longer it
@@ -46,6 +48,7 @@ pub(crate) async fn keep_connected(node: Arc<Node>) {
                 failed: 0,
                 next: now,
                 dialing: false,
+                refused: false,
             });
             if attempt.dialing || connected.contains(&device) {
                 continue;
@@ -73,7 +76,9 @@ pub(crate) async fn keep_connected(node: Arc<Node>) {
                             attempt.failed + 1
                         }
                     };
-                    if result == Err(SessionEnd::NotWelcome) && attempt.failed == 1 {
+                    if result == Err(SessionEnd::NotWelcome)
+                        && !std::mem::replace(&mut attempt.refused, true)
+                    {
                         node.hub.emit(CoreEvent::NotWelcome(device));
                     }
                     attempt.next = Instant::now() + pause(&node, attempt.failed);
@@ -82,6 +87,7 @@ pub(crate) async fn keep_connected(node: Arc<Node>) {
                 event = events.recv() => match event {
                     Ok(CoreEvent::PeerDisconnected(device)) => {
                         if let Some(attempt) = attempts.get_mut(&device) {
+                            attempt.refused = false;
                             attempt.failed = 0;
                             attempt.next = Instant::now() + pause(&node, 0);
                         }

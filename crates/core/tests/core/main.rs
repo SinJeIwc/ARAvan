@@ -779,6 +779,31 @@ async fn removed_person_is_told() {
         .expect("not told");
 }
 
+/// Most of the time nobody is there when a program starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_is_told_after_a_silence() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let (user, anyas) = (borya.user(), anya.node().device());
+    borya.stop().await;
+    anya.remove(user).await.unwrap();
+    let mut config = at_borya.config(&[]);
+    config.net.patience = Duration::from_millis(100);
+    let borya = Core::open(config).await.unwrap().unwrap();
+    let mut events = borya.subscribe();
+    // A few dials end in silence.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    borya.node().add_addr(anya.node().addr());
+    let told = async { while events.recv().await.unwrap() != CoreEvent::NotWelcome(anyas) {} };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    assert!(told.is_ok(), "not told");
+    // Once is enough.
+    let again = async { while events.recv().await.unwrap() != CoreEvent::NotWelcome(anyas) {} };
+    let again = tokio::time::timeout(Duration::from_secs(1), again).await;
+    assert!(again.is_err(), "told twice");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn admin_actions_work() {
     let (at_anya, at_borya) = (Home::new(), Home::new());

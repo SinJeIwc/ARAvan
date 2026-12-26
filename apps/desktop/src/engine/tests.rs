@@ -1,14 +1,16 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
-use aravan_core::sound::NoSound;
+use aravan_core::sound::{NoSound, Sound};
 use aravan_protocol::OrderKey;
 use aravan_ui::link::File;
 use aravan_ui::look::{Sheet, Taste};
 use tokio::time::timeout;
 
+use crate::fingers::Fingers;
 use crate::taste;
 
 use super::*;
@@ -54,6 +56,34 @@ impl Home {
     }
 }
 
+/// Presses keys that are not there.
+#[derive(Default)]
+struct Hand {
+    keys: Mutex<HashSet<u8>>,
+    /// Like on a system that does not tell about keys.
+    is_hidden: bool,
+}
+
+impl Fingers for Hand {
+    fn can_look(&self) -> bool {
+        !self.is_hidden
+    }
+
+    fn is_down(&self, key: u8) -> bool {
+        self.keys.lock().unwrap().contains(&key)
+    }
+}
+
+impl Hand {
+    fn press(&self, key: u8) {
+        self.keys.lock().unwrap().insert(key);
+    }
+
+    fn release(&self, key: u8) {
+        self.keys.lock().unwrap().remove(&key);
+    }
+}
+
 struct Program {
     engine: Engine,
     notices: UnboundedReceiver<Notice>,
@@ -61,14 +91,18 @@ struct Program {
 }
 
 fn start(home: &Home, known: &[&Core]) -> Program {
+    start_with(home.config(known), home, Arc::new(Hand::default()))
+}
+
+fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
     let (notice, notices) = mpsc::unbounded_channel();
     let (errand, errands) = mpsc::unbounded_channel();
     let reports = Reports {
         notices: notice,
         errands: errand,
     };
-    let (config, downloads) = (home.config(known), home.downloads());
-    let engine = Engine::start(config, Autostart::none(), downloads, reports).unwrap();
+    let (autostart, downloads) = (Autostart::none(), home.downloads());
+    let engine = Engine::start(config, autostart, hand, downloads, reports).unwrap();
     Program {
         engine,
         notices,
@@ -153,13 +187,27 @@ fn create(link: &Link) {
 
 /// Borya has a group and Anya's program has joined it.
 async fn two_friends(anya: &Home) -> (Program, Link, Core, ChannelId) {
+    friends_with(anya, Arc::new(NoSound), Arc::default()).await
+}
+
+/// Both hear with this sound, and Anya has this hand.
+async fn friends_with(
+    anya: &Home,
+    sound: Arc<dyn Sound>,
+    hand: Arc<Hand>,
+) -> (Program, Link, Core, ChannelId) {
     let home = Home::new();
-    let borya = Core::create(home.config(&[]), "Наши", "Боря")
+    let with_sound = |config| Config {
+        sound: sound.clone(),
+        ..config
+    };
+    let borya = Core::create(with_sound(home.config(&[])), "Наши", "Боря")
         .await
         .unwrap();
     // The folder has to live as long as the test.
     std::mem::forget(home);
-    let program = start(anya, &[&borya]);
+    let config = with_sound(anya.config(&[&borya]));
+    let program = start_with(config, anya, hand);
     let mut link = program.engine.attach();
     let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
     order(&link, Command::Join { link: invite, name });

@@ -42,7 +42,7 @@ fn write(folder: &Path, taste: &Taste) -> io::Result<()> {
 
 /// Whatever happens in the middle, the file is whole: the old one or the new
 /// one.
-fn replace(file: &Path, with: &[u8]) -> io::Result<()> {
+pub fn replace(file: &Path, with: &[u8]) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }

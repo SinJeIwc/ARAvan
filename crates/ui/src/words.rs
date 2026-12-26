@@ -105,6 +105,11 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+pub mod sound {
+    pub const KEY_NOT_KEPT: &str = "Не получается запомнить кнопку разговора. До выхода из \
+                                    программы она будет работать.";
+}
+
 pub mod search {
     pub const TITLE: &str = "Поиск";
     pub const FIND: &str = match cfg!(target_os = "macos") {

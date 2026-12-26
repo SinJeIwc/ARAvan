@@ -26,6 +26,10 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 # Without the default features the tray on Linux does not need GTK.
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
+[target.'cfg(windows)'.dependencies]
+# Asks whether the key to talk is down while a game is in front.
+winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+
 [build-dependencies]
 embed-resource = "3"
 

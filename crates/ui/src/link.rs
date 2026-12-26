@@ -113,6 +113,20 @@ pub enum Command {
         muted: bool,
         deaf: bool,
     },
+    /// How voices are taken and played. Answered with [`Update::Sound`].
+    Sound(Sound),
+    /// Answered with [`Update::Devices`].
+    AskDevices,
+    /// The next key that is pressed becomes the key to talk; `false` keeps the
+    /// one before.
+    ChooseKey(bool),
+    /// The button to talk in the window is held.
+    Talk(bool),
+    /// 1 is as loud as they speak.
+    Volume {
+        friend: UserId,
+        volume: f32,
+    },
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
     /// Answered with [`Update::Secret`].
@@ -191,6 +205,16 @@ pub enum Update {
         first: bool,
     },
     Voice(Voice),
+    /// How loud everyone in our room speaks, from 0 to 1. Comes many times in a
+    /// second, but only while something changes.
+    Loud(Vec<(DeviceId, f32)>),
+    Sound {
+        chosen: Sound,
+        key: TalkKey,
+    },
+    Devices(Devices),
+    /// Only the friends who are played louder or quieter than they speak.
+    Volumes(HashMap<UserId, f32>),
     /// Who is writing and where, without the person themselves.
     Typing(Vec<(ChannelId, UserId)>),
     Message {
@@ -307,6 +331,38 @@ pub struct Seat {
 pub struct Shows {
     /// Together with what their computer plays.
     pub sound: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Sound {
+    /// Remove what the speakers play from the microphone.
+    pub echo: bool,
+    pub noise: bool,
+    /// Make a quiet voice louder.
+    pub gain: bool,
+    /// Better sound without any of the above.
+    pub music: bool,
+    /// The microphone works only while a key or the button is held.
+    pub hold_to_talk: bool,
+    /// `None` is the device that the system uses.
+    pub microphone: Option<String>,
+    pub speakers: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Devices {
+    pub microphones: Vec<String>,
+    pub speakers: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum TalkKey {
+    /// This system does not tell about keys pressed in other windows.
+    Impossible,
+    Unset,
+    /// The person is about to press it.
+    Waiting,
+    Named(String),
 }
 
 #[derive(Clone, PartialEq)]

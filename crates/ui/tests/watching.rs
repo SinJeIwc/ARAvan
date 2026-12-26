@@ -294,3 +294,53 @@ fn panel_lies_beside_the_screen_or_over_it(cx: &mut TestAppContext) {
         assert_eq!(desk.see("stage").unwrap().bounds(), alone);
     }
 }
+
+#[gpui_kit::test]
+fn button_does_not_cover_the_face(cx: &mut TestAppContext) {
+    let mut desk = open_show(cx);
+    let mut tiles = 0;
+    // The last one is narrow, so the room is a strip there.
+    let sizes = (480..=1000).step_by(40).map(|height| (1300, height));
+    for (width, height) in sizes.chain([(860, 640)]) {
+        desk.resize(width as f32, height as f32);
+        // Low tiles are rows, and there everything stands side by side.
+        let Some(face) = desk.see(id("face", device(BORYA).0)) else {
+            continue;
+        };
+        tiles += 1;
+        let (face, button) = (
+            face.bounds(),
+            desk.see(watch_button(BORYA)).unwrap().bounds(),
+        );
+        let middle = face.center();
+        let near = gpui_kit::point(
+            middle.x.clamp(button.left(), button.right()),
+            middle.y.clamp(button.top(), button.bottom()),
+        );
+        let away = (near - middle).magnitude() as f32 - f32::from(face.size.width) / 2.;
+        assert!(away > -1., "{width}x{height}: {away}");
+    }
+    assert!(tiles > 5);
+}
+
+#[gpui_kit::test]
+fn button_leaves_place_for_the_name(cx: &mut TestAppContext) {
+    let mut desk = open_show(cx);
+    let friends = (10..16).map(|who| seat(FIRE, who));
+    let seats = [seat(FIRE, ME), showing(BORYA, true), seat(FIRE, VASYA)];
+    desk.hear(Update::Voice(voice(
+        seats.into_iter().chain(friends).collect(),
+    )));
+    desk.resize(860., 640.);
+    desk.settle();
+    let mut width = |who: u8| {
+        let tile = desk.see(id("tile", device(who).0)).unwrap();
+        f32::from(tile.bounds().size.width)
+    };
+    let (with, without) = (width(BORYA), width(VASYA));
+    let button = desk.see(watch_button(BORYA)).unwrap().bounds();
+    assert!(
+        with >= without + f32::from(button.size.width),
+        "{with} {without}"
+    );
+}

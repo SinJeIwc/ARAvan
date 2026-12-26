@@ -32,10 +32,14 @@ const BUTTON: f32 = 48.;
 const BOTTOM: f32 = 12.;
 /// A lower tile is a row, and it is never lower than the least.
 const TALL: f32 = 84.;
+/// A large face would not leave enough place under itself here.
+const ROOMY: f32 = 124.;
 const LEAST: f32 = 40.;
 /// One friend on a tile as high as the window would be lost there.
 const MOST: f32 = 260.;
 const NARROWEST: f32 = 76.;
+/// What a button needs beside the name.
+const ASIDE: f32 = 34.;
 /// Of a small screen. Somebody may show a window of any shape.
 const LOWEST: f32 = 80.;
 const HIGHEST: f32 = 180.;
@@ -43,6 +47,7 @@ const HIGHEST: f32 = 180.;
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Tall,
+    Low,
     Row,
     /// One of those in the strip over the messages.
     Strip,
@@ -50,9 +55,10 @@ enum Shape {
 
 impl RoomView {
     pub(super) fn column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let shape = match self.share(window, cx) < TALL {
-            true => Shape::Row,
-            false => Shape::Tall,
+        let shape = match self.share(window, cx) {
+            high if high < TALL => Shape::Row,
+            high if high < ROOMY => Shape::Low,
+            _ => Shape::Tall,
         };
         let tiles: Vec<_> = self.tiles.iter().collect();
         let tiles: Vec<_> = tiles
@@ -382,6 +388,7 @@ impl RoomView {
             .children(silence(seat));
         let volume = (seat.user != self.me).then(|| self.volume(seat, cx));
         let film = self.film(seat, shape, cx);
+        let aside = film.as_ref().map_or(0., |_| ASIDE);
         let inside = match shape {
             Shape::Row => h_flex()
                 .size_full()
@@ -391,27 +398,39 @@ impl RoomView {
                 .child(name.flex_1())
                 .children(film)
                 .children(volume),
-            Shape::Tall | Shape::Strip => {
-                let (points, left, bottom) = match shape {
-                    Shape::Strip => (44., 9., 6.),
-                    _ => (64., 13., 9.),
+            Shape::Tall | Shape::Low | Shape::Strip => {
+                let (points, below) = match shape {
+                    Shape::Tall => (64., 12.),
+                    _ => (44., 18.),
+                };
+                let (left, right) = match shape {
+                    Shape::Strip => (9., 5.),
+                    _ => (13., 7.),
                 };
                 let middle = h_flex()
                     .size_full()
                     .justify_center()
                     // The name is below, so the face is a little higher.
-                    .pb(dp(if shape == Shape::Strip { 18. } else { 12. }))
-                    .child(face(points));
-                let name = name
-                    .absolute()
-                    .left(dp(left))
-                    .right(dp(left))
-                    .bottom(dp(bottom));
+                    .pb(dp(below))
+                    .child(
+                        div()
+                            .id(id("face", &seat.device.0))
+                            .test_support()
+                            .child(face(points)),
+                    );
                 let volume =
                     volume.map(|volume| div().absolute().top(dp(6.)).right(dp(6.)).child(volume));
-                let film = film.map(|film| div().absolute().top(dp(8.)).left(dp(8.)).child(film));
-                let all = div().size_full().child(middle).child(name);
-                all.children(film).children(volume)
+                let bottom = h_flex()
+                    .absolute()
+                    .left(dp(left))
+                    .right(dp(right))
+                    .bottom(dp(right - 1.))
+                    .h(dp(28.))
+                    .gap(dp(6.))
+                    .child(name.flex_1())
+                    .children(film);
+                let all = div().size_full().child(middle).child(bottom);
+                all.children(volume)
             }
         };
         let ring = (loudness > 0.01).then(|| {
@@ -441,7 +460,10 @@ impl RoomView {
             .children(ring);
         let place = div().flex_none().opacity((2. * size).min(1.));
         let place = match shape {
-            Shape::Strip => place.h_full().min_w(dp(NARROWEST * size)).pr(dp(7. * size)),
+            Shape::Strip => place
+                .h_full()
+                .min_w(dp((NARROWEST + aside) * size))
+                .pr(dp(7. * size)),
             _ => place
                 .w_full()
                 .min_h(dp((LEAST + BETWEEN) * size))
@@ -460,7 +482,7 @@ impl RoomView {
         if self.voice.as_ref()?.device == device {
             return Some(self.audience(shape, cx));
         }
-        let words = |what: &'static str| (shape == Shape::Tall).then_some(what);
+        let words = |what: &'static str| matches!(shape, Shape::Tall | Shape::Low).then_some(what);
         let film = if self.own() != Some(seat.room) {
             let come =
                 |window: &mut Window, cx: &mut App| Tooltip::new(screen::COME_IN).build(window, cx);
@@ -469,6 +491,10 @@ impl RoomView {
                 .tooltip(come)
                 .into_any_element()
         } else if self.watched == Some(device) {
+            // In the strip there is little place, and the screen is close by.
+            if shape == Shape::Strip {
+                return None;
+            }
             quiet(IconName::Eye, words(screen::WATCHED)).into_any_element()
         } else {
             self.watch(device, words(screen::WATCH), cx)
@@ -510,8 +536,8 @@ impl RoomView {
         let viewers = viewers.map(|it| screen::viewer(&self.name_of(it.user), it.picture));
         let about = SharedString::from(viewers.collect::<Vec<_>>().join("\n"));
         let words = match (shape, count) {
-            (Shape::Tall, 0) => screen::NOBODY.into(),
-            (Shape::Tall, _) => label.clone(),
+            (Shape::Tall | Shape::Low, 0) => screen::NOBODY.into(),
+            (Shape::Tall | Shape::Low, _) => label.clone(),
             _ => count.to_string(),
         };
         pill(cx)

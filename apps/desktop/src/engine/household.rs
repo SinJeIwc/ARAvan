@@ -59,16 +59,13 @@ impl Worker {
         self.has_group = Core::has_group(&self.config).await.unwrap_or(false);
     }
 
-    /// Nobody tells the person that they were removed. But if all who are here
-    /// refuse to talk, that must be it.
-    pub(super) async fn refused(&mut self, core: &Core) {
-        self.unwelcome = core.peers().await.is_ok_and(|peers| peers.is_empty());
-    }
-
+    /// Nobody tells the person that they were removed. All who are here just
+    /// refuse to talk. But somebody who has not heard of a newcomer does so too.
     pub(super) async fn standing(&self, core: &Core) -> Result<Standing, CoreError> {
         use aravan_core::Standing as Own;
+        let unwelcome = !self.refused_by.is_empty() && core.peers().await?.is_empty();
         Ok(match core.standing().await? {
-            Own::Member | Own::Suspended if self.unwelcome => Standing::Unwelcome,
+            Own::Member | Own::Suspended if unwelcome => Standing::Unwelcome,
             Own::Member => Standing::Member,
             Own::Suspended => Standing::Suspended,
             Own::CutOff => Standing::CutOff,

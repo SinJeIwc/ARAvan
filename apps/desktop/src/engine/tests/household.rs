@@ -316,6 +316,29 @@ async fn unwelcome_can_come_in_again() {
     assert!(back.me == me && back.people.len() == 2);
 }
 
+/// The way to another group may take a while, and the program may be closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_is_still_there_if_the_way_out_was_cut_short() {
+    let home = Home::new();
+    let (program, mut link, borya, _) = two_friends(&home).await;
+    let me = borya.people().await.unwrap();
+    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
+    borya.remove(me).await.unwrap();
+    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let nobody = vec![aravan_protocol::DeviceKey::from_seed([8; 32]).id()];
+    let (group_id, invite) = (aravan_protocol::GroupId([1; 32]), EventId([2; 32]));
+    let ticket = aravan_protocol::Ticket::new(group_id, invite, [5; 32], nobody).unwrap();
+    let (dead, name) = (ticket.to_link(), "Аня".into());
+    order(&link, Command::Join { link: dead, name });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    drop(link);
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert_eq!(group(&mut link).await.me, me);
+}
+
 /// They are still a member in their own history.
 #[tokio::test(flavor = "multi_thread")]
 async fn unwelcome_can_found_a_group() {

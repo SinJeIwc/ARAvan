@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 use aravan_core::unread::names;
 use aravan_core::view::{self, Message as Said};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, UserId};
 use aravan_ui::link::{
     Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Room,
     Unread, Update,
@@ -120,7 +120,7 @@ impl Engine {
             events: None,
             entering: JoinSet::new(),
             has_group: false,
-            unwelcome: false,
+            refused_by: HashSet::new(),
             seen: None,
             show: None,
             words_wait: false,
@@ -196,8 +196,8 @@ struct Worker {
     entering: JoinSet<Result<Core, CoreError>>,
     /// The person has gone to the first screen, and their group is still here.
     has_group: bool,
-    /// Friends refuse to talk to this computer.
-    unwelcome: bool,
+    /// Friends who do not talk to this computer.
+    refused_by: HashSet<DeviceId>,
     /// The channel that is before the eyes of the person.
     seen: Option<ChannelId>,
     /// The channel to open as soon as there is a window.
@@ -339,7 +339,9 @@ impl Worker {
         self.unread = unread(&core).await.unwrap_or_default();
         // The history is ours, so there is no other program that needs it.
         self.porter.clean();
-        (self.has_group, self.unwelcome) = (false, false);
+        self.has_group = false;
+        self.refused_by.clear();
+        self.booth.hush(&core);
         self.state = State::Inside(Arc::new(core));
     }
 
@@ -770,13 +772,13 @@ impl Worker {
                 Ok(CoreEvent::Message(id)) => remember(&mut said, id, true),
                 Ok(CoreEvent::MessageChanged(id)) => remember(&mut said, id, false),
                 Ok(CoreEvent::GroupChanged) => everything = true,
-                Ok(CoreEvent::PeerConnected(_)) => {
-                    self.unwelcome = false;
+                Ok(CoreEvent::PeerConnected(friend)) => {
+                    self.refused_by.remove(&friend);
                     people = true;
                 }
                 Ok(CoreEvent::PeerDisconnected(_)) => people = true,
-                Ok(CoreEvent::NotWelcome(_)) => {
-                    self.refused(&core).await;
+                Ok(CoreEvent::NotWelcome(friend)) => {
+                    self.refused_by.insert(friend);
                     people = true;
                 }
                 Ok(CoreEvent::Presence) => presence = true,

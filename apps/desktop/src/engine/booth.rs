@@ -149,8 +149,16 @@ impl Booth {
         !self.at_work.is_empty()
     }
 
-    /// Lets the core go.
+    /// A new core knows nothing about it.
+    pub fn hush(&self, core: &Core) {
+        core.set_muted(self.muted);
+        core.set_deaf(self.deaf);
+    }
+
+    /// Lets the core go, and the room with it.
     pub async fn finish(&mut self) {
+        (self.told, self.loud) = (None, vec![]);
+        self.grip = Arc::default();
         self.works.clear();
         self.at_work.shutdown().await;
         self.watch.shutdown().await;
@@ -249,8 +257,7 @@ impl Worker {
 
     pub async fn hush(&mut self, core: &Core, muted: bool, deaf: bool) -> Result<(), CoreError> {
         (self.booth.muted, self.booth.deaf) = (muted, deaf);
-        core.set_muted(muted);
-        core.set_deaf(deaf);
+        self.booth.hush(core);
         self.tell_voice(core).await
     }
 
@@ -494,6 +501,30 @@ mod tests {
         assert!(matches!(rumour, Ok(Rumour::Key(None))), "it still waits");
         assert_eq!(start.elapsed().as_secs(), WAIT_FOR_A_KEY.as_secs());
         assert!(booth.talk_key() == TalkKey::Unset);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nobody_listens_to_a_room_that_is_gone() {
+        let mut booth = booth();
+        let (user, device) = (aravan_protocol::UserId([1; 32]), DeviceId([1; 32]));
+        booth.told = Some(Voice {
+            device,
+            muted: false,
+            deaf: false,
+            seats: vec![Seat {
+                room: ChannelId(aravan_protocol::EventId([2; 32])),
+                user,
+                device,
+                muted: false,
+                deaf: false,
+                shows: None,
+            }],
+        });
+        let rumour = booth.rumour().await;
+        assert!(matches!(rumour, Rumour::Loudness));
+        booth.finish().await;
+        let rumour = timeout(Duration::from_secs(60), booth.rumour()).await;
+        assert!(rumour.is_err(), "there is nothing to do");
     }
 
     #[tokio::test]

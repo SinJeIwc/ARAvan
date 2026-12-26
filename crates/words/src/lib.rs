@@ -246,7 +246,9 @@ pub fn clock(ahead_ms: i64) -> String {
 pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
     Some(match event {
         CoreEvent::NotWelcome(_) => {
-            "Похоже, тебя больше нет в группе: друзья не принимают соединение.".into()
+            "Друзья, которые сейчас в сети, не узнают этот компьютер. Либо они ещё не слышали о \
+             тебе, либо тебя убрали из группы."
+                .into()
         }
         CoreEvent::Incompatible { version, .. } if version.major < PROTOCOL_VERSION.major => {
             format!("{name}: старая версия ARAvan, там нужно обновиться.")

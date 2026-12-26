@@ -18,6 +18,9 @@ pub(super) struct Words {
     pub column: f32,
     /// Nothing is written in the column from here to there.
     pub road: [f32; 2],
+    /// There is a name to the right of this and above that. The edge of the
+    /// sheet hides that of the veil here too.
+    pub hall: Option<[f32; 2]>,
 }
 
 /// The veil is counted at these heights and changes evenly between them.
@@ -75,7 +78,9 @@ impl Veil {
         } else {
             0.
         };
-        let written = bar.max(column).clamp(0., 1.);
+        let hall = words.hall.filter(|[left, _]| x >= *left);
+        let hall = hall.map_or(0., |[_, bottom]| 1. - (y - bottom) / EDGE);
+        let written = bar.max(column).max(hall).clamp(0., 1.);
         written * written * (3. - 2. * written)
     }
 
@@ -96,10 +101,18 @@ impl Veil {
         for part in (0..=STEPS).map(|k| k as f32 / STEPS as f32) {
             let lit = words.bar + EDGE * part;
             heights.extend([lit, top + edge * part, bottom - edge * part]);
+            heights.extend(words.hall.map(|[_, bottom]| bottom + EDGE * part));
         }
         heights.retain(|height| (0. ..=1.).contains(height));
         heights.sort_by(f32::total_cmp);
-        for across in [[0., words.column], [words.column, easel.width]] {
+        let hall = words.hall.map_or(easel.width, |[left, _]| left);
+        let hall = hall.clamp(words.column, easel.width.max(words.column));
+        let columns = [
+            [0., words.column],
+            [words.column, hall],
+            [hall, easel.width],
+        ];
+        for across in columns.into_iter().filter(|[from, to]| from < to) {
             for height in heights.windows(2) {
                 let [from, to] = [height[0], height[1]];
                 let at = |y| self.at(across[0], y);
@@ -170,6 +183,7 @@ pub(super) mod tests {
         bar: 0.06,
         column: 0.32,
         road: [0.68, 0.9],
+        hall: Some([1.2, 0.2]),
     });
 
     /// What is really painted there: the nearest ground or the sky.
@@ -197,6 +211,10 @@ pub(super) mod tests {
                         }
                     }
                 }
+                for y in (0..=20).map(|y| y as f32 / 100.) {
+                    let on = over(veil.at(1.3, y), behind(&scene, 1.3, y));
+                    assert!(contrast(white(), on) >= 7., "{place:?} {hour:?} {y}");
+                }
             }
         }
     }
@@ -207,6 +225,8 @@ pub(super) mod tests {
         let veil = Veil::over(&scene, WORDS);
         assert_eq!(veil.at(0.1, 0.79).a, 0., "over the caravan");
         assert_eq!(veil.at(1., 0.5).a, 0., "far from the column");
+        assert_eq!(veil.at(1., 0.18).a, 0., "to the left of the hall");
+        assert_eq!(veil.at(1.3, 0.5).a, 0., "under the hall");
         assert!(veil.at(1., 0.03).a > 0., "the bar is as wide as the window");
         assert_eq!(Veil::over(&scene, None).at(0.1, 0.1).a, 0.);
         let night = Veil::over(&Scene::new(Place::Dunes, Hour::Night), WORDS);
@@ -219,7 +239,7 @@ pub(super) mod tests {
         for hour in Hour::ALL {
             let veil = Veil::over(&Scene::new(Place::Sea, hour), WORDS);
             let steps = (0..1000).map(|y| y as f32 / 1000.);
-            for (x, y) in steps.flat_map(|y| [(0.1, y), (1., y)]) {
+            for (x, y) in steps.flat_map(|y| [(0.1, y), (1., y), (1.3, y)]) {
                 let jump = (veil.at(x, y).a - veil.at(x, y + 0.001).a).abs();
                 assert!(jump < 0.03, "{hour:?} {x} {y} {jump}");
             }

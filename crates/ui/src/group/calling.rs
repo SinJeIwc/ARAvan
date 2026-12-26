@@ -153,7 +153,7 @@ impl GroupScreen {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.call(who, window, cx);
                 }))
-                .child(face(self.faces.of(who), 26.))
+                .child(face(self.faces.read(cx).of(who), 26.))
                 .child(
                     div()
                         .flex_1()

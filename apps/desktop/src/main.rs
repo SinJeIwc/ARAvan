@@ -6,6 +6,7 @@
 mod args;
 mod autostart;
 mod engine;
+mod fingers;
 mod notices;
 mod program;
 mod single;
@@ -13,12 +14,15 @@ mod taste;
 mod tray;
 
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser as _;
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::watch;
 
 use crate::args::Args;
 use crate::engine::{Engine, Reports};
+use crate::fingers::Keyboard;
 use crate::program::Start;
 use crate::single::Claim;
 
@@ -47,16 +51,20 @@ fn run() -> Result<(), String> {
     let taste = taste::read(&config.data_dir);
     let (notice, notices) = unbounded_channel();
     let (errand, errands) = unbounded_channel();
+    let air = watch::Sender::default();
+    let on_air = air.subscribe();
     let reports = Reports {
         notices: notice,
         errands: errand,
+        air,
     };
-    let engine = Engine::start(config, autostart, downloads, reports);
+    let engine = Engine::start(config, autostart, Arc::new(Keyboard), downloads, reports);
     program::run(Start {
         taste,
         engine: engine.map_err(|e| e.to_string())?,
         notices,
         errands,
+        on_air,
         calls,
         background,
     });

@@ -87,9 +87,13 @@ impl Board {
 }
 
 /// The number on the picture.
+#[allow(dead_code, reason = "not every test asks")]
 pub fn number(picture: &Picture) -> Option<u32> {
-    let (width, height) = (picture.width(), picture.height());
-    let planes = Planes::tight(PixelFormat::Bgra, width, height, picture.to_bgra());
+    number_in(picture.width(), picture.height(), picture.to_bgra())
+}
+
+pub fn number_in(width: u32, height: u32, bgra: Vec<u8>) -> Option<u32> {
+    let planes = Planes::tight(PixelFormat::Bgra, width, height, bgra);
     let frame = VideoFrame::from_planes(planes.unwrap(), width, height, 0).unwrap();
     read_frame_code(&convert(&frame, width, height, PixelFormat::I420).unwrap())
 }

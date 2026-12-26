@@ -9,28 +9,45 @@ use gpui_kit::{AssetSource, Result, SharedString};
 icon_assets!(
     Extra,
     [
+        AppWindow,
         AtSign,
+        AudioLines,
         Ban,
         Bell,
         BellOff,
         Download,
+        Eye,
         FaceSlightlySmiling,
         FaceSlightlySmilingPlus,
         FolderDown,
         FolderOpen,
+        HeadphoneOff,
+        Headphones,
         ImageOff,
         ImagePlus,
         KeyRound,
+        Maximize,
+        Mic,
+        MicOff,
+        Minimize,
+        Monitor,
         MonitorSmartphone,
         Palette,
         Paperclip,
         Pencil,
+        PhoneOff,
+        PictureInPicture2,
         Reply,
+        ScreenShare,
+        ScreenShareOff,
         Search,
         ShieldAlert,
         ShieldCheck,
+        SlidersHorizontal,
         Trash,
         UserPlus,
+        Volume2,
+        VolumeX,
         X
     ]
 );
@@ -79,7 +96,7 @@ mod tests {
     fn file(name: &str) -> String {
         let mut file = String::from("icons/");
         for (at, letter) in name.char_indices() {
-            if at > 0 && letter.is_ascii_uppercase() {
+            if at > 0 && (letter.is_ascii_uppercase() || letter.is_ascii_digit()) {
                 file.push('-');
             }
             file.push(letter.to_ascii_lowercase());

@@ -5,25 +5,29 @@ use std::time::Duration;
 
 use aravan_protocol::ChannelId;
 use aravan_ui::look::Taste;
-use aravan_ui::{AppWindow, look, window_options};
+use aravan_ui::{AppWindow, look, window_options, words};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Global, QuitMode, SharedString,
-    SystemNotification, TaskExt as _, WindowBounds,
+    SystemNotification, TaskExt as _, WindowBounds, WindowId,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
-use crate::engine::{Engine, Errand, Notice};
+use crate::engine::{Air, Engine, Errand, Notice};
 use crate::notices::{Gather, say};
 use crate::tray::{Tray, Wish};
 
 /// How long notices gather before they are shown.
 const GATHER: Duration = Duration::from_secs(1);
+/// The notice about the screen that is still shown.
+const SCREEN: &str = "screen";
 
 pub struct Start {
     pub taste: Taste,
     pub engine: Engine,
     pub notices: UnboundedReceiver<Notice>,
     pub errands: UnboundedReceiver<Errand>,
+    pub on_air: watch::Receiver<Air>,
     /// Somebody has started the program once more.
     pub calls: Option<UnboundedReceiver<()>>,
     pub background: bool,
@@ -37,7 +41,9 @@ struct Program {
     place: Option<WindowBounds>,
     /// The notices on the screen and the channels they are about.
     shown: HashMap<SharedString, ChannelId>,
-    _tray: Option<Tray>,
+    tray: Option<Tray>,
+    /// What the friends hear and see.
+    air: Air,
 }
 
 impl Global for Program {}
@@ -57,12 +63,16 @@ pub fn run(start: Start) {
             None => QuitMode::LastWindowClosed,
         });
         let hidden = start.background && tray.is_some();
+        if tray.is_some() {
+            cx.on_window_closed(remind_of_the_screen).detach();
+        }
         cx.set_global(Program {
             engine: Some(start.engine),
             window: None,
             place: None,
             shown: HashMap::new(),
-            _tray: tray,
+            tray,
+            air: Air::default(),
         });
 
         cx.on_app_quit(|cx| {
@@ -90,6 +100,7 @@ pub fn run(start: Start) {
         }
         tell(start.notices, cx);
         run_errands(start.errands, cx);
+        follow_the_air(start.on_air, cx);
         if !hidden {
             open(cx);
         }
@@ -136,6 +147,39 @@ fn tell(mut notices: UnboundedReceiver<Notice>, cx: &App) {
     .detach();
 }
 
+fn follow_the_air(mut on_air: watch::Receiver<Air>, cx: &App) {
+    cx.spawn(async move |cx| {
+        while on_air.changed().await.is_ok() {
+            let air = *on_air.borrow_and_update();
+            cx.update(|cx| {
+                let program = cx.global_mut::<Program>();
+                program.air = air;
+                if let Some(tray) = &program.tray {
+                    tray.tell(air);
+                }
+                if !air.shows {
+                    cx.dismiss_system_notification(SCREEN).detach();
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+// Closing the window to play is fine, forgetting about the friends is not.
+fn remind_of_the_screen(cx: &mut App, closed: WindowId) {
+    let program = cx.global::<Program>();
+    let is_ours = program.window.is_some_and(|w| w.window_id() == closed);
+    if is_ours && program.air.shows {
+        cx.show_system_notification(SystemNotification {
+            tag: SCREEN.into(),
+            title: words::tray::STILL_SHOWS.into(),
+            body: words::tray::HOW_TO_STOP.into(),
+            actions: vec![],
+        });
+    }
+}
+
 /// Only what the person has just asked for in the window comes here.
 fn run_errands(mut errands: UnboundedReceiver<Errand>, cx: &App) {
     cx.spawn(async move |cx| {
@@ -177,6 +221,7 @@ fn open(cx: &mut App) {
     // Whoever has come to the window needs no notices.
     let seen: Vec<_> = program.shown.drain().map(|(tag, _)| tag).collect();
     let (window, place) = (program.window, program.place);
+    cx.dismiss_system_notification(SCREEN).detach();
     for tag in seen {
         cx.dismiss_system_notification(&tag).detach();
     }
@@ -207,9 +252,74 @@ fn open(cx: &mut App) {
 }
 
 fn quit(cx: &mut App) {
+    // With the program ends the screen, too.
+    cx.global_mut::<Program>().air = Air::default();
     // Closing the history takes a moment, and the window would hang.
     if let Some(window) = cx.global::<Program>().window {
         let _ = window.update(cx, |_, window, _| window.remove_window());
     }
     cx.quit();
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Empty, TestAppContext};
+
+    use super::*;
+
+    const SHOWS: Air = Air {
+        in_a_room: true,
+        shows: true,
+    };
+
+    /// Closes the window and returns what is said about it.
+    fn closed(cx: &mut TestAppContext, air: Air, close: fn(&mut App)) -> Vec<SharedString> {
+        let window = cx.add_window(|_, _| Empty).into();
+        cx.update(|cx| {
+            cx.set_app_identity("ARAvan.Desktop", "ARAvan");
+            cx.set_global(Program {
+                engine: None,
+                window: Some(window),
+                place: None,
+                shown: HashMap::new(),
+                tray: None,
+                air,
+            });
+            cx.on_window_closed(remind_of_the_screen).detach();
+            close(cx);
+        });
+        cx.run_until_parked();
+        let notices = cx.delivered_system_notifications().into_iter();
+        notices.map(|notice| notice.title).collect()
+    }
+
+    fn close(cx: &mut App) {
+        let window = cx.global::<Program>().window.unwrap();
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+
+    #[gpui_kit::test]
+    fn closed_window_reminds_of_the_screen(cx: &mut TestAppContext) {
+        assert_eq!(closed(cx, SHOWS, close), [words::tray::STILL_SHOWS]);
+        // The friends do not see it any more.
+        let (air, on_air) = watch::channel(SHOWS);
+        cx.update(|cx| follow_the_air(on_air, cx));
+        air.send_replace(Air::default());
+        cx.run_until_parked();
+        assert!(cx.delivered_system_notifications().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn there_is_nothing_to_remind_of(cx: &mut TestAppContext) {
+        let talks = Air {
+            shows: false,
+            ..SHOWS
+        };
+        assert!(closed(cx, talks, close).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn end_of_the_program_is_the_end_of_the_screen(cx: &mut TestAppContext) {
+        assert!(closed(cx, SHOWS, quit).is_empty());
+    }
 }

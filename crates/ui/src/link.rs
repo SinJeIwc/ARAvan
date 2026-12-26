@@ -8,8 +8,12 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
+use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, OrderKey, UserId};
+use gpui_kit::RenderImage;
+use image::{Frame, RgbaImage};
+use smallvec::smallvec;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 
 use crate::look::Taste;
 
@@ -103,6 +107,48 @@ pub enum Command {
         muted: bool,
     },
     AddChannel(String),
+    AddRoom(String),
+    /// Sit down in this voice room, and leave the one before it.
+    Enter(ChannelId),
+    Leave,
+    /// Who hears whom, in the room and in the next one. Whoever is deaf is not
+    /// heard either.
+    Hush {
+        muted: bool,
+        deaf: bool,
+    },
+    /// How voices are taken and played. Answered with [`Update::Sound`].
+    Sound(SoundChange),
+    /// Answered with [`Update::Devices`].
+    AskDevices,
+    /// The next key that is pressed becomes the key to talk; `false` keeps the
+    /// one before.
+    ChooseKey(bool),
+    /// What can be shown? Answered with [`Update::Screens`].
+    Screens,
+    /// Friends in the room can watch it from now on.
+    ShowScreen {
+        /// The number in the last list, or nothing to let the system ask.
+        which: Option<usize>,
+        /// For text rather than for games.
+        sharp: bool,
+        /// No picture is higher than this.
+        lines: u32,
+        /// Together with what the computer plays.
+        sound: bool,
+    },
+    StopScreen,
+    /// Answered with [`Update::Film`]. Only one screen is watched at a time.
+    Watch(Option<DeviceId>),
+    /// How loud the computer is whose screen we watch.
+    WatchVolume(f32),
+    /// The button to talk in the window is held.
+    Talk(bool),
+    /// 1 is as loud as they speak.
+    Volume {
+        friend: UserId,
+        volume: f32,
+    },
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
     /// Answered with [`Update::Secret`].
@@ -180,6 +226,22 @@ pub enum Update {
         /// Not the continuation of what was found before.
         first: bool,
     },
+    Voice(Voice),
+    /// How loud everyone in our room speaks, from 0 to 1. Comes many times in a
+    /// second, but only while something changes.
+    Loud(Vec<(DeviceId, f32)>),
+    Sound {
+        chosen: Sound,
+        key: TalkKey,
+    },
+    Devices(Devices),
+    /// Empty where only the system may ask what to show.
+    Screens(Vec<Exhibit>),
+    /// Who watches our screen.
+    Viewers(Vec<Viewer>),
+    Film(Film),
+    /// Only the friends who are played louder or quieter than they speak.
+    Volumes(HashMap<UserId, f32>),
     /// Who is writing and where, without the person themselves.
     Typing(Vec<(ChannelId, UserId)>),
     Message {
@@ -246,6 +308,7 @@ pub struct Group {
     pub name: String,
     pub me: UserId,
     pub channels: Vec<Channel>,
+    pub rooms: Vec<Room>,
     pub people: Vec<Person>,
 }
 
@@ -254,6 +317,145 @@ pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub muted: bool,
+}
+
+/// Where friends talk.
+#[derive(Clone, PartialEq)]
+pub struct Room {
+    pub id: ChannelId,
+    pub name: String,
+}
+
+/// Who is in the voice rooms.
+#[derive(Clone, PartialEq)]
+pub struct Voice {
+    /// This computer.
+    pub device: DeviceId,
+    pub muted: bool,
+    pub deaf: bool,
+    pub seats: Vec<Seat>,
+}
+
+impl Voice {
+    /// The person may sit in another room with another computer.
+    pub fn own(&self) -> Option<&Seat> {
+        self.seats.iter().find(|seat| seat.device == self.device)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Seat {
+    pub room: ChannelId,
+    pub user: UserId,
+    pub device: DeviceId,
+    pub muted: bool,
+    pub deaf: bool,
+    /// Their screen can be watched.
+    pub shows: Option<Shows>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shows {
+    /// Together with what their computer plays.
+    pub sound: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Sound {
+    /// Remove what the speakers play from the microphone.
+    pub echo: bool,
+    pub noise: bool,
+    /// Make a quiet voice louder.
+    pub gain: bool,
+    /// Better sound without any of the above.
+    pub music: bool,
+    /// The microphone works only while a key or the button is held.
+    pub hold_to_talk: bool,
+    /// `None` is the device that the system uses.
+    pub microphone: Option<String>,
+    pub speakers: Option<String>,
+}
+
+/// Only what the person has touched: the settings that the window knows may be
+/// older than what was chosen a moment ago.
+#[derive(Clone, PartialEq)]
+pub enum SoundChange {
+    Echo(bool),
+    Noise(bool),
+    Gain(bool),
+    Music(bool),
+    HoldToTalk(bool),
+    Microphone(Option<String>),
+    Speakers(Option<String>),
+}
+
+impl Sound {
+    pub fn change(&mut self, change: SoundChange) {
+        match change {
+            SoundChange::Echo(on) => self.echo = on,
+            SoundChange::Noise(on) => self.noise = on,
+            SoundChange::Gain(on) => self.gain = on,
+            SoundChange::Music(on) => self.music = on,
+            SoundChange::HoldToTalk(on) => self.hold_to_talk = on,
+            SoundChange::Microphone(name) => self.microphone = name,
+            SoundChange::Speakers(name) => self.speakers = name,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub struct Devices {
+    pub microphones: Vec<String>,
+    pub speakers: Vec<String>,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum TalkKey {
+    /// This system does not tell about keys pressed in other windows.
+    Impossible,
+    Unset,
+    /// The person is about to press it.
+    Waiting,
+    Named(String),
+}
+
+/// A screen or a window that can be shown.
+#[derive(Clone, PartialEq)]
+pub struct Exhibit {
+    pub is_window: bool,
+    pub title: String,
+    pub app: Option<String>,
+    pub pixels: (u32, u32),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Viewer {
+    pub user: UserId,
+    /// Nothing until the first picture is on its way.
+    pub picture: Option<Quality>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Quality {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// The screen of a friend.
+pub struct Film {
+    pub of: DeviceId,
+    /// Only the last picture waits here. The other end is gone when there is
+    /// nothing more to see.
+    pub pictures: watch::Receiver<Option<Arc<RenderImage>>>,
+}
+
+impl Film {
+    /// Four bytes for every point, as the graphics card wants them.
+    pub fn picture(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+        let picture = RgbaImage::from_raw(width, height, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(picture)])))
+    }
 }
 
 #[derive(Clone, PartialEq)]

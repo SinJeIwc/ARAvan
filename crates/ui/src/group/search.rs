@@ -457,7 +457,7 @@ impl Hit {
 }
 
 impl GroupScreen {
-    fn hit(&self, channel: ChannelId, message: &Message, question: &Question) -> Hit {
+    fn hit(&self, channel: ChannelId, message: &Message, question: &Question, cx: &App) -> Hit {
         let (words, only_in) = question;
         let place = self.group.channels.iter().find(|place| place.id == channel);
         let place = place.filter(|_| only_in.is_none());
@@ -467,7 +467,7 @@ impl GroupScreen {
             channel,
             id: message.id,
             order: message.order(),
-            face: self.faces.of(message.author),
+            face: self.faces.read(cx).of(message.author),
             author: self.name_of(message.author),
             place: place.map(|place| place.name.clone().into()),
             when: words::moment(&at, ZonedDateTime::now().date()).into(),
@@ -491,7 +491,7 @@ impl GroupScreen {
             return;
         }
         let hits = messages.iter();
-        let hits = hits.map(|(channel, message)| self.hit(*channel, message, &question));
+        let hits = hits.map(|(channel, message)| self.hit(*channel, message, &question, cx));
         let hits = hits.collect();
         search.update(cx, |search, cx| search.show(hits, more, first, cx));
     }
@@ -508,7 +508,7 @@ impl GroupScreen {
             return;
         };
         let hit = message.text.is_some();
-        let hit = hit.then(|| self.hit(channel, message, &question));
+        let hit = hit.then(|| self.hit(channel, message, &question, cx));
         search.update(cx, |search, cx| {
             match hit {
                 Some(hit) => search.hits[at] = hit,
@@ -530,7 +530,7 @@ impl GroupScreen {
                 Event::Go(channel, message) => {
                     this.go_to(*channel, *message, window, cx);
                     // Otherwise the panel would lie over the message.
-                    match super::is_roomy(window) {
+                    match this.is_roomy(window) {
                         true => search.update(cx, |search, cx| search.focus(window, cx)),
                         false => this.close_panel(window, cx),
                     }

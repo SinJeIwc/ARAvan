@@ -190,7 +190,7 @@ impl GroupScreen {
         let size = if talk == Talk::Dense { 24. } else { 40. };
         let mine = talk == Talk::Bubbles && message.author == self.group.me;
         let face = match place.named {
-            true => face(self.faces.of(message.author), size).into_any_element(),
+            true => face(self.faces.read(cx).of(message.author), size).into_any_element(),
             false => div()
                 // Beside a small face the time takes some of the margin.
                 .ml(dp(size - 40.))

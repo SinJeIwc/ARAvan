@@ -3,6 +3,8 @@
 use jiff::ZonedDateTime;
 use jiff::civil::Date;
 
+use crate::link::Quality;
+
 pub const APP: &str = "ARAvan";
 
 pub mod welcome {
@@ -103,6 +105,141 @@ pub mod group {
     pub const DEVICE_ABOUT: &str = "Открой ARAvan на том компьютере, выбери «Вернуться по 24 \
          словам» и вставь туда эту ссылку.";
     pub const COPIED: &str = "Скопировано";
+}
+
+pub mod room {
+    pub const ROOMS: &str = "Комнаты";
+    pub const NEW: &str = "Новая комната";
+    pub const NAME: &str = "Название комнаты";
+    pub const IN_VOICE: &str = "в голосе";
+
+    pub const MUTE: &str = "Выключить микрофон";
+    pub const UNMUTE: &str = "Включить микрофон";
+    pub const DEAFEN: &str = "Выключить звук";
+    pub const UNDEAFEN: &str = "Включить звук";
+    pub const IS_MUTED: &str = "микрофон выключен";
+    pub const IS_DEAF: &str = "ничего не слышит";
+
+    pub const NOBODY: &str = "Здесь пока никого. Зайди, и друзья это увидят.";
+    pub const ENTER: &str = "Зайти";
+    pub const ENTERING: &str = "Захожу…";
+    pub const MOVE: &str = "Перейти сюда";
+    pub const LEAVE: &str = "Выйти";
+    pub const CLOSE: &str = "Закрыть комнату";
+
+    pub const BROKEN: &str = "Что-то сломалось в самой программе. Попробуй ещё раз.";
+
+    pub const HOLD: &str = "Держи и говори";
+    pub const HEARD: &str = "Тебя слышно";
+
+    pub const VOLUME: &str = "Громкость";
+
+    pub fn volume(volume: f32) -> String {
+        format!("{VOLUME}: {}", percent(volume))
+    }
+
+    pub fn percent(share: f32) -> String {
+        format!("{} %", (share * 100.).round() as u32)
+    }
+}
+
+pub mod sound {
+    pub const TITLE: &str = "Звук";
+    pub const MICROPHONE: &str = "Микрофон";
+    pub const SPEAKERS: &str = "Колонки";
+    pub const USUAL: &str = "Как в системе";
+    pub const NO_MICROPHONE: &str = "не подключён";
+    pub const NO_SPEAKERS: &str = "не подключены";
+    pub const LEVEL: &str = "Громкость голоса";
+    pub const NO_LEVEL: &str = "Зайди в комнату, и здесь будет видно, как тебя слышно.";
+
+    pub const VOICE: &str = "Обработка голоса";
+    pub const ECHO: &str = "Убирать эхо";
+    pub const NOISE: &str = "Убирать шум";
+    pub const GAIN: &str = "Тихий голос делать громче";
+    pub const MUSIC: &str = "Чистый звук";
+    pub const MUSIC_ABOUT: &str = "Чистый звук нужен, чтобы сыграть друзьям на гитаре. Голос идёт \
+                                   как есть, без всего, что выше, так что надень наушники.";
+
+    pub const WHEN: &str = "Когда тебя слышно";
+    pub const ALWAYS: &str = "Всегда";
+    pub const HOLD: &str = "Пока держу кнопку";
+    pub const CHOOSE_KEY: &str = "Выбрать кнопку";
+    pub const PRESS_KEY: &str = "Нажми её сейчас";
+    pub const PRESS_ABOUT: &str = "Подойдёт любая клавиша и боковые кнопки мыши. Esc оставит всё \
+                                   как было.";
+    pub const KEY_ABOUT: &str = "Работает и тогда, когда впереди игра. В комнате есть такая же \
+                                 кнопка для мыши.";
+    pub const NO_KEY: &str = "Эта система не говорит программам о клавишах, которые нажимают в \
+                              других окнах. Зато в комнате есть большая кнопка для мыши.";
+
+    pub fn key(name: &str) -> String {
+        format!("Кнопка: {name}")
+    }
+
+    pub const KEY_NOT_KEPT: &str = "Не получается запомнить кнопку разговора. До выхода из \
+                                    программы она будет работать.";
+}
+
+pub mod screen {
+    use super::Quality;
+
+    pub const SHOW: &str = "Показать экран";
+    pub const STOP: &str = "Больше не показывать экран";
+    pub const LOOKING: &str = "Смотрю, что можно показать…";
+    pub const SYSTEM_ASKS: &str = "Что показать, спросит сама система, когда нажмёшь на кнопку.";
+    pub const SHOW_IT: &str = "Показать друзьям";
+
+    pub const MANNER: &str = "Что важнее";
+    pub const SMOOTH: &str = "Плавно";
+    pub const SHARP: &str = "Чётко";
+    pub const SMOOTH_ABOUT: &str = "Для игр и видео. Если интернет не справляется, картинка станет \
+                                    мельче, но не будет дёргаться.";
+    pub const SHARP_ABOUT: &str = "Для текста и кода. Если интернет не справляется, кадров станет \
+                                   меньше, но буквы останутся чёткими.";
+    pub const SIZE: &str = "Размер картинки";
+    pub const SOUND: &str = "Со звуком компьютера";
+
+    pub const NOT_WATCHED: &str = "Экран пока никто не смотрит";
+    pub const NOBODY: &str = "Никто не смотрит";
+
+    pub fn lines(lines: u32) -> String {
+        match lines {
+            2160 => "4K".into(),
+            lines => format!("{lines}p"),
+        }
+    }
+
+    pub fn watched(by: usize) -> String {
+        format!("Тебя смотрят: {by}")
+    }
+
+    pub fn viewer(name: &str, picture: Option<Quality>) -> String {
+        match picture {
+            Some(Quality { width, height, fps }) => {
+                format!("{name}: {width} × {height}, {fps} кадров в секунду")
+            }
+            None => format!("{name}: сейчас увидит"),
+        }
+    }
+
+    pub const WATCH: &str = "Смотреть";
+    pub const WATCHED: &str = "Смотришь";
+    pub const IS_SHOWN: &str = "показывает экран";
+    pub const COME_IN: &str = "Показывает экран. Зайди в комнату, чтобы посмотреть.";
+    pub const COMING: &str = "Сейчас появится экран…";
+    pub const VOLUME: &str = "Громкость экрана";
+    pub const SMALLER: &str = "Уменьшить";
+    pub const LARGER: &str = "Развернуть экран";
+    pub const WHOLE: &str = "Во весь монитор";
+    pub const BACK: &str = "Обратно в окно";
+    pub const LEAVE: &str = "Не смотреть";
+
+    pub fn shows(name: &str) -> String {
+        format!("{name} {IS_SHOWN}")
+    }
+
+    pub const NO_SOUND: &str = "Экран видно, а звук компьютера эта система не отдаёт.";
 }
 
 pub mod search {
@@ -363,6 +500,11 @@ pub const AUTOSTART_FAILED: &str = "Не получилось изменить �
 pub mod tray {
     pub const OPEN: &str = "Открыть";
     pub const QUIT: &str = "Выйти";
+    pub const IN_A_ROOM: &str = "ты в голосовой комнате";
+    pub const SHOWS: &str = "друзья видят твой экран";
+
+    pub const STILL_SHOWS: &str = "Друзья всё ещё видят твой экран";
+    pub const HOW_TO_STOP: &str = "Нажми, чтобы вернуться в окно и закончить показ.";
 }
 
 pub fn write_to(channel: &str) -> String {
@@ -408,6 +550,14 @@ fn new_messages(n: usize) -> &'static str {
         1 if !teen => "новое сообщение",
         2..=4 if !teen => "новых сообщения",
         _ => "новых сообщений",
+    }
+}
+
+/// How many are in a voice room.
+pub fn seated(n: usize) -> String {
+    match n {
+        0 => "никого".into(),
+        n => format!("{n} {}", people(n)),
     }
 }
 
@@ -500,6 +650,10 @@ mod tests {
         assert_eq!(online(5), "сейчас в сети 5 человек");
         assert_eq!(online(13), "сейчас в сети 13 человек");
         assert_eq!(online(22), "сейчас в сети 22 человека");
+        assert_eq!(
+            [0, 1, 3, 11].map(seated),
+            ["никого", "1 человек", "3 человека", "11 человек"]
+        );
         assert_eq!(news("Боря", "общий", 21), "«общий»: 21 новое сообщение");
         assert_eq!(news("Боря", "общий", 112), "«общий»: 112 новых сообщений");
         assert_eq!(news("Боря", "общий", 3), "«общий»: 3 новых сообщения");

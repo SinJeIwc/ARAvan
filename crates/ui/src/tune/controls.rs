@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderState};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
@@ -356,5 +357,45 @@ pub fn slider(label: &'static str, state: &Entity<SliderState>, cx: &App) -> Any
                 .bg(paint)
                 .text_color(paint),
         )
+        .into_any_element()
+}
+
+/// Something that is on or off. Without `act` nobody can change it now.
+pub fn toggle(
+    id: &'static str,
+    label: &'static str,
+    on: bool,
+    act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
+    cx: &App,
+) -> AnyElement {
+    let words = match act {
+        Some(_) => cx.theme().foreground,
+        None => cx.theme().muted_foreground,
+    };
+    let act = act.map(Rc::new);
+    let switch = Switch::new(id)
+        .accessibility_label(label)
+        .checked(on)
+        .disabled(act.is_none());
+    let switch = match act.clone() {
+        Some(act) => switch.on_change(move |on, window, cx| act(*on, window, cx)),
+        None => switch,
+    };
+    // The words can be clicked as well.
+    let words = div()
+        .id(ElementId::NamedChild(Arc::new(id.into()), "words".into()))
+        .flex_1()
+        .text_color(words)
+        .child(label)
+        .when_some(act, |words, act| {
+            words
+                .cursor_pointer()
+                .on_click(move |_, window, cx| act(!on, window, cx))
+        });
+    h_flex()
+        .min_h(dp(38.))
+        .gap(dp(12.))
+        .child(words)
+        .child(switch)
         .into_any_element()
 }

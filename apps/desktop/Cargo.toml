@@ -26,9 +26,16 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 # Without the default features the tray on Linux does not need GTK.
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
+[target.'cfg(windows)'.dependencies]
+# Asks whether the key to talk is down while a game is in front.
+winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+
 [build-dependencies]
 embed-resource = "3"
 
 [dev-dependencies]
 aravan-core = { path = "../../crates/core", features = ["testkit"] }
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+kessel-video = { path = "../../vendor/kessel-video", default-features = false }
 tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

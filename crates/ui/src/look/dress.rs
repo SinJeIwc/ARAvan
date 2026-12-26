@@ -29,6 +29,9 @@ pub struct Air {
     pub hover: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
+    /// What is off or is about to end.
+    pub danger: Hsla,
+    pub on_danger: Hsla,
 }
 
 /// Lies under the open channel. The landscape is as bright there as white words
@@ -41,6 +44,11 @@ pub fn mark() -> Hsla {
 /// read on it whatever is behind.
 pub fn curtain() -> Hsla {
     black().opacity(0.95)
+}
+
+/// Around a film that takes the whole monitor.
+pub fn darkness() -> Hsla {
+    black()
 }
 
 impl Air {
@@ -56,6 +64,8 @@ impl Air {
         // The veil never lets anything brighter than this through.
         let under = Hsla { l: 0.35, ..black() };
         let (accent, on_accent) = with_words(legible(accent, under, FAINT));
+        let danger = legible(rgb(0xe5432f).into(), under, FAINT);
+        let (danger, on_danger) = with_words(danger);
         Air {
             text: white(),
             muted: white().opacity(0.84),
@@ -63,6 +73,8 @@ impl Air {
             hover: white().opacity(0.18),
             accent,
             on_accent,
+            danger,
+            on_danger,
         }
     }
 }
@@ -167,6 +179,22 @@ pub fn called(cx: &App) -> Hsla {
 /// Behind the message that the person was looking for.
 pub fn lit(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().lit
+}
+
+/// The wall and the floor of a tile in a voice room, made of the colour that is
+/// the person's own. White words are read on both.
+pub fn tile(own: Hsla) -> (Hsla, Hsla) {
+    let calm = Hsla {
+        s: own.s * 0.72,
+        ..own
+    };
+    let wall = legible(calm, white(), MUTED + MARGIN);
+    let floor = Hsla {
+        h: (wall.h + 0.95).fract(),
+        l: wall.l * 0.6,
+        ..wall
+    };
+    (wall, floor)
 }
 
 fn is_light(cx: &App) -> bool {
@@ -516,6 +544,7 @@ mod tests {
             (theme.button_primary, theme.button_primary_foreground),
             (theme.danger, theme.danger_foreground),
             (air.accent, air.on_accent),
+            (air.danger, air.on_danger),
             (over(curtain(), white()), over(air.muted, black())),
         ] {
             let contrast = contrast(on_it, accent);
@@ -630,6 +659,18 @@ mod tests {
             change(cx, |taste| taste.sheet = Sheet::Light);
             assert!(!is_dark(cx));
         });
+    }
+
+    #[test]
+    fn names_are_read_on_the_tiles() {
+        for n in 0..8 {
+            let own = crate::scene::rug(aravan_protocol::UserId([n; 32]));
+            let (wall, floor) = tile(own);
+            for colour in [wall, floor] {
+                assert!(contrast(white(), colour) >= 4.5, "{n} {colour:?}");
+            }
+            assert!(contrast(wall, floor) > 1.3, "{n}: the floor is seen");
+        }
     }
 
     /// The kit silently puts its own colour in place of a misspelt one.

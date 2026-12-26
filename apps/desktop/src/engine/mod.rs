@@ -1,6 +1,8 @@
 //! Owns the core and works without a window. A window may come and go: when it
 //! comes, it is told everything it has to show.
 
+mod booth;
+mod cinema;
 mod files;
 mod pages;
 mod porter;
@@ -15,19 +17,23 @@ use aravan_core::view::{self, Message as Said};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
 use aravan_ui::link::{
-    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Unread,
-    Update,
+    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Room,
+    Unread, Update,
 };
 use aravan_ui::words;
 use aravan_words::{explain, trouble};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+use self::booth::{Booth, Rumour};
+use self::cinema::{Cinema, How, News as Showing};
 use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
 use crate::autostart::Autostart;
+use crate::fingers::Fingers;
 use crate::taste::Keeper;
 
 /// How many events to handle at once: after a month away there are thousands,
@@ -51,6 +57,14 @@ pub struct Notice {
 pub struct Reports {
     pub notices: UnboundedSender<Notice>,
     pub errands: UnboundedSender<Errand>,
+    pub air: watch::Sender<Air>,
+}
+
+/// What goes to the friends right now, with a window or without one.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Air {
+    pub in_a_room: bool,
+    pub shows: bool,
 }
 
 pub struct Engine {
@@ -74,6 +88,7 @@ impl Engine {
     pub fn start(
         config: Config,
         autostart: Autostart,
+        fingers: Arc<dyn Fingers>,
         downloads: PathBuf,
         reports: Reports,
     ) -> std::io::Result<Engine> {
@@ -84,10 +99,13 @@ impl Engine {
         let (requests, inbox) = mpsc::unbounded_channel();
         let worker = Worker {
             taste: Keeper::new(&config.data_dir),
+            booth: Booth::new(&config.data_dir, fingers),
+            cinema: Cinema::default(),
             porter: Porter::new(&config.data_dir, downloads, reports.errands),
             config,
             autostart,
             notices: reports.notices,
+            air: reports.air,
             owed: vec![],
             window: None,
             state: State::Outside(None),
@@ -132,6 +150,17 @@ impl Engine {
     }
 }
 
+/// Skips those that were called off. May be dropped halfway and called again.
+async fn next<T: 'static>(tasks: &mut JoinSet<T>) -> T {
+    loop {
+        match tasks.join_next().await {
+            Some(Ok(done)) => return done,
+            Some(Err(_)) => {}
+            None => return std::future::pending().await,
+        }
+    }
+}
+
 enum State {
     /// Not in a group, perhaps because something went wrong.
     Outside(Option<String>),
@@ -145,6 +174,7 @@ struct Worker {
     taste: Keeper,
     autostart: Autostart,
     notices: UnboundedSender<Notice>,
+    air: watch::Sender<Air>,
     porter: Porter,
     /// Troubles that happened without a window.
     owed: Vec<String>,
@@ -165,6 +195,8 @@ struct Worker {
     /// Everybody in the group, to find their names in texts.
     people: Vec<view::Person>,
     cargo: Cargo,
+    booth: Booth,
+    cinema: Cinema,
 }
 
 enum Next {
@@ -176,6 +208,8 @@ enum Next {
     Carried(Option<String>),
     /// It is time to write down how the person likes the window.
     Taste,
+    Rumour(Rumour),
+    Showing(Showing),
 }
 
 impl Worker {
@@ -211,6 +245,8 @@ impl Worker {
                     Err(_) => continue,
                 },
                 Some(trouble) = self.porter.done() => Next::Carried(trouble),
+                rumour = self.booth.rumour() => Next::Rumour(rumour),
+                news = self.cinema.news() => Next::Showing(news),
                 event = events => Next::Event(event),
             };
             match next {
@@ -219,6 +255,8 @@ impl Worker {
                     self.seen = None;
                     self.cargo = Cargo::default();
                     self.typing = vec![];
+                    self.booth.change_window(self.core().as_deref());
+                    self.cinema.change_window();
                     self.window = Some(window);
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
@@ -235,8 +273,12 @@ impl Worker {
                 Next::Command(None) => {
                     self.window = None;
                     self.seen = None;
+                    self.booth.change_window(self.core().as_deref());
+                    self.cinema.change_window();
                 }
                 Next::Event(event) => self.react(event).await,
+                Next::Rumour(rumour) => self.hear_rumour(rumour).await,
+                Next::Showing(news) => self.hear_from_the_cinema(news).await,
                 Next::Taste => self.keep_the_taste(),
                 Next::Carried(trouble) => {
                     self.owed.extend(trouble);
@@ -283,6 +325,9 @@ impl Worker {
     async fn leave(&mut self) {
         self.events = None;
         self.porter.finish().await;
+        self.booth.finish().await;
+        self.cinema.finish().await;
+        self.air.send_replace(Air::default());
         if let State::Inside(core) = std::mem::replace(&mut self.state, State::Outside(None))
             && let Some(core) = Arc::into_inner(core)
         {
@@ -317,6 +362,9 @@ impl Worker {
                 self.tell_what_to_show();
                 self.tell_what_is_owed();
                 self.tell_who_types(&core).await;
+                if let Err(e) = self.tell_about_rooms(&core).await {
+                    self.tell(Update::Trouble(explain(&e)));
+                }
             }
             State::Outside(trouble) => self.tell(Update::Outside {
                 trouble: trouble.clone(),
@@ -324,6 +372,13 @@ impl Worker {
             State::Entering => self.tell(Update::Busy),
             State::Broken(why) => self.tell(Update::Broken(why.clone())),
         }
+    }
+
+    async fn tell_about_rooms(&mut self, core: &Core) -> Result<(), CoreError> {
+        self.tell_sound(core).await?;
+        self.tell_volumes(core).await?;
+        self.tell_viewers(core).await?;
+        self.tell_voice(core).await
     }
 
     fn tell_what_is_owed(&mut self) {
@@ -397,15 +452,23 @@ impl Worker {
                 avatar,
             });
         }
-        let channels = core.channels().await?.into_iter().map(|channel| Channel {
-            id: channel.id,
-            name: channel.name,
-            muted: channel.muted,
-        });
+        let (mut channels, mut rooms) = (vec![], vec![]);
+        for channel in core.channels().await? {
+            let (id, name) = (channel.id, channel.name);
+            match channel.kind {
+                ChannelKind::Text => channels.push(Channel {
+                    id,
+                    name,
+                    muted: channel.muted,
+                }),
+                ChannelKind::Voice => rooms.push(Room { id, name }),
+            }
+        }
         Ok(Group {
             name: core.group_name().await?,
             me: core.user(),
-            channels: channels.collect(),
+            channels,
+            rooms,
             people,
         })
     }
@@ -538,6 +601,35 @@ impl Worker {
                 self.tell_group().await;
                 self.tell(Update::Show(channel));
             }
+            Command::AddRoom(name) => {
+                core.add_channel(&name, ChannelKind::Voice).await?;
+                self.tell_group().await;
+            }
+            Command::Enter(room) => self.enter_the_room(core, room),
+            Command::Leave => self.leave_the_room(core),
+            Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
+            Command::Sound(sound) => self.change_sound(core, sound),
+            Command::AskDevices => self.look_for_devices(core),
+            Command::ChooseKey(wants) => self.choose_the_key(&core, wants).await?,
+            Command::Talk(is_held) => self.hold_the_button(&core, is_held),
+            Command::Volume { friend, volume } => core.set_volume(friend, volume).await?,
+            Command::Screens => self.look_for_screens(core),
+            Command::ShowScreen {
+                which,
+                sharp,
+                lines,
+                sound,
+            } => {
+                let how = How {
+                    sharp,
+                    lines,
+                    sound,
+                };
+                self.show_screen(core, which, how)?;
+            }
+            Command::StopScreen => self.stop_screen(core),
+            Command::Watch(whom) => self.watch(core, whom),
+            Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Ask(question) => {
                 let answer = match question {
@@ -590,6 +682,7 @@ impl Worker {
         let mut next = Some(first);
         let mut said = vec![];
         let (mut people, mut presence, mut everything) = (false, false, false);
+        let mut viewers = false;
         let (mut files, mut all_files) = (HashSet::new(), false);
         for _ in 0..BATCH {
             let Some(event) = next else { break };
@@ -599,6 +692,7 @@ impl Worker {
                 Ok(CoreEvent::GroupChanged) => everything = true,
                 Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
                 Ok(CoreEvent::Presence) => presence = true,
+                Ok(CoreEvent::Viewers) => viewers = true,
                 Ok(CoreEvent::File(file)) => {
                     files.insert(file);
                 }
@@ -630,12 +724,21 @@ impl Worker {
         if let Err(e) = self.spread(&core, said, everything).await {
             self.tell(Update::Trouble(explain(&e)));
         }
+        let seats = presence || people || everything;
+        if seats && let Err(e) = self.tell_voice(&core).await {
+            self.tell(Update::Trouble(explain(&e)));
+        }
         if self.window.is_none() {
             return;
         }
         // Whoever has just written is not writing any more.
-        if presence || people || everything {
+        if seats {
             self.tell_who_types(&core).await;
+        }
+        if (viewers || everything)
+            && let Err(e) = self.tell_viewers(&core).await
+        {
+            self.tell(Update::Trouble(explain(&e)));
         }
         // After the messages, or the window would not know what they are.
         let mut told = self.files_moved(&core, files).await;

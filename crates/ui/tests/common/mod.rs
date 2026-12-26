@@ -3,15 +3,17 @@
 
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-use aravan_ui::link::{Channel, Command, Group, Link, Message, Part, Person, Unread, Update};
+use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+use aravan_ui::link::{
+    Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Unread, Update, Voice,
+};
 use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    Window, point, px, size,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -160,29 +162,43 @@ impl Desk<'_> {
 
     /// As somebody does who is used to opening files this way.
     pub fn double_click(&mut self, id: impl Into<ElementId>) {
-        let position = self.see(id).expect("not drawn").bounds().center();
+        let place = self.see(id).expect("not drawn").bounds().center();
+        self.click_at(place, 1);
+        self.click_at(place, 2);
+    }
+
+    /// `count` is 2 for the second one of a double click.
+    pub fn click_at(&mut self, position: Point<Pixels>, click_count: usize) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        for click_count in 1..=2 {
-            let mut window = VisualTestContext::from_window(self.window, self.cx);
-            window.simulate_event(MouseDownEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-                first_mouse: false,
-            });
-            window.simulate_event(MouseUpEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-            });
-            self.at(|_, _| ());
-        }
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_event(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        window.simulate_event(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        });
+        self.at(|_, _| ());
     }
 
     pub fn hover(&mut self, id: impl Into<ElementId>) {
         self.at(|window, cx| window.hover(id, cx));
+    }
+
+    /// Moves the mouse there and does not press.
+    pub fn point(&mut self, x: f32, y: f32) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
+            point(px(x), px(y)),
+            None,
+            Modifiers::default(),
+        );
+        self.at(|_, _| ());
     }
 
     /// Clicks a menu item or a field by what is written on it.
@@ -265,7 +281,57 @@ pub fn group() -> Group {
         name: "Наши".into(),
         me: user(ME),
         channels: vec![channel(1, "общий"), channel(2, "игры")],
+        rooms: vec![],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
+    }
+}
+
+/// Two voice rooms, and nobody is there yet.
+pub fn open_rooms(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = open_group(cx);
+    desk.hear(Update::Group(with_rooms()));
+    desk.hear(Update::Voice(voice(vec![])));
+    desk.orders();
+    desk
+}
+
+pub const FIRE: u8 = 11;
+pub const GAMES: u8 = 12;
+pub const VASYA: u8 = 3;
+
+pub fn with_rooms() -> Group {
+    let room = |n, name: &str| Room {
+        id: channel_id(n),
+        name: name.into(),
+    };
+    let mut group = group();
+    group.rooms = vec![room(FIRE, "Костёр"), room(GAMES, "Рейд")];
+    group.people.push(person(VASYA, "Вася"));
+    group
+}
+
+/// The one of this person that has such a number.
+pub fn device(n: u8) -> DeviceId {
+    DeviceId([n; 32])
+}
+
+pub fn seat(room: u8, who: u8) -> Seat {
+    Seat {
+        room: channel_id(room),
+        user: user(who),
+        device: device(who),
+        muted: false,
+        deaf: false,
+        shows: None,
+    }
+}
+
+pub fn voice(seats: Vec<Seat>) -> Voice {
+    Voice {
+        device: device(ME),
+        muted: false,
+        deaf: false,
+        seats,
     }
 }
 

@@ -62,6 +62,7 @@ impl Person {
             ..Settings::default()
         };
         let call = Call::start(&bench, Choice::default(), settings, out, |_| {});
+        call.open_microphone();
         Person { bench, call, said }
     }
 
@@ -223,4 +224,25 @@ fn trouble_with_a_device_is_told() {
     assert_eq!(told.recv(), Ok(trouble));
     assert_eq!(call.loudness(), 0.0);
     assert_eq!(bench.play(), SILENCE);
+}
+
+/// The person may be muted, and nobody can take back what was heard.
+#[test]
+fn microphone_is_closed_until_somebody_opens_it() {
+    let (anya, borya) = (Bench::default(), Person::new());
+    let (say, said) = channel();
+    let out = move |frame| say.send(frame).unwrap();
+    let settings = Settings::default();
+    let call: Call<u8> = Call::start(&anya, Choice::default(), settings, out, |_| {});
+    let mut voice = Voice::new(150.0);
+    for _ in 0..5 {
+        (0..20).for_each(|_| anya.hear(&voice.tick()));
+        // There is no last word to finish either.
+        call.release_microphone();
+        while let Ok(frame) = said.recv_timeout(Duration::from_millis(100)) {
+            borya.call.take(&"anya", 1, &frame);
+        }
+        assert_eq!(call.loudness(), 0.0);
+        assert!(borya.listen() < 0.1);
+    }
 }

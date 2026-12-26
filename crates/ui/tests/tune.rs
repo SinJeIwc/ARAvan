@@ -8,7 +8,7 @@ use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Hour, Place, Weather};
 use common::{Desk, open_group};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{ElementId, TestAppContext, px};
+use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
 
 /// All settings fit into a window of this size.
 fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
@@ -483,4 +483,24 @@ fn last_chosen_picture_wins(cx: &mut TestAppContext) {
     });
     let picture = image::load_from_memory(&pictures.next_back().unwrap()).unwrap();
     assert!(picture.into_rgb8().get_pixel(0, 0).0[2] > 150, "it is blue");
+}
+
+/// In a narrow window the bell of the channel is right under the cross.
+#[gpui_kit::test]
+fn clicks_do_not_go_through_the_panel(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.resize(900., 640.);
+    let under = ["search", "mute"];
+    let under: Vec<_> = under.map(|id| desk.see(id).unwrap().bounds()).into();
+    desk.click("tune");
+    desk.settle();
+    let panel = desk.see("panel").unwrap().bounds();
+    assert!(under.iter().all(|under| panel.contains(&under.center())));
+    desk.orders();
+    for place in under {
+        VisualTestContext::from_window(desk.window, desk.cx)
+            .simulate_click(place.center(), Modifiers::default());
+        assert!(desk.orders().is_empty());
+        assert!(desk.see("search-panel").is_none());
+    }
 }

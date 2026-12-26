@@ -6,6 +6,8 @@
 //! `--picture FILE` is what the person has chosen to be behind the window, and
 //! with `--long` the first channel has a long history.
 
+mod voice;
+
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
@@ -350,6 +352,7 @@ fn group() -> Group {
                 muted: n == 2,
             })
             .collect(),
+        rooms: voice::rooms(),
         people: (1..)
             .zip(PEOPLE)
             .map(|(n, (name, online))| Person {
@@ -693,7 +696,15 @@ fn main() {
         let _ = updates.send(Update::Picture(picture.into()));
     }
     std::thread::spawn(move || {
+        let hall = Arc::new(Mutex::new(voice::Hall::new(updates.clone())));
         let history = Arc::new(Mutex::new(History::new(updates)));
+        let talk = hall.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                talk.lock().unwrap().talk();
+            }
+        });
         let road = history.clone();
         std::thread::spawn(move || {
             loop {
@@ -703,7 +714,19 @@ fn main() {
         });
         while let Some(order) = orders.blocking_recv() {
             let sent = matches!(order, Command::Send { .. }).then(|| history.clone());
-            history.lock().unwrap().obey(order);
+            match order {
+                Command::Enter(_)
+                | Command::Leave
+                | Command::Hush { .. }
+                | Command::Sound(_)
+                | Command::AskDevices
+                | Command::ChooseKey(_)
+                | Command::Screens
+                | Command::ShowScreen { .. }
+                | Command::StopScreen
+                | Command::Watch(_) => hall.lock().unwrap().obey(order),
+                order => history.lock().unwrap().obey(order),
+            }
             if let Some(history) = sent {
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(600));

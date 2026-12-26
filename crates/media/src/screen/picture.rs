@@ -163,30 +163,62 @@ fn to_colour(upper: &[u8], lower: &[u8], colour: &mut [u8]) {
     }
 }
 
+/// Pixels that are turned into colours together.
+const TOGETHER: usize = 16;
+
 fn from_light_and_colour(light: &[u8], colour: &[u8], bgra: &mut [u8]) {
-    let pairs = light
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .zip(colour.as_chunks::<2>().0);
-    for ((light, colour), bgra) in pairs.zip(bgra.as_chunks_mut::<8>().0) {
-        let [u, v] = colour.map(|byte| i32::from(byte) - 128);
-        let of = |light: u8, colour: i32| {
-            let light = 1192 * (i32::from(light) - 16);
-            ((light + colour + 512) >> 10).clamp(0, 255) as u8
-        };
-        let (b, g, r) = (2163 * u, -218 * u - 546 * v, 1836 * v);
-        let [one, two] = *light;
-        *bgra = [
-            of(one, b),
-            of(one, g),
-            of(one, r),
-            255,
-            of(two, b),
-            of(two, g),
-            of(two, r),
-            255,
-        ];
+    let (lights, light) = light.as_chunks::<TOGETHER>();
+    let (colours, colour) = colour.as_chunks::<TOGETHER>();
+    let (many, bgra) = bgra.as_chunks_mut::<{ TOGETHER * 4 }>();
+    for ((light, colour), bgra) in lights.iter().zip(colours).zip(many) {
+        mix(light, colour, bgra);
+    }
+    let (mut last, mut last_colour) = ([0; TOGETHER], [0; TOGETHER]);
+    last[..light.len()].copy_from_slice(light);
+    last_colour[..colour.len()].copy_from_slice(colour);
+    let mut mixed = [0; TOGETHER * 4];
+    mix(&last, &last_colour, &mut mixed);
+    bgra.copy_from_slice(&mixed[..bgra.len()]);
+}
+
+/// Every number here fits into sixteen bits, so the processor takes eight at
+/// once. In one loop the compiler does not see it, and that is three times
+/// slower.
+#[inline(always)]
+fn mix(light: &[u8; TOGETHER], colour: &[u8; TOGETHER], bgra: &mut [u8; TOGETHER * 4]) {
+    // The share is in 1/8192, and what comes out is in sixteenths.
+    let part = |of: i16, share: i16| ((i32::from(of) * i32::from(share)) >> 16) as i16;
+    let whole = |sixteenths: i16| (sixteenths >> 4).clamp(0, 255) as u8;
+    let mut base = [0; TOGETHER];
+    for n in 0..TOGETHER {
+        base[n] = part((i16::from(light[n]) - 16) << 7, 9539) + 8;
+    }
+    let (mut u, mut v) = ([0; TOGETHER], [0; TOGETHER]);
+    for (n, both) in colour.as_chunks::<2>().0.iter().enumerate() {
+        let both = u16::from_le_bytes(*both);
+        let [one, other] = [both & 255, both >> 8].map(|byte| (byte as i16 - 128) << 7);
+        (u[2 * n], u[2 * n + 1]) = (one, one);
+        (v[2 * n], v[2 * n + 1]) = (other, other);
+    }
+    let (mut blue, mut green, mut red) = ([0; TOGETHER], [0; TOGETHER], [0; TOGETHER]);
+    for n in 0..TOGETHER {
+        blue[n] = whole(base[n] + part(u[n], 17305));
+    }
+    for n in 0..TOGETHER {
+        green[n] = whole(base[n] - part(u[n], 1747) - part(v[n], 4366));
+    }
+    for n in 0..TOGETHER {
+        red[n] = whole(base[n] + part(v[n], 14686));
+    }
+    let (mut first, mut second) = ([0; TOGETHER], [0; TOGETHER]);
+    for n in 0..TOGETHER {
+        first[n] = u16::from(blue[n]) | u16::from(green[n]) << 8;
+    }
+    for n in 0..TOGETHER {
+        second[n] = u16::from(red[n]) | 0xff00;
+    }
+    for (n, pixel) in bgra.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        *pixel = (u32::from(first[n]) | u32::from(second[n]) << 16).to_le_bytes();
     }
 }
 
@@ -223,6 +255,35 @@ mod tests {
                 .iter()
                 .all(|uv| near(uv[0], yuv[1]) && near(uv[1], yuv[2]));
             assert!(are_near, "{rgb:?}: {uv:?}");
+        }
+    }
+
+    #[test]
+    fn every_colour_comes_back_right() {
+        for (u, v) in (0..=255)
+            .step_by(5)
+            .flat_map(|u| (0..=255).step_by(5).map(move |v| (u, v)))
+        {
+            // The last pixels of a row are few, whatever the width is.
+            let width = (256 + (u + v) % 32) & !1;
+            let light = (0..2 * width).map(|n| (n % width) as u8);
+            let nv12 = light.chain([u as u8, v as u8].repeat(width as usize / 2));
+            let picture = Picture::from_nv12(width, 2, nv12.collect()).unwrap();
+            let (u, v) = (f64::from(u) - 128., f64::from(v) - 128.);
+            for (n, pixel) in picture.to_bgra().as_chunks::<4>().0.iter().enumerate() {
+                let light = 1.16438 * (f64::from((n as u32 % width) as u8) - 16.);
+                let right = [
+                    light + 2.11240 * u,
+                    light - 0.21325 * u - 0.53291 * v,
+                    light + 1.79274 * v,
+                    255.,
+                ];
+                let near = |(a, b): (&u8, f64)| (f64::from(*a) - b.clamp(0., 255.)).abs() <= 1.;
+                assert!(
+                    pixel.iter().zip(right).all(near),
+                    "{pixel:?}, not {right:?}"
+                );
+            }
         }
     }
 

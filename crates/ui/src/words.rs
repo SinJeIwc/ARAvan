@@ -221,6 +221,22 @@ pub mod screen {
         }
     }
 
+    pub const WATCH: &str = "Смотреть";
+    pub const WATCHED: &str = "Смотришь";
+    pub const IS_SHOWN: &str = "показывает экран";
+    pub const COME_IN: &str = "Показывает экран. Зайди в комнату, чтобы посмотреть.";
+    pub const COMING: &str = "Сейчас появится экран…";
+    pub const VOLUME: &str = "Громкость экрана";
+    pub const SMALLER: &str = "Уменьшить";
+    pub const LARGER: &str = "Развернуть экран";
+    pub const WHOLE: &str = "Во весь монитор";
+    pub const BACK: &str = "Обратно в окно";
+    pub const LEAVE: &str = "Не смотреть";
+
+    pub fn shows(name: &str) -> String {
+        format!("{name} {IS_SHOWN}")
+    }
+
     pub const NO_SOUND: &str = "Экран видно, а звук компьютера эта система не отдаёт.";
 }
 

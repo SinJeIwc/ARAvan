@@ -8,9 +8,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, ListOffset, SpringConfig, Task, Window, div, px};
 
-use super::GroupScreen;
 use super::feed::Change;
 use super::moments::Moment;
+use super::{Event, GroupScreen};
 use crate::link::{Command, Message, Part};
 use crate::look::{dp, gives_way};
 use crate::words::group as say;
@@ -46,6 +46,7 @@ impl GroupScreen {
         if !channels.any(|known| known.id == channel) {
             return;
         }
+        cx.emit(Event::Talk);
         let around = Command::Around { channel, message };
         if self.channel != Some(channel) {
             self.turn(channel, around, window, cx);

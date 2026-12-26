@@ -7,17 +7,17 @@ use gpui_kit::base::apply_system_reduce_motion;
 use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, SharedString, StyleRefinement, Subscription, Task, Window,
-    WindowBounds, WindowOptions, div, px, size,
+    AnyElement, App, Context, Entity, Focusable as _, Rems, SharedString, StyleRefinement,
+    Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::Faces;
 use crate::group::{self, Around, GroupScreen, Panel, Side};
-use crate::link::{Command, Group, Link, Update};
+use crate::link::{Command, Film, Group, Link, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::paper::{Done, Paper};
-use crate::room::{self, RoomView};
+use crate::room::{self, RoomView, Size, Stage, StageEvent};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
 use crate::welcome::Welcome;
 use crate::words;
@@ -45,6 +45,8 @@ pub struct AppWindow {
     landscape: Entity<Landscape>,
     /// Beside the messages or over them, when it is open.
     room: Entity<RoomView>,
+    /// The screen of a friend.
+    stage: Option<(Entity<Stage>, Subscription)>,
     badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
     stop: usize,
@@ -118,6 +120,7 @@ impl AppWindow {
                 }
             }),
             room,
+            stage: None,
         }
     }
 
@@ -150,6 +153,7 @@ impl AppWindow {
     fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Outside { trouble } => {
+                self.stop_watching(window, cx);
                 let welcome = self.welcome(window, cx);
                 welcome.update(cx, |welcome, cx| welcome.stop(trouble, cx));
             }
@@ -161,8 +165,10 @@ impl AppWindow {
             Update::Picture(file) => self.hang(file, window, cx),
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
+            Update::Film(film) => self.watch(film, window, cx),
             update => {
                 self.room.update(cx, |room, cx| room.hear(&update, cx));
+                self.look_after_the_stage(window, cx);
                 if let Screen::Group(screen) = &self.screen {
                     screen.update(cx, |screen, cx| screen.hear(update, window, cx));
                 }
@@ -187,11 +193,14 @@ impl AppWindow {
             cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
-        cx.subscribe(&screen, |this, _, event, cx| {
-            this.room.update(cx, |room, cx| match event {
-                group::Event::Room(id) => room.open(*id, cx),
-                group::Event::Enter(id) => room.enter(*id, cx),
-            });
+        cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
+            group::Event::Room(id) => this.room.update(cx, |room, cx| room.open(*id, cx)),
+            group::Event::Enter(id) => this.room.update(cx, |room, cx| room.enter(*id, cx)),
+            group::Event::Talk => {
+                if let Some((stage, _)) = &this.stage {
+                    stage.update(cx, |stage, cx| stage.resize(Size::Small, window, cx));
+                }
+            }
         })
         .detach();
         self.screen = Screen::Group(screen);
@@ -226,10 +235,93 @@ impl AppWindow {
             self.landscape
                 .update(cx, |landscape, cx| landscape.hall(None, cx));
         }
+        let stage = self.stage.as_ref().map(|(stage, _)| stage.clone());
+        let size = stage.as_ref().map(|stage| stage.read(cx).size());
+        let of = stage.as_ref().map(|stage| stage.read(cx).of());
+        let small = stage.clone().filter(|_| size == Some(Size::Small));
+        self.room
+            .update(cx, |room, cx| room.give_stage(of, small, cx));
         if let Screen::Group(screen) = &self.screen {
-            screen.update(cx, |screen, cx| screen.give_room(Around { room, side }, cx));
+            let around = Around {
+                room,
+                side,
+                covered: matches!(size, Some(Size::Large | Size::Whole)),
+            };
+            screen.update(cx, |screen, cx| screen.give_room(around, window, cx));
+        }
+        if let Some(stage) = stage.filter(|_| size == Some(Size::Whole)) {
+            window.focus(&stage.focus_handle(cx), cx);
         }
         cx.notify();
+    }
+
+    // ---------- the screen of a friend ----------
+
+    fn watch(&mut self, film: Film, window: &mut Window, cx: &mut Context<Self>) {
+        self.take_the_stage_away(window, cx);
+        // They may have stopped, or we may have left, while the answer came.
+        let Some((name, has_sound)) = self.room.read(cx).show_of(film.of) else {
+            let _ = self.commands.send(Command::Watch(None));
+            return self.arrange(window, cx);
+        };
+        let commands = self.commands.clone();
+        let stage = cx.new(|cx| Stage::new(film, name, has_sound, commands, window, cx));
+        let hearing = cx.subscribe_in(&stage, window, |this, _, event, window, cx| {
+            if let StageEvent::Over = event {
+                this.take_the_stage_away(window, cx);
+            }
+            this.arrange(window, cx);
+        });
+        self.stage = Some((stage, hearing));
+        self.arrange(window, cx);
+    }
+
+    fn take_the_stage_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((stage, _)) = self.stage.take() {
+            stage.update(cx, |stage, _| stage.free_the_monitor(window));
+        }
+    }
+
+    fn stop_watching(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.stage.is_some() {
+            let _ = self.commands.send(Command::Watch(None));
+            self.take_the_stage_away(window, cx);
+            self.arrange(window, cx);
+        }
+    }
+
+    /// Only those who are in the room see what is shown there.
+    fn look_after_the_stage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let of = self.stage.as_ref().map(|(stage, _)| stage.read(cx).of());
+        if of.is_some_and(|of| self.room.read(cx).show_of(of).is_none()) {
+            self.stop_watching(window, cx);
+        }
+    }
+
+    /// In place of the messages. Lies under the group, so that a panel in a
+    /// narrow window is over it.
+    fn large_stage(
+        &self,
+        group: &GroupScreen,
+        window: &Window,
+    ) -> Option<impl IntoElement + use<>> {
+        let (stage, _) = self.stage.as_ref()?;
+        let around = group.around();
+        if !around.covered {
+            return None;
+        }
+        let (top, right) = match around.side {
+            Side::None => (Rems(0.), Rems(0.)),
+            Side::Right => (Rems(0.), dp(room::WIDTH) + GAP),
+            Side::Top => (dp(room::STRIP) + GAP, Rems(0.)),
+        };
+        let place = div()
+            .absolute()
+            .bottom_0()
+            .top(top)
+            .left(dp(group::SIDEBAR) + GAP * 2.)
+            .right(right + GAP + group.panel_width(window));
+        Some(place.child(stage.clone()))
     }
 
     fn hang(&mut self, file: Arc<[u8]>, window: &Window, cx: &mut Context<Self>) {
@@ -323,6 +415,11 @@ impl Render for AppWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::base::TestSupportExt as _;
 
+        if let Some((stage, _)) = &self.stage
+            && stage.read(cx).size() == Size::Whole
+        {
+            return div().size_full().child(stage.clone());
+        }
         let whole = StyleRefinement::default().size_full();
         let (name, screen) = match (&self.paper, &self.screen) {
             (Some(paper), _) => (None, middle(paper.clone())),
@@ -335,9 +432,11 @@ impl Render for AppWindow {
                 }
                 // The landscape moves all the time, and the messages behind
                 // which it does need not be drawn anew.
+                let stage = self.large_stage(group.read(cx), window);
                 let group = group.clone().cached(whole.clone());
                 let room = self.room_beside(window, cx);
-                let both = div().relative().size_full().child(group).children(room);
+                let both = div().relative().size_full();
+                let both = both.children(stage).child(group).children(room);
                 (Some(name), both.into_any_element())
             }
             (None, Screen::Broken(why)) => {
@@ -388,9 +487,10 @@ mod tests {
     use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
+    use tokio::sync::watch;
 
     use super::*;
-    use crate::link::{Channel, Message, Part, Person, Room, Seat, Voice};
+    use crate::link::{Channel, Message, Part, Person, Room, Seat, Shows, Voice};
     use crate::motion::Motion;
     use crate::scene::Weather;
 
@@ -611,6 +711,81 @@ mod tests {
         watch(cx);
         let ([talk, room, _], ..) = watch(cx);
         assert!(talk <= 2 && room == 0, "{talk} {room}: it is quiet again");
+    }
+
+    #[gpui_kit::test]
+    fn pictures_do_not_redraw_the_talk(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let fire = ChannelId(EventId([9; 32]));
+        let mut group = group(1, vec![person(1, true), person(2, true)]);
+        group.rooms = vec![Room {
+            id: fire,
+            name: "Костёр".into(),
+        }];
+        updates.send(Update::Group(group)).unwrap();
+        let of = DeviceId([2; 32]);
+        let seat = |n| Seat {
+            room: fire,
+            user: UserId([n; 32]),
+            device: DeviceId([n; 32]),
+            muted: false,
+            deaf: false,
+            shows: (n == 2).then_some(Shows { sound: true }),
+        };
+        let voice = Voice {
+            device: DeviceId([1; 32]),
+            muted: false,
+            deaf: false,
+            seats: vec![seat(1), seat(2)],
+        };
+        updates.send(Update::Voice(voice)).unwrap();
+        let (projector, pictures) = watch::channel(None);
+        updates.send(Update::Film(Film { of, pictures })).unwrap();
+        cx.run_until_parked();
+        // How many times the talk, the room and the film were drawn.
+        let watch = |cx: &mut TestAppContext| {
+            let drawn = |cx: &mut TestAppContext| {
+                root.read_with(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    let (stage, _) = root.stage.as_ref().unwrap();
+                    let room = root.room.read(cx).drawn;
+                    [group.read(cx).drawn, room, stage.read(cx).drawn]
+                })
+            };
+            cx.executor().advance_clock(Duration::from_secs(3));
+            cx.run_until_parked();
+            let before = drawn(cx);
+            for _ in 0..30 {
+                let picture = Film::picture(16, 9, vec![9; 16 * 9 * 4]);
+                projector.send(picture).unwrap();
+                cx.executor().advance_clock(Duration::from_millis(16));
+                cx.run_until_parked();
+            }
+            let after = drawn(cx);
+            std::array::from_fn::<_, 3, _>(|k| after[k] - before[k])
+        };
+        let [talk, room, film] = watch(cx);
+        assert!(film >= 30 && talk <= 1 && room <= 1, "{talk} {room} {film}");
+        let stage = root.read_with(cx, |root, _| root.stage.as_ref().unwrap().0.clone());
+        VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
+            stage.update(cx, |stage, cx| stage.resize(Size::Small, window, cx));
+        });
+        let [talk, _, film] = watch(cx);
+        assert!(film >= 30 && talk <= 1, "{talk} {film}");
     }
 
     #[gpui_kit::test]

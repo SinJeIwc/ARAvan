@@ -6,6 +6,7 @@ mod hold;
 mod meter;
 mod picker;
 mod sound;
+mod stage;
 mod tiles;
 mod volume;
 
@@ -23,6 +24,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::meter::Meter;
 use self::picker::{Manner, Picker};
 pub use self::sound::{Event as SoundEvent, SoundPanel};
+pub use self::stage::{Event as StageEvent, Size, Stage};
 use self::volume::Knob;
 use crate::faces::Faces;
 use crate::link::{Command, Group, Room, Seat, Sound, Update, Viewer, Voice};
@@ -84,6 +86,10 @@ pub struct RoomView {
     picker: Option<Entity<Picker>>,
     manner: Manner,
     viewers: Vec<Viewer>,
+    /// Whose screen we watch.
+    watched: Option<DeviceId>,
+    /// That screen, when it is small.
+    stage: Option<Entity<Stage>>,
     chosen: Option<Sound>,
     sound: Entity<SoundPanel>,
     /// The button to talk is held.
@@ -141,6 +147,8 @@ impl RoomView {
             picker: None,
             manner: Manner::default(),
             viewers: vec![],
+            watched: None,
+            stage: None,
             chosen: None,
             sound,
             talks: false,
@@ -172,6 +180,26 @@ impl RoomView {
     /// The room before the eyes.
     pub fn shown(&self) -> Option<ChannelId> {
         self.open
+    }
+
+    /// Who shows a screen that we may watch, and whether it has sound.
+    pub fn show_of(&self, device: DeviceId) -> Option<(SharedString, bool)> {
+        let voice = self.voice.as_ref()?;
+        let own = voice.own()?.room;
+        let mut seats = voice.seats.iter();
+        let seat = seats.find(|seat| seat.device == device && seat.room == own)?;
+        Some((self.name_of(seat.user), seat.shows?.sound))
+    }
+
+    /// A small screen has its place here.
+    pub fn give_stage(
+        &mut self,
+        watched: Option<DeviceId>,
+        small: Option<Entity<Stage>>,
+        cx: &mut Context<Self>,
+    ) {
+        (self.watched, self.stage) = (watched, small);
+        cx.notify();
     }
 
     pub fn sound(&self) -> &Entity<SoundPanel> {

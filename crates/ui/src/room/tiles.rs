@@ -1,5 +1,6 @@
 //! What a room looks like: friends on tiles, and the way in and out.
 
+use aravan_protocol::DeviceId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -7,8 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, PathBuilder, Pixels, SharedString,
-    SpringConfig, Window, canvas, div, point, px, white,
+    AnyElement, App, Bounds, Context, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels,
+    SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px, white,
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
@@ -35,6 +36,9 @@ const LEAST: f32 = 40.;
 /// One friend on a tile as high as the window would be lost there.
 const MOST: f32 = 260.;
 const NARROWEST: f32 = 76.;
+/// Of a small screen. Somebody may show a window of any shape.
+const LOWEST: f32 = 80.;
+const HIGHEST: f32 = 180.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
@@ -46,7 +50,7 @@ enum Shape {
 
 impl RoomView {
     pub(super) fn column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let shape = match self.share(window) < TALL {
+        let shape = match self.share(window, cx) < TALL {
             true => Shape::Row,
             false => Shape::Tall,
         };
@@ -79,11 +83,12 @@ impl RoomView {
             .pb(dp(BOTTOM))
             .child(head)
             .child(tiles)
+            .children(self.small(window, cx))
             .child(self.foot(cx));
         self.whole(inside, cx)
     }
 
-    pub(super) fn strip(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let tiles: Vec<_> = self.tiles.iter().collect();
         let tiles: Vec<_> = tiles
             .into_iter()
@@ -134,6 +139,7 @@ impl RoomView {
             .items_stretch()
             .child(words)
             .child(tiles)
+            .children(self.small(window, cx))
             .child(buttons);
         self.whole(inside, cx)
     }
@@ -178,11 +184,35 @@ impl RoomView {
     }
 
     /// How high every tile would be, in points of the mockup.
-    fn share(&self, window: &Window) -> f32 {
+    fn share(&self, window: &Window, cx: &App) -> f32 {
         let point = window.rem_size() / 15.;
         let height = window.viewport_size().height / point - 15. * BAR.0;
-        let room = height - HEAD - BUTTON - BOTTOM;
+        let stage = self.stage_height(cx).map_or(0., |high| high + BETWEEN);
+        let room = height - HEAD - BUTTON - BOTTOM - stage;
         room / self.tiles.len().max(1) as f32 - BETWEEN
+    }
+
+    fn stage_height(&self, cx: &App) -> Option<f32> {
+        let shape = self.stage.as_ref()?.read(cx).shape();
+        Some((super::WIDTH / shape).clamp(LOWEST, HIGHEST))
+    }
+
+    /// The screen that we watch, while the messages have their place back.
+    fn small(&self, window: &Window, cx: &App) -> Option<Div> {
+        let stage = self.stage.clone()?;
+        let whole = StyleRefinement::default().size_full();
+        let place = div().flex_none();
+        let place = match super::is_beside(window) {
+            true => {
+                let place = place.w_full().h(dp(self.stage_height(cx)? + BETWEEN));
+                place.pb(dp(BETWEEN))
+            }
+            false => {
+                let wide = (super::STRIP * stage.read(cx).shape()).clamp(LOWEST, HIGHEST);
+                place.h_full().w(dp(wide + 7.)).pr(dp(7.))
+            }
+        };
+        Some(place.child(stage.cached(whole)))
     }
 
     fn head(&self, cx: &mut Context<Self>) -> Div {
@@ -426,8 +456,48 @@ impl RoomView {
     /// About the screen of this friend, or about those who watch the own one.
     fn film(&self, seat: &Seat, shape: Shape, cx: &mut Context<Self>) -> Option<AnyElement> {
         seat.shows?;
-        let voice = self.voice.as_ref()?;
-        (seat.device == voice.device).then(|| self.audience(shape, cx))
+        let device = seat.device;
+        if self.voice.as_ref()?.device == device {
+            return Some(self.audience(shape, cx));
+        }
+        let words = |what: &'static str| (shape == Shape::Tall).then_some(what);
+        let film = if self.own() != Some(seat.room) {
+            let come =
+                |window: &mut Window, cx: &mut App| Tooltip::new(screen::COME_IN).build(window, cx);
+            quiet(IconName::Monitor, None)
+                .id(id("shows", &device.0))
+                .tooltip(come)
+                .into_any_element()
+        } else if self.watched == Some(device) {
+            quiet(IconName::Eye, words(screen::WATCHED)).into_any_element()
+        } else {
+            self.watch(device, words(screen::WATCH), cx)
+                .into_any_element()
+        };
+        Some(film)
+    }
+
+    fn watch(
+        &self,
+        device: DeviceId,
+        words: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let air = look::air(cx);
+        let inside = h_flex()
+            .gap(dp(6.))
+            .text_size(dp(13.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(Icon::from(IconName::Monitor).size(dp(15.)))
+            .children(words);
+        solid(id("watch", &device.0), (air.accent, air.on_accent), cx)
+            .accessibility_label(screen::WATCH)
+            .when(words.is_none(), |button| button.tooltip(screen::WATCH))
+            .h(dp(28.))
+            .px(dp(if words.is_some() { 11. } else { 7. }))
+            .rounded(px(99.))
+            .child(inside)
+            .on_click(cx.listener(move |this, _, _, _| this.send(Command::Watch(Some(device)))))
     }
 
     fn audience(&self, shape: Shape, cx: &Context<Self>) -> AnyElement {
@@ -458,18 +528,24 @@ impl RoomView {
     }
 
     fn label(&self, seat: &Seat) -> String {
-        let name = self.name_of(seat.user);
-        match (seat.deaf, seat.muted) {
-            (true, _) => format!("{name}, {}", say::IS_DEAF),
-            (_, true) => format!("{name}, {}", say::IS_MUTED),
-            _ => name.into(),
+        let mut label = self.name_of(seat.user).to_string();
+        let silence = match (seat.deaf, seat.muted) {
+            (true, _) => Some(say::IS_DEAF),
+            (_, true) => Some(say::IS_MUTED),
+            _ => None,
+        };
+        let film = seat.shows.map(|_| screen::IS_SHOWN);
+        for what in silence.into_iter().chain(film) {
+            label.push_str(", ");
+            label.push_str(what);
         }
+        label
     }
 }
 
 /// A button of this colour, as the landscape would shine through one of the
 /// kit.
-fn solid(id: &'static str, (back, ink): (Hsla, Hsla), cx: &App) -> Button {
+fn solid(id: impl Into<ElementId>, (back, ink): (Hsla, Hsla), cx: &App) -> Button {
     let paint = ButtonCustomVariant::new(cx)
         .color(back)
         .foreground(ink)
@@ -521,14 +597,24 @@ fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Di
 /// Lies on a tile. Its words are read on every rug.
 fn pill(cx: &App) -> Div {
     let air = look::air(cx);
+    plain_pill().bg(air.accent).text_color(air.on_accent)
+}
+
+/// Nothing that one could press.
+fn quiet(icon: IconName, words: Option<&'static str>) -> Div {
+    plain_pill()
+        .bg(look::curtain().opacity(0.4))
+        .child(Icon::from(icon).size(dp(15.)))
+        .children(words)
+}
+
+fn plain_pill() -> Div {
     h_flex()
         .flex_none()
         .h(dp(28.))
         .px(dp(10.))
         .gap(dp(6.))
         .rounded_full()
-        .bg(air.accent)
-        .text_color(air.on_accent)
         .text_size(dp(13.))
         .font_weight(FontWeight::SEMIBOLD)
 }

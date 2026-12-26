@@ -235,7 +235,7 @@ impl GroupScreen {
             .cursor_pointer()
             .when(!open, |row| row.hover(|row| row.bg(air.hover.opacity(0.5))))
             .active(gives_way)
-            .on_click(cx.listener(move |this, _, window, cx| this.open(channel_id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.visit(channel_id, window, cx)))
             .child(
                 div()
                     .flex_1()

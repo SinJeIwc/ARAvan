@@ -29,9 +29,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyView, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, Focusable as _,
-    ListAlignment, ListOffset, Rems, SharedString, StyleRefinement, Subscription, Task, Window,
-    div, px,
+    AnyView, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable as _, ListAlignment, ListOffset, Rems, SharedString, StyleRefinement, Subscription,
+    Task, Window, div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -74,6 +74,8 @@ pub enum Event {
     Room(ChannelId),
     /// And to be heard there.
     Enter(ChannelId),
+    /// And the messages, whatever lies in their place.
+    Talk,
 }
 
 /// What is beside the messages or over them, and not in this view.
@@ -81,6 +83,8 @@ pub enum Event {
 pub struct Around {
     pub room: Option<ChannelId>,
     pub side: Side,
+    /// The screen of a friend is where the messages were.
+    pub covered: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -129,6 +133,7 @@ pub struct GroupScreen {
     preparing: Option<Task<()>>,
     /// `None` where it cannot be changed.
     autostart: Option<bool>,
+    focus: FocusHandle,
     _watching: Vec<Subscription>,
     #[cfg(test)]
     pub(crate) drawn: usize,
@@ -200,6 +205,7 @@ impl GroupScreen {
             panel: None,
             preparing: None,
             autostart: None,
+            focus: cx.focus_handle(),
             _watching: watching,
             #[cfg(test)]
             drawn: 0,
@@ -211,15 +217,39 @@ impl GroupScreen {
         screen
     }
 
-    pub fn give_room(&mut self, around: Around, cx: &mut Context<Self>) {
-        if self.around != around {
-            self.around = around;
-            cx.notify();
+    pub fn give_room(&mut self, around: Around, window: &mut Window, cx: &mut Context<Self>) {
+        let before = std::mem::replace(&mut self.around, around);
+        if before == around {
+            return;
         }
+        if around.covered && !before.covered {
+            self.close_viewer(window, cx);
+            if self.panel.is_none() {
+                // The field is not there, and the shortcuts have to work.
+                window.focus(&self.focus, cx);
+            }
+        } else if before.covered && !around.covered && self.panel.is_none() {
+            self.write(window, cx);
+        }
+        self.look(window, cx);
+        cx.notify();
+    }
+
+    fn write(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let field = self.composer.field();
+        field.update(cx, |field, cx| field.focus(window, cx));
     }
 
     pub fn around(&self) -> Around {
         self.around
+    }
+
+    /// How much of the window the panel takes, if it has a place of its own.
+    pub fn panel_width(&self, window: &Window) -> Rems {
+        match self.panel.is_some() && self.is_roomy(window) {
+            true => dp(tune::WIDTH) + GAP,
+            false => Rems(0.),
+        }
     }
 
     /// Whether the panel has a place of its own.
@@ -304,9 +334,10 @@ impl GroupScreen {
 
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_panel(cx);
-        self.composer
-            .field()
-            .update(cx, |field, cx| field.focus(window, cx));
+        match self.around.covered {
+            true => window.focus(&self.focus, cx),
+            false => self.write(window, cx),
+        }
         cx.notify();
     }
 
@@ -458,7 +489,7 @@ impl GroupScreen {
                 self.close_viewer(window, cx);
                 self.go_to_the_news(cx);
             }
-            Update::Show(channel) => self.open(channel, window, cx),
+            Update::Show(channel) => self.visit(channel, window, cx),
             // Pages and messages of other channels, and what the window
             // itself takes care of.
             _ => return,
@@ -525,6 +556,12 @@ impl GroupScreen {
 
     // ---------- channels ----------
 
+    /// The person wants to see it.
+    fn visit(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(channel, window, cx);
+        cx.emit(Event::Talk);
+    }
+
     fn open(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
         if self.channel != Some(channel) {
             let end = Command::Load { channel, count: 0 };
@@ -567,7 +604,7 @@ impl GroupScreen {
     /// Tells what the person sees, so that it counts as read.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at_the_end = self.feed.has_end() && !self.rows.read(cx).is_scrolled_up();
-        let sees = at_the_end && window.is_window_active();
+        let sees = at_the_end && window.is_window_active() && !self.around.covered;
         let seen = self.channel.filter(|_| sees);
         if self.seen != seen {
             self.seen = seen;
@@ -655,10 +692,16 @@ impl Render for GroupScreen {
             .when(self.around.side == Side::Top, |desk| {
                 desk.mt(dp(room::STRIP) + GAP)
             })
-            .child(chat)
+            .child(match self.around.covered {
+                true => div().flex_1().into_any_element(),
+                false => chat.into_any_element(),
+            })
             .children(panel);
         h_flex()
             .relative()
+            // Otherwise every click beside the field would take the cursor out
+            // of it.
+            .when(self.around.covered, |all| all.track_focus(&self.focus))
             .on_action(
                 cx.listener(|this, _: &Escape, window, cx| match this.panel {
                     Some(_) => this.close_panel(window, cx),

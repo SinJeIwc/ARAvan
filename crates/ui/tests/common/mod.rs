@@ -188,6 +188,16 @@ impl Desk<'_> {
     }
 
     /// Clicks a menu item or a field by what is written on it.
+    /// Moves the mouse there and does not press.
+    pub fn point(&mut self, x: f32, y: f32) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
+            point(px(x), px(y)),
+            None,
+            Modifiers::default(),
+        );
+        self.at(|_, _| ());
+    }
+
     pub fn click_label(&mut self, label: &str) {
         let place = self.at(|window, _| {
             // A menu lies over buttons that say the same.

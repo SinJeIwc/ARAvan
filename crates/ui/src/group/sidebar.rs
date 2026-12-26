@@ -12,9 +12,10 @@ use gpui_kit::{
 };
 
 use super::{GroupScreen, Panel, id};
+use crate::guise::{Guise, nick};
 use crate::link::{Channel, Command, Person, Question, Unread};
 use crate::look::face::face;
-use crate::look::{self, dp, gives_way};
+use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::slide;
 use crate::words::{self, group as say};
 
@@ -78,6 +79,27 @@ pub(super) fn heading(words: &'static str, button: Option<Button>, cx: &App) -> 
                 .child(words),
         )
         .children(button.map(|button| button.size(dp(32.))))
+}
+
+/// What a friend does stands under their name.
+fn named(name: impl IntoElement, guise: &Guise, cx: &App) -> Div {
+    let status = (!guise.status.is_empty()).then(|| {
+        div()
+            .id("status")
+            .test_support()
+            .aria_label(guise.status.clone())
+            .truncate()
+            .text_size(dp(12.5))
+            .line_height(dp(16.))
+            .font_weight(FontWeight::NORMAL)
+            .text_color(look::air(cx).muted)
+            .child(guise.status.clone())
+    });
+    v_flex()
+        .flex_1()
+        .min_w_0()
+        .child(div().w_full().truncate().line_height(dp(20.)).child(name))
+        .children(status)
 }
 
 impl GroupScreen {
@@ -275,11 +297,21 @@ impl GroupScreen {
             (_, true) => say::ONLINE,
             (_, false) => say::OFFLINE,
         };
+        let guise = self.faces.read(cx).guise(person.id);
+        let mut label = format!("{}, {status}", person.name);
+        if !guise.status.is_empty() {
+            label = format!("{label}, {}", guise.status);
+        }
+        let name = SharedString::from(person.name.clone());
+        let name = match person.online {
+            true => nick(name, &guise, Ground::Air, cx).into_any_element(),
+            false => name.into_any_element(),
+        };
         h_flex()
             .id(id("friend", &person.id.0))
             .test_support()
-            .aria_label(format!("{}, {status}", person.name))
-            .h(dp(38.))
+            .aria_label(label)
+            .h(dp(if guise.status.is_empty() { 38. } else { 46. }))
             .flex_none()
             .px(dp(14.))
             .gap(dp(11.))
@@ -290,13 +322,7 @@ impl GroupScreen {
                     .when(!person.online, |face| face.opacity(0.5))
                     .child(face(self.faces.read(cx).of(person.id), 26.)),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(person.name.clone()),
-            )
+            .child(named(name, &guise, cx))
             .child(
                 div()
                     .flex_none()
@@ -312,6 +338,7 @@ impl GroupScreen {
     fn myself(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.group.me;
         let name = self.name_of(me);
+        let guise = self.faces.read(cx).guise(me);
         let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
         let autostart = self.autostart;
         let screen = cx.weak_entity();
@@ -329,7 +356,13 @@ impl GroupScreen {
         let senses = self.senses(window, cx);
         let button = Button::new("myself")
             .active(gives_way)
-            .custom(air.button(cx).foreground(air.text))
+            // The name has a colour, and it is read on what is darker.
+            .custom(
+                air.button(cx)
+                    .foreground(air.text)
+                    .hover(look::mark())
+                    .active(look::mark()),
+            )
             .accessibility_label(label)
             .w_full()
             .h(dp(50.))
@@ -341,13 +374,9 @@ impl GroupScreen {
                     .gap(dp(11.))
                     .child(face(self.faces.read(cx).of(me), 34.))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
+                        named(nick(name, &guise, Ground::Air, cx), &guise, cx)
                             .text_left()
-                            .truncate()
-                            .font_weight(FontWeight(600.))
-                            .child(name),
+                            .font_weight(FontWeight(600.)),
                     ),
             )
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {

@@ -19,10 +19,10 @@ use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
 use super::{GroupScreen, Panel, id};
+use crate::guise::nick;
 use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::face::face;
-use crate::look::{self, Look, Talk, dp, gives_way};
-use crate::scene::rug;
+use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
 use crate::words::group as say;
 
@@ -354,7 +354,8 @@ impl GroupScreen {
                     .child(words::day(day, today))
             }))
             .child(line);
-        self.arriving(row, message.id, rug(message.author), cx)
+        let light = self.faces.read(cx).guise(message.author).own();
+        self.arriving(row, message.id, light, cx)
     }
 
     /// In bubbles a card is a bubble of its own.
@@ -429,6 +430,7 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let name = self.name_of(message.author);
+        let guise = self.faces.read(cx).guise(message.author);
         h_flex()
             .items_baseline()
             .gap(dp(8.))
@@ -440,7 +442,7 @@ impl GroupScreen {
                     .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
+                    .child(nick(name, &guise, Ground::Sheet, cx)),
             )
             .child(
                 div()

@@ -9,7 +9,7 @@ use gpui_kit::{
     linear_gradient, point, px, size,
 };
 
-pub(super) struct Easel<'a> {
+pub(crate) struct Easel<'a> {
     window: &'a mut Window,
     bounds: Bounds<Pixels>,
     /// In pixels, all the others are in heights.
@@ -18,7 +18,7 @@ pub(super) struct Easel<'a> {
 }
 
 /// Draws the outline of one shape or of several.
-pub(super) struct Pen {
+pub(crate) struct Pen {
     path: PathBuilder,
     origin: Point<Pixels>,
     height: f32,
@@ -184,7 +184,7 @@ impl<'a> Easel<'a> {
 }
 
 /// So much of the second colour in the first one.
-pub(super) fn blend(colour: Hsla, with: impl Into<Hsla>, part: f32) -> Hsla {
+pub(crate) fn blend(colour: Hsla, with: impl Into<Hsla>, part: f32) -> Hsla {
     let (a, b): (Rgba, Rgba) = (colour.into(), with.into().into());
     let mix = |a: f32, b: f32| a + (b - a) * part;
     Rgba {

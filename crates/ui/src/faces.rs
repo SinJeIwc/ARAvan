@@ -1,11 +1,13 @@
-//! Pictures of people: their own if they have one, a drawn one otherwise.
+//! What people look like: their pictures, frames and colours. Whoever has
+//! chosen nothing has a drawn picture and a colour of their own.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, UserId};
+use aravan_protocol::{BlobHash, Look, UserId};
 use gpui_kit::{Context, RenderImage, Window};
 
+use crate::guise::Guise;
 use crate::link::Person;
 use crate::look::face::{hand_out, read};
 
@@ -15,6 +17,7 @@ pub struct Faces {
     chosen: HashMap<UserId, BlobHash>,
     /// `None` while the picture is being read, and for ever if it is not one.
     pictures: HashMap<BlobHash, Option<Arc<RenderImage>>>,
+    looks: HashMap<UserId, Look>,
 }
 
 impl Faces {
@@ -25,7 +28,14 @@ impl Faces {
             .unwrap_or_else(|| hand_out(&[user]).remove(&user).expect("one for one"))
     }
 
+    pub fn guise(&self, user: UserId) -> Guise {
+        Guise::new(user, self.looks.get(&user))
+    }
+
     pub fn meet(&mut self, people: &[Person], window: &mut Window, cx: &mut Context<Self>) {
+        let looks = people.iter();
+        let looks = looks.filter_map(|person| Some((person.id, person.look.clone()?)));
+        self.looks = looks.collect();
         let ids: Vec<_> = people.iter().map(|person| person.id).collect();
         self.drawn = hand_out(&ids);
         self.chosen.clear();

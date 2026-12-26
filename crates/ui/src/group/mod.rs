@@ -50,7 +50,7 @@ use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::room::{self, SoundPanel};
-use crate::scene::{Landscape, Walker, rug};
+use crate::scene::{Landscape, Walker};
 use crate::secret::Secret;
 use crate::tune::{self, Tune};
 use crate::words;
@@ -165,7 +165,10 @@ impl GroupScreen {
             cx.subscribe_in(composer.field(), window, |this, _, event, window, cx| {
                 this.typed(event, window, cx);
             }),
-            cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.observe(&faces, |this, _, cx| {
+                this.gather_the_caravan(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&sound, window, |this, _, event, window, cx| match event {
                 room::SoundEvent::Close => this.close_panel(window, cx),
             }),
@@ -377,9 +380,10 @@ impl GroupScreen {
         let mut online: Vec<_> = self.group.people.iter().collect();
         online.retain(|person| person.id == me || person.online && !person.suspended);
         online.sort_by_key(|person| person.id != me);
+        let faces = self.faces.read(cx);
         let walkers = online.iter().map(|person| Walker {
             id: person.id,
-            rug: rug(person.id),
+            rug: faces.guise(person.id).own(),
         });
         let walkers = walkers.collect();
         self.landscape

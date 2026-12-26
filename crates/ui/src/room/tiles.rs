@@ -17,7 +17,6 @@ use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
 use crate::motion::{Motion, sprung};
-use crate::scene::rug;
 use crate::words::{self, room as say, screen};
 
 const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
@@ -377,9 +376,10 @@ impl RoomView {
         let seat = &tile.seat;
         let size = self.size_of(tile, cx);
         let loudness = self.loudness(seat.device);
-        let (wall, floor) = look::tile(rug(seat.user));
+        let faces = self.faces.read(cx);
+        let (picture, guise) = (faces.of(seat.user), faces.guise(seat.user));
+        let (wall, floor) = look::tile(guise.own());
         let round = cx.theme().radius + px(2.);
-        let picture = self.faces.read(cx).of(seat.user);
         let lively = self.motion(cx) == Motion::All;
         let light = look::air(cx).text;
         let face = |points: f32| {

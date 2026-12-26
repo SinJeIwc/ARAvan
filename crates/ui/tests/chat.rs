@@ -4,7 +4,7 @@ mod common;
 
 use std::collections::HashMap;
 
-use aravan_protocol::EventId;
+use aravan_protocol::{EventId, Look};
 use aravan_ui::link::{Avatar, Command, Group, Message, Part, Question, Update};
 use aravan_ui::look::{self, Talk};
 use common::{
@@ -39,6 +39,39 @@ fn messages_are_shown_in_order(cx: &mut TestAppContext) {
     let tops = [&first, &second, &third].map(|message| top(&mut desk, message));
     assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
     assert_eq!(desk.label(row(&second)).unwrap(), "Аня: два");
+}
+
+#[gpui_kit::test]
+fn status_stands_under_the_name(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let friend = id("friend", user(BORYA).0);
+    let place = |desk: &mut Desk, what: &str| {
+        desk.at(|window, _| {
+            window
+                .try_find_by_label(what)
+                .map(|found| found.bounds().top())
+        })
+    };
+    assert_eq!(desk.label(friend.clone()).unwrap(), "Боря, в сети");
+    let mut group = group();
+    for (person, status) in group.people.iter_mut().zip(["сплю", "в пути"]) {
+        person.look = Some(Look {
+            status: status.into(),
+            frame: 900,
+            ..Look::default()
+        });
+    }
+    desk.hear(Update::Group(group.clone()));
+    assert_eq!(desk.label(friend.clone()).unwrap(), "Боря, в сети, в пути");
+    let row = desk.see(friend.clone()).unwrap().bounds();
+    let status = place(&mut desk, "в пути").unwrap();
+    assert!(row.center().y < status && status < row.bottom());
+    assert!(place(&mut desk, "сплю").is_some(), "one's own is seen too");
+
+    group.people[1].online = false;
+    desk.hear(Update::Group(group));
+    let label = desk.label(friend).unwrap();
+    assert_eq!(label, "Боря, не в сети, в пути");
 }
 
 #[gpui_kit::test]

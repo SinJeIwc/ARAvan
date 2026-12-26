@@ -28,6 +28,7 @@ use place::Tones;
 pub use backdrop::Backdrop;
 pub use badge::Badge;
 pub use caravan::{Walker, rug};
+pub(crate) use easel::{Easel, blend};
 pub use hour::Hour;
 pub use picture::Picture;
 pub use place::{Place, Weather};

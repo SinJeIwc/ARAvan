@@ -164,7 +164,9 @@ mod tests {
 
     #[test]
     fn names_of_files_stay_in_their_folder() {
-        for name in ["", ".", "..", "../a", "a/b", "a\\b", "C:a", ".hidden", "a b", "а"] {
+        for name in [
+            "", ".", "..", "../a", "a/b", "a\\b", "C:a", ".hidden", "a b", "а",
+        ] {
             let mut bad = release();
             bad.parts[0].file = name.into();
             let sealed = seal(&bad, &key(1));

@@ -2,7 +2,11 @@
 //! the program that is running.
 #![forbid(unsafe_code)]
 
+pub mod home;
 pub mod keys;
 mod release;
+mod shelf;
 
+pub use home::Home;
 pub use release::{MOST_BYTES, Part, Refusal, Release, SEALED, seal, target, unseal};
+pub use shelf::{Ready, Shelf};

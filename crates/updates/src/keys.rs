@@ -42,7 +42,11 @@ mod tests {
     #[test]
     fn keys_are_read_line_by_line() {
         let keys = [1, 2].map(|n| SigningKey::from_bytes(&[n; 32]).verifying_key());
-        let text = format!("# the first\n{}\n\n  {}\n", write(&keys[0]), write(&keys[1]));
+        let text = format!(
+            "# the first\n{}\n\n  {}\n",
+            write(&keys[0]),
+            write(&keys[1])
+        );
         assert_eq!(parse(&text), Some(keys.to_vec()));
         assert_eq!(parse("# none yet\n"), Some(vec![]));
         assert_eq!(parse("not a key"), None);

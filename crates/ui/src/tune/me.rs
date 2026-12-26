@@ -161,10 +161,15 @@ impl Me {
 
     fn glide(&mut self, window: &mut Window, cx: &App) {
         self.glides.go_on(window, cx);
-        if let Some(since) = self.glides.since(&(), cx) {
-            let left = 1. - (since / GLIDE.as_secs_f32()).min(1.);
-            let offset = self.from * left.powi(3);
-            self.scroll.set_offset(point(px(0.), offset));
+        let Some(since) = self.glides.since(&(), cx) else {
+            return;
+        };
+        let left = 1. - (since / GLIDE.as_secs_f32()).min(1.);
+        self.scroll
+            .set_offset(point(px(0.), self.from * left.powi(3)));
+        if left == 0. {
+            // From now on it belongs to the person again.
+            self.glides = Moments::default();
         }
     }
 

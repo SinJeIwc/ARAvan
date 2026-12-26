@@ -215,8 +215,7 @@ fn small_window_goes_up_to_the_card(cx: &mut TestAppContext) {
     desk.resize(1200., 700.);
     let top = |desk: &mut Desk| desk.see("card").map(|card| f32::from(card.bounds().top()));
     let before = top(&mut desk).expect("the card is not there");
-    let scroll = |desk: &mut Desk| {
-        desk.click(nth("tab", 1));
+    let wheel = |desk: &mut Desk| {
         desk.at(|window, cx| {
             let position = window.find("me-tab").bounds().center();
             let delta = ScrollDelta::Pixels(point(px(0.), px(-900.)));
@@ -227,6 +226,10 @@ fn small_window_goes_up_to_the_card(cx: &mut TestAppContext) {
             };
             window.dispatch_event(wheel.to_platform_input(), cx);
         });
+    };
+    let scroll = |desk: &mut Desk| {
+        desk.click(nth("tab", 1));
+        wheel(desk);
         desk.settle();
     };
     scroll(&mut desk);
@@ -234,6 +237,16 @@ fn small_window_goes_up_to_the_card(cx: &mut TestAppContext) {
     desk.click(nth("entrance", 1));
     desk.wait(600);
     assert_eq!(top(&mut desk), Some(before));
+
+    // Right after that one may go down to the next one.
+    desk.click(nth("tab", 1));
+    desk.settle();
+    scroll(&mut desk);
+    desk.click(nth("entrance", 2));
+    desk.wait(400);
+    wheel(&mut desk);
+    desk.wait(100);
+    assert!(top(&mut desk).is_none_or(|top| top < before - 100.));
 }
 
 #[gpui_kit::test]

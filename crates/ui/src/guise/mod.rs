@@ -11,6 +11,7 @@ use aravan_protocol::{Look, UserId};
 use gpui_kit::{Hsla, Rgba, SharedString, rgb, white};
 
 pub use finery::{Finery, Layer};
+pub use frames::REACH;
 #[cfg(test)]
 pub(crate) use name::shades;
 pub use plays::{Arena, Plays};

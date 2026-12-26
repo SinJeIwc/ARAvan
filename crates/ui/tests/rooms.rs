@@ -328,6 +328,37 @@ fn two_computers_of_one_friend_are_two_tiles(cx: &mut TestAppContext) {
     assert!(desk.see(tile(77)).is_none());
 }
 
+/// Around a face there may be a frame, and it is larger than the face.
+#[gpui_kit::test]
+fn frame_leaves_place_for_the_name(cx: &mut TestAppContext) {
+    const FRAME: f32 = 1.62;
+    let mut desk = open_rooms(cx);
+    let mut seen = 0;
+    for people in 1..=8 {
+        let seats = [ME].into_iter().chain(20..19 + people);
+        desk.hear(Update::Voice(voice(
+            seats.map(|who| seat(FIRE, who)).collect(),
+        )));
+        // The last one is narrow, so the room is a strip there.
+        for (width, height) in [(1180., 500.), (1180., 760.), (1300., 1000.), (860., 640.)] {
+            desk.resize(width, height);
+            desk.settle();
+            let Some(face) = desk.see(id("face", device(ME).0)) else {
+                continue;
+            };
+            seen += 1;
+            let name = desk.see(id("name", device(ME).0)).unwrap().bounds();
+            let face = face.bounds();
+            let around = (FRAME - 1.) / 2. * f32::from(face.size.width);
+            let place = f32::from(name.top() - face.bottom());
+            assert!(place >= around - 1., "{people} {height}: {place} {around}");
+            let above = f32::from(face.top() - desk.see(tile(ME)).unwrap().bounds().top());
+            assert!(above >= around - 1., "{people} {height}: {above} {around}");
+        }
+    }
+    assert!(seen > 15, "{seen}");
+}
+
 #[gpui_kit::test]
 fn tile_grows_and_shrinks(cx: &mut TestAppContext) {
     let mut desk = open_rooms(cx);

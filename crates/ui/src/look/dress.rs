@@ -292,7 +292,8 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
     });
     // Friends' bubbles lie on them.
     let [called, lit] = [0.09, 0.2].map(|most| cloth.tint(most, &[cloth.ink.opacity(BUBBLE)]));
-    let papers = [called, lit].map(|light| over(light, cloth.worst));
+    let calls = over(called, cloth.worst);
+    let papers = [calls, over(lit, cloth.worst), over(lit, calls)];
     // In the panels nothing shines through, and that may be worse.
     let card = over(cloth.ink.opacity(BUBBLE), cloth.paper);
     let papers = papers.into_iter();
@@ -661,7 +662,8 @@ mod tests {
         let mut papers = vec![theme.popover, theme.background, card];
         for behind in with_backdrop(cx, |backdrop| backdrop.colours()) {
             let sheet = over(theme.panel(), behind);
-            papers.extend([sheet, over(called(cx), sheet), over(lit(cx), sheet)]);
+            let calls = over(called(cx), sheet);
+            papers.extend([sheet, calls, over(lit(cx), sheet), over(lit(cx), calls)]);
         }
         // Nothing on the landscape is brighter than this under words.
         let air = [0., 0.2, 0.35].map(|l| Hsla { l, ..black() });

@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
-use crate::guise::{Arena, Layer};
+use crate::guise::{Arena, Layer, REACH};
 use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
@@ -34,8 +34,8 @@ const BUTTON: f32 = 48.;
 const BOTTOM: f32 = 12.;
 /// A lower tile is a row, and it is never lower than the least.
 const TALL: f32 = 84.;
-/// A large face would not leave enough place under itself here.
-const ROOMY: f32 = 124.;
+/// What the name takes from the bottom of a tile.
+const NAME: f32 = 32.;
 const LEAST: f32 = 40.;
 /// One friend on a tile as high as the window would be lost there.
 const MOST: f32 = 260.;
@@ -48,8 +48,8 @@ const HIGHEST: f32 = 180.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
-    Tall,
-    Low,
+    /// It is as high as this.
+    Tall(f32),
     Row,
     /// One of those in the strip over the messages.
     Strip,
@@ -59,8 +59,7 @@ impl RoomView {
     pub(super) fn column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let shape = match self.share(window, cx) {
             high if high < TALL => Shape::Row,
-            high if high < ROOMY => Shape::Low,
-            _ => Shape::Tall,
+            high => Shape::Tall(high.min(MOST - BETWEEN)),
         };
         let tiles: Vec<_> = self.tiles.iter().collect();
         let tiles: Vec<_> = tiles
@@ -399,6 +398,8 @@ impl RoomView {
             place.child(face)
         };
         let name = h_flex()
+            .id(id("name", &seat.device.0))
+            .test_support()
             .min_w_0()
             .gap(dp(7.))
             .text_size(dp(14.))
@@ -417,26 +418,18 @@ impl RoomView {
                 .child(name.flex_1())
                 .children(film)
                 .children(volume),
-            Shape::Tall | Shape::Low | Shape::Strip => {
-                let (points, below) = match shape {
-                    Shape::Tall => (64., 12.),
-                    _ => (44., 18.),
+            Shape::Tall(_) | Shape::Strip => {
+                let (high, left, right) = match shape {
+                    Shape::Tall(high) => (high, 13., 7.),
+                    _ => (super::STRIP, 9., 5.),
                 };
-                let (left, right) = match shape {
-                    Shape::Strip => (9., 5.),
-                    _ => (13., 7.),
-                };
-                let middle = h_flex()
-                    .size_full()
-                    .justify_center()
-                    // The name is below, so the face is a little higher.
-                    .pb(dp(below))
-                    .child(
-                        div()
-                            .id(id("face", &seat.device.0))
-                            .test_support()
-                            .child(face(points)),
-                    );
+                let (points, below) = over_the_name(high);
+                let middle = h_flex().size_full().justify_center().pb(dp(below)).child(
+                    div()
+                        .id(id("face", &seat.device.0))
+                        .test_support()
+                        .child(face(points)),
+                );
                 let volume =
                     volume.map(|volume| div().absolute().top(dp(6.)).right(dp(6.)).child(volume));
                 let bottom = h_flex()
@@ -502,7 +495,7 @@ impl RoomView {
         if self.voice.as_ref()?.device == device {
             return Some(self.audience(shape, cx));
         }
-        let words = |what: &'static str| matches!(shape, Shape::Tall | Shape::Low).then_some(what);
+        let words = |what: &'static str| matches!(shape, Shape::Tall(_)).then_some(what);
         let film = if self.own() != Some(seat.room) {
             let come =
                 |window: &mut Window, cx: &mut App| Tooltip::new(screen::COME_IN).build(window, cx);
@@ -556,8 +549,8 @@ impl RoomView {
         let viewers = viewers.map(|it| screen::viewer(&self.name_of(it.user), it.picture));
         let about = SharedString::from(viewers.collect::<Vec<_>>().join("\n"));
         let words = match (shape, count) {
-            (Shape::Tall | Shape::Low, 0) => screen::NOBODY.into(),
-            (Shape::Tall | Shape::Low, _) => label.clone(),
+            (Shape::Tall(_), 0) => screen::NOBODY.into(),
+            (Shape::Tall(_), _) => label.clone(),
             _ => count.to_string(),
         };
         pill(cx)
@@ -603,6 +596,14 @@ fn solid(id: impl Into<ElementId>, (back, ink): (Hsla, Hsla), cx: &App) -> Butto
         .custom(paint)
         .bg(back)
         .rounded(cx.theme().radius + px(2.))
+}
+
+/// How large a face is on a tile of this height, and how far from its bottom
+/// it stays, so that the frame does not touch the name.
+fn over_the_name(high: f32) -> (f32, f32) {
+    let points = ((high - NAME) / REACH).clamp(28., 64.);
+    let below = 2. * NAME + points * REACH - high;
+    (points, below.max(12.))
 }
 
 /// Takes such a part of the free room.

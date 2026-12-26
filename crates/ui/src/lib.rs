@@ -9,6 +9,7 @@ pub mod link;
 pub mod look;
 pub mod motion;
 mod paper;
+mod room;
 pub mod scene;
 mod secret;
 mod tune;

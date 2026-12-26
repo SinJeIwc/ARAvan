@@ -115,6 +115,25 @@ pub mod room {
     pub const UNMUTE: &str = "Включить микрофон";
     pub const DEAFEN: &str = "Выключить звук";
     pub const UNDEAFEN: &str = "Включить звук";
+    pub const IS_MUTED: &str = "микрофон выключен";
+    pub const IS_DEAF: &str = "ничего не слышит";
+
+    pub const NOBODY: &str = "Здесь пока никого. Зайди, и друзья это увидят.";
+    pub const ENTER: &str = "Зайти";
+    pub const ENTERING: &str = "Захожу…";
+    pub const MOVE: &str = "Перейти сюда";
+    pub const LEAVE: &str = "Выйти";
+    pub const CLOSE: &str = "Закрыть комнату";
+
+    pub const VOLUME: &str = "Громкость";
+
+    pub fn volume(volume: f32) -> String {
+        format!("{VOLUME}: {}", percent(volume))
+    }
+
+    pub fn percent(share: f32) -> String {
+        format!("{} %", (share * 100.).round() as u32)
+    }
 }
 
 pub mod sound {

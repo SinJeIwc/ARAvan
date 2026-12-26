@@ -530,7 +530,7 @@ impl GroupScreen {
                 Event::Go(channel, message) => {
                     this.go_to(*channel, *message, window, cx);
                     // Otherwise the panel would lie over the message.
-                    match super::is_roomy(window) {
+                    match this.is_roomy(window) {
                         true => search.update(cx, |search, cx| search.focus(window, cx)),
                         false => this.close_panel(window, cx),
                     }

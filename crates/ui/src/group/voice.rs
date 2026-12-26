@@ -10,7 +10,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas, div, point, px,
+    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas,
+    div, point, px,
 };
 
 use super::{Event, GroupScreen, id};
@@ -102,14 +103,12 @@ impl GroupScreen {
             .cursor_pointer()
             .hover(|row| row.bg(air.hover.opacity(0.5)))
             .active(gives_way)
-            .on_click(
-                cx.listener(move |this, click: &gpui_kit::ClickEvent, _, cx| {
-                    cx.emit(Event::Room(room_id));
-                    if click.click_count() == 2 && !own {
-                        this.send(Command::Enter(room_id));
-                    }
-                }),
-            )
+            .on_click(cx.listener(
+                move |_, click: &ClickEvent, _, cx| match click.click_count() {
+                    2 => cx.emit(Event::Enter(room_id)),
+                    _ => cx.emit(Event::Room(room_id)),
+                },
+            ))
             .child(name)
             .children(faces)
     }

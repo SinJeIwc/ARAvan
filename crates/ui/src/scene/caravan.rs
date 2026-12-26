@@ -13,6 +13,9 @@ const LEAP: f32 = 150.;
 const GRAVITY: f32 = 700.;
 /// How long it takes to chew once.
 const BITE: f32 = 0.3;
+/// How high the loudest voice lifts a camel, and from where on it is speech.
+const SPEECH: f32 = 7.;
+const SPEAKS: f32 = 0.12;
 
 pub struct Walker {
     pub id: UserId,
@@ -47,13 +50,19 @@ pub(crate) struct Camel {
     chewing: f32,
     /// The friend is typing, so it goes on chewing.
     busy: bool,
+    /// How loud the friend speaks.
+    loud: f32,
     /// The friend has left, so the camel falls behind.
     leaving: bool,
 }
 
 impl Camel {
-    pub(super) fn height(&self) -> f32 {
-        self.height
+    pub(crate) fn height(&self) -> f32 {
+        self.height + SPEECH * self.loud
+    }
+
+    fn is_busy(&self) -> bool {
+        self.busy || self.loud > SPEAKS
     }
 
     pub(crate) fn is_hopping(&self) -> bool {
@@ -119,6 +128,7 @@ impl Caravan {
                 speed: 0.,
                 chewing: 0.,
                 busy: false,
+                loud: 0.,
                 leaving: false,
             });
         }
@@ -138,6 +148,14 @@ impl Caravan {
     pub fn chew(&mut self, friends: &[UserId]) {
         for camel in &mut self.camels {
             camel.busy = friends.contains(&camel.id);
+        }
+    }
+
+    /// Whoever is not here is silent.
+    pub fn speak(&mut self, friends: &[(UserId, f32)]) {
+        for camel in &mut self.camels {
+            let own = friends.iter().filter(|(friend, _)| *friend == camel.id);
+            camel.loud = own.fold(0., |loud, (_, own)| loud.max(own.clamp(0., 1.)));
         }
     }
 
@@ -185,13 +203,13 @@ impl Caravan {
         self.arrive();
         for camel in &mut self.camels {
             (camel.height, camel.speed) = (0., 0.);
-            (camel.chewing, camel.busy) = (0., false);
+            (camel.chewing, camel.busy, camel.loud) = (0., false, 0.);
         }
     }
 
     pub fn is_changing(&self) -> bool {
         let there = |(camel, place): (&Camel, f32)| (camel.x - place).abs() < 0.5;
-        let quiet = |camel: &Camel| !camel.is_hopping() && (camel.busy || camel.chewing <= 0.);
+        let quiet = |camel: &Camel| !camel.is_hopping() && (camel.is_busy() || camel.chewing <= 0.);
         !self.camels.iter().zip(self.places()).all(there) || !self.camels.iter().all(quiet)
     }
 
@@ -206,7 +224,7 @@ impl Caravan {
             // Whoever catches up has to hurry, whoever falls behind slows down.
             let hurry = (way / seconds.max(0.001) / 60.).clamp(-0.6, 1.5);
             camel.step = (camel.step + seconds * 5.2 * (pace + hurry).max(0.)) % TAU;
-            if camel.busy && camel.chewing <= seconds {
+            if camel.is_busy() && camel.chewing <= seconds {
                 camel.chewing += BITE;
             }
             camel.chewing = (camel.chewing - seconds).max(0.);
@@ -303,6 +321,29 @@ mod tests {
         assert!((8. ..30.).contains(&highest[1]), "{highest:?}");
         assert_eq!(caravan.camels[1].height(), 0., "it has landed");
         assert!(!caravan.is_changing());
+    }
+
+    #[test]
+    fn friend_who_speaks_jumps_and_chews() {
+        let mut caravan = on_a_road(240., &[1, 2]);
+        wait(&mut caravan, 5.);
+        let [me, friend] = [1, 2].map(|n| UserId([n; 32]));
+        // With two computers, one of which hears nothing.
+        caravan.speak(&[(friend, 1.), (friend, 0.), (me, 0.05)]);
+        assert!(!caravan.is_changing(), "it is not worth waking the window");
+        let mut widest = [0_f32; 2];
+        for _ in 0..30 {
+            caravan.advance(FRAME, 1.);
+            for (widest, camel) in widest.iter_mut().zip(&caravan.camels) {
+                *widest = widest.max(camel.chew());
+            }
+        }
+        assert!(widest[0] == 0. && widest[1] > 0.9, "{widest:?}");
+        assert_eq!(caravan.camels[1].height(), 7.);
+        caravan.speak(&[]);
+        wait(&mut caravan, 0.5);
+        assert!(caravan.camels.iter().all(|camel| camel.height() == 0.));
+        assert!(caravan.camels.iter().all(|camel| camel.chew() == 0.));
     }
 
     #[test]

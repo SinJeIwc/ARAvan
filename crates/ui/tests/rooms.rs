@@ -2,11 +2,16 @@
 
 mod common;
 
+use aravan_protocol::{ChannelId, UserId};
 use aravan_ui::link::{Command, Update, Voice};
+use aravan_ui::look;
+use aravan_ui::motion::Motion;
 use common::{
-    BORYA, Desk, FIRE, GAMES, ME, VASYA, channel_id, id, open_rooms, seat, user, voice, with_rooms,
+    BORYA, Desk, FIRE, GAMES, ME, VASYA, channel_id, device, id, open_rooms, seat, user, voice,
+    with_rooms,
 };
-use gpui_kit::{ElementId, TestAppContext};
+use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, point, px};
 
 fn row(room: u8) -> ElementId {
     id("room", [room; 32])
@@ -46,7 +51,7 @@ fn faces_are_seen_under_the_room(cx: &mut TestAppContext) {
     let mut desk = open_rooms(cx);
     assert!(desk.see(sits(BORYA)).is_none());
     let mut second = seat(FIRE, BORYA);
-    second.device = common::device(77);
+    second.device = device(77);
     let seats = vec![seat(FIRE, BORYA), second, seat(FIRE, VASYA)];
     desk.hear(Update::Voice(voice(seats)));
     let label = desk.label(row(FIRE));
@@ -142,14 +147,6 @@ fn group_without_rooms_can_have_the_first_one(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn second_click_comes_in(cx: &mut TestAppContext) {
     let mut desk = open_rooms(cx);
-    let entered = |desk: &mut Desk| {
-        let orders = desk.orders().into_iter();
-        let rooms = orders.filter_map(|order| match order {
-            Command::Enter(room) => Some(room),
-            _ => None,
-        });
-        rooms.collect::<Vec<_>>()
-    };
     desk.click(row(FIRE));
     assert!(
         entered(&mut desk).is_empty(),
@@ -160,4 +157,291 @@ fn second_click_comes_in(cx: &mut TestAppContext) {
     desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
     desk.double_click(row(FIRE));
     assert!(entered(&mut desk).is_empty(), "already there");
+}
+
+fn tile(who: u8) -> ElementId {
+    id("tile", device(who).0)
+}
+
+fn entered(desk: &mut Desk) -> Vec<ChannelId> {
+    let orders = desk.orders().into_iter();
+    let rooms = orders.filter_map(|order| match order {
+        Command::Enter(room) => Some(room),
+        _ => None,
+    });
+    rooms.collect()
+}
+
+#[gpui_kit::test]
+fn person_enters_and_leaves_by_the_button(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    assert!(desk.see("room").is_none(), "nobody has opened any");
+    desk.click(row(FIRE));
+    desk.settle();
+    assert_eq!(desk.label("room").as_deref(), Some("Костёр, никого"));
+    assert_eq!(desk.label("enter").as_deref(), Some("Зайти"));
+    desk.click("enter");
+    assert_eq!(entered(&mut desk), [channel_id(FIRE)]);
+    // A headset may take seconds to wake up.
+    assert_eq!(desk.label("enter").as_deref(), Some("Захожу…"));
+    desk.click("enter");
+    assert!(entered(&mut desk).is_empty(), "once is enough");
+
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    assert!(desk.see("enter").is_none());
+    assert_eq!(desk.label(tile(ME)).as_deref(), Some("Аня"));
+    desk.click("leave");
+    let left = |order: &Command| matches!(order, Command::Leave);
+    assert!(desk.orders().iter().any(left));
+    desk.hear(Update::Voice(voice(vec![])));
+    assert_eq!(desk.label("enter").as_deref(), Some("Зайти"));
+}
+
+#[gpui_kit::test]
+fn whoever_could_not_come_in_can_try_again(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.click(row(FIRE));
+    desk.settle();
+    desk.click("enter");
+    desk.orders();
+    desk.hear(Update::Failed {
+        draft: None,
+        text: "Микрофон занят".into(),
+    });
+    assert_eq!(desk.label("enter").as_deref(), Some("Зайти"));
+    desk.click("enter");
+    assert_eq!(entered(&mut desk), [channel_id(FIRE)]);
+}
+
+#[gpui_kit::test]
+fn room_with_friends_is_open_from_the_start(cx: &mut TestAppContext) {
+    let mut desk = common::open_group(cx);
+    desk.hear(Update::Group(with_rooms()));
+    let seats = vec![seat(GAMES, BORYA), seat(GAMES, VASYA)];
+    desk.hear(Update::Voice(voice(seats)));
+    let label = desk.label("room");
+    assert_eq!(label.as_deref(), Some("Рейд, 2 человека"));
+    desk.click("close-room");
+    assert!(desk.see("room").is_none());
+    desk.hear(Update::Voice(voice(vec![seat(GAMES, BORYA)])));
+    assert!(desk.see("room").is_none(), "the person has closed it");
+}
+
+#[gpui_kit::test]
+fn own_room_comes_to_the_front(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.click(row(FIRE));
+    desk.hear(Update::Voice(voice(vec![seat(GAMES, ME)])));
+    assert_eq!(desk.label("room").as_deref(), Some("Рейд, 1 человек"));
+    assert!(desk.see("close-room").is_none(), "it cannot be lost");
+    // A look into another one, and back.
+    desk.click(row(FIRE));
+    assert_eq!(desk.label("room").as_deref(), Some("Костёр, никого"));
+    assert_eq!(desk.label("enter").as_deref(), Some("Перейти сюда"));
+    desk.click("close-room");
+    assert_eq!(desk.label("room").as_deref(), Some("Рейд, 1 человек"));
+}
+
+#[gpui_kit::test]
+fn way_out_is_always_in_sight(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    let crowd: Vec<_> = (1..=10).map(|who| seat(FIRE, who)).collect();
+    for (width, height, text) in [
+        (1180., 480., 15),
+        (1180., 480., 18),
+        (1180., 760., 15),
+        (720., 480., 18),
+        (1000., 700., 15),
+    ] {
+        desk.at(|_, cx| look::change(cx, |taste| taste.text = text));
+        desk.resize(width, height);
+        desk.hear(Update::Voice(voice(crowd.clone())));
+        let way_out = desk.see("leave").expect("not drawn").bounds();
+        let size = format!("{width}x{height} {text}");
+        assert!(f32::from(way_out.bottom()) <= height, "{size}");
+        assert!(f32::from(way_out.right()) <= width, "{size}");
+        assert!(f32::from(way_out.size.height) > 40., "{size}");
+        // Whatever does not fit can be scrolled to, but it is never squashed.
+        let first = desk.see(tile(1)).expect("not drawn").bounds();
+        let second = desk.see(tile(2)).expect("not drawn").bounds();
+        assert!(f32::from(first.size.height) >= 38., "{size}: {first:?}");
+        assert!(!first.intersects(&second), "{size}");
+    }
+}
+
+#[gpui_kit::test]
+fn two_computers_of_one_friend_are_two_tiles(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    let mut laptop = seat(FIRE, BORYA);
+    laptop.device = device(77);
+    (laptop.muted, laptop.deaf) = (true, true);
+    desk.click(row(FIRE));
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, BORYA), laptop])));
+    assert_eq!(desk.label(tile(BORYA)).as_deref(), Some("Боря"));
+    let laptop = desk.label(tile(77));
+    assert_eq!(laptop.as_deref(), Some("Боря, ничего не слышит"));
+    let mut quiet = seat(FIRE, BORYA);
+    quiet.muted = true;
+    desk.hear(Update::Voice(voice(vec![quiet])));
+    let label = desk.label(tile(BORYA));
+    assert_eq!(label.as_deref(), Some("Боря, микрофон выключен"));
+    desk.settle();
+    assert!(desk.see(tile(77)).is_none());
+}
+
+#[gpui_kit::test]
+fn tile_grows_and_shrinks(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.resize(1400., 900.);
+    desk.click(row(FIRE));
+    let two = [seat(FIRE, ME), seat(FIRE, BORYA)];
+    desk.hear(Update::Voice(voice(two.to_vec())));
+    let height = |desk: &mut Desk, who| {
+        let tile = desk.see(tile(who))?;
+        Some(f32::from(tile.bounds().size.height))
+    };
+    let whole = height(&mut desk, BORYA).unwrap();
+    let vasya = [two.to_vec(), vec![seat(FIRE, VASYA)]].concat();
+    assert!(desk.updates.send(Update::Voice(voice(vasya))).is_ok());
+    desk.wait(60);
+    let halfway = height(&mut desk, VASYA).unwrap();
+    desk.settle();
+    let third = height(&mut desk, VASYA).unwrap();
+    assert!(
+        halfway < third && third < whole,
+        "{halfway} {third} {whole}"
+    );
+    assert_eq!(desk.wait(500), 0, "and nothing is drawn afterwards");
+
+    let without = Update::Voice(voice(two.to_vec()));
+    assert!(desk.updates.send(without).is_ok());
+    desk.wait(60);
+    let halfway = height(&mut desk, VASYA).unwrap();
+    assert!(halfway < third, "{halfway}");
+    desk.settle();
+    assert!(desk.see(tile(VASYA)).is_none());
+    assert_eq!(height(&mut desk, BORYA), Some(whole));
+    assert_eq!(desk.label("room").as_deref(), Some("Костёр, 2 человека"));
+}
+
+#[gpui_kit::test]
+fn deleted_room_closes(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.click(row(GAMES));
+    assert!(desk.see("room").is_some());
+    let mut group = with_rooms();
+    group.rooms.pop();
+    desk.hear(Update::Group(group));
+    assert!(desk.see("room").is_none());
+}
+
+#[gpui_kit::test]
+fn whoever_speaks_is_in_a_ring(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![
+        seat(FIRE, ME),
+        seat(FIRE, BORYA),
+    ])));
+    let ring = |who| id("ring", device(who).0);
+    assert!(desk.see(ring(BORYA)).is_none());
+    let speaks = |loud| Update::Loud(vec![(device(ME), 0.), (device(BORYA), loud)]);
+    for motion in [Motion::All, Motion::Calm, Motion::Still] {
+        desk.at(|_, cx| look::change(cx, |taste| taste.motion = motion));
+        desk.hear(speaks(0.8));
+        assert!(desk.see(ring(BORYA)).is_some(), "{motion:?}");
+        assert!(desk.see(ring(ME)).is_none(), "{motion:?}");
+        desk.hear(speaks(0.));
+        desk.settle();
+        assert!(desk.see(ring(BORYA)).is_none(), "{motion:?}");
+    }
+    desk.hear(speaks(0.8));
+    desk.hear(Update::Voice(voice(vec![seat(GAMES, BORYA)])));
+    desk.click(row(GAMES));
+    assert!(
+        desk.see(ring(BORYA)).is_none(),
+        "we do not hear them any more"
+    );
+}
+
+// ---------- a narrow window ----------
+
+#[gpui_kit::test]
+fn room_lies_over_the_talk_in_a_narrow_window(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, BORYA)])));
+    desk.click(row(FIRE));
+    desk.resize(1180., 760.);
+    let see = |desk: &mut Desk, what: &'static str| desk.see(what).expect("not drawn").bounds();
+    let (room, chat) = (see(&mut desk, "room"), see(&mut desk, "chat"));
+    assert!(room.left() > chat.right(), "beside it");
+    assert!((f32::from(room.size.width) - 250.).abs() < 1.);
+
+    desk.resize(860., 760.);
+    let (room, chat) = (see(&mut desk, "room"), see(&mut desk, "chat"));
+    assert!(room.bottom() < chat.top(), "over it");
+    assert!((f32::from(room.size.height) - 96.).abs() < 1.);
+    assert!((room.left() - chat.left()).abs() < px(1.));
+    assert!((room.right() - chat.right()).abs() < px(1.));
+    assert!(desk.see("enter").is_some());
+
+    desk.click("close-room");
+    let without = see(&mut desk, "chat");
+    assert!(without.top() < chat.top());
+}
+
+#[gpui_kit::test]
+fn panel_and_room_share_the_window(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.click(row(FIRE));
+    for (width, over) in [(1500., false), (1180., true), (1010., true), (860., true)] {
+        desk.resize(width, 760.);
+        let chat = desk.see("chat").expect("not drawn").bounds();
+        desk.click("tune");
+        desk.settle();
+        let panel = desk.see("panel").expect("not drawn").bounds();
+        let room = desk.see("room").expect("not drawn").bounds();
+        assert!(!panel.intersects(&room), "{width}: {panel:?} {room:?}");
+        let now = desk.see("chat").expect("not drawn").bounds();
+        assert_eq!(now == chat, over, "{width}");
+        assert!(now.size.width > px(390.), "{width}: {now:?}");
+        desk.click("tune");
+        desk.settle();
+    }
+}
+
+// ---------- how loud friends are ----------
+
+fn volumes(desk: &mut Desk) -> Vec<(UserId, f32)> {
+    let orders = desk.orders().into_iter();
+    let volumes = orders.filter_map(|order| match order {
+        Command::Volume { friend, volume } => Some((friend, volume)),
+        _ => None,
+    });
+    volumes.collect()
+}
+
+#[gpui_kit::test]
+fn friend_can_be_made_quieter(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.resize(1300., 900.);
+    desk.hear(Update::Volumes([(user(VASYA), 0.5)].into()));
+    let seats = vec![seat(FIRE, ME), seat(FIRE, BORYA), seat(FIRE, VASYA)];
+    desk.hear(Update::Voice(voice(seats)));
+    let button = |who| id("volume", device(who).0);
+    assert!(desk.see(button(ME)).is_none(), "nobody hears themselves");
+
+    let label = desk.label(button(VASYA));
+    assert_eq!(label.as_deref(), Some("Громкость: 50 %"));
+    desk.click(button(BORYA));
+    desk.settle();
+    let slider = desk.at(|window, _| window.find_by_label("Громкость").bounds());
+    let quiet = slider.origin + point(slider.size.width * 0.25, slider.size.height * 0.5);
+    VisualTestContext::from_window(desk.window, desk.cx)
+        .simulate_click(quiet, Modifiers::default());
+    desk.settle();
+    let sent = volumes(&mut desk);
+    let (friend, volume) = *sent.last().expect("nobody has told the program");
+    assert_eq!(friend, user(BORYA));
+    assert!((0.4..=0.6).contains(&volume), "{volume}");
+    assert!((volume * 20.).fract().abs() < 0.001, "{volume}");
 }

@@ -1,0 +1,456 @@
+//! What a room looks like: friends on tiles, and the way in and out.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    AnyElement, App, Bounds, BoxShadow, Context, Div, FontWeight, Hsla, PathBuilder, Pixels,
+    SharedString, SpringConfig, Window, canvas, div, point, px, white,
+};
+
+use super::{Moment, RoomView, Tile, id};
+use crate::link::Seat;
+use crate::look::face::face;
+use crate::look::{self, BAR, dp, gives_way};
+use crate::motion::{Motion, sprung};
+use crate::scene::rug;
+use crate::words::{self, room as say};
+
+const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
+const LEAVE: SpringConfig = SpringConfig::new(240., 26., 1.);
+/// Does not swing: it would open a gap at the edge of the window.
+const OPEN: SpringConfig = SpringConfig::new(300., 35., 1.);
+
+const BETWEEN: f32 = 9.;
+const HEAD: f32 = 40.;
+const BUTTON: f32 = 48.;
+/// Under the button, as everywhere at the bottom of the window.
+const BOTTOM: f32 = 12.;
+/// A lower tile is a row, and it is never lower than the least.
+const TALL: f32 = 84.;
+const LEAST: f32 = 40.;
+/// One friend on a tile as high as the window would be lost there.
+const MOST: f32 = 260.;
+const NARROWEST: f32 = 76.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Tall,
+    Row,
+    /// One of those in the strip over the messages.
+    Strip,
+}
+
+impl RoomView {
+    pub(super) fn column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let shape = match self.share(window) < TALL {
+            true => Shape::Row,
+            false => Shape::Tall,
+        };
+        let tiles: Vec<_> = self.tiles.iter().collect();
+        let tiles: Vec<_> = tiles
+            .into_iter()
+            .map(|tile| self.tile(tile, shape, cx))
+            .collect();
+        let nobody = tiles.is_empty().then(|| self.nobody(cx));
+        let head = v_flex()
+            .flex_none()
+            .relative()
+            .child(self.measure())
+            .child(self.head(cx))
+            .children(nobody);
+        let tiles = v_flex()
+            .id("tiles")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .children(tiles);
+        let aside = match self.moments.since(&Moment::Opened, cx) {
+            Some(seconds) => (super::WIDTH + 12.) * (1. - sprung(OPEN, seconds)),
+            None => 0.,
+        };
+        let inside = v_flex()
+            .size_full()
+            .relative()
+            .left(dp(aside))
+            .pb(dp(BOTTOM))
+            .child(head)
+            .child(tiles)
+            .child(self.foot(cx));
+        self.whole(inside, cx)
+    }
+
+    pub(super) fn strip(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let tiles: Vec<_> = self.tiles.iter().collect();
+        let tiles: Vec<_> = tiles
+            .into_iter()
+            .map(|tile| self.tile(tile, Shape::Strip, cx))
+            .collect();
+        let air = look::air(cx);
+        let words = v_flex()
+            .relative()
+            .flex_none()
+            .w(dp(104.))
+            .pr(dp(10.))
+            .justify_center()
+            .child(self.measure())
+            .child(
+                div()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(self.title()),
+            )
+            .child(
+                div()
+                    .text_size(dp(13.))
+                    .text_color(air.muted)
+                    .child(words::seated(self.people())),
+            );
+        let tiles = h_flex()
+            .id("tiles")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .items_stretch()
+            .overflow_x_scroll()
+            .children(tiles);
+        let small = |button: Button| button.w(dp(46.)).flex_1();
+        let buttons = v_flex()
+            .flex_none()
+            .gap(dp(6.))
+            .child(small(self.door(false, cx)))
+            .children(self.cross(cx).map(small));
+        let inside = h_flex()
+            .size_full()
+            .items_stretch()
+            .child(words)
+            .child(tiles)
+            .child(buttons);
+        self.whole(inside, cx)
+    }
+
+    fn whole(&self, inside: impl IntoElement, cx: &Context<Self>) -> AnyElement {
+        let label = format!("{}, {}", self.title(), words::seated(self.people()));
+        div()
+            .id("room")
+            .test_support()
+            .aria_label(label)
+            .size_full()
+            .text_color(look::air(cx).text)
+            .child(inside)
+            .into_any_element()
+    }
+
+    /// Words lie right on the landscape, and it has to know where.
+    fn measure(&self) -> impl IntoElement + use<> {
+        let landscape = self.landscape.clone();
+        let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            // While the window is being drawn, nothing can ask to be redrawn.
+            cx.defer(move |cx| {
+                landscape.update(cx, |landscape, cx| landscape.hall(Some(bounds), cx));
+            });
+        };
+        canvas(measure, |_, _, _, _| ()).absolute().inset(px(0.))
+    }
+
+    fn title(&self) -> SharedString {
+        let rooms = self.rooms.iter();
+        let mut rooms = rooms.filter(|room| Some(room.id) == self.open);
+        let name = rooms.next().map(|room| room.name.clone());
+        name.unwrap_or_default().into()
+    }
+
+    fn people(&self) -> usize {
+        let seats = self.tiles.iter().filter(|tile| !tile.gone);
+        let mut people: Vec<_> = seats.map(|tile| tile.seat.user).collect();
+        people.sort();
+        people.dedup();
+        people.len()
+    }
+
+    /// How high every tile would be, in points of the mockup.
+    fn share(&self, window: &Window) -> f32 {
+        let point = window.rem_size() / 15.;
+        let height = window.viewport_size().height / point - 15. * BAR.0;
+        let room = height - HEAD - BUTTON - BOTTOM;
+        room / self.tiles.len().max(1) as f32 - BETWEEN
+    }
+
+    fn head(&self, cx: &mut Context<Self>) -> Div {
+        let air = look::air(cx);
+        h_flex()
+            .h(dp(HEAD))
+            .pl(dp(4.))
+            .gap(dp(10.))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(dp(19.))
+                    .font_weight(FontWeight(650.))
+                    .child(self.title()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .whitespace_nowrap()
+                    .text_size(dp(14.))
+                    .text_color(air.muted)
+                    .child(words::seated(self.people())),
+            )
+            .children(self.cross(cx).map(|cross| cross.size(dp(32.))))
+    }
+
+    /// The room where the person sits stays before their eyes.
+    fn cross(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let air = look::air(cx);
+        (self.open != self.own()).then(|| {
+            Button::new("close-room")
+                .active(gives_way)
+                .custom(air.button(cx))
+                .icon(IconName::X)
+                .accessibility_label(say::CLOSE)
+                .tooltip(say::CLOSE)
+                .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+        })
+    }
+
+    fn nobody(&self, cx: &Context<Self>) -> Div {
+        div()
+            .px(dp(4.))
+            .pb(dp(8.))
+            .line_height(dp(21.))
+            .text_color(look::air(cx).muted)
+            .child(say::NOBODY)
+    }
+
+    fn foot(&self, cx: &mut Context<Self>) -> Div {
+        h_flex()
+            .flex_none()
+            .gap(dp(BETWEEN))
+            .child(self.door(true, cx).h(dp(BUTTON)).flex_1())
+    }
+
+    /// The way in or the way out.
+    fn door(&self, words: bool, cx: &mut Context<Self>) -> Button {
+        let air = look::air(cx);
+        let inside = self.own().is_some() && self.own() == self.open;
+        let (id, icon, label) = match inside {
+            true => ("leave", IconName::PhoneOff, say::LEAVE),
+            false if self.entering == self.open => ("enter", IconName::Mic, say::ENTERING),
+            false if self.own().is_some() => ("enter", IconName::Mic, say::MOVE),
+            false => ("enter", IconName::Mic, say::ENTER),
+        };
+        let (back, ink) = match inside {
+            true => (air.danger, air.on_danger),
+            false => (air.accent, air.on_accent),
+        };
+        let paint = ButtonCustomVariant::new(cx)
+            .color(back)
+            .foreground(ink)
+            .hover_foreground(ink)
+            .hover(back.opacity(0.88))
+            .active(back.opacity(0.76));
+        Button::new(id)
+            .active(gives_way)
+            .custom(paint)
+            .accessibility_label(label)
+            .rounded(cx.theme().radius + px(2.))
+            .child(
+                h_flex()
+                    .gap(dp(9.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(Icon::from(icon).size(dp(18.)))
+                    .children(words.then_some(label)),
+            )
+            .when(!words, |button| button.tooltip(label))
+            .on_click(
+                cx.listener(move |this, _, _, cx| match (inside, this.open) {
+                    (true, _) => this.leave(),
+                    (false, Some(room)) => this.enter(room, cx),
+                    _ => {}
+                }),
+            )
+    }
+
+    // ---------- tiles ----------
+
+    /// How much of its place a tile takes, a little more than 1 on the way.
+    fn size_of(&self, tile: &Tile, cx: &App) -> f32 {
+        let device = tile.seat.device;
+        let since = |moment| self.moments.since(&moment, cx);
+        match tile.gone {
+            true => since(Moment::Left(device)).map_or(0., |s| 1. - sprung(LEAVE, s)),
+            false => since(Moment::Came(device)).map_or(1., |s| sprung(COME, s)),
+        }
+        .max(0.)
+    }
+
+    fn tile(&self, tile: &Tile, shape: Shape, cx: &mut Context<Self>) -> AnyElement {
+        let seat = &tile.seat;
+        let size = self.size_of(tile, cx);
+        let loudness = self.loudness(seat.device);
+        let (wall, floor) = look::tile(rug(seat.user));
+        let round = cx.theme().radius + px(2.);
+        let picture = self.faces.read(cx).of(seat.user);
+        let lively = self.motion(cx) == Motion::All;
+        let face =
+            |points: f32| speaking(face_of(picture.clone(), points), points, loudness, lively);
+        let name = h_flex()
+            .min_w_0()
+            .gap(dp(7.))
+            .text_size(dp(14.))
+            .font_weight(FontWeight(650.))
+            .child(div().min_w_0().truncate().child(self.name_of(seat.user)))
+            .children(silence(seat));
+        let volume = (seat.user != self.me).then(|| self.volume(seat, cx));
+        let inside = match shape {
+            Shape::Row => h_flex()
+                .size_full()
+                .px(dp(10.))
+                .gap(dp(10.))
+                .child(face(28.))
+                .child(name.flex_1())
+                .children(volume),
+            Shape::Tall | Shape::Strip => {
+                let (points, left, bottom) = match shape {
+                    Shape::Strip => (44., 9., 6.),
+                    _ => (64., 13., 9.),
+                };
+                let middle = h_flex()
+                    .size_full()
+                    .justify_center()
+                    // The name is below, so the face is a little higher.
+                    .pb(dp(if shape == Shape::Strip { 18. } else { 12. }))
+                    .child(face(points));
+                let name = name
+                    .absolute()
+                    .left(dp(left))
+                    .right(dp(left))
+                    .bottom(dp(bottom));
+                let volume =
+                    volume.map(|volume| div().absolute().top(dp(6.)).right(dp(6.)).child(volume));
+                div().size_full().child(middle).child(name).children(volume)
+            }
+        };
+        let ring = (loudness > 0.01).then(|| {
+            let colour = look::air(cx).accent.opacity((loudness * 2.6).min(1.));
+            div()
+                .id(id("ring", &seat.device.0))
+                .test_support()
+                .absolute()
+                .inset(px(0.))
+                .rounded(round)
+                .border(dp(3.))
+                .border_color(colour)
+        });
+        let drawn = div()
+            .id(id("tile", &seat.device.0))
+            .test_support()
+            .aria_label(self.label(seat))
+            .group("tile")
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .rounded(round)
+            .bg(wall)
+            .text_color(white())
+            .child(ground(floor, round))
+            .child(inside)
+            .children(ring);
+        let place = div().flex_none().opacity((2. * size).min(1.));
+        let place = match shape {
+            Shape::Strip => place.h_full().min_w(dp(NARROWEST * size)).pr(dp(7. * size)),
+            _ => place
+                .w_full()
+                .min_h(dp((LEAST + BETWEEN) * size))
+                .max_h(dp(MOST))
+                .pb(dp(BETWEEN * size))
+                // Whoever leaves steps back.
+                .px(dp(20. * (1. - size).max(0.))),
+        };
+        grown(place, size).child(drawn).into_any_element()
+    }
+
+    fn label(&self, seat: &Seat) -> String {
+        let name = self.name_of(seat.user);
+        match (seat.deaf, seat.muted) {
+            (true, _) => format!("{name}, {}", say::IS_DEAF),
+            (_, true) => format!("{name}, {}", say::IS_MUTED),
+            _ => name.into(),
+        }
+    }
+}
+
+/// Takes such a part of the free room.
+fn grown(mut place: Div, share: f32) -> Div {
+    let style = place.style();
+    style.flex_grow = Some(share);
+    style.flex_basis = Some(px(0.).into());
+    place
+}
+
+fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_kit::Img {
+    face(picture, points).size_full()
+}
+
+/// The face moves with the voice, and the voice is seen around it.
+fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Div {
+    let halo = |width: f32, dense: f32| BoxShadow {
+        color: white().opacity(dense),
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(width * loudness * points / 64.),
+        inset: false,
+    };
+    let (up, more) = match lively {
+        true => (7. * loudness * points / 64., 0.045 * points * loudness),
+        false => (0., 0.),
+    };
+    let halo = (loudness > 0.01 && lively).then(|| vec![halo(30., 0.1), halo(15., 0.2)]);
+    div().relative().flex_none().size(dp(points)).child(
+        div()
+            .absolute()
+            .left(dp(-more))
+            .top(dp(-more - up))
+            .size(dp(points + 2. * more))
+            .rounded_full()
+            .when_some(halo, |face, halo| face.shadow(halo))
+            .child(face),
+    )
+}
+
+/// Why nobody hears them.
+fn silence(seat: &Seat) -> Option<impl IntoElement + use<>> {
+    let icon = match (seat.deaf, seat.muted) {
+        (true, _) => IconName::HeadphoneOff,
+        (_, true) => IconName::MicOff,
+        _ => return None,
+    };
+    Some(div().flex_none().child(Icon::from(icon).size(dp(15.))))
+}
+
+/// The floor on which the friend stands: its far edge is round, and its
+/// corners are those of the tile.
+fn ground(colour: Hsla, round: Pixels) -> impl IntoElement {
+    let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let (size, start) = (bounds.size, bounds.origin);
+        let round = round.min(size.height / 3.).min(size.width / 2.);
+        let at = |x: Pixels, y: Pixels| start + point(x, y);
+        let (width, height) = (size.width, size.height);
+        let mut path = PathBuilder::fill();
+        path.move_to(at(px(0.), height * 0.7));
+        path.curve_to(at(width, height * 0.7), at(width / 2., height * 0.52));
+        path.line_to(at(width, height - round));
+        path.curve_to(at(width - round, height), at(width, height));
+        path.line_to(at(round, height));
+        path.curve_to(at(px(0.), height - round), at(px(0.), height));
+        path.close();
+        if let Ok(path) = path.build() {
+            window.paint_path(path, colour);
+        }
+    };
+    canvas(|_, _, _| (), paint).absolute().inset(px(0.))
+}

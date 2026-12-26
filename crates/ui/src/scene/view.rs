@@ -37,6 +37,8 @@ pub struct Landscape {
     weather: Option<Weather>,
     caravan: Caravan,
     road: Option<Bounds<Pixels>>,
+    /// Where the name of the voice room is.
+    hall: Option<Bounds<Pixels>>,
     /// Which way the camels look, from -1 to 1.
     facing: f32,
     motion: Motion,
@@ -61,6 +63,7 @@ impl Landscape {
             weather: None,
             caravan: Caravan::default(),
             road: None,
+            hall: None,
             facing: 1.,
             motion: Motion::default(),
             time: 0.,
@@ -149,6 +152,22 @@ impl Landscape {
         }
     }
 
+    pub fn hall(&mut self, hall: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
+        if self.hall != hall {
+            self.hall = hall;
+            cx.notify();
+        }
+    }
+
+    /// How loud friends speak, from 0 to 1. They jump a little and chew. It is
+    /// not worth waking a window that nobody looks at.
+    pub fn speak(&mut self, friends: &[(UserId, f32)], cx: &App) {
+        match self.motion.allowed(cx) {
+            Motion::Still => self.caravan.speak(&[]),
+            _ => self.caravan.speak(friends),
+        }
+    }
+
     fn words(&self, rem: Pixels, easel: &Easel) -> Option<Words> {
         let road = self.road?;
         let heights = |pixels: Pixels| easel.pixels(pixels.into());
@@ -156,6 +175,10 @@ impl Landscape {
             bar: heights(BAR.to_pixels(rem)),
             column: heights(road.right() + GAP.to_pixels(rem)),
             road: [road.top(), road.bottom()].map(heights),
+            hall: self.hall.map(|hall| {
+                let left = hall.left() - GAP.to_pixels(rem);
+                [left, hall.bottom()].map(heights)
+            }),
         })
     }
 
@@ -212,6 +235,7 @@ impl Landscape {
         self.change_the_weather();
         if self.motion.allowed(cx) == Motion::Still {
             self.caravan.chew(&[]);
+            self.caravan.speak(&[]);
             // Whatever is still changing after that would be drawn for ever:
             // the window looks here whenever it is drawn itself.
             if self.is_changing() {
@@ -317,7 +341,7 @@ impl Landscape {
             let ground = |x| self.scene.ground(ROAD, x);
             // The feet are a third of the camel apart.
             let slope = (ground(x + width / 3.) - ground(x - width / 3.)) / (width / 1.5);
-            let flat = friend.height() > 0.;
+            let flat = friend.is_hopping();
             let pose = Pose {
                 x,
                 y: ground(x) + 0.06 * width - easel.pixels(friend.height()),

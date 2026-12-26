@@ -15,7 +15,7 @@ use gpui_kit::{
 
 pub use dress::{
     Air, air, called, curtain, hang, lit, mark, mine, outside, overlook, painted, picture,
-    system_is, worn_picture,
+    system_is, tile, worn_picture,
 };
 pub use icons::Icons;
 pub use taste::{GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, change, on_change, taste};

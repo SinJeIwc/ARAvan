@@ -19,21 +19,26 @@ icon_assets!(
         FaceSlightlySmilingPlus,
         FolderDown,
         FolderOpen,
+        HeadphoneOff,
         Headphones,
         ImageOff,
         ImagePlus,
         KeyRound,
         Mic,
+        MicOff,
         MonitorSmartphone,
         Palette,
         Paperclip,
         Pencil,
+        PhoneOff,
         Reply,
         Search,
         ShieldAlert,
         ShieldCheck,
         Trash,
         UserPlus,
+        Volume2,
+        VolumeX,
         X
     ]
 );
@@ -82,7 +87,7 @@ mod tests {
     fn file(name: &str) -> String {
         let mut file = String::from("icons/");
         for (at, letter) in name.char_indices() {
-            if at > 0 && letter.is_ascii_uppercase() {
+            if at > 0 && (letter.is_ascii_uppercase() || letter.is_ascii_digit()) {
                 file.push('-');
             }
             file.push(letter.to_ascii_lowercase());

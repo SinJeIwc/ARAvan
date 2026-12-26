@@ -176,6 +176,22 @@ pub fn lit(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().lit
 }
 
+/// The wall and the floor of a tile in a voice room, made of the colour that is
+/// the person's own. White words are read on both.
+pub fn tile(own: Hsla) -> (Hsla, Hsla) {
+    let calm = Hsla {
+        s: own.s * 0.72,
+        ..own
+    };
+    let wall = legible(calm, white(), MUTED + MARGIN);
+    let floor = Hsla {
+        h: (wall.h + 0.95).fract(),
+        l: wall.l * 0.6,
+        ..wall
+    };
+    (wall, floor)
+}
+
 fn is_light(cx: &App) -> bool {
     use WindowAppearance::{Light, VibrantLight};
     match taste(cx).sheet {
@@ -638,6 +654,18 @@ mod tests {
             change(cx, |taste| taste.sheet = Sheet::Light);
             assert!(!is_dark(cx));
         });
+    }
+
+    #[test]
+    fn names_are_read_on_the_tiles() {
+        for n in 0..8 {
+            let own = crate::scene::rug(aravan_protocol::UserId([n; 32]));
+            let (wall, floor) = tile(own);
+            for colour in [wall, floor] {
+                assert!(contrast(white(), colour) >= 4.5, "{n} {colour:?}");
+            }
+            assert!(contrast(wall, floor) > 1.3, "{n}: the floor is seen");
+        }
     }
 
     /// The kit silently puts its own colour in place of a misspelt one.

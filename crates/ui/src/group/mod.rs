@@ -49,6 +49,7 @@ use crate::faces::Faces;
 use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
+use crate::room;
 use crate::scene::{Landscape, Walker, rug};
 use crate::secret::Secret;
 use crate::tune::{self, Tune};
@@ -57,9 +58,8 @@ use crate::words;
 /// In a narrower window the panel lies over the messages.
 const ROOMY: Rems = Rems(1080. / 15.);
 
-fn is_roomy(window: &Window) -> bool {
-    window.viewport_size().width > ROOMY.to_pixels(window.rem_size())
-}
+/// The channels and the friends.
+pub const SIDEBAR: f32 = 232.;
 
 /// What may be to the right of the messages.
 #[derive(Clone, Copy, PartialEq)]
@@ -71,8 +71,8 @@ enum Panel {
 pub enum Event {
     /// The person wants to see this voice room.
     Room(ChannelId),
-    /// They have opened a channel, or the same one again.
-    Channel,
+    /// And to be heard there.
+    Enter(ChannelId),
 }
 
 /// What is beside the messages or over them, and not in this view.
@@ -80,8 +80,6 @@ pub enum Event {
 pub struct Around {
     pub room: Option<ChannelId>,
     pub side: Side,
-    /// Something lies where the messages are.
-    pub covered: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -204,6 +202,26 @@ impl GroupScreen {
             screen.open(first, window, cx);
         }
         screen
+    }
+
+    pub fn give_room(&mut self, around: Around, cx: &mut Context<Self>) {
+        if self.around != around {
+            self.around = around;
+            cx.notify();
+        }
+    }
+
+    pub fn around(&self) -> Around {
+        self.around
+    }
+
+    /// Whether the panel has a place of its own.
+    fn is_roomy(&self, window: &Window) -> bool {
+        let room = match self.around.side {
+            Side::Right => dp(room::WIDTH) + GAP,
+            _ => Rems(0.),
+        };
+        window.viewport_size().width > (ROOMY + room).to_pixels(window.rem_size())
     }
 
     pub fn name(&self) -> SharedString {
@@ -580,24 +598,44 @@ impl Render for GroupScreen {
             Panel::Search => self.search.clone().map(AnyView::from),
         });
         let panel = panel.map(|content| {
-            let panel = div().h_full().w(dp(tune::WIDTH)).flex_none();
+            let panel = div()
+                .id("panel")
+                .test_support()
+                .h_full()
+                .w(dp(tune::WIDTH))
+                .flex_none();
             // The cursor in the field blinks, and the pictures in the panel
             // need not be drawn anew for that.
             let content = div()
                 .size_full()
                 .child(content.cached(StyleRefinement::default().size_full()));
             let panel = panel.child(self.panel_opening(content, cx));
-            match is_roomy(window) {
+            match self.is_roomy(window) {
                 true => panel,
                 false => panel
                     .absolute()
-                    .right(GAP)
+                    .right_0()
                     .top_0()
                     .bottom_0()
                     .rounded_t(round)
                     .shadow(vec![look::shade(cx)]),
             }
         });
+        let desk = h_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .items_stretch()
+            .gap(GAP)
+            // The panel comes from under the room.
+            .when(self.around.side == Side::Right, |desk| {
+                desk.overflow_hidden().mr(dp(room::WIDTH) + GAP)
+            })
+            .when(self.around.side == Side::Top, |desk| {
+                desk.mt(dp(room::STRIP) + GAP)
+            })
+            .child(chat)
+            .children(panel);
         h_flex()
             .relative()
             .on_action(
@@ -613,9 +651,8 @@ impl Render for GroupScreen {
             .items_stretch()
             .gap(GAP)
             .px(GAP)
-            .child(self.sidebar(window, cx).w(dp(232.)).flex_none())
-            .child(chat)
-            .children(panel)
+            .child(self.sidebar(window, cx).w(dp(SIDEBAR)).flex_none())
+            .child(desk)
             .children(self.viewer(window, cx))
     }
 }

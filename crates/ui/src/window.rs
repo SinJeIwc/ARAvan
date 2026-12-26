@@ -13,10 +13,11 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::Faces;
-use crate::group::GroupScreen;
+use crate::group::{self, Around, GroupScreen, Side};
 use crate::link::{Command, Group, Link, Update};
-use crate::look::{self, BAR, dp};
+use crate::look::{self, BAR, GAP, dp};
 use crate::paper::{Done, Paper};
+use crate::room::{self, RoomView};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
 use crate::welcome::Welcome;
 use crate::words;
@@ -42,6 +43,8 @@ pub struct AppWindow {
     /// The person still has to write down their 24 words.
     paper: Option<Entity<Paper>>,
     landscape: Entity<Landscape>,
+    /// Beside the messages or over them, when it is open.
+    room: Entity<RoomView>,
     badge: Entity<Badge>,
     /// Which channel from the top was open when the caravan last set off.
     stop: usize,
@@ -51,6 +54,7 @@ pub struct AppWindow {
     _clock: Task<()>,
     _system: Subscription,
     _taste: Subscription,
+    _room: Subscription,
 }
 
 enum Screen {
@@ -83,9 +87,15 @@ impl AppWindow {
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);
         });
+        let faces = cx.new(|_| Faces::default());
+        let room = {
+            let (commands, faces) = (link.commands.clone(), faces.clone());
+            let landscape = landscape.clone();
+            cx.new(|cx| RoomView::new(commands, faces, landscape, cx))
+        };
         AppWindow {
             commands: link.commands,
-            faces: cx.new(|_| Faces::default()),
+            faces,
             screen: Screen::Waiting,
             paper: None,
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
@@ -99,6 +109,10 @@ impl AppWindow {
                 let _ = this.commands.send(Command::Taste(look::taste(cx).clone()));
                 this.look_around(cx);
             }),
+            _room: cx.subscribe_in(&room, window, |this, _, event, window, cx| match event {
+                room::Event::Moved => this.arrange(window, cx),
+            }),
+            room,
         }
     }
 
@@ -143,6 +157,7 @@ impl AppWindow {
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             update => {
+                self.room.update(cx, |room, cx| room.hear(&update, cx));
                 if let Screen::Group(screen) = &self.screen {
                     screen.update(cx, |screen, cx| screen.hear(update, window, cx));
                 }
@@ -155,6 +170,7 @@ impl AppWindow {
     fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.faces
             .update(cx, |faces, cx| faces.meet(&group.people, window, cx));
+        self.room.update(cx, |room, cx| room.regroup(&group, cx));
         if let Screen::Group(screen) = &self.screen {
             screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
             return;
@@ -164,7 +180,49 @@ impl AppWindow {
         let screen = cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
+        cx.subscribe(&screen, |this, _, event, cx| {
+            this.room.update(cx, |room, cx| match event {
+                group::Event::Room(id) => room.open(*id, cx),
+                group::Event::Enter(id) => room.enter(*id, cx),
+            });
+        })
+        .detach();
         self.screen = Screen::Group(screen);
+        self.arrange(window, cx);
+    }
+
+    /// Where the voice room is, next to the messages.
+    fn side(&self, window: &Window, cx: &App) -> Side {
+        match self.room.read(cx).shown() {
+            None => Side::None,
+            Some(_) if room::is_beside(window) => Side::Right,
+            Some(_) => Side::Top,
+        }
+    }
+
+    fn room_beside(&self, window: &Window, cx: &App) -> Option<impl IntoElement + use<>> {
+        let place = div().absolute().top_0().right(GAP);
+        let place = match self.side(window, cx) {
+            Side::None => return None,
+            Side::Right => place.bottom_0().w(dp(room::WIDTH)),
+            Side::Top => place.left(dp(group::SIDEBAR) + GAP * 2.).h(dp(room::STRIP)),
+        };
+        // It is drawn when somebody speaks and not when the landscape moves.
+        let whole = StyleRefinement::default().size_full();
+        Some(place.child(self.room.clone().cached(whole)))
+    }
+
+    /// Everybody gets their place in the window.
+    fn arrange(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (room, side) = (self.room.read(cx).shown(), self.side(window, cx));
+        if room.is_none() {
+            self.landscape
+                .update(cx, |landscape, cx| landscape.hall(None, cx));
+        }
+        if let Screen::Group(screen) = &self.screen {
+            screen.update(cx, |screen, cx| screen.give_room(Around { room, side }, cx));
+        }
+        cx.notify();
     }
 
     fn hang(&mut self, file: Arc<[u8]>, window: &Window, cx: &mut Context<Self>) {
@@ -255,7 +313,7 @@ fn middle(card: impl IntoElement) -> AnyElement {
 }
 
 impl Render for AppWindow {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::base::TestSupportExt as _;
 
         let whole = StyleRefinement::default().size_full();
@@ -263,12 +321,18 @@ impl Render for AppWindow {
             (Some(paper), _) => (None, middle(paper.clone())),
             (None, Screen::Waiting) => (None, div().into_any_element()),
             (None, Screen::Welcome(welcome)) => (None, middle(welcome.clone())),
-            (None, Screen::Group(group)) => (
-                Some(group.read(cx).name()),
+            (None, Screen::Group(group)) => {
+                let name = group.read(cx).name();
+                if self.side(window, cx) != group.read(cx).around().side {
+                    cx.defer_in(window, Self::arrange);
+                }
                 // The landscape moves all the time, and the messages behind
                 // which it does need not be drawn anew.
-                group.clone().cached(whole.clone()).into_any_element(),
-            ),
+                let group = group.clone().cached(whole.clone());
+                let room = self.room_beside(window, cx);
+                let both = div().relative().size_full().child(group).children(room);
+                (Some(name), both.into_any_element())
+            }
             (None, Screen::Broken(why)) => {
                 let why = div()
                     .id("broken")
@@ -314,12 +378,12 @@ impl Render for AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+    use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
-    use crate::link::{Channel, Group, Message, Part, Person};
+    use crate::link::{Channel, Message, Part, Person, Room, Seat, Voice};
     use crate::motion::Motion;
     use crate::scene::Weather;
 
@@ -446,6 +510,100 @@ mod tests {
             VisualTestContext::from_window(window.into(), cx)
                 .update(|window, _| window.remove_window());
         }
+    }
+
+    #[gpui_kit::test]
+    fn talking_redraws_the_room_and_not_the_talk(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let fire = ChannelId(EventId([9; 32]));
+        let mut group = group(1, vec![person(1, true), person(2, true)]);
+        group.rooms = vec![Room {
+            id: fire,
+            name: "Костёр".into(),
+        }];
+        updates.send(Update::Group(group)).unwrap();
+        let seat = |n| Seat {
+            room: fire,
+            user: UserId([n; 32]),
+            device: DeviceId([n; 32]),
+            muted: false,
+            deaf: false,
+            shows: None,
+        };
+        let voice = Voice {
+            device: DeviceId([1; 32]),
+            muted: false,
+            deaf: false,
+            seats: vec![seat(1), seat(2)],
+        };
+        updates.send(Update::Voice(voice)).unwrap();
+        // How many times the talk, the room and the landscape were drawn, how
+        // high the friend's camel was and how wide it has opened its mouth.
+        let watch = |cx: &mut TestAppContext| {
+            let drawn = |cx: &mut TestAppContext| {
+                root.read_with(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    let landscape = root.landscape.read(cx).drawn;
+                    [group.read(cx).drawn, root.room.read(cx).drawn, landscape]
+                })
+            };
+            cx.run_until_parked();
+            let before = drawn(cx);
+            let (mut highest, mut widest) = (0_f32, 0_f32);
+            for _ in 0..200 {
+                cx.executor().advance_clock(Duration::from_millis(5));
+                cx.run_until_parked();
+                root.read_with(cx, |root, cx| {
+                    let caravan = root.landscape.read(cx).caravan();
+                    let mut camels = caravan.camels.iter();
+                    let camel = camels.find(|camel| camel.id.0[0] == 2).unwrap();
+                    highest = highest.max(camel.height());
+                    widest = widest.max(camel.chew());
+                });
+            }
+            let after = drawn(cx);
+            let drawn = std::array::from_fn::<_, 3, _>(|k| after[k] - before[k]);
+            (drawn, highest, widest)
+        };
+        watch(cx);
+        let ([talk, room, landscape], highest, _) = watch(cx);
+        assert!(landscape > 25, "{landscape}");
+        assert!(talk <= 2 && room == 0 && highest == 0., "{talk} {room}");
+
+        let loud = |loud| Update::Loud(vec![(DeviceId([2; 32]), loud)]);
+        updates.send(loud(1.)).unwrap();
+        let ([talk, room, landscape], highest, widest) = watch(cx);
+        assert!(
+            talk <= 2 && (25..=landscape + 2).contains(&room),
+            "{talk} {room}"
+        );
+        assert!(highest > 6. && widest > 0.9, "{highest} {widest}");
+
+        // The landscape rests when nobody looks, but a friend may be heard.
+        VisualTestContext::from_window(window.into(), cx).deactivate_window();
+        for _ in 0..8 {
+            watch(cx);
+        }
+        let ([_, room, landscape], ..) = watch(cx);
+        assert!(room > 25 && landscape == 0, "{room} {landscape}");
+
+        updates.send(loud(0.)).unwrap();
+        watch(cx);
+        let ([talk, room, _], ..) = watch(cx);
+        assert!(talk <= 2 && room == 0, "{talk} {room}: it is quiet again");
     }
 
     #[gpui_kit::test]

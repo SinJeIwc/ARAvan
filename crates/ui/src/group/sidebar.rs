@@ -403,40 +403,41 @@ impl GroupScreen {
                             let _ = screen.update(cx, |screen, cx| act(screen, window, cx));
                         })
                 };
-                menu.item(item(
-                    say::CHOOSE_PICTURE,
-                    IconName::ImagePlus,
-                    Self::choose_picture,
-                ))
-                .when(has_picture, |menu| {
-                    menu.item(item(
-                        say::REMOVE_PICTURE,
-                        IconName::ImageOff,
-                        Self::remove_picture,
+                menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, Self::show_me))
+                    .item(item(
+                        say::CHOOSE_PICTURE,
+                        IconName::ImagePlus,
+                        Self::choose_picture,
                     ))
-                })
-                .item(item(
-                    words::sound::TITLE,
-                    IconName::AudioLines,
-                    |this, window, cx| this.open_panel(Panel::Sound, window, cx),
-                ))
-                .separator()
-                .item(item(
-                    say::DEVICE,
-                    IconName::MonitorSmartphone,
-                    |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
-                ))
-                .when_some(autostart, |menu, on| {
-                    let screen = screen.clone();
-                    let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(
-                        move |_, _, cx| {
-                            let _ = screen.update(cx, |screen, _| {
-                                screen.send(Command::Autostart(!on));
-                            });
-                        },
-                    );
-                    menu.separator().item(item)
-                })
+                    .when(has_picture, |menu| {
+                        menu.item(item(
+                            say::REMOVE_PICTURE,
+                            IconName::ImageOff,
+                            Self::remove_picture,
+                        ))
+                    })
+                    .item(item(
+                        words::sound::TITLE,
+                        IconName::AudioLines,
+                        |this, window, cx| this.open_panel(Panel::Sound, window, cx),
+                    ))
+                    .separator()
+                    .item(item(
+                        say::DEVICE,
+                        IconName::MonitorSmartphone,
+                        |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
+                    ))
+                    .when_some(autostart, |menu, on| {
+                        let screen = screen.clone();
+                        let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(
+                            move |_, _, cx| {
+                                let _ = screen.update(cx, |screen, _| {
+                                    screen.send(Command::Autostart(!on));
+                                });
+                            },
+                        );
+                        menu.separator().item(item)
+                    })
             });
         h_flex()
             .id("drop-picture")

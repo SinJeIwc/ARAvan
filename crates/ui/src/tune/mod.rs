@@ -2,6 +2,7 @@
 //! a field to [`look::Taste`] and a line to one of the tabs here.
 
 pub mod controls;
+mod me;
 mod share;
 
 use std::ops::RangeInclusive;
@@ -16,11 +17,15 @@ use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, Rgba, Subscription, Task, Window, div, relative,
+    Focusable, FontWeight, Hsla, KeyDownEvent, Point, Rgba, ScrollHandle, Subscription, Task,
+    Window, div, relative,
 };
 
 use self::controls::{Choice, slider};
+use self::me::Me;
+use crate::faces::Faces;
 use crate::files;
+use crate::guise::Layer;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Picture, Place, Vista, Weather};
@@ -41,6 +46,9 @@ pub struct Tune {
     radius: Entity<SliderState>,
     text: Entity<SliderState>,
     accent: Entity<ColorPickerState>,
+    faces: Entity<Faces>,
+    me: Entity<Me>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     /// The picture that will be behind the window, unless the person chooses
     /// something else before it is ready.
@@ -49,8 +57,9 @@ pub struct Tune {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab {
+pub enum Tab {
     Window,
+    Me,
     Motion,
 }
 
@@ -98,7 +107,7 @@ impl Focusable for Tune {
 }
 
 impl Tune {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Tune {
+    pub fn new(faces: Entity<Faces>, window: &mut Window, cx: &mut Context<Self>) -> Tune {
         let mut watching = vec![];
         let mut scale = |range: RangeInclusive<u8>, set: fn(&mut Taste, u8)| {
             let (least, most) = (f32::from(*range.start()), f32::from(*range.end()));
@@ -122,15 +131,31 @@ impl Tune {
             }
         }));
         watching.push(look::on_change(cx, |_, cx| cx.notify()));
+        let scroll = ScrollHandle::new();
+        let me = {
+            let (faces, scroll) = (faces.clone(), scroll.clone());
+            cx.new(|cx| Me::new(faces, scroll, window, cx))
+        };
         Tune {
             tab: Tab::Window,
             glass,
             radius,
             text,
             accent,
+            faces,
+            me,
+            scroll,
             focus: cx.focus_handle(),
             preparing: None,
             _watching: watching,
+        }
+    }
+
+    pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.scroll.set_offset(Point::default());
+            cx.notify();
         }
     }
 
@@ -250,7 +275,7 @@ impl Tune {
                 .child(slider(say::TEXT, &self.text, cx))
                 .into_any_element(),
             title(say::ACCENT),
-            paint.paints(colour, sun, any, window, cx),
+            paint.paints(colour, Some(sun), Some(any), window, cx),
             title(say::TALK),
             talk.segments(window, cx),
             title(say::THEME),
@@ -355,26 +380,26 @@ impl Render for Tune {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         use gpui_kit::base::TestSupportExt as _;
 
+        self.faces.read(cx).finery().begin(Layer::Panel, true);
         let this = cx.weak_entity();
         let tabs = Choice::new(
             "tab",
             say::TITLE,
             self.tab,
-            [Tab::Window, Tab::Motion],
+            [Tab::Window, Tab::Me, Tab::Motion],
             |tab| match tab {
                 Tab::Window => say::MY_WINDOW,
+                Tab::Me => say::ME,
                 Tab::Motion => say::MOTION,
             },
             move |tab, _, cx| {
-                let _ = this.update(cx, |tune, cx| {
-                    tune.tab = tab;
-                    cx.notify();
-                });
+                let _ = this.update(cx, |tune, cx| tune.show(tab, cx));
             },
         );
         let tabs = tabs.segments(window, cx);
         let (tab, content) = match self.tab {
             Tab::Window => ("window-tab", self.window_tab(window, cx)),
+            Tab::Me => ("me-tab", vec![self.me.clone().into_any_element()]),
             Tab::Motion => ("motion-tab", self.motion_tab(window, cx)),
         };
         let theme = cx.theme();
@@ -406,9 +431,11 @@ impl Render for Tune {
             .child(
                 v_flex()
                     .id(tab)
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .px(dp(20.))
                     .pt(dp(14.))
                     .pb(dp(24.))

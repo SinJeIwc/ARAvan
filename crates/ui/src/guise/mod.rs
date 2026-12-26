@@ -8,7 +8,7 @@ mod name;
 mod plays;
 
 use aravan_protocol::{Look, UserId};
-use gpui_kit::{Hsla, SharedString, rgb, white};
+use gpui_kit::{Hsla, Rgba, SharedString, rgb, white};
 
 pub use finery::{Finery, Layer};
 #[cfg(test)]
@@ -115,7 +115,19 @@ impl Guise {
             colours: look.colours.map(paint),
             shines: look.shines,
             entrance: Entrance::of(look.entrance),
-            status: look.status.clone().into(),
+            // A friend may send several lines, and there is place for one.
+            status: words(&look.status).into(),
+        }
+    }
+
+    /// What a person who has chosen nothing begins with.
+    pub fn look(&self) -> Look {
+        Look {
+            frame: self.frame.number(),
+            colours: self.colours.map(bytes),
+            shines: self.shines,
+            entrance: self.entrance.number(),
+            status: self.status.to_string(),
         }
     }
 
@@ -125,8 +137,17 @@ impl Guise {
     }
 }
 
-fn paint([r, g, b]: [u8; 3]) -> Hsla {
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+pub fn paint([r, g, b]: [u8; 3]) -> Hsla {
     rgb(u32::from_be_bytes([0, r, g, b])).into()
+}
+
+pub fn bytes(colour: Hsla) -> [u8; 3] {
+    let Rgba { r, g, b, .. } = colour.into();
+    [r, g, b].map(|part| (part * 255.).round() as u8)
 }
 
 #[cfg(test)]
@@ -144,6 +165,24 @@ mod tests {
         for number in [8, 700, u16::MAX] {
             assert_eq!(Frame::of(number), Frame::None);
             assert_eq!(Entrance::of(number), Entrance::Quiet);
+        }
+    }
+
+    #[test]
+    fn status_is_one_line() {
+        let look = Look {
+            status: " ем\n\r плов\u{2028}\t".into(),
+            ..Look::default()
+        };
+        let guise = Guise::new(UserId([1; 32]), Some(&look));
+        assert_eq!(guise.status, "ем плов");
+    }
+
+    #[test]
+    fn colours_come_back_as_they_were() {
+        for n in 0..=255_u8 {
+            let colour = [n, n.wrapping_mul(7), 255 - n];
+            assert_eq!(bytes(paint(colour)), colour);
         }
     }
 

@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::faces::Faces;
+use crate::faces::{self, Faces};
 use crate::group::{self, Around, GroupScreen, Panel, Side};
 use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, Update};
@@ -82,15 +82,25 @@ impl AppWindow {
         look::overlook(place, hour, cx);
         // The person may have changed it since the last window.
         apply_system_reduce_motion(cx);
-        // It takes as much memory as all the rest, and the program may stay
-        // for days without a window.
-        cx.on_release(|_, cx| drop(look::hang(None, cx))).detach();
+        cx.on_release(|this, cx| {
+            // It takes as much memory as all the rest, and the program may
+            // stay for days without a window.
+            drop(look::hang(None, cx));
+            if let Some(look) = this.faces.update(cx, |faces, _| faces.unsent()) {
+                let _ = this.commands.send(Command::Wear(look));
+            }
+        })
+        .detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);
         });
         let faces = cx.new(|_| Faces::default());
+        cx.subscribe(&faces, |this, _, faces::Event::Look(look), _| {
+            let _ = this.commands.send(Command::Wear(look.clone()));
+        })
+        .detach();
         let room = {
             let (commands, faces) = (link.commands.clone(), faces.clone());
             let landscape = landscape.clone();
@@ -181,7 +191,7 @@ impl AppWindow {
 
     fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.faces
-            .update(cx, |faces, cx| faces.meet(&group.people, window, cx));
+            .update(cx, |faces, cx| faces.meet(&group, window, cx));
         self.room.update(cx, |room, cx| room.regroup(&group, cx));
         if let Screen::Group(screen) = &self.screen {
             screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
@@ -830,12 +840,22 @@ mod tests {
         };
         assert_eq!(names(cx), ["2"]);
 
+        // What the person tries on is on them everywhere, and at once.
+        root.update(cx, |root, cx| {
+            root.faces.update(cx, |faces, cx| {
+                faces.try_on(|look| look.frame = Frame::Petals.number(), cx);
+            });
+        });
+        cx.run_until_parked();
+        let own = |frames: Vec<Frame>| frames.contains(&Frame::Petals);
+        assert!(own(frames(cx, Layer::Group)) && own(frames(cx, Layer::Room)));
+
         cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
         watch(cx);
         let [.., painted] = watch(cx);
         assert!(painted <= 2, "{painted}: nothing moves");
         assert_eq!(names(cx), [""; 0]);
-        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
+        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Petals]);
     }
 
     #[gpui_kit::test]

@@ -320,7 +320,8 @@ impl GroupScreen {
     }
 
     fn make_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tune> {
-        let tune = cx.new(|cx| Tune::new(window, cx));
+        let faces = self.faces.clone();
+        let tune = cx.new(|cx| Tune::new(faces, window, cx));
         cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
             tune::Event::Close => this.close_panel(window, cx),
             tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
@@ -328,6 +329,13 @@ impl GroupScreen {
         .detach();
         self.tune = Some(tune.clone());
         tune
+    }
+
+    fn show_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Panel::Tune, window, cx);
+        if let Some(tune) = &self.tune {
+            tune.update(cx, |tune, cx| tune.show(tune::Tab::Me, cx));
+        }
     }
 
     fn leave_panel(&mut self, cx: &App) {

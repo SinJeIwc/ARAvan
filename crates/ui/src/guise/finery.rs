@@ -53,7 +53,7 @@ enum What {
     /// Over it the light runs.
     Name {
         name: SharedString,
-        shades: Shades,
+        shades: Box<Shades>,
         style: TextStyle,
         place: Point<Pixels>,
         height: Pixels,
@@ -159,7 +159,7 @@ impl Finery {
             let what = What::Name {
                 // The end of a long one may be cut off.
                 name: layout.text().into(),
-                shades,
+                shades: Box::new(shades),
                 style: window.text_style(),
                 place: bounds.origin,
                 height: layout.line_height(),

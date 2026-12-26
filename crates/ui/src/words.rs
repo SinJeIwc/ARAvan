@@ -389,6 +389,7 @@ pub mod look {
     pub const TITLE: &str = "Вид";
     pub const CLOSE: &str = "Закрыть";
     pub const MY_WINDOW: &str = "Моё окно";
+    pub const ME: &str = "Я";
     pub const MOTION: &str = "Движение";
 
     pub const PLACE: &str = "Место за окном";
@@ -496,6 +497,62 @@ pub mod look {
 
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";
 pub const AUTOSTART_FAILED: &str = "Не получилось изменить запуск вместе с компьютером.";
+
+/// How friends see the person.
+pub mod me {
+    use crate::guise::{Entrance, Frame};
+
+    pub const HOW_SEEN: &str = "Как меня видят";
+    pub const ABOUT: &str =
+        "Так тебя видят друзья. Рамка, имя и появление едут к ним вместе с профилем.";
+    pub const FRAME: &str = "Рамка";
+    pub const NAME: &str = "Имя";
+    pub const PAIR: &str = "Готовые пары цветов";
+    pub const PAIRS: [&str; 8] = [
+        "Закат",
+        "Барханы",
+        "Оазис",
+        "Мята",
+        "Иней",
+        "Лёд",
+        "Сирень",
+        "Персик",
+    ];
+    pub const COLOURS: &str = "Два цвета имени и рамки";
+    pub const FIRST_COLOUR: &str = "Первый цвет";
+    pub const SECOND_COLOUR: &str = "Второй цвет";
+    pub const SHINES: &str = "Имя переливается";
+    pub const STATUS: &str = "Статус";
+    pub const STATUS_EXAMPLE: &str = "Чем занят";
+    pub const ENTRANCE: &str = "Появление в комнате";
+    pub const ENTRANCE_ABOUT: &str = "Нажми, и увидишь его на карточке выше.";
+    pub const ENTRANCE_CALM: &str =
+        "Движение в окне убавлено, поэтому здесь ничего не сыграет. Друзья всё увидят.";
+
+    pub fn frame(frame: Frame) -> &'static str {
+        match frame {
+            Frame::None => "Без рамки",
+            Frame::Caravan => "Караван",
+            Frame::Fire => "Костёр",
+            Frame::Orbit => "Орбиты",
+            Frame::Aurora => "Сияние",
+            Frame::Snow => "Сугроб",
+            Frame::Petals => "Венок",
+            Frame::Pixels => "Пиксели",
+        }
+    }
+
+    pub fn entrance(entrance: Entrance) -> &'static str {
+        match entrance {
+            Entrance::Quiet => "Тихо",
+            Entrance::Sparks => "Искры",
+            Entrance::Salute => "Салют",
+            Entrance::Bolt => "Молния",
+            Entrance::Blizzard => "Метель",
+            Entrance::Camel => "Верхом",
+        }
+    }
+}
 
 pub mod tray {
     pub const OPEN: &str = "Открыть";

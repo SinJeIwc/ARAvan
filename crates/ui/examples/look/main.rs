@@ -616,6 +616,14 @@ impl History {
             }),
             Command::Delete(id) => self.change(id, |message| message.text = None),
             Command::Picture(picture) => self.tell(Update::Picture(picture.into())),
+            Command::Wear(look) => {
+                let me = user(ME);
+                let mut people = self.group.people.iter_mut();
+                if let Some(person) = people.find(|person| person.id == me) {
+                    person.look = Some(look);
+                }
+                self.tell(Update::Group(self.group.clone()));
+            }
             _ => {}
         }
     }

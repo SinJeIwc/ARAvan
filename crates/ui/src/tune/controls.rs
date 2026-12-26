@@ -7,11 +7,11 @@ use std::sync::Arc;
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Window, div,
-    px, relative,
+    AnyElement, App, Div, ElementId, Entity, Fill, FontWeight, Hsla, Pixels, SharedString, Window,
+    div, px, relative,
 };
 
 use crate::look::dp;
@@ -26,6 +26,7 @@ pub struct Choice<T> {
     chosen: T,
     items: Vec<(T, SharedString)>,
     act: Act<T>,
+    again: bool,
 }
 
 impl<T: Copy + PartialEq + 'static> Choice<T> {
@@ -46,7 +47,14 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                 .map(|item| (item, name(item).into()))
                 .collect(),
             act: Rc::new(act),
+            again: false,
         }
+    }
+
+    /// Something happens when the chosen one is chosen once more, too.
+    pub fn again(mut self) -> Choice<T> {
+        self.again = true;
+        self
     }
 
     fn group(&self) -> RadioGroup {
@@ -66,9 +74,15 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                 let focus = focus.read(cx).clone();
                 let by_keys = focus.is_focused(window) && window.last_input_was_keyboard();
                 let (act, item) = (self.act.clone(), *item);
+                let chosen = item == self.chosen;
+                // The kit does not tell about a click on the chosen one.
+                let again = (chosen && self.again).then(|| act.clone());
                 let radio = Radio::new(id)
+                    .when_some(again, |radio, act| {
+                        radio.on_click(move |_, window, cx| act(item, window, cx))
+                    })
                     .track_focus(&focus)
-                    .checked(item == self.chosen)
+                    .checked(chosen)
                     .accessibility_label(name.clone())
                     .set_position(number + 1, self.items.len())
                     .relative()
@@ -78,7 +92,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                     radio,
                     item,
                     name: name.clone(),
-                    chosen: item == self.chosen,
+                    chosen,
                     ring: by_keys.then(|| {
                         let ring = div()
                             .absolute()
@@ -207,6 +221,48 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
+    /// Small pictures with their names below, four in a row.
+    pub fn samples(
+        self,
+        samples: impl IntoIterator<Item = AnyElement>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (radius, back) = (theme.radius, theme.muted);
+        let (on, off) = (theme.foreground, theme.muted_foreground);
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(samples);
+        let buttons: Vec<_> = buttons
+            .enumerate()
+            .map(|(number, (button, sample))| {
+                let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
+                let name = button.name.clone();
+                let view = v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_between()
+                    .pt(dp(16.))
+                    .pb(dp(6.))
+                    .bg(back)
+                    .text_color(if button.chosen { on } else { off })
+                    .child(sample)
+                    .child(name);
+                button
+                    .with(frame.around(view))
+                    .radio(|radio| radio.h(dp(84.)))
+            })
+            .collect();
+        self.group()
+            .grid()
+            .grid_cols(4)
+            .gap(dp(8.))
+            .text_size(dp(12.))
+            .line_height(dp(16.))
+            .font_weight(FontWeight::MEDIUM)
+            .children(buttons)
+            .into_any_element()
+    }
+
     /// Round pictures with their names below.
     pub fn discs<V: IntoElement>(
         self,
@@ -247,16 +303,16 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
 
     /// Only colours, their names are for those who cannot see them. `mark` is
     /// on the first one.
-    pub fn paints(
+    pub fn paints<P: Into<Fill>>(
         self,
-        paint: impl Fn(T) -> Hsla,
-        mark: Icon,
-        after: AnyElement,
+        paint: impl Fn(T) -> P,
+        mark: Option<Icon>,
+        after: Option<AnyElement>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let ring = cx.theme().foreground;
-        let marks = std::iter::once(Some(mark)).chain(std::iter::repeat_with(|| None));
+        let marks = std::iter::once(mark).chain(std::iter::repeat_with(|| None));
         let buttons = self.buttons(px(15.), window, cx).into_iter().zip(marks);
         let buttons = buttons.map(|(button, mark)| {
             let dot = h_flex().size_full().justify_center().rounded_full();
@@ -275,7 +331,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
         h_flex()
             .justify_between()
             .child(self.group().flex().gap(dp(2.)).children(buttons))
-            .child(after)
+            .children(after)
             .into_any_element()
     }
 }

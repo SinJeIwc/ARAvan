@@ -293,7 +293,10 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
     // Friends' bubbles lie on them.
     let [called, lit] = [0.09, 0.2].map(|most| cloth.tint(most, &[cloth.ink.opacity(BUBBLE)]));
     let papers = [called, lit].map(|light| over(light, cloth.worst));
-    let papers = papers.into_iter().chain([cloth.bubble(), cloth.raised()]);
+    // In the panels nothing shines through, and that may be worse.
+    let card = over(cloth.ink.opacity(BUBBLE), cloth.paper);
+    let papers = papers.into_iter();
+    let papers = papers.chain([cloth.bubble(), cloth.raised(), card]);
     let dark = |a: &Hsla, b: &Hsla| brightness(*a).total_cmp(&brightness(*b));
     let hardest = match light {
         true => papers.min_by(dark),
@@ -654,7 +657,8 @@ mod tests {
 
     fn names_are_read(cx: &gpui_kit::App, whose: &str) {
         let theme = Theme::global(cx);
-        let mut papers = vec![theme.popover, theme.background];
+        let card = over(theme.muted, theme.background);
+        let mut papers = vec![theme.popover, theme.background, card];
         for behind in with_backdrop(cx, |backdrop| backdrop.colours()) {
             let sheet = over(theme.panel(), behind);
             papers.extend([sheet, over(called(cx), sheet), over(lit(cx), sheet)]);

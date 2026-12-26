@@ -62,9 +62,10 @@ impl Plays {
     }
 
     /// The person wants to see how friends will see them.
-    pub fn rehearse(&mut self, guise: &Guise, cx: &App) {
+    pub fn rehearse(&mut self, guise: &Guise, late: Duration, cx: &App) {
         self.plays.retain(|play| play.arena != Arena::Card);
-        self.start(guise, Arena::Card, cx.background_executor().now(), cx);
+        let since = cx.background_executor().now() + late;
+        self.start(guise, Arena::Card, since, cx);
     }
 
     fn start(&mut self, guise: &Guise, arena: Arena, since: Instant, cx: &App) -> bool {
@@ -152,7 +153,7 @@ mod tests {
         let mut plays = Plays::default();
         cx.update(|cx| {
             for _ in 0..5 {
-                plays.rehearse(&guise, cx);
+                plays.rehearse(&guise, LATE, cx);
             }
             assert_eq!(plays.plays.len(), 1);
         });

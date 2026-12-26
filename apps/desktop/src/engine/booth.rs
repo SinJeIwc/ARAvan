@@ -16,7 +16,7 @@ use aravan_words::explain;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use super::{Worker, next};
+use super::{Air, Worker, next};
 use crate::fingers::{self, ESCAPE, Fingers};
 use crate::taste::replace;
 
@@ -225,15 +225,20 @@ impl Booth {
 
 impl Worker {
     pub async fn tell_voice(&mut self, core: &Core) -> Result<(), CoreError> {
-        if self.window.is_none() {
-            return Ok(());
-        }
         let voice = Voice {
             device: core.node().device(),
             muted: self.booth.muted,
             deaf: self.booth.deaf,
             seats: seats(core).await?,
         };
+        let own = voice.own();
+        self.told_outside(Air {
+            in_a_room: own.is_some(),
+            shows: own.is_some_and(|own| own.shows.is_some()),
+        });
+        if self.window.is_none() {
+            return Ok(());
+        }
         if self.booth.told.as_ref() != Some(&voice) {
             self.tell(Update::Voice(voice.clone()));
             self.booth.told = Some(voice);
@@ -280,6 +285,14 @@ impl Worker {
             let mut chosen = sound(core.voice_settings().await?);
             chosen.change(change);
             core.set_voice_settings(settings(chosen)).await
+        });
+    }
+
+    fn told_outside(&self, air: Air) {
+        self.air.send_if_modified(|told| {
+            let is_news = *told != air;
+            *told = air;
+            is_news
         });
     }
 

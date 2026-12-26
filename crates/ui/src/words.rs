@@ -500,6 +500,11 @@ pub const AUTOSTART_FAILED: &str = "Не получилось изменить �
 pub mod tray {
     pub const OPEN: &str = "Открыть";
     pub const QUIT: &str = "Выйти";
+    pub const IN_A_ROOM: &str = "ты в голосовой комнате";
+    pub const SHOWS: &str = "друзья видят твой экран";
+
+    pub const STILL_SHOWS: &str = "Друзья всё ещё видят твой экран";
+    pub const HOW_TO_STOP: &str = "Нажми, чтобы вернуться в окно и закончить показ.";
 }
 
 pub fn write_to(channel: &str) -> String {

@@ -35,6 +35,7 @@ embed-resource = "3"
 
 [dev-dependencies]
 aravan-core = { path = "../../crates/core", features = ["testkit"] }
+gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 kessel-video = { path = "../../vendor/kessel-video", default-features = false }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

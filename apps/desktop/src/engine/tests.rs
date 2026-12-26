@@ -92,6 +92,7 @@ struct Program {
     engine: Engine,
     notices: UnboundedReceiver<Notice>,
     errands: UnboundedReceiver<Errand>,
+    on_air: watch::Receiver<Air>,
 }
 
 fn start(home: &Home, known: &[&Core]) -> Program {
@@ -101,9 +102,12 @@ fn start(home: &Home, known: &[&Core]) -> Program {
 fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
     let (notice, notices) = mpsc::unbounded_channel();
     let (errand, errands) = mpsc::unbounded_channel();
+    let air = watch::Sender::default();
+    let on_air = air.subscribe();
     let reports = Reports {
         notices: notice,
         errands: errand,
+        air,
     };
     let (autostart, downloads) = (Autostart::none(), home.downloads());
     let engine = Engine::start(config, autostart, hand, downloads, reports).unwrap();
@@ -111,6 +115,7 @@ fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
         engine,
         notices,
         errands,
+        on_air,
     }
 }
 

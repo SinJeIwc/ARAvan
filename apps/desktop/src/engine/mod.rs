@@ -24,6 +24,7 @@ use aravan_ui::words;
 use aravan_words::{explain, trouble};
 use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 
 use self::booth::{Booth, Rumour};
@@ -56,6 +57,14 @@ pub struct Notice {
 pub struct Reports {
     pub notices: UnboundedSender<Notice>,
     pub errands: UnboundedSender<Errand>,
+    pub air: watch::Sender<Air>,
+}
+
+/// What goes to the friends right now, with a window or without one.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Air {
+    pub in_a_room: bool,
+    pub shows: bool,
 }
 
 pub struct Engine {
@@ -96,6 +105,7 @@ impl Engine {
             config,
             autostart,
             notices: reports.notices,
+            air: reports.air,
             owed: vec![],
             window: None,
             state: State::Outside(None),
@@ -164,6 +174,7 @@ struct Worker {
     taste: Keeper,
     autostart: Autostart,
     notices: UnboundedSender<Notice>,
+    air: watch::Sender<Air>,
     porter: Porter,
     /// Troubles that happened without a window.
     owed: Vec<String>,
@@ -316,6 +327,7 @@ impl Worker {
         self.porter.finish().await;
         self.booth.finish().await;
         self.cinema.finish().await;
+        self.air.send_replace(Air::default());
         if let State::Inside(core) = std::mem::replace(&mut self.state, State::Outside(None))
             && let Some(core) = Arc::into_inner(core)
         {
@@ -712,15 +724,16 @@ impl Worker {
         if let Err(e) = self.spread(&core, said, everything).await {
             self.tell(Update::Trouble(explain(&e)));
         }
+        let seats = presence || people || everything;
+        if seats && let Err(e) = self.tell_voice(&core).await {
+            self.tell(Update::Trouble(explain(&e)));
+        }
         if self.window.is_none() {
             return;
         }
         // Whoever has just written is not writing any more.
-        if presence || people || everything {
+        if seats {
             self.tell_who_types(&core).await;
-            if let Err(e) = self.tell_voice(&core).await {
-                self.tell(Update::Trouble(explain(&e)));
-            }
         }
         if (viewers || everything)
             && let Err(e) = self.tell_viewers(&core).await

@@ -252,3 +252,42 @@ async fn watching_nobody_is_not_a_disaster() {
     failure(&mut hall.link).await;
     is_over(&mut film).await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn friends_still_see_the_screen_without_a_window() {
+    let mut hall = hall().await;
+    let mut air = hall.program.on_air.clone();
+    assert!(
+        *air.borrow_and_update()
+            == Air {
+                in_a_room: true,
+                shows: false
+            }
+    );
+    hall.screens().await;
+    hall.show(Some(0));
+    let is = async |air: &mut watch::Receiver<Air>, expected: Air| {
+        let wait = air.wait_for(|air| *air == expected);
+        assert!(timeout(PATIENCE, wait).await.is_ok(), "it is not told");
+    };
+    let shown = Air {
+        in_a_room: true,
+        shows: true,
+    };
+    is(&mut air, shown).await;
+
+    // The window is closed.
+    let (_, updates) = mpsc::unbounded_channel();
+    let (commands, _) = mpsc::unbounded_channel();
+    drop(std::mem::replace(
+        &mut hall.link,
+        Link { commands, updates },
+    ));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(hall.is_shown().await && *air.borrow() == shown);
+
+    // The room is gone while nobody looks.
+    let room = hall.borya.rooms().await.unwrap()[0].channel;
+    hall.borya.delete_channel(room).await.unwrap();
+    is(&mut air, Air::default()).await;
+}

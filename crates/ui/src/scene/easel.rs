@@ -15,6 +15,7 @@ pub(crate) struct Easel<'a> {
     /// In pixels, all the others are in heights.
     height: f32,
     pub width: f32,
+    opacity: f32,
 }
 
 /// Draws the outline of one shape or of several.
@@ -57,7 +58,14 @@ impl<'a> Easel<'a> {
             bounds,
             height,
             width: f32::from(bounds.size.width) / height,
+            opacity: 1.,
         })
+    }
+
+    /// Shapes, dots and bars will be seen only so much.
+    pub fn faint(mut self, opacity: f32) -> Easel<'a> {
+        self.opacity = opacity;
+        self
     }
 
     /// So many pixels in heights.
@@ -92,6 +100,7 @@ impl<'a> Easel<'a> {
     }
 
     fn finish(&mut self, path: PathBuilder, colour: Hsla, draw: impl FnOnce(&mut Pen)) {
+        let colour = colour.opacity(self.opacity);
         if colour.a < 0.01 {
             return;
         }
@@ -113,6 +122,7 @@ impl<'a> Easel<'a> {
     }
 
     pub fn dot(&mut self, x: f32, y: f32, radius: f32, colour: Hsla) {
+        let colour = colour.opacity(self.opacity);
         if colour.a < 0.01 {
             return;
         }
@@ -141,6 +151,7 @@ impl<'a> Easel<'a> {
 
     pub fn bar(&mut self, x: f32, y: f32, width: f32, height: f32, colour: Hsla) {
         let place = Bounds::from_corners(self.at(x, y), self.at(x + width, y + height));
+        let colour = colour.opacity(self.opacity);
         self.window.paint_quad(fill(place, colour));
     }
 

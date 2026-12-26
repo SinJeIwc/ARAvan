@@ -19,9 +19,8 @@ use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
 use super::{GroupScreen, Panel, id};
-use crate::guise::nick;
+use crate::guise::{Layer, nick};
 use crate::link::{Channel, Command, File, Message, Reply};
-use crate::look::face::face;
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
 use crate::words::group as say;
@@ -190,7 +189,11 @@ impl GroupScreen {
         let size = if talk == Talk::Dense { 24. } else { 40. };
         let mine = talk == Talk::Bubbles && message.author == self.group.me;
         let face = match place.named {
-            true => face(self.faces.read(cx).of(message.author), size).into_any_element(),
+            true => {
+                let (faces, seen) = (self.faces.read(cx), self.presence(message.id, cx));
+                let face = faces.dressed(message.author, size, Layer::Group, seen);
+                face.into_any_element()
+            }
             false => div()
                 // Beside a small face the time takes some of the margin.
                 .ml(dp(size - 40.))

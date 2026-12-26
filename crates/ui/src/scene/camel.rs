@@ -26,7 +26,7 @@ const LOAD: &str = "M166 64H262C271 64 278 71 278 80V166C278 175 271 182 262 182
 const RIBBON: &str = "M204 64H224V182H204Z";
 
 /// Measures are in heights of the window.
-pub(super) struct Pose {
+pub(crate) struct Pose {
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -75,57 +75,73 @@ impl Sheet<'_> {
 }
 
 pub(super) fn camel(pose: &Pose, easel: &mut Easel) {
-    let scale = pose.width / SHEET;
-    let legs = Sheet {
-        pose,
-        scale,
-        bob: 0.,
+    camels(std::slice::from_ref(pose), easel);
+}
+
+/// Several of one herd: they have the coat and the rug of the first one. Every
+/// path costs, so all of them together are drawn with as few as one.
+pub(crate) fn camels(herd: &[Pose], easel: &mut Easel) {
+    let Some(&Pose {
+        body, rug, width, ..
+    }) = herd.first()
+    else {
+        return;
     };
-    let lifts = if pose.step == 0. { 0. } else { 18. };
-    easel.stroke(31. * scale, pose.body, |pen| {
-        for (x, phase) in [
-            (142., 0.),
-            (184., PI),
-            (316., FRAC_PI_2),
-            (356., 3. * FRAC_PI_2),
-        ] {
-            let (sin, cos) = (pose.step + phase).sin_cos();
-            legs.start(pen, x, 340.);
-            legs.line(pen, x + 12. * sin, 390.);
-            legs.line(pen, x + 30. * sin, 438. - lifts * cos.max(0.));
-        }
-    });
-    let sheet = Sheet {
+    let scale = width / SHEET;
+    let sheets = herd.iter().map(|pose| Sheet {
         pose,
         scale,
         bob: 5. * (2. * pose.step).sin(),
-    };
-    for outline in [BODY, EAR] {
-        easel.shape(pose.body, |pen| trace(outline, pen, |spot| sheet.at(spot)));
-    }
-    if let Some(rug) = pose.rug {
-        easel.shape(rug, |pen| trace(RUG, pen, |spot| sheet.at(spot)));
-    }
-    if pose.load {
-        for (outline, colour) in [(LOAD, 0xe9a24b), (RIBBON, 0xfff4df)] {
-            let colour = Hsla::from(rgb(colour));
-            easel.shape(colour, |pen| trace(outline, pen, |spot| sheet.at(spot)));
+    });
+    let sheets: Vec<_> = sheets.collect();
+    easel.stroke(31. * scale, body, |pen| {
+        for pose in herd {
+            let bob = 0.;
+            let legs = Sheet { pose, scale, bob };
+            let lifts = if pose.step == 0. { 0. } else { 18. };
+            for (x, phase) in [
+                (142., 0.),
+                (184., PI),
+                (316., FRAC_PI_2),
+                (356., 3. * FRAC_PI_2),
+            ] {
+                let (sin, cos) = (pose.step + phase).sin_cos();
+                legs.start(pen, x, 340.);
+                legs.line(pen, x + 12. * sin, 390.);
+                legs.line(pen, x + 30. * sin, 438. - lifts * cos.max(0.));
+            }
         }
-    }
-    let ink = Hsla::from(rgb(INK)).opacity(pose.body.a);
-    if pose.blink {
-        easel.stroke(8. * scale, ink, |pen| {
-            sheet.start(pen, 403., 152.);
-            sheet.line(pen, 425., 152.);
+    });
+    let mut wear = |outline: &'static str, colour, on: fn(&Pose) -> bool| {
+        let sheets = sheets.iter().filter(|sheet| on(sheet.pose));
+        easel.shape(colour, |pen| {
+            sheets.for_each(|sheet| trace(outline, pen, |spot| sheet.at(spot)));
         });
-    } else {
-        let [x, y] = sheet.at([414., 150.]);
-        easel.dot(x, y, 11. * scale, ink);
+    };
+    wear(BODY, body, |_| true);
+    wear(EAR, body, |_| true);
+    if let Some(rug) = rug {
+        wear(RUG, rug, |_| true);
     }
-    if pose.chew > 0.02 {
-        easel.stroke(9. * scale, ink, |pen| {
-            sheet.start(pen, 436., 169. + 6. * pose.chew);
-            sheet.line(pen, 460., 167. + 6. * pose.chew);
-        });
+    wear(LOAD, rgb(0xe9a24b).into(), |pose| pose.load);
+    wear(RIBBON, rgb(0xfff4df).into(), |pose| pose.load);
+    let ink = Hsla::from(rgb(INK)).opacity(body.a);
+    for sheet in &sheets {
+        if sheet.pose.blink {
+            easel.stroke(8. * scale, ink, |pen| {
+                sheet.start(pen, 403., 152.);
+                sheet.line(pen, 425., 152.);
+            });
+        } else {
+            let [x, y] = sheet.at([414., 150.]);
+            easel.dot(x, y, 11. * scale, ink);
+        }
+        let chew = sheet.pose.chew;
+        if chew > 0.02 {
+            easel.stroke(9. * scale, ink, |pen| {
+                sheet.start(pen, 436., 169. + 6. * chew);
+                sheet.line(pen, 460., 167. + 6. * chew);
+            });
+        }
     }
 }

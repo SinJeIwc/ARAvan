@@ -1,12 +1,15 @@
 //! How friends see a person: the frame around their picture, the colours of
 //! their name, and what happens when they enter a room.
 
+mod finery;
+mod frames;
 mod name;
 
 use aravan_protocol::{Look, UserId};
 use gpui_kit::{Hsla, SharedString, rgb, white};
 
-pub use name::{SHADES, nick, shades};
+pub use finery::{Finery, Layer};
+pub use name::{nick, shades};
 
 use crate::scene::{blend, rug};
 

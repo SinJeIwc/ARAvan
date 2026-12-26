@@ -27,6 +27,7 @@ pub use self::sound::{Event as SoundEvent, SoundPanel};
 pub use self::stage::{Event as StageEvent, Size, Stage};
 use self::volume::Knob;
 use crate::faces::Faces;
+use crate::guise::Layer;
 use crate::link::{Command, Group, Room, Seat, Sound, Update, Viewer, Voice};
 use crate::look;
 use crate::motion::{Moments, Motion};
@@ -472,6 +473,7 @@ impl Render for RoomView {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
+        self.faces.read(cx).finery().begin(Layer::Room);
         self.forget_the_gone(cx);
         match is_beside(window) {
             true => self.column(window, cx),

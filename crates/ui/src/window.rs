@@ -14,6 +14,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::Faces;
 use crate::group::{self, Around, GroupScreen, Panel, Side};
+use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::paper::{Done, Paper};
@@ -226,6 +227,20 @@ impl AppWindow {
         // It is drawn when somebody speaks and not when the landscape moves.
         let whole = StyleRefinement::default().size_full();
         Some(place.child(self.room.clone().cached(whole)))
+    }
+
+    /// It is painted together with the landscape, over everything else.
+    fn finery(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let mut layers = match &self.screen {
+            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(),
+            _ => vec![],
+        };
+        if self.side(window, cx) != Side::None {
+            layers.push(Layer::Room);
+        }
+        let landscape = self.landscape.read(cx);
+        let time = landscape.time() * f64::from(landscape.motion(cx).pace());
+        self.faces.read(cx).finery().over(layers, time)
     }
 
     /// Everybody gets their place in the window.
@@ -479,6 +494,7 @@ impl Render for AppWindow {
             )
             .child(bar)
             .child(div().flex_1().min_h_0().w_full().child(screen))
+            .child(self.finery(window, cx))
     }
 }
 
@@ -712,6 +728,102 @@ mod tests {
         watch(cx);
         let ([talk, room, _], ..) = watch(cx);
         assert!(talk <= 2 && room == 0, "{talk} {room}: it is quiet again");
+    }
+
+    /// The frames around the faces live, and what they lie on is not drawn.
+    #[gpui_kit::test]
+    fn frames_do_not_redraw_the_talk(cx: &mut TestAppContext) {
+        use crate::guise::Frame;
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let fire = ChannelId(EventId([9; 32]));
+        let dressed = |n, frame: Frame, online| Person {
+            look: Some(aravan_protocol::Look {
+                frame: frame.number(),
+                ..Default::default()
+            }),
+            ..person(n, online)
+        };
+        let people = vec![
+            dressed(1, Frame::Snow, true),
+            dressed(2, Frame::Fire, true),
+            dressed(3, Frame::Orbit, false),
+        ];
+        let mut group = group(1, people);
+        group.rooms = vec![Room {
+            id: fire,
+            name: "Костёр".into(),
+        }];
+        updates.send(Update::Group(group)).unwrap();
+        let seat = |n| Seat {
+            room: fire,
+            user: UserId([n; 32]),
+            device: DeviceId([n; 32]),
+            muted: false,
+            deaf: false,
+            shows: None,
+        };
+        let voice = Voice {
+            device: DeviceId([1; 32]),
+            muted: false,
+            deaf: false,
+            seats: vec![seat(1), seat(2)],
+        };
+        updates.send(Update::Voice(voice)).unwrap();
+        cx.run_until_parked();
+        // How many times the talk, the room and the frames were drawn.
+        let watch = |cx: &mut TestAppContext| {
+            let drawn = |cx: &mut TestAppContext| {
+                root.read_with(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    let frames = root.faces.read(cx).finery().painted.get();
+                    [group.read(cx).drawn, root.room.read(cx).drawn, frames]
+                })
+            };
+            let before = drawn(cx);
+            for _ in 0..200 {
+                cx.executor().advance_clock(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            let after = drawn(cx);
+            std::array::from_fn::<_, 3, _>(|k| after[k] - before[k])
+        };
+        let frames = |cx: &mut TestAppContext, layer| {
+            let frames = root.read_with(cx, |root, cx| root.faces.read(cx).finery().frames(layer));
+            let frames = frames.into_iter().map(|(frame, _)| frame);
+            frames.collect::<Vec<_>>()
+        };
+        watch(cx);
+        // The room has come from behind the edge of the window, but nobody
+        // asks for frames in a test.
+        root.update(cx, |root, cx| root.room.update(cx, |_, cx| cx.notify()));
+        watch(cx);
+        let [talk, room, painted] = watch(cx);
+        assert!(
+            painted > 25 && talk <= 2 && room == 0,
+            "{talk} {room} {painted}"
+        );
+        // Whoever is away is hardly seen, and so there is no frame.
+        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
+        assert_eq!(frames(cx, Layer::Room), [Frame::Snow, Frame::Fire]);
+
+        cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
+        watch(cx);
+        let [.., painted] = watch(cx);
+        assert!(painted <= 2, "{painted}: nothing moves");
+        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
     }
 
     #[gpui_kit::test]

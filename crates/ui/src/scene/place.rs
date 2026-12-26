@@ -215,6 +215,10 @@ pub(super) fn hash(seed: f64, i: f64) -> f64 {
     x - x.floor()
 }
 
+pub(crate) fn chance(seed: u16, i: usize) -> f32 {
+    hash(f64::from(seed), i as f64) as f32
+}
+
 pub(super) fn noise(table: usize, x: f64) -> f64 {
     static TABLES: LazyLock<[[f64; 256]; 3]> = LazyLock::new(|| [3, 8, 21].map(accidental));
     let (i, part) = split(x);

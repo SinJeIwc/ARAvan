@@ -13,6 +13,7 @@ use gpui_kit::{
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
+use crate::guise::Layer;
 use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
@@ -382,14 +383,13 @@ impl RoomView {
         let round = cx.theme().radius + px(2.);
         let lively = self.motion(cx) == Motion::All;
         let light = look::air(cx).text;
+        let finery = faces.finery().clone();
+        let seen = (2. * size).min(1.);
         let face = |points: f32| {
-            speaking(
-                face_of(picture.clone(), points),
-                points,
-                loudness,
-                lively,
-                light,
-            )
+            let face = face_of(picture.clone(), points);
+            let frame = (guise.frame, guise.colours);
+            let face = finery.framed(face, frame, Layer::Room, seen).size_full();
+            speaking(face, points, loudness, lively, light)
         };
         let name = h_flex()
             .min_w_0()
@@ -470,7 +470,7 @@ impl RoomView {
             .child(ground(floor, round))
             .child(inside)
             .children(ring);
-        let place = div().flex_none().opacity((2. * size).min(1.));
+        let place = div().flex_none().opacity(seen);
         let place = match shape {
             Shape::Strip => place
                 .h_full()
@@ -610,7 +610,7 @@ fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_
 }
 
 /// The face moves with the voice, and the voice is seen around it.
-fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool, light: Hsla) -> Div {
+fn speaking(face: Div, points: f32, loudness: f32, lively: bool, light: Hsla) -> Div {
     let voice = if lively { loudness } else { 0. };
     let up = 7. * voice * points / 64.;
     let circle = |more: f32| {

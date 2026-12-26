@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, Look, UserId};
-use gpui_kit::{Context, RenderImage, Window};
+use gpui_kit::{Context, Div, RenderImage, Styled as _, Window};
 
-use crate::guise::Guise;
+use crate::guise::{Finery, Guise, Layer};
 use crate::link::Person;
-use crate::look::face::{hand_out, read};
+use crate::look::dp;
+use crate::look::face::{face, hand_out, read};
 
 #[derive(Default)]
 pub struct Faces {
@@ -18,9 +19,24 @@ pub struct Faces {
     /// `None` while the picture is being read, and for ever if it is not one.
     pictures: HashMap<BlobHash, Option<Arc<RenderImage>>>,
     looks: HashMap<UserId, Look>,
+    finery: Finery,
 }
 
 impl Faces {
+    pub fn finery(&self) -> &Finery {
+        &self.finery
+    }
+
+    /// The picture in its frame. `seen` is how much of it can be seen: the
+    /// frame is not in the tree and does not know.
+    pub fn dressed(&self, user: UserId, points: f32, layer: Layer, seen: f32) -> Div {
+        let (guise, face) = (self.guise(user), face(self.of(user), points));
+        let frame = (guise.frame, guise.colours);
+        self.finery
+            .framed(face, frame, layer, seen)
+            .size(dp(points))
+    }
+
     pub fn of(&self, user: UserId) -> Arc<RenderImage> {
         let own = self.chosen.get(&user);
         let own = own.and_then(|hash| self.pictures.get(hash).cloned().flatten());

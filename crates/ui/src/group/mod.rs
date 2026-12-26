@@ -46,6 +46,7 @@ use self::typing::Typing;
 use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
+use crate::guise::Layer;
 use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
@@ -620,6 +621,17 @@ impl GroupScreen {
 
 impl EventEmitter<Event> for GroupScreen {}
 
+impl GroupScreen {
+    /// Where faces are seen now. The large picture lies over all of them.
+    pub fn finery(&self) -> Vec<Layer> {
+        match (&self.viewer, self.panel) {
+            (Some(_), _) => vec![],
+            (None, Some(Panel::Tune)) => vec![Layer::Group, Layer::Panel],
+            (None, _) => vec![Layer::Group],
+        }
+    }
+}
+
 impl Render for GroupScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -627,6 +639,7 @@ impl Render for GroupScreen {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
+        self.faces.read(cx).finery().begin(Layer::Group);
         self.cargo.begin_frame();
         self.forget_pictures(window);
         self.lively = false;
@@ -669,10 +682,12 @@ impl Render for GroupScreen {
             let content = div()
                 .size_full()
                 .child(content.cached(StyleRefinement::default().size_full()));
-            let panel = panel.child(self.panel_opening(content, cx));
+            let content = self.panel_opening(content, cx);
             match self.is_roomy(window) {
-                true => panel,
+                true => panel.child(content),
                 false => panel
+                    .child(self.faces.read(cx).finery().cover(Layer::Group))
+                    .child(content)
                     // Clicks would go through it to the messages.
                     .occlude()
                     .absolute()

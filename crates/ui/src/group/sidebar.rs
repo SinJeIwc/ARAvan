@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::{GroupScreen, Panel, id};
-use crate::guise::{Guise, nick};
+use crate::guise::{Guise, Layer, nick};
 use crate::link::{Channel, Command, Person, Question, Unread};
 use crate::look::face::face;
 use crate::look::{self, Ground, dp, gives_way};
@@ -317,11 +317,16 @@ impl GroupScreen {
             .gap(dp(11.))
             .font_weight(FontWeight::MEDIUM)
             .when(!person.online, |row| row.text_color(air.faint))
-            .child(
-                div()
-                    .when(!person.online, |face| face.opacity(0.5))
-                    .child(face(self.faces.read(cx).of(person.id), 26.)),
-            )
+            .child(match person.online {
+                true => self
+                    .faces
+                    .read(cx)
+                    .dressed(person.id, 26., Layer::Group, 1.),
+                false => {
+                    let face = face(self.faces.read(cx).of(person.id), 26.);
+                    div().opacity(0.5).child(face)
+                }
+            })
             .child(named(name, &guise, cx))
             .child(
                 div()
@@ -366,13 +371,14 @@ impl GroupScreen {
             .accessibility_label(label)
             .w_full()
             .h(dp(50.))
-            .pl(dp(12.))
-            .pr(dp(4.))
+            .px(dp(4.))
             .child(
                 h_flex()
                     .w_full()
+                    // Inside of the button, or it would cut the frame.
+                    .pl(dp(8.))
                     .gap(dp(11.))
-                    .child(face(self.faces.read(cx).of(me), 34.))
+                    .child(self.faces.read(cx).dressed(me, 34., Layer::Group, 1.))
                     .child(
                         named(nick(name, &guise, Ground::Air, cx), &guise, cx)
                             .text_left()

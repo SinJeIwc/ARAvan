@@ -58,10 +58,8 @@ impl GroupScreen {
         };
         let bright = look::taste(cx).motion.allowed(cx) == Motion::All;
         let seconds = self.moments.since(&moment, cx).filter(|_| bright);
-        let row = row
-            .relative()
-            .top(dp(18. * (1. - there)))
-            .opacity((there * 1.4).min(1.));
+        let row = row.relative().top(dp(18. * (1. - there)));
+        let row = row.opacity(come(there));
         let row = div()
             .relative()
             .w_full()
@@ -69,6 +67,13 @@ impl GroupScreen {
             .children(seconds.map(|seconds| sweep(message, light, seconds)));
         let id = id("arrival", &message.0);
         MotionReveal::new(id, there, row.into_any_element()).into_any_element()
+    }
+
+    /// How much of a message is seen while it or its channel comes.
+    pub fn presence(&self, message: EventId, cx: &App) -> f32 {
+        let there = self.along(Moment::Arrived(message), ARRIVAL, cx);
+        let turned = self.along(Moment::Turned, TURN, cx);
+        there.map_or(1., come) * turned.map_or(1., |there| turned_to(aside(there)))
     }
 
     /// What is left of a deleted message comes in from the side.
@@ -84,10 +89,9 @@ impl GroupScreen {
         let Some(there) = self.along(Moment::Turned, TURN, cx) else {
             return feed;
         };
-        let aside = 46. * (1. - there);
-        feed.relative()
-            .left(dp(aside * self.side))
-            .opacity((1. - aside / 60.).clamp(0., 1.))
+        let aside = aside(there);
+        let feed = feed.relative().left(dp(aside * self.side));
+        feed.opacity(turned_to(aside))
     }
 
     /// The panel comes from behind the edge of the window.
@@ -118,6 +122,19 @@ impl GroupScreen {
             .child(arrow(there - 1.));
         Some(window.into_any_element())
     }
+}
+
+fn come(there: f32) -> f32 {
+    (there * 1.4).min(1.)
+}
+
+/// How far from its place the feed is.
+fn aside(there: f32) -> f32 {
+    46. * (1. - there)
+}
+
+fn turned_to(aside: f32) -> f32 {
+    (1. - aside / 60.).clamp(0., 1.)
 }
 
 fn sweep(message: EventId, light: Hsla, seconds: f32) -> impl IntoElement {

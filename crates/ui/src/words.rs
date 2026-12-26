@@ -127,6 +127,8 @@ pub mod room {
     pub const LEAVE: &str = "Выйти";
     pub const CLOSE: &str = "Закрыть комнату";
 
+    pub const BROKEN: &str = "Что-то сломалось в самой программе. Попробуй ещё раз.";
+
     pub const HOLD: &str = "Держи и говори";
     pub const HEARD: &str = "Тебя слышно";
 

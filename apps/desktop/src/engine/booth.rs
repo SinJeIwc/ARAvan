@@ -10,13 +10,13 @@ use std::time::Duration;
 use aravan_core::room::VoiceSettings;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{ChannelId, DeviceId};
-use aravan_ui::link::{Devices, Seat, Shows, Sound, TalkKey, Update, Voice};
+use aravan_ui::link::{Devices, Seat, Shows, Sound, SoundChange, TalkKey, Update, Voice};
 use aravan_ui::words;
 use aravan_words::explain;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use super::Worker;
+use super::{Worker, next};
 use crate::fingers::{self, ESCAPE, Fingers};
 use crate::taste::replace;
 
@@ -24,6 +24,8 @@ use crate::taste::replace;
 const LOOK_AT_LOUDNESS: Duration = Duration::from_millis(50);
 /// Nobody notices that the microphone has opened so much later.
 const LOOK_AT_KEYS: Duration = Duration::from_millis(15);
+/// Whoever has not answered by now has forgotten about the question.
+const WAIT_FOR_A_KEY: Duration = Duration::from_secs(10);
 const KEY_FILE: &str = "talk-key";
 /// So many steps between silence and a scream are told apart.
 const STEPS: f32 = 50.0;
@@ -37,6 +39,9 @@ pub struct Booth {
     looked: Instant,
     /// Going in and out and the like, one after another.
     works: VecDeque<Work>,
+    /// The first of them. It must not wait for us: it may hold a door that we
+    /// want to go through.
+    at_work: JoinSet<Result<(), CoreError>>,
     fingers: Arc<dyn Fingers>,
     key: Option<u8>,
     folder: PathBuf,
@@ -54,7 +59,8 @@ type Work = Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>>;
 
 pub enum Rumour {
     Loudness,
-    Worked(Result<(), CoreError>),
+    /// Or why it did not.
+    Worked(Result<(), String>),
     /// `None` if the person has changed their mind.
     Key(Option<u8>),
 }
@@ -87,6 +93,7 @@ impl Booth {
             loud: vec![],
             looked: Instant::now(),
             works: VecDeque::new(),
+            at_work: JoinSet::new(),
             fingers,
             key: read_key(folder),
             folder: folder.into(),
@@ -101,7 +108,7 @@ impl Booth {
     pub fn change_window(&mut self, core: Option<&Core>) {
         self.told = None;
         self.loud = vec![];
-        self.choice.abort_all();
+        self.choice = JoinSet::new();
         if let Some(core) = core {
             self.grip.change(core, |held| held.button = false);
         }
@@ -112,8 +119,14 @@ impl Booth {
         let told = self.told.as_ref();
         let is_in_a_room = told.is_some_and(|voice| voice.own().is_some());
         tokio::select! {
-            done = work(&mut self.works) => Rumour::Worked(done),
-            Some(Ok(key)) = self.choice.join_next() => Rumour::Key(key),
+            Some(done) = self.at_work.join_next() => {
+                self.begin();
+                Rumour::Worked(match done {
+                    Ok(done) => done.map_err(|e| explain(&e)),
+                    Err(_) => Err(words::room::BROKEN.into()),
+                })
+            }
+            key = next(&mut self.choice) => Rumour::Key(key),
             () = sleep_until(self.looked + LOOK_AT_LOUDNESS), if is_in_a_room => Rumour::Loudness,
         }
     }
@@ -121,11 +134,25 @@ impl Booth {
     /// Does this after everything that was asked for before.
     pub fn later(&mut self, work: impl Future<Output = Result<(), CoreError>> + Send + 'static) {
         self.works.push_back(Box::pin(work));
+        if self.at_work.is_empty() {
+            self.begin();
+        }
+    }
+
+    fn begin(&mut self) {
+        if let Some(work) = self.works.pop_front() {
+            self.at_work.spawn(work);
+        }
+    }
+
+    fn is_busy(&self) -> bool {
+        !self.at_work.is_empty()
     }
 
     /// Lets the core go.
     pub async fn finish(&mut self) {
         self.works.clear();
+        self.at_work.shutdown().await;
         self.watch.shutdown().await;
         self.choice.shutdown().await;
         self.search.shutdown().await;
@@ -167,7 +194,7 @@ impl Booth {
     }
 
     fn wait_for_a_key(&mut self) {
-        self.choice.abort_all();
+        self.choice = JoinSet::new();
         if !self.fingers.can_look() {
             return;
         }
@@ -179,7 +206,7 @@ impl Booth {
         };
         // The person may be quick, so we look before the window tells them.
         let mut before = down();
-        self.choice.spawn(async move {
+        let answer = async move {
             loop {
                 sleep(LOOK_AT_KEYS).await;
                 let now = down();
@@ -188,18 +215,12 @@ impl Booth {
                 }
                 before = now;
             }
+        };
+        self.choice.spawn(async move {
+            let answer = timeout(WAIT_FOR_A_KEY, answer).await;
+            answer.ok().flatten()
         });
     }
-}
-
-/// May be dropped halfway and called again.
-async fn work(works: &mut VecDeque<Work>) -> Result<(), CoreError> {
-    let Some(work) = works.front_mut() else {
-        return std::future::pending().await;
-    };
-    let done = work.await;
-    works.pop_front();
-    done
 }
 
 impl Worker {
@@ -253,10 +274,13 @@ impl Worker {
         });
     }
 
-    pub fn change_sound(&mut self, core: Arc<Core>, sound: Sound) {
-        let settings = settings(sound);
-        self.booth
-            .later(async move { core.set_voice_settings(settings).await });
+    pub fn change_sound(&mut self, core: Arc<Core>, change: SoundChange) {
+        self.booth.later(async move {
+            // Whatever was chosen a moment ago is already there.
+            let mut chosen = sound(core.voice_settings().await?);
+            chosen.change(change);
+            core.set_voice_settings(settings(chosen)).await
+        });
     }
 
     pub async fn tell_sound(&mut self, core: &Core) -> Result<(), CoreError> {
@@ -301,9 +325,9 @@ impl Worker {
         let told = match rumour {
             Rumour::Loudness => return self.tell_loudness(&core),
             Rumour::Worked(Ok(())) => self.look_around(&core).await,
-            Rumour::Worked(Err(e)) => {
-                let text = explain(&e);
-                return self.tell(Update::Failed { draft: None, text });
+            Rumour::Worked(Err(text)) => {
+                self.tell(Update::Failed { draft: None, text });
+                self.look_around(&core).await
             }
             Rumour::Key(key) => self.take_the_key(&core, key).await,
         };
@@ -327,7 +351,10 @@ impl Worker {
     async fn look_around(&mut self, core: &Arc<Core>) -> Result<(), CoreError> {
         let settings = core.voice_settings().await?;
         self.booth.watch_the_key(core, settings.hold_to_talk).await;
-        self.tell_sound(core).await?;
+        // Until the last choice is made, the window knows better what it is.
+        if !self.booth.is_busy() {
+            self.tell_sound(core).await?;
+        }
         self.tell_voice(core).await
     }
 }
@@ -387,6 +414,8 @@ async fn seats(core: &Core) -> Result<Vec<Seat>, CoreError> {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::oneshot;
+
     use super::*;
 
     #[test]
@@ -395,5 +424,70 @@ mod tests {
         assert_eq!(voice(0.3), 0.0);
         assert!(voice(0.5) > 0.3 && voice(0.5) < 0.4);
         assert_eq!(voice(1.0), 1.0);
+    }
+
+    /// Presses nothing.
+    struct Calm;
+
+    impl Fingers for Calm {
+        fn can_look(&self) -> bool {
+            true
+        }
+
+        fn is_down(&self, _: u8) -> bool {
+            false
+        }
+    }
+
+    fn booth() -> Booth {
+        Booth::new(Path::new("nowhere"), Arc::new(Calm))
+    }
+
+    async fn worked(booth: &mut Booth) -> Result<(), String> {
+        match booth.rumour().await {
+            Rumour::Worked(done) => done,
+            _ => panic!("nobody was asked for anything else"),
+        }
+    }
+
+    #[tokio::test]
+    async fn work_goes_on_while_we_do_something_else() {
+        let (mut booth, (tell, told)) = (booth(), oneshot::channel());
+        booth.later(async {
+            tell.send(()).unwrap();
+            Ok(())
+        });
+        let told = timeout(Duration::from_secs(10), told).await;
+        assert!(told.is_ok(), "it waits for us, and we may wait for it");
+        assert!(worked(&mut booth).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn broken_work_does_not_stop_the_next_one() {
+        let mut booth = booth();
+        booth.later(async { panic!("this one is broken on purpose") });
+        booth.later(async { Ok(()) });
+        assert_eq!(worked(&mut booth).await, Err(words::room::BROKEN.into()));
+        assert!(worked(&mut booth).await.is_ok());
+        assert!(!booth.is_busy());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn question_about_a_key_ends_by_itself() {
+        let (mut booth, start) = (booth(), Instant::now());
+        booth.wait_for_a_key();
+        assert!(booth.talk_key() == TalkKey::Waiting);
+        let rumour = timeout(Duration::from_secs(60), booth.rumour()).await;
+        assert!(matches!(rumour, Ok(Rumour::Key(None))), "it still waits");
+        assert_eq!(start.elapsed().as_secs(), WAIT_FOR_A_KEY.as_secs());
+        assert!(booth.talk_key() == TalkKey::Unset);
+    }
+
+    #[tokio::test]
+    async fn question_does_not_outlive_its_window() {
+        let mut booth = booth();
+        booth.wait_for_a_key();
+        booth.change_window(None);
+        assert!(booth.talk_key() == TalkKey::Unset);
     }
 }

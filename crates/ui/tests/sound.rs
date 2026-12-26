@@ -2,12 +2,12 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Devices, Sound, TalkKey, Update};
+use aravan_ui::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
 use common::{BORYA, Desk, FIRE, GAMES, ME, device, open_rooms, seat, voice};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
-    InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext,
-    point, px,
+    InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseUpEvent, TestAppContext, VisualTestContext, point, px,
 };
 
 fn usual() -> Sound {
@@ -50,13 +50,14 @@ fn open_sound<'a>(cx: &'a mut TestAppContext, sound: Sound, key: TalkKey) -> Des
     desk
 }
 
-fn wanted(desk: &mut Desk) -> Option<Sound> {
+/// What the program was asked to change, one after another.
+fn changes(desk: &mut Desk) -> Vec<SoundChange> {
     let orders = desk.orders().into_iter();
-    let mut sounds = orders.filter_map(|order| match order {
-        Command::Sound(sound) => Some(sound),
+    let changes = orders.filter_map(|order| match order {
+        Command::Sound(change) => Some(change),
         _ => None,
     });
-    sounds.next_back()
+    changes.collect()
 }
 
 fn is_on(desk: &mut Desk, label: &str) -> bool {
@@ -77,25 +78,31 @@ fn microphone_is_chosen(cx: &mut TestAppContext) {
     desk.click("microphones");
     desk.settle();
     desk.click_label("AirPods");
-    let sound = wanted(&mut desk).expect("nobody has told the program");
-    assert_eq!(sound.microphone.as_deref(), Some("AirPods"));
-    assert!(sound.speakers.is_none() && sound.echo && !sound.gain);
-
-    desk.hear(told(sound, TalkKey::Unset));
+    let airpods = || Some("AirPods".to_string());
+    assert!(changes(&mut desk) == [SoundChange::Microphone(airpods())]);
+    // It may take the headset a while, and the person sees what they chose.
     let label = desk.label("microphones");
     assert_eq!(label.as_deref(), Some("Микрофон: AirPods"));
+
     desk.click("speakers");
     desk.settle();
     desk.click_label("Колонки на столе");
-    let sound = wanted(&mut desk).expect("nobody has told the program");
-    assert_eq!(sound.speakers.as_deref(), Some("Колонки на столе"));
-    assert_eq!(sound.microphone.as_deref(), Some("AirPods"));
+    let speakers = SoundChange::Speakers(Some("Колонки на столе".into()));
+    assert!(changes(&mut desk) == [speakers]);
 
-    desk.hear(told(sound, TalkKey::Unset));
     desk.click("microphones");
     desk.settle();
     desk.click_label("Как в системе");
-    assert!(wanted(&mut desk).is_some_and(|sound| sound.microphone.is_none()));
+    assert!(changes(&mut desk) == [SoundChange::Microphone(None)]);
+
+    // It did not work out.
+    let sound = Sound {
+        microphone: airpods(),
+        ..usual()
+    };
+    desk.hear(told(sound, TalkKey::Unset));
+    let label = desk.label("microphones");
+    assert_eq!(label.as_deref(), Some("Микрофон: AirPods"));
 }
 
 #[gpui_kit::test]
@@ -118,13 +125,11 @@ fn clean_sound_turns_the_rest_off(cx: &mut TestAppContext) {
     assert!(is_on(&mut desk, "Убирать эхо") && is_on(&mut desk, "Убирать шум"));
     assert!(!is_on(&mut desk, "Тихий голос делать громче"));
     desk.click_label("Тихий голос делать громче");
-    let sound = wanted(&mut desk).expect("nobody has told the program");
-    assert!(sound.gain && sound.echo && sound.noise && !sound.music);
+    assert!(changes(&mut desk) == [SoundChange::Gain(true)]);
+    assert!(is_on(&mut desk, "Тихий голос делать громче"));
 
     desk.click_label("Чистый звук");
-    let sound = wanted(&mut desk).expect("nobody has told the program");
-    assert!(sound.music && sound.echo, "the rest will come back with it");
-    desk.hear(told(sound, TalkKey::Unset));
+    assert!(changes(&mut desk) == [SoundChange::Music(true)]);
     for label in ["Убирать эхо", "Убирать шум", "Тихий голос делать громче"]
     {
         assert!(!is_on(&mut desk, label), "{label}");
@@ -138,8 +143,11 @@ fn key_is_asked_for_and_named(cx: &mut TestAppContext) {
     let mut desk = open_sound(cx, usual(), TalkKey::Unset);
     assert!(desk.see("talk-key").is_none(), "nobody holds anything");
     desk.click_label("Пока держу кнопку");
-    let sound = wanted(&mut desk).expect("nobody has told the program");
-    assert!(sound.hold_to_talk);
+    assert!(changes(&mut desk) == [SoundChange::HoldToTalk(true)]);
+    let sound = Sound {
+        hold_to_talk: true,
+        ..usual()
+    };
 
     desk.hear(told(sound.clone(), TalkKey::Unset));
     assert_eq!(desk.label("talk-key").as_deref(), Some("Выбрать кнопку"));
@@ -186,6 +194,34 @@ fn level_is_seen_only_in_a_room(cx: &mut TestAppContext) {
     desk.wait(1500);
     let now = desk.see("level").expect("not drawn").numeric_value();
     assert_eq!(now, Some(0.));
+}
+
+#[gpui_kit::test]
+fn question_about_a_key_does_not_stay(cx: &mut TestAppContext) {
+    let waiting = || {
+        let sound = Sound {
+            hold_to_talk: true,
+            ..usual()
+        };
+        told(sound, TalkKey::Waiting)
+    };
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    desk.hear(waiting());
+    desk.click_label("Всегда");
+    let orders = desk.orders();
+    let is_over = orders
+        .iter()
+        .any(|o| matches!(o, Command::ChooseKey(false)));
+    assert!(is_over, "there is nothing to choose it for");
+
+    desk.hear(waiting());
+    desk.orders();
+    VisualTestContext::from_window(desk.window, desk.cx).deactivate_window();
+    let orders = desk.orders();
+    let is_over = orders
+        .iter()
+        .any(|o| matches!(o, Command::ChooseKey(false)));
+    assert!(is_over, "they may be writing a password in another window");
 }
 
 // ---------- the button in the room ----------
@@ -255,11 +291,61 @@ fn button_is_held_with_the_keyboard(cx: &mut TestAppContext) {
     let mut desk = open_rooms(cx);
     desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
     desk.hear(holding());
+    reach_the_button(&mut desk);
+    desk.press("space");
+    assert_eq!(talks(&mut desk), [true, false]);
+
+    space(&mut desk, true);
+    assert_eq!(talks(&mut desk), [true]);
+    desk.press("tab");
+    desk.settle();
+    assert_eq!(
+        talks(&mut desk),
+        [false],
+        "another one hears of the key now"
+    );
+    space(&mut desk, false);
+    assert!(talks(&mut desk).is_empty());
+}
+
+#[gpui_kit::test]
+fn button_does_not_take_the_letters(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    desk.hear(holding());
+    desk.write("Сейчас");
     hold(&mut desk);
     let_go(&mut desk);
     assert_eq!(talks(&mut desk), [true, false]);
-    desk.press("space");
-    assert_eq!(talks(&mut desk), [true, false]);
+    desk.write(" приду");
+    assert_eq!(desk.field(), "Сейчас приду");
+    assert!(talks(&mut desk).is_empty());
+}
+
+fn reach_the_button(desk: &mut Desk) {
+    for _ in 0..60 {
+        desk.press("tab");
+        let button = desk.see("hold-to-talk").expect("not drawn");
+        if button.focused() == Some(true) {
+            desk.orders();
+            return;
+        }
+    }
+    panic!("the keyboard does not get there");
+}
+
+fn space(desk: &mut Desk, down: bool) {
+    let keystroke = Keystroke::parse("space").unwrap();
+    let event = match down {
+        true => KeyDownEvent {
+            keystroke,
+            is_held: false,
+            prefer_character_input: false,
+        }
+        .to_platform_input(),
+        false => KeyUpEvent { keystroke }.to_platform_input(),
+    };
+    desk.at(|window, cx| window.dispatch_event(event, cx));
 }
 
 /// Whoever looks at something else does not know that they are heard.

@@ -118,7 +118,7 @@ pub enum Command {
         deaf: bool,
     },
     /// How voices are taken and played. Answered with [`Update::Sound`].
-    Sound(Sound),
+    Sound(SoundChange),
     /// Answered with [`Update::Devices`].
     AskDevices,
     /// The next key that is pressed becomes the key to talk; `false` keeps the
@@ -374,6 +374,33 @@ pub struct Sound {
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
+}
+
+/// Only what the person has touched: the settings that the window knows may be
+/// older than what was chosen a moment ago.
+#[derive(Clone, PartialEq)]
+pub enum SoundChange {
+    Echo(bool),
+    Noise(bool),
+    Gain(bool),
+    Music(bool),
+    HoldToTalk(bool),
+    Microphone(Option<String>),
+    Speakers(Option<String>),
+}
+
+impl Sound {
+    pub fn change(&mut self, change: SoundChange) {
+        match change {
+            SoundChange::Echo(on) => self.echo = on,
+            SoundChange::Noise(on) => self.noise = on,
+            SoundChange::Gain(on) => self.gain = on,
+            SoundChange::Music(on) => self.music = on,
+            SoundChange::HoldToTalk(on) => self.hold_to_talk = on,
+            SoundChange::Microphone(name) => self.microphone = name,
+            SoundChange::Speakers(name) => self.speakers = name,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Default)]

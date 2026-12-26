@@ -140,6 +140,17 @@ impl Engine {
     }
 }
 
+/// Skips those that were called off. May be dropped halfway and called again.
+async fn next<T: 'static>(tasks: &mut JoinSet<T>) -> T {
+    loop {
+        match tasks.join_next().await {
+            Some(Ok(done)) => return done,
+            Some(Err(_)) => {}
+            None => return std::future::pending().await,
+        }
+    }
+}
+
 enum State {
     /// Not in a group, perhaps because something went wrong.
     Outside(Option<String>),

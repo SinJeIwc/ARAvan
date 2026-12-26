@@ -49,7 +49,12 @@ impl RoomView {
             .cursor_pointer()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| this.talk(true, cx)),
+                cx.listener(|this, _, window, cx| {
+                    // The focus stays where it was, or the next word of a message
+                    // would be lost.
+                    window.prevent_default();
+                    this.talk(true, cx);
+                }),
             )
             .on_mouse_up(
                 MouseButton::Left,

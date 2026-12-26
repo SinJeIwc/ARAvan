@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::link::{Command, Devices, Sound, TalkKey, Update};
+use crate::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
 use crate::look::{dp, gives_way};
 use crate::tune::controls::{Choice, toggle};
 use crate::tune::{note, title};
@@ -94,16 +94,24 @@ impl SoundPanel {
         self.send(Command::AskDevices);
     }
 
-    pub fn end(&self) {
+    /// Whoever does not see the question any more does not answer it with the
+    /// key they press.
+    pub fn stop_asking(&self) {
         if self.key == TalkKey::Waiting {
             self.send(Command::ChooseKey(false));
         }
     }
 
-    fn change(&self, change: impl FnOnce(&mut Sound)) {
-        if let Some(mut sound) = self.chosen.clone() {
-            change(&mut sound);
-            self.send(Command::Sound(sound));
+    /// Shown at once: waking a headset takes seconds, and the program tells later
+    /// how it went.
+    fn change(&mut self, change: SoundChange, cx: &mut Context<Self>) {
+        if change == SoundChange::HoldToTalk(false) {
+            self.stop_asking();
+        }
+        if let Some(chosen) = &mut self.chosen {
+            chosen.change(change.clone());
+            self.send(Command::Sound(change));
+            cx.notify();
         }
     }
 
@@ -166,12 +174,11 @@ impl SoundPanel {
                     let this = this.clone();
                     menu.item(item.on_click(move |_, _, cx| {
                         let name = name.clone();
-                        let _ = this.update(cx, |this, _| {
-                            this.change(|sound| match way {
-                                Way::In => sound.microphone = name,
-                                Way::Out => sound.speakers = name,
-                            });
-                        });
+                        let change = match way {
+                            Way::In => SoundChange::Microphone(name),
+                            Way::Out => SoundChange::Speakers(name),
+                        };
+                        let _ = this.update(cx, |this, cx| this.change(change, cx));
                     }))
                 })
             })
@@ -208,14 +215,14 @@ impl SoundPanel {
         id: &'static str,
         label: &'static str,
         on: bool,
-        set: fn(&mut Sound, bool),
+        set: fn(bool) -> SoundChange,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_clean = self.chosen.as_ref().is_some_and(|sound| sound.music);
         let is_free = !is_clean || id == "music";
         let this = cx.weak_entity();
         let act = move |on, _: &mut Window, cx: &mut App| {
-            let _ = this.update(cx, |this, _| this.change(|sound| set(sound, on)));
+            let _ = this.update(cx, |this, cx| this.change(set(on), cx));
         };
         toggle(id, label, on && is_free, is_free.then_some(act), cx)
     }
@@ -234,9 +241,8 @@ impl SoundPanel {
             [false, true],
             |hold| if hold { say::HOLD } else { say::ALWAYS },
             move |hold, _, cx| {
-                let _ = this.update(cx, |this, _| {
-                    this.change(|sound| sound.hold_to_talk = hold);
-                });
+                let change = SoundChange::HoldToTalk(hold);
+                let _ = this.update(cx, |this, cx| this.change(change, cx));
             },
         );
         let mut all = vec![ways.segments(window, cx)];
@@ -321,10 +327,10 @@ impl SoundPanel {
         all.extend(self.talking(&sound, window, cx));
         all.extend([
             title(say::VOICE),
-            self.part("echo", say::ECHO, sound.echo, |s, on| s.echo = on, cx),
-            self.part("noise", say::NOISE, sound.noise, |s, on| s.noise = on, cx),
-            self.part("gain", say::GAIN, sound.gain, |s, on| s.gain = on, cx),
-            self.part("music", say::MUSIC, sound.music, |s, on| s.music = on, cx),
+            self.part("echo", say::ECHO, sound.echo, SoundChange::Echo, cx),
+            self.part("noise", say::NOISE, sound.noise, SoundChange::Noise, cx),
+            self.part("gain", say::GAIN, sound.gain, SoundChange::Gain, cx),
+            self.part("music", say::MUSIC, sound.music, SoundChange::Music, cx),
             gap(),
             note(say::MUSIC_ABOUT, cx),
         ]);

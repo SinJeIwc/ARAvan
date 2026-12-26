@@ -140,8 +140,8 @@ impl Hall {
                 }
                 self.tell(Update::Voice(self.voice.clone()));
             }
-            Command::Sound(sound) => {
-                self.sound = sound;
+            Command::Sound(change) => {
+                self.sound.change(change);
                 self.tell_the_sound();
             }
             Command::AskDevices => self.tell(Update::Devices(Devices {

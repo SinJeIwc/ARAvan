@@ -328,7 +328,7 @@ impl GroupScreen {
 
     fn leave_panel(&mut self, cx: &App) {
         if self.panel.take() == Some(Panel::Sound) {
-            self.sound.read(cx).end();
+            self.sound.read(cx).stop_asking();
         }
     }
 

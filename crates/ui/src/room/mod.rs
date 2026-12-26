@@ -114,7 +114,10 @@ impl RoomView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RoomView {
+        let focus = cx.focus_handle().tab_stop(true);
         let watching = vec![
+            // Whoever has the focus now hears that the key is let go, not we.
+            cx.on_blur(&focus, window, |this, _, cx| this.talk(false, cx)),
             cx.observe(&faces, |_, _, cx| cx.notify()),
             // In the same frames, or the window would be drawn twice as often.
             cx.observe(&landscape, |this, _, cx| {
@@ -126,6 +129,7 @@ impl RoomView {
                 // The mouse may be let go over another window.
                 if !window.is_window_active() {
                     this.talk(false, cx);
+                    this.sound.read(cx).stop_asking();
                 }
             }),
         ];
@@ -152,7 +156,7 @@ impl RoomView {
             chosen: None,
             sound,
             talks: false,
-            focus: cx.focus_handle().tab_stop(true),
+            focus,
             moments: Moments::default(),
             clock: None,
             before: cx.background_executor().now(),

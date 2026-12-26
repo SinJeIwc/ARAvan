@@ -2,7 +2,7 @@
 
 use aravan_core::sound::{Choice, Devices, Line};
 use aravan_protocol::DeviceId;
-use aravan_ui::link::{Seat, Sound, TalkKey, Voice};
+use aravan_ui::link::{Seat, Sound, SoundChange, TalkKey, Voice};
 
 use super::*;
 use crate::fingers::{ESCAPE, name};
@@ -207,11 +207,24 @@ async fn talk_by_key(home: &Home, hand: &Arc<Hand>) -> (Program, Link, Core, Use
     let room = room(&mut link, &borya).await;
     let me = borya.people().await.unwrap();
     let me = me.iter().find(|person| person.name == "Аня").unwrap().user;
-    order(&link, Command::Sound(by_key()));
+    choose_by_key(&link);
     order(&link, Command::Enter(room));
     borya.join_room(room).await.unwrap();
     eventually("Anya has come", async || is_there(&borya, false).await).await;
     (program, link, borya, me)
+}
+
+fn choose_by_key(link: &Link) {
+    let all = [
+        SoundChange::Echo(false),
+        SoundChange::Noise(false),
+        SoundChange::Gain(false),
+        SoundChange::HoldToTalk(true),
+        SoundChange::Speakers(Some("Колонки".into())),
+    ];
+    for change in all {
+        order(link, Command::Sound(change));
+    }
 }
 
 fn by_key() -> Sound {
@@ -302,12 +315,29 @@ async fn sound_settings_are_kept() {
     };
     let (chosen, key) = hear(&mut link, sound).await;
     assert!(chosen.echo && !chosen.hold_to_talk && key == TalkKey::Unset);
-    order(&link, Command::Sound(by_key()));
-    assert!(hear(&mut link, sound).await.0 == by_key());
+    choose_by_key(&link);
+    while hear(&mut link, sound).await.0 != by_key() {}
     program.engine.stop();
     let program = start(&home, &[]);
     let mut link = program.engine.attach();
     assert!(hear(&mut link, sound).await.0 == by_key());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_choice_is_the_one_that_is_told() {
+    let home = Home::new();
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    let sound = |update| match update {
+        Update::Sound { chosen, .. } => Some(chosen),
+        _ => None,
+    };
+    let before = hear(&mut link, sound).await;
+    // Told in between, it would turn back a switch that was moved just now.
+    choose_by_key(&link);
+    assert!(before != by_key());
+    assert!(hear(&mut link, sound).await == by_key());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -372,6 +402,21 @@ async fn key_is_chosen_by_pressing_it() {
     let program = start_with(home.config(&[]), &home, hand.clone());
     let mut link = program.engine.attach();
     assert!(key(&mut link).await == TalkKey::Named("F13".into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn impatient_person_is_asked_once() {
+    let (home, hand) = (Home::new(), Arc::<Hand>::default());
+    let program = start_with(home.config(&[]), &home, hand.clone());
+    let mut link = program.engine.attach();
+    create(&link);
+    assert!(key(&mut link).await == TalkKey::Unset);
+    order(&link, Command::ChooseKey(true));
+    order(&link, Command::ChooseKey(true));
+    key_is(&mut link, TalkKey::Waiting).await;
+    key_is(&mut link, TalkKey::Waiting).await;
+    hand.press(b'Q');
+    key_is(&mut link, TalkKey::Named("Q".into())).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

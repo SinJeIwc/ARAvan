@@ -14,8 +14,8 @@ use tokio::sync::watch;
 use tokio::task::{JoinSet, spawn_blocking};
 use tokio::time::{Instant, sleep_until};
 
-use super::Worker;
 use super::porter::Asker;
+use super::{Worker, next};
 
 /// Nobody tells us when the quality for a viewer has changed.
 const LOOK_AT_VIEWERS: Duration = Duration::from_secs(1);
@@ -79,10 +79,9 @@ impl Cinema {
     pub async fn news(&mut self) -> News {
         let is_watched = !self.viewers.is_empty();
         tokio::select! {
-            Some(Ok(found)) = self.search.join_next() => News::Found(found),
-            Some(Ok(chosen)) = self.question.join_next() => News::Chosen(chosen),
+            found = next(&mut self.search) => News::Found(found),
+            chosen = next(&mut self.question) => News::Chosen(chosen),
             () = sleep_until(self.looked + LOOK_AT_VIEWERS), if is_watched => News::Viewers,
-            else => std::future::pending().await,
         }
     }
 

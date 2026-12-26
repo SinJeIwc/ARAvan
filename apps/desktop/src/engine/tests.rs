@@ -19,6 +19,7 @@ use super::*;
 #[allow(dead_code, reason = "we need only a part of it")]
 mod board;
 mod files;
+mod household;
 mod screen;
 mod talk;
 mod voice;

@@ -6,6 +6,7 @@ mod faces;
 mod files;
 mod group;
 mod guise;
+mod household;
 pub mod link;
 pub mod look;
 pub mod motion;

@@ -4,6 +4,7 @@
 mod booth;
 mod cinema;
 mod files;
+mod household;
 mod pages;
 mod porter;
 
@@ -438,6 +439,7 @@ impl Worker {
         let online: Vec<UserId> = core.peers().await?.iter().map(|peer| peer.user).collect();
         let mut people = vec![];
         self.people = core.people().await?;
+        let juniors = core.juniors().await?;
         for person in self.people.clone() {
             let avatar = match person.avatar {
                 Some(hash) => self.avatar(core, hash).await?,
@@ -447,6 +449,7 @@ impl Worker {
                 id: person.user,
                 name: person.name,
                 admin: person.role == Role::Admin,
+                is_under_us: juniors.contains(&person.user),
                 suspended: person.suspended,
                 online: person.user == core.user() || online.contains(&person.user),
                 avatar,
@@ -471,6 +474,8 @@ impl Worker {
             channels,
             rooms,
             people,
+            gone: household::gone(core).await?,
+            standing: household::standing(core).await?,
         })
     }
 
@@ -633,6 +638,19 @@ impl Worker {
             Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Wear(look) => core.set_look(look).await?,
+            Command::SetAdmin { user, admin } => {
+                let role = if admin { Role::Admin } else { Role::Member };
+                core.set_role(user, role).await?;
+            }
+            Command::Suspend { user, suspended } => core.suspend(user, suspended).await?,
+            Command::Remove(user) => core.remove(user).await?,
+            Command::AskInvites => self.tell_invites(&core).await?,
+            Command::CancelInvite(invite) => {
+                core.cancel_invite(invite).await?;
+                self.tell_invites(&core).await?;
+            }
+            Command::AskDecisions(by) => self.tell_decisions(&core, by).await?,
+            Command::Disown { by, decision } => self.disown(&core, by, decision).await?,
             Command::Ask(question) => {
                 let answer = match question {
                     Question::Invite => core.invite().await?,

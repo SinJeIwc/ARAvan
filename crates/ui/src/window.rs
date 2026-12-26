@@ -520,7 +520,7 @@ mod tests {
     use tokio::sync::watch;
 
     use super::*;
-    use crate::link::{Channel, Message, Part, Person, Room, Seat, Shows, Voice};
+    use crate::link::{Channel, Message, Part, Person, Room, Seat, Shows, Standing, Voice};
     use crate::motion::Motion;
     use crate::scene::Weather;
 
@@ -585,6 +585,7 @@ mod tests {
             id: UserId([n; 32]),
             name: format!("{n}"),
             admin: false,
+            is_under_us: false,
             suspended: false,
             online,
             avatar: None,
@@ -599,6 +600,8 @@ mod tests {
             channels: (1..=channels).map(channel).collect(),
             rooms: vec![],
             people,
+            gone: vec![],
+            standing: Standing::Member,
         }
     }
 

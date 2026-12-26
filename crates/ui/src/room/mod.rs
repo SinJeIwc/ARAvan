@@ -27,6 +27,7 @@ use self::meter::Meter;
 use self::picker::{Manner, Picker};
 pub use self::sound::{Event as SoundEvent, SoundPanel};
 pub use self::stage::{Event as StageEvent, Size, Stage};
+pub use self::tiles::ground;
 use self::volume::Knob;
 use crate::faces::Faces;
 use crate::guise::{Arena, Layer};

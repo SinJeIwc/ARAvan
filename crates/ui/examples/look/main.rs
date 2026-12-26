@@ -7,6 +7,7 @@
 //! with `--long` the first channel has a long history. With `--come 7` the
 //! friend with that number enters the first room three seconds later.
 
+mod household;
 mod voice;
 
 use std::collections::HashMap;
@@ -16,8 +17,8 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
-    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reaction,
-    Reply, Shape, Unread, Update,
+    Channel, Command, Decision, Delivery, Enclosure, File, Group, Invite, Link, Message, Part,
+    Person, Reaction, Reply, Shape, Standing, Unread, Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};
@@ -357,6 +358,8 @@ fn talk(n: usize) -> Vec<Message> {
 }
 
 fn group() -> Group {
+    // Nobody but the first one may decide about her.
+    let am_admin = !std::env::args().any(|arg| arg == "--member");
     Group {
         name: "Наши".into(),
         me: user(ME),
@@ -373,13 +376,16 @@ fn group() -> Group {
             .map(|(n, (name, online))| Person {
                 id: user(n),
                 name: name.into(),
-                admin: n == ME,
+                admin: n == 1 || n == ME && am_admin,
+                is_under_us: am_admin && n != 1 && n != ME,
                 suspended: false,
                 online,
                 avatar: None,
                 look: LOOKS[usize::from(n) - 1].map(dressed),
             })
             .collect(),
+        gone: household::gone(),
+        standing: Standing::Member,
     }
 }
 
@@ -411,6 +417,8 @@ struct History {
     /// Files on their way: how much has come and how much there is.
     coming: HashMap<BlobHash, (u64, u64)>,
     unread: HashMap<ChannelId, Unread>,
+    invites: Vec<Invite>,
+    decisions: Vec<Decision>,
 }
 
 impl History {
@@ -421,6 +429,8 @@ impl History {
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
             coming: HashMap::new(),
+            invites: household::invites(),
+            decisions: household::decisions(),
             unread: HashMap::from([(
                 channel(1),
                 Unread {
@@ -625,7 +635,7 @@ impl History {
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
-            _ => {}
+            other => self.manage(other),
         }
     }
 

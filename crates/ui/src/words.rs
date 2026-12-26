@@ -495,6 +495,104 @@ pub mod look {
     }
 }
 
+/// The panel where the group is looked after.
+pub mod household {
+    pub const TITLE: &str = "Группа";
+    pub const CLOSE: &str = "Закрыть";
+
+    pub const YOU: &str = "это ты";
+    pub const ADMIN: &str = "админ";
+
+    pub const MAKE_ADMIN: &str = "Сделать админом";
+    pub const MAKE_ADMIN_ABOUT: &str = "Сможет звать друзей и решать о них";
+    pub const UNMAKE_ADMIN: &str = "Больше не админ";
+    pub const UNMAKE_ADMIN_ABOUT: &str = "Останется в группе, как все";
+    pub const SUSPEND: &str = "Приостановить";
+    pub const SUSPEND_ABOUT: &str = "Читать сможет, писать и говорить нет";
+    pub const RETURN: &str = "Вернуть";
+    pub const RETURN_ABOUT: &str = "Снова сможет писать и говорить";
+    pub const REMOVE: &str = "Убрать из группы";
+    pub const REMOVE_ABOUT: &str = "Вернуться можно по новой ссылке";
+    pub const DO_REMOVE: &str = "Убрать";
+    pub const REMOVE_DETAILS: &str = "Новые сообщения туда больше не придут, а старые останутся \
+                                      и там, и у вас. Вернуться можно по новой ссылке.";
+
+    pub const DECISIONS: &str = "Решения от этого имени";
+    pub const DECISIONS_ABOUT: &str = "Здесь отменяют то, что сделал вор";
+    pub const NO_DECISIONS: &str = "О группе от этого имени ничего не решали.";
+    pub const DISOWN: &str = "Это был вор";
+    pub const DISOWN_ASK: &str = "Отменить это решение?";
+    pub const DISOWN_ABOUT: &str = "Пропадёт и всё, что потом написано с того же компьютера, \
+                                    даже сообщения. Сам компьютер отключится от группы, и \
+                                    вернуться с него получится только по 24 словам.";
+    pub const DO_DISOWN: &str = "Отменить решение";
+
+    pub const INVITES: &str = "Открытые приглашения";
+    pub const NO_INVITES: &str = "Сейчас по ссылкам войти нельзя. Новая работает семь дней, и \
+                                  войдёт по ней один человек.";
+    pub const CANCEL_INVITE: &str = "Закрыть приглашение";
+    pub const GONE: &str = "Больше не в группе";
+
+    pub fn remove(name: &str) -> String {
+        format!("{REMOVE}: {name}?")
+    }
+
+    /// `None` is the person at this computer.
+    pub fn invited_by(name: Option<&str>) -> String {
+        match name {
+            Some(name) => format!("Ссылка от друга: {name}"),
+            None => "Ссылка от тебя".into(),
+        }
+    }
+
+    pub fn works_for(left_ms: u64) -> String {
+        format!("работает ещё {}", super::span(left_ms))
+    }
+
+    pub fn ago(ago_ms: u64) -> String {
+        match ago_ms < super::MINUTE {
+            true => "только что".into(),
+            false => format!("{} назад", super::span(ago_ms)),
+        }
+    }
+
+    pub const ABOUT_ONESELF: &str = "Решить о себе можно только с 24 словами.";
+    pub const IS_SENIOR: &str =
+        "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
+
+    pub fn who_decides(admins: &[&str]) -> String {
+        match admins {
+            [] => "Админов в группе не осталось, поэтому решать о людях некому.".into(),
+            [one] => format!("Решать о людях может только админ: {one}."),
+            _ => format!("Решать о людях могут только админы: {}.", admins.join(", ")),
+        }
+    }
+}
+
+const MINUTE: u64 = 60_000;
+
+/// How long it is, in the largest unit: "6 дней".
+pub fn span(ms: u64) -> String {
+    const HOUR: u64 = 60 * MINUTE;
+    const DAY: u64 = 24 * HOUR;
+    let (n, forms) = match ms {
+        DAY.. => (ms / DAY, ["день", "дня", "дней"]),
+        HOUR.. => (ms / HOUR, ["час", "часа", "часов"]),
+        _ => ((ms / MINUTE).max(1), ["минуту", "минуты", "минут"]),
+    };
+    format!("{n} {}", counted(n as usize, forms))
+}
+
+/// Of "день", "дня" and "дней".
+fn counted(n: usize, [one, few, many]: [&'static str; 3]) -> &'static str {
+    let teen = (11..=14).contains(&(n % 100));
+    match n % 10 {
+        1 if !teen => one,
+        2..=4 if !teen => few,
+        _ => many,
+    }
+}
+
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";
 pub const AUTOSTART_FAILED: &str = "Не получилось изменить запуск вместе с компьютером.";
 
@@ -602,12 +700,7 @@ pub fn calls(author: &str, channel: &str) -> String {
 }
 
 fn new_messages(n: usize) -> &'static str {
-    let teen = (11..=14).contains(&(n % 100));
-    match n % 10 {
-        1 if !teen => "новое сообщение",
-        2..=4 if !teen => "новых сообщения",
-        _ => "новых сообщений",
-    }
+    counted(n, ["новое сообщение", "новых сообщения", "новых сообщений"])
 }
 
 /// How many are in a voice room.
@@ -619,11 +712,7 @@ pub fn seated(n: usize) -> String {
 }
 
 fn people(n: usize) -> &'static str {
-    let last_two = n % 100;
-    match n % 10 {
-        2..=4 if !(12..=14).contains(&last_two) => "человека",
-        _ => "человек",
-    }
+    counted(n, ["человек", "человека", "человек"])
 }
 
 pub fn time(at: &ZonedDateTime) -> String {
@@ -714,5 +803,38 @@ mod tests {
         assert_eq!(news("Боря", "общий", 21), "«общий»: 21 новое сообщение");
         assert_eq!(news("Боря", "общий", 112), "«общий»: 112 новых сообщений");
         assert_eq!(news("Боря", "общий", 3), "«общий»: 3 новых сообщения");
+    }
+
+    #[test]
+    fn spans_are_counted_in_russian() {
+        const HOUR: u64 = 60 * MINUTE;
+        const DAY: u64 = 24 * HOUR;
+        let spans = [
+            1,
+            2 * MINUTE,
+            HOUR - 1,
+            HOUR,
+            2 * HOUR,
+            21 * HOUR,
+            DAY,
+            6 * DAY + 5,
+            12 * DAY,
+        ];
+        assert_eq!(
+            spans.map(span),
+            [
+                "1 минуту",
+                "2 минуты",
+                "59 минут",
+                "1 час",
+                "2 часа",
+                "21 час",
+                "1 день",
+                "6 дней",
+                "12 дней"
+            ]
+        );
+        assert_eq!(household::ago(5), "только что");
+        assert_eq!(household::ago(DAY), "1 день назад");
     }
 }

@@ -60,7 +60,15 @@ pub(super) fn wide(button: Button, words: &'static str) -> Button {
         )
 }
 
-pub(super) fn heading(words: &'static str, button: Option<Button>, cx: &App) -> Div {
+pub(super) fn heading(
+    words: &'static str,
+    buttons: impl IntoIterator<Item = Button>,
+    cx: &App,
+) -> Div {
+    let buttons: Vec<_> = buttons
+        .into_iter()
+        .map(|button| button.size(dp(32.)))
+        .collect();
     h_flex()
         .justify_between()
         .min_h(dp(46.))
@@ -78,7 +86,7 @@ pub(super) fn heading(words: &'static str, button: Option<Button>, cx: &App) -> 
                 .text_color(look::air(cx).faint)
                 .child(words),
         )
-        .children(button.map(|button| button.size(dp(32.))))
+        .child(h_flex().gap(dp(2.)).children(buttons))
 }
 
 /// What a friend does stands under their name.
@@ -139,6 +147,16 @@ impl GroupScreen {
                     this.show_secret(Question::Invite, window, cx);
                 }))
         });
+        let household = Button::new("household")
+            .active(gives_way)
+            .custom(air.button(cx))
+            .icon(IconName::UsersRound)
+            .tooltip(words::household::TITLE)
+            .selected(self.panel == Some(Panel::Household))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.toggle(Panel::Household, window, cx);
+            }));
+        let buttons = invite.into_iter().chain([household]);
         let everyone = v_flex()
             .id("sidebar")
             .flex_shrink_1()
@@ -148,7 +166,7 @@ impl GroupScreen {
             .child(channels)
             .child(new_channel)
             .child(self.rooms(cx))
-            .child(heading(say::FRIENDS, invite, cx))
+            .child(heading(say::FRIENDS, buttons, cx))
             .children(friends);
         v_flex()
             .h_full()
@@ -302,7 +320,7 @@ impl GroupScreen {
         if !guise.status.is_empty() {
             label = format!("{label}, {}", guise.status);
         }
-        let name = SharedString::from(person.name.clone());
+        let (friend, name) = (person.id, SharedString::from(person.name.clone()));
         let name = match person.online {
             true => {
                 let (faces, place) = (self.faces.read(cx), (Layer::Group, Ground::Air));
@@ -319,7 +337,13 @@ impl GroupScreen {
             .flex_none()
             .px(dp(14.))
             .gap(dp(11.))
+            .rounded(cx.theme().radius)
             .font_weight(FontWeight::MEDIUM)
+            .cursor_pointer()
+            // Names have colours, and they are read on what is darker.
+            .hover(|row| row.bg(look::mark()))
+            .active(gives_way)
+            .on_click(cx.listener(move |this, _, window, cx| this.show_friend(friend, window, cx)))
             .when(!person.online, |row| row.text_color(air.faint))
             .child(match person.online {
                 true => self
@@ -404,6 +428,11 @@ impl GroupScreen {
                         })
                 };
                 menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, Self::show_me))
+                    .item(item(
+                        words::household::TITLE,
+                        IconName::UsersRound,
+                        |this, window, cx| this.open_panel(Panel::Household, window, cx),
+                    ))
                     .item(item(
                         say::CHOOSE_PICTURE,
                         IconName::ImagePlus,

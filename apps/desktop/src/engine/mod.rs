@@ -5,6 +5,7 @@ mod booth;
 mod cinema;
 mod files;
 mod household;
+mod links;
 mod pages;
 mod porter;
 
@@ -34,6 +35,7 @@ use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
 use crate::autostart::Autostart;
+use crate::diary::{self, Diary};
 use crate::fingers::Fingers;
 use crate::taste::Keeper;
 
@@ -91,6 +93,7 @@ impl Engine {
         autostart: Autostart,
         fingers: Arc<dyn Fingers>,
         downloads: PathBuf,
+        diary: Diary,
         reports: Reports,
     ) -> std::io::Result<Engine> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -102,12 +105,16 @@ impl Engine {
             taste: Keeper::new(&config.data_dir),
             booth: Booth::new(&config.data_dir, fingers),
             cinema: Cinema::default(),
-            porter: Porter::new(&config.data_dir, downloads, reports.errands),
+            porter: Porter::new(&config.data_dir, downloads, diary, reports.errands),
+            checks: JoinSet::new(),
+            owed: match diary::has_crashed(&config.data_dir) {
+                true => vec![words::household::HAS_CRASHED.into()],
+                false => vec![],
+            },
             config,
             autostart,
             notices: reports.notices,
             air: reports.air,
-            owed: vec![],
             window: None,
             state: State::Outside(None),
             events: None,
@@ -179,6 +186,8 @@ struct Worker {
     notices: UnboundedSender<Notice>,
     air: watch::Sender<Air>,
     porter: Porter,
+    /// Of the network.
+    checks: JoinSet<()>,
     /// Troubles that happened without a window.
     owed: Vec<String>,
     window: Option<Window>,
@@ -336,6 +345,7 @@ impl Worker {
     async fn leave(&mut self) {
         self.events = None;
         self.porter.finish().await;
+        self.checks.shutdown().await;
         self.booth.finish().await;
         self.cinema.finish().await;
         self.air.send_replace(Air::default());
@@ -630,6 +640,12 @@ impl Worker {
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
             Command::Sound(sound) => self.change_sound(core, sound),
             Command::AskDevices => self.look_for_devices(core),
+            Command::AskPaths => self.tell_paths(&core).await?,
+            Command::CheckNetwork => self.check_network(core),
+            Command::SaveDiary => {
+                let data = self.config.data_dir.clone();
+                self.porter.save_diary(core, data, self.asker());
+            }
             Command::ChooseKey(wants) => self.choose_the_key(&core, wants).await?,
             Command::Talk(is_held) => self.hold_the_button(&core, is_held),
             Command::Volume { friend, volume } => core.set_volume(friend, volume).await?,

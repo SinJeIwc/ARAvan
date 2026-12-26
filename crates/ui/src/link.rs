@@ -131,6 +131,13 @@ pub enum Command {
     Sound(SoundChange),
     /// Answered with [`Update::Devices`].
     AskDevices,
+    /// Answered with [`Update::Paths`].
+    AskPaths,
+    /// Answered with [`Update::Network`] in a few seconds.
+    CheckNetwork,
+    /// Puts what the program has been doing into the downloads and shows it
+    /// there.
+    SaveDiary,
     /// The next key that is pressed becomes the key to talk; `false` keeps the
     /// one before.
     ChooseKey(bool),
@@ -322,6 +329,9 @@ pub enum Update {
         by: UserId,
         decisions: Vec<Decision>,
     },
+    /// Of everyone who is online.
+    Paths(Vec<Path>),
+    Network(Check),
     /// Without a trouble, it is done.
     Sworn {
         trouble: Option<String>,
@@ -415,6 +425,26 @@ pub struct Invite {
     pub id: EventId,
     pub by: UserId,
     pub left_ms: u64,
+}
+
+/// How one of the friends who are online is connected with us.
+#[derive(Clone, PartialEq)]
+pub struct Path {
+    pub user: UserId,
+    /// Without a relay in between.
+    pub direct: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+/// What this computer looks like from the internet.
+#[derive(Clone, PartialEq)]
+pub struct Check {
+    pub verdict: String,
+    pub about: String,
+    /// It could keep the history of the group for everybody.
+    pub fits_a_node: bool,
+    /// What it is and how much, for those who understand.
+    pub details: Vec<(String, String)>,
 }
 
 /// Of an admin about somebody else, such as a removal.

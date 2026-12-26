@@ -320,7 +320,8 @@ impl GroupScreen {
                 window.focus(&self.sound.focus_handle(cx), cx);
             }
             Panel::Household => {
-                self.household.update(cx, |household, _| household.begin());
+                self.household
+                    .update(cx, |household, cx| household.begin(cx));
                 window.focus(&self.household.focus_handle(cx), cx);
             }
             Panel::Tune => {
@@ -377,7 +378,7 @@ impl GroupScreen {
     fn leave_panel(&mut self, cx: &mut Context<Self>) {
         match self.panel.take() {
             Some(Panel::Sound) => self.sound.read(cx).stop_asking(),
-            Some(Panel::Household) => self.household.update(cx, |household, _| household.end()),
+            Some(Panel::Household) => self.household.update(cx, |household, cx| household.end(cx)),
             _ => {}
         }
     }

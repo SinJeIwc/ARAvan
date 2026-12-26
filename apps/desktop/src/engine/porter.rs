@@ -10,11 +10,15 @@ use aravan_core::files::Attached;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, ChannelId, EventId};
 use aravan_ui::link::{Enclosure, Then, Update};
+use aravan_ui::words;
 use aravan_words::explain;
 use tokio::sync::Mutex;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+
+use super::links;
+use crate::diary::{self, Diary};
 
 /// How long the end of the program waits for what is still being carried.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -45,6 +49,7 @@ type Copies = HashMap<(BlobHash, String), PathBuf>;
 
 pub struct Porter {
     downloads: PathBuf,
+    diary: Diary,
     /// Pictures without a file of their own lie here until they are sent.
     outbox: PathBuf,
     parcels: u64,
@@ -54,9 +59,15 @@ pub struct Porter {
 }
 
 impl Porter {
-    pub fn new(data: &Path, downloads: PathBuf, errands: UnboundedSender<Errand>) -> Porter {
+    pub fn new(
+        data: &Path,
+        downloads: PathBuf,
+        diary: Diary,
+        errands: UnboundedSender<Errand>,
+    ) -> Porter {
         Porter {
             downloads,
+            diary,
             outbox: data.join("outbox"),
             parcels: 0,
             errands,
@@ -115,6 +126,24 @@ impl Porter {
         });
     }
 
+    pub fn save_diary(&mut self, core: Arc<Core>, data: PathBuf, asker: Asker) {
+        let (diary, downloads) = (self.diary.clone(), self.downloads.clone());
+        let errands = self.errands.clone();
+        self.works.spawn(async move {
+            let story = links::story(&core, &diary, &data).await;
+            match diary::save(&downloads, &story) {
+                Ok(path) => {
+                    let _ = errands.send(Errand::Show(path));
+                    None
+                }
+                Err(e) => {
+                    let text = words::household::cannot_save_log(&e);
+                    tell(asker, Update::Failed { draft: None, text })
+                }
+            }
+        });
+    }
+
     pub fn check(&mut self, core: Arc<Core>, file: BlobHash, asker: Asker) {
         let errands = self.errands.clone();
         self.works.spawn(async move {
@@ -144,11 +173,19 @@ impl Porter {
 }
 
 fn report(asker: Asker, draft: Option<u64>, done: Result<Update, CoreError>) -> Option<String> {
-    let trouble = done.as_ref().err().map(explain);
-    let update = done.unwrap_or_else(|e| Update::Failed {
-        draft,
-        text: explain(&e),
+    let update = done.unwrap_or_else(|e| {
+        let text = explain(&e);
+        Update::Failed { draft, text }
     });
+    tell(asker, update)
+}
+
+/// Returns the trouble if there is nobody to tell it to.
+fn tell(asker: Asker, update: Update) -> Option<String> {
+    let trouble = match &update {
+        Update::Failed { text, .. } => Some(text.clone()),
+        _ => None,
+    };
     let is_told = asker.is_some_and(|asker| asker.send(update).is_ok());
     trouble.filter(|_| !is_told)
 }

@@ -5,6 +5,7 @@
 
 mod args;
 mod autostart;
+mod diary;
 mod engine;
 mod fingers;
 mod notices;
@@ -21,6 +22,7 @@ use tokio::sync::mpsc::unbounded_channel;
 use tokio::sync::watch;
 
 use crate::args::Args;
+use crate::diary::Diary;
 use crate::engine::{Engine, Reports};
 use crate::fingers::Keyboard;
 use crate::program::Start;
@@ -48,6 +50,8 @@ fn run() -> Result<(), String> {
         // Two programs cannot open one history anyway, the core sees to it.
         Err(_) => None,
     };
+    let diary = Diary::begin();
+    diary.expect_the_worst(config.data_dir.clone());
     let taste = taste::read(&config.data_dir);
     let (notice, notices) = unbounded_channel();
     let (errand, errands) = unbounded_channel();
@@ -58,7 +62,8 @@ fn run() -> Result<(), String> {
         errands: errand,
         air,
     };
-    let engine = Engine::start(config, autostart, Arc::new(Keyboard), downloads, reports);
+    let keyboard = Arc::new(Keyboard);
+    let engine = Engine::start(config, autostart, keyboard, downloads, diary, reports);
     program::run(Start {
         taste,
         engine: engine.map_err(|e| e.to_string())?,

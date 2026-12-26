@@ -1,6 +1,7 @@
 //! The panel where the group is looked after: who is in it, what they may do,
 //! and who can still come in.
 
+mod links;
 mod oath;
 mod people;
 mod safety;
@@ -13,14 +14,15 @@ use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Point, ScrollHandle, Subscription, Window, div,
+    KeyDownEvent, Point, ScrollHandle, Subscription, Task, Window, div,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::links::Checked;
 use self::oath::Oath;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Command, Decision, Group, Invite, Question, Update};
+use crate::link::{Command, Decision, Group, Invite, Path, Question, Update};
 use crate::look::{dp, gives_way};
 use crate::tune::controls::Choice;
 use crate::words::household as say;
@@ -36,6 +38,7 @@ pub enum Event {
 enum Tab {
     People,
     Safety,
+    Links,
 }
 
 pub struct Household {
@@ -54,6 +57,11 @@ pub struct Household {
     own: Vec<Decision>,
     invites: Vec<Invite>,
     oath: Option<Entity<Oath>>,
+    /// How everyone who is online is connected. `None` until the program has
+    /// told.
+    paths: Option<Vec<Path>>,
+    asking: Option<Task<()>>,
+    checked: Checked,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _watching: Subscription,
@@ -86,6 +94,9 @@ impl Household {
             own: vec![],
             invites: vec![],
             oath: None,
+            paths: None,
+            asking: None,
+            checked: Checked::Never,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _watching: watching,
@@ -102,13 +113,15 @@ impl Household {
     }
 
     /// The panel is before the eyes.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, cx: &mut Context<Self>) {
         self.is_open = true;
         self.ask();
+        self.follow_the_ways(cx);
     }
 
-    pub fn end(&mut self) {
+    pub fn end(&mut self, cx: &mut Context<Self>) {
         self.is_open = false;
+        self.follow_the_ways(cx);
     }
 
     /// What may have changed since the last time.
@@ -123,6 +136,7 @@ impl Household {
                 }
             }
             Tab::Safety => self.send(Command::AskDecisions(self.group.me)),
+            Tab::Links => {}
         }
     }
 
@@ -131,6 +145,7 @@ impl Household {
             self.tab = tab;
             self.scroll.set_offset(Point::default());
             self.ask();
+            self.follow_the_ways(cx);
             cx.notify();
         }
     }
@@ -166,6 +181,8 @@ impl Household {
                 (None, Some(_)) => window.close_dialog(cx),
                 (_, None) => {}
             },
+            Update::Paths(paths) => self.paths = Some(paths.clone()),
+            Update::Network(check) => self.checked = Checked::Done(check.clone()),
             // There is one more now.
             Update::Secret(Question::Invite, _) if self.is_open => self.ask(),
             _ => return,
@@ -217,10 +234,11 @@ impl Render for Household {
             "tab",
             say::TITLE,
             self.tab,
-            [Tab::People, Tab::Safety],
+            [Tab::People, Tab::Safety, Tab::Links],
             |tab| match tab {
                 Tab::People => say::PEOPLE,
                 Tab::Safety => say::SAFETY,
+                Tab::Links => say::LINKS,
             },
             move |tab, _, cx| {
                 let _ = this.update(cx, |household, cx| household.show(tab, cx));
@@ -230,6 +248,7 @@ impl Render for Household {
         let (tab, content) = match self.tab {
             Tab::People => ("people", self.people(window, cx)),
             Tab::Safety => ("safety", self.safety(cx)),
+            Tab::Links => ("links", self.links(cx)),
         };
         let theme = cx.theme();
         v_flex()

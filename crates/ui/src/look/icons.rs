@@ -44,6 +44,8 @@ icon_assets!(
         Pencil,
         PhoneOff,
         PictureInPicture2,
+        Radar,
+        RadioTower,
         Reply,
         ScreenShare,
         ScreenShareOff,
@@ -61,7 +63,8 @@ icon_assets!(
         UsersRound,
         Volume2,
         VolumeX,
-        X
+        X,
+        Zap
     ]
 );
 

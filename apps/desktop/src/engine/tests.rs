@@ -20,6 +20,7 @@ use super::*;
 mod board;
 mod files;
 mod household;
+mod links;
 mod screen;
 mod talk;
 mod voice;
@@ -31,6 +32,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 struct Home {
     dir: tempfile::TempDir,
     keys: Arc<MemoryKeyStore>,
+    diary: Diary,
 }
 
 impl Home {
@@ -38,6 +40,7 @@ impl Home {
         Home {
             dir: tempfile::tempdir().unwrap(),
             keys: Arc::default(),
+            diary: Diary::default(),
         }
     }
 
@@ -111,7 +114,8 @@ fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
         air,
     };
     let (autostart, downloads) = (Autostart::none(), home.downloads());
-    let engine = Engine::start(config, autostart, hand, downloads, reports).unwrap();
+    let diary = home.diary.clone();
+    let engine = Engine::start(config, autostart, hand, downloads, diary, reports).unwrap();
     Program {
         engine,
         notices,

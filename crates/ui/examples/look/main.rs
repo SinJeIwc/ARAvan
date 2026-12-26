@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
-    Channel, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link, Message,
-    Part, Person, Reaction, Reply, Shape, Standing, Unread, Update,
+    Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link,
+    Message, Part, Path, Person, Reaction, Reply, Shape, Standing, Unread, Update,
 };
 use aravan_ui::scene::Picture;
 use aravan_ui::{AppWindow, look, window_options};

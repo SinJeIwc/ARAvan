@@ -132,6 +132,32 @@ impl History {
                 let decisions = self.decisions.clone();
                 self.tell(Update::Decisions { by, decisions });
             }
+            Command::AskPaths => {
+                let friends = self.group.people.iter();
+                let friends = friends.filter(|person| person.online && person.id != user(ME));
+                let ways = [(true, 24), (true, 31), (false, 187), (true, 9)];
+                let paths = friends.zip(ways.iter().cycle());
+                let paths = paths.map(|(person, &(direct, ms))| Path {
+                    user: person.id,
+                    direct,
+                    rtt_ms: Some(ms),
+                });
+                self.tell(Update::Paths(paths.collect()));
+            }
+            Command::CheckNetwork => self.tell(Update::Network(Check {
+                verdict: "Обычный домашний интернет".into(),
+                about: "Напрямую получится почти со всеми. Если роутер строгий и у друга, вас \
+                        соединит ретранслятор."
+                    .into(),
+                fits_a_node: std::env::args().any(|arg| arg == "--open"),
+                details: [
+                    ("Адрес в интернете", "203.0.113.7"),
+                    ("IPv6", "нет"),
+                    ("До ближайшего ретранслятора", "43 мс"),
+                ]
+                .map(|(what, value)| (what.into(), value.into()))
+                .into(),
+            })),
             _ => {}
         }
     }

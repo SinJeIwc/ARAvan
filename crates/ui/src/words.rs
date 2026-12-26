@@ -576,6 +576,36 @@ pub mod household {
 
     pub const PEOPLE: &str = "Люди";
     pub const SAFETY: &str = "Защита";
+    pub const LINKS: &str = "Связь";
+
+    pub const WAYS: &str = "Кто на связи";
+    pub const NOBODY: &str = "Сейчас никого нет в сети.";
+    pub const DIRECT: &str = "напрямую";
+    pub const RELAYED: &str = "через ретранслятор";
+    pub const INTERNET: &str = "Твой интернет";
+    pub const CHECK: &str = "Проверить интернет";
+    pub const CHECK_ABOUT: &str = "Получится ли соединяться напрямую";
+    pub const CHECKING: &str = "Проверяю, это несколько секунд…";
+    pub const FITS_A_NODE: &str = "Здесь сможет работать и узел группы: компьютер, который всегда \
+                                   включён и хранит переписку для всех. Такой режим появится \
+                                   позже.";
+    pub const BROKEN: &str = "Если что-то сломалось";
+    pub const BROKEN_ABOUT: &str = "Программа помнит, что она делала последнее время. Сообщений, \
+                                    имён и секретов в этой записи нет, но есть адреса, с которых \
+                                    вы соединяетесь. Отправь её тому, кто чинит.";
+    pub const SAVE_LOG: &str = "Сохранить журнал";
+    pub const SAVE_LOG_ABOUT: &str = "Ляжет в «Загрузки», и папка откроется";
+    pub const HAS_CRASHED: &str = "В прошлый раз в программе что-то сломалось. Открой «Связь» в \
+                                   панели группы, сохрани журнал и отправь тому, кто чинит: что \
+                                   случилось, записано там.";
+
+    pub fn cannot_save_log(why: &std::io::Error) -> String {
+        format!("Не получается сохранить журнал: {why}")
+    }
+
+    pub fn ms(ms: u32) -> String {
+        format!("{ms} мс")
+    }
 
     pub const STOLEN: &str = "Компьютер украли или он потерялся";
     pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Вернуться по 24 словам» и введи свои \

@@ -5,7 +5,7 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
-use aravan_protocol::OrderKey;
+use aravan_protocol::{Look, OrderKey};
 use aravan_ui::link::File;
 use aravan_ui::look::{Sheet, Taste};
 use tokio::time::timeout;
@@ -563,6 +563,29 @@ async fn replies_quote_and_avatars_arrive() {
         let borya = people.find(|person| person.name == "Боря").unwrap();
         if let Some(avatar) = borya.avatar {
             assert_eq!(&*avatar.data, b"picture");
+            break;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn looks_go_both_ways() {
+    let home = Home::new();
+    let (_program, mut link, borya, _) = two_friends(&home).await;
+    let look = |frame| Look {
+        frame,
+        ..Look::default()
+    };
+    order(&link, Command::Wear(look(4)));
+    borya.set_look(look(5)).await.unwrap();
+    loop {
+        let group = group(&mut link).await;
+        let look_of = |mine: bool| {
+            let mut people = group.people.iter();
+            let person = people.find(|person| (person.id == group.me) == mine);
+            person.and_then(|person| person.look.clone())
+        };
+        if look_of(true) == Some(look(4)) && look_of(false) == Some(look(5)) {
             break;
         }
     }

@@ -362,6 +362,7 @@ fn group() -> Group {
                 suspended: false,
                 online,
                 avatar: None,
+                look: None,
             })
             .collect(),
     }

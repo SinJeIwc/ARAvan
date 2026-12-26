@@ -22,8 +22,8 @@ use aravan_core::view::{Decision, Message};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
-    EventId, GroupId, Hlc, JoinRefusal, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES, SignedEvent,
-    Ticket, UserId, UserKey, VersionVector,
+    EventId, GroupId, Hlc, JoinRefusal, Look, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES,
+    SignedEvent, Ticket, UserId, UserKey, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -1311,6 +1311,38 @@ async fn avatar_reaches_everyone_and_survives_its_owner_leaving() {
     vasya.stop().await;
     let vasya = at_vasya.open(&[]).await;
     assert_eq!(avatar(&vasya, "Боря").await, Some(picture));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn look_reaches_friends_and_is_written_once() {
+    let at_borya = Home::new();
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let look = Look {
+        frame: 2,
+        colours: [[255, 0, 0], [0, 0, 255]],
+        shines: true,
+        entrance: 5,
+        status: "в пути".into(),
+    };
+    let mut news = anya.subscribe();
+    borya.set_look(look.clone()).await.unwrap();
+    while !matches!(news.recv().await, Ok(CoreEvent::GroupChanged)) {}
+    eventually("the look", || async {
+        let people = anya.people().await.unwrap();
+        let borya = people.iter().find(|person| person.name == "Боря");
+        borya.unwrap().look.as_ref() == Some(&look)
+    })
+    .await;
+
+    let mut own = borya.subscribe();
+    borya.set_look(look.clone()).await.unwrap();
+    assert!(own.try_recv().is_err(), "nothing has changed");
+    let long = Look {
+        status: "я".repeat(41),
+        ..look
+    };
+    assert!(borya.set_look(long).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

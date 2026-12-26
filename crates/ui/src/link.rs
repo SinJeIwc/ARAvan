@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, OrderKey, UserId};
+use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, UserId};
 use gpui_kit::RenderImage;
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -151,6 +151,8 @@ pub enum Command {
     },
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
+    /// What friends see besides the picture.
+    Wear(Look),
     /// Answered with [`Update::Secret`].
     Ask(Question),
     /// The person has seen the 24 words. If they are written down, they have to
@@ -466,6 +468,9 @@ pub struct Person {
     pub suspended: bool,
     pub online: bool,
     pub avatar: Option<Avatar>,
+    /// `None` until they choose something. It comes from a friend, so the
+    /// numbers in it may be anything.
+    pub look: Option<Look>,
 }
 
 #[derive(Clone, PartialEq)]

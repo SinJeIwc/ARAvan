@@ -340,6 +340,7 @@ mod tests {
             user: UserId([n; 32]),
             name: name.into(),
             avatar: None,
+            look: None,
             role: Role::Member,
             suspended: false,
         };
@@ -372,6 +373,7 @@ mod tests {
             user: UserId([n; 32]),
             name: name.into(),
             avatar: None,
+            look: None,
             role: Role::Member,
             suspended: false,
         };
@@ -391,6 +393,7 @@ mod tests {
             user: UserId([n; 32]),
             name: name.into(),
             avatar: None,
+            look: None,
             role: Role::Member,
             suspended: false,
         };

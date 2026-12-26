@@ -558,6 +558,7 @@ mod tests {
             suspended: false,
             online,
             avatar: None,
+            look: None,
         }
     }
 

@@ -90,9 +90,9 @@ pub const MAX_STATUS_CHARS: usize = 40;
 
 **Files:** Modify: `crates/core/src/{view.rs,api/mod.rs,net/hub.rs}`, `crates/ui/src/link.rs`, `apps/desktop/src/engine/mod.rs`, все места, где строится `Person`; Test: `crates/core/src/journal/tests.rs`, `crates/core/tests/network`, `apps/desktop/src/engine/tests.rs`
 
-**Interfaces:** Consumes: `Look`. Produces: `view::Person.look: Option<Look>`, `Core::set_look(&self, look: Look) -> Result<(), CoreError>` (не пишет ничего, если облик такой же), `link::Person.look: Option<Look>`, `Command::Look(Look)`.
+**Interfaces:** Consumes: `Look`. Produces: `view::Person.look: Option<Look>`, `Core::set_look(&self, look: Look) -> Result<(), CoreError>` (не пишет ничего, если облик такой же), `link::Person.look: Option<Look>`, `Command::Wear(Look)` (`Command::Look` уже занят).
 
-- [ ] **Step 1: тесты.** `last_look_counts`: два облика подряд, виден второй, статус очищен `clean_line`, имя и картинка не потеряны. `same_look_is_not_written_again`: после второго `set_look` с тем же обликом событий столько же. `looks_kept_by_an_older_program_are_seen`: события, записанные как непонятые с `judged_by` 3.0, после открытия новой программой видны в `people()`. В сети: облик друга доходит, и приходит `CoreEvent` о группе. В программе: `Command::Look` возвращается в `Update::Group`.
+- [ ] **Step 1: тесты.** `last_look_counts`: два облика подряд, виден второй, статус очищен `clean_line`, имя и картинка не потеряны. `same_look_is_not_written_again`: после второго `set_look` с тем же обликом событий столько же. `looks_kept_by_an_older_program_are_seen`: события, записанные как непонятые с `judged_by` 3.0, после открытия новой программой видны в `people()`. В сети: облик друга доходит, и приходит `CoreEvent` о группе. В программе: `Command::Wear` возвращается в `Update::Group`.
 - [ ] **Step 2:** не собирается. **Step 3: код.** `profiles()` читает оба вида событий одним запросом. **Step 4:** тесты проходят.
 - [ ] **Step 5: коммит** `feat(core): keep and share how a person looks`.
 

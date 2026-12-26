@@ -450,6 +450,7 @@ impl Worker {
                 suspended: person.suspended,
                 online: person.user == core.user() || online.contains(&person.user),
                 avatar,
+                look: person.look,
             });
         }
         let (mut channels, mut rooms) = (vec![], vec![]);
@@ -631,6 +632,7 @@ impl Worker {
             Command::Watch(whom) => self.watch(core, whom),
             Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
+            Command::Wear(look) => core.set_look(look).await?,
             Command::Ask(question) => {
                 let answer = match question {
                     Question::Invite => core.invite().await?,

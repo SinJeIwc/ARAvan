@@ -12,8 +12,8 @@ use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
-    Window, point, px, size,
+    MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -162,32 +162,35 @@ impl Desk<'_> {
 
     /// As somebody does who is used to opening files this way.
     pub fn double_click(&mut self, id: impl Into<ElementId>) {
-        let position = self.see(id).expect("not drawn").bounds().center();
+        let place = self.see(id).expect("not drawn").bounds().center();
+        self.click_at(place, 1);
+        self.click_at(place, 2);
+    }
+
+    /// `count` is 2 for the second one of a double click.
+    pub fn click_at(&mut self, position: Point<Pixels>, click_count: usize) {
         let (button, modifiers) = (MouseButton::Left, Modifiers::default());
-        for click_count in 1..=2 {
-            let mut window = VisualTestContext::from_window(self.window, self.cx);
-            window.simulate_event(MouseDownEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-                first_mouse: false,
-            });
-            window.simulate_event(MouseUpEvent {
-                button,
-                position,
-                modifiers,
-                click_count,
-            });
-            self.at(|_, _| ());
-        }
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_event(MouseDownEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+            first_mouse: false,
+        });
+        window.simulate_event(MouseUpEvent {
+            button,
+            position,
+            modifiers,
+            click_count,
+        });
+        self.at(|_, _| ());
     }
 
     pub fn hover(&mut self, id: impl Into<ElementId>) {
         self.at(|window, cx| window.hover(id, cx));
     }
 
-    /// Clicks a menu item or a field by what is written on it.
     /// Moves the mouse there and does not press.
     pub fn point(&mut self, x: f32, y: f32) {
         VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(
@@ -198,6 +201,7 @@ impl Desk<'_> {
         self.at(|_, _| ());
     }
 
+    /// Clicks a menu item or a field by what is written on it.
     pub fn click_label(&mut self, label: &str) {
         let place = self.at(|window, _| {
             // A menu lies over buttons that say the same.

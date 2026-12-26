@@ -8,8 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, ElementId, FontWeight, Hsla, PathBuilder, Pixels,
-    SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, PathBuilder,
+    Pixels, SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px,
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
@@ -318,13 +318,17 @@ impl RoomView {
                     .children(words.then_some(label)),
             )
             .when(!words, |button| button.tooltip(label))
-            .on_click(
-                cx.listener(move |this, _, _, cx| match (inside, this.open) {
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                if click.click_count() > 1 {
+                    // The way in stands where the way out was a moment ago.
+                    return;
+                }
+                match (inside, this.open) {
                     (true, _) => this.leave(),
                     (false, Some(room)) => this.enter(room, cx),
                     _ => {}
-                }),
-            )
+                }
+            }))
     }
 
     /// Shows the own screen, or stops showing it.

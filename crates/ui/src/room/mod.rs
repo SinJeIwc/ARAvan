@@ -251,7 +251,7 @@ impl RoomView {
         let before = self.own();
         let first = self.voice.replace(voice).is_none();
         let own = self.own();
-        if own.is_some() {
+        if own.is_some() && own == self.entering {
             self.entering = None;
         }
         if own.is_some() && own != before {
@@ -374,6 +374,7 @@ impl RoomView {
     }
 
     fn leave(&mut self) {
+        self.entering = None;
         self.send(Command::Leave);
     }
 

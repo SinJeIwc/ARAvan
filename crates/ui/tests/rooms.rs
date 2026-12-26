@@ -198,6 +198,45 @@ fn person_enters_and_leaves_by_the_button(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn second_click_does_not_bring_them_back(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    desk.settle();
+    let way_out = desk.see("leave").expect("not drawn").bounds().center();
+    desk.click_at(way_out, 1);
+    let left = |order: &Command| matches!(order, Command::Leave);
+    assert!(desk.orders().iter().any(left));
+    desk.hear(Update::Voice(voice(vec![])));
+    assert!(desk.see("enter").is_some(), "in the same place");
+    desk.click_at(way_out, 2);
+    assert!(entered(&mut desk).is_empty());
+    desk.click_at(way_out, 1);
+    assert_eq!(entered(&mut desk), [channel_id(FIRE)]);
+}
+
+#[gpui_kit::test]
+fn on_the_way_to_another_room(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    let mut borya = seat(GAMES, BORYA);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME), borya.clone()])));
+    desk.click(row(GAMES));
+    desk.click("enter");
+    assert_eq!(entered(&mut desk), [channel_id(GAMES)]);
+    borya.muted = true;
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME), borya.clone()])));
+    assert_eq!(desk.label("enter").as_deref(), Some("Захожу…"));
+    desk.click("enter");
+    assert!(entered(&mut desk).is_empty(), "once is enough");
+
+    // They have thought better of it.
+    desk.click("close-room");
+    desk.click("leave");
+    desk.hear(Update::Voice(voice(vec![borya])));
+    desk.click(row(GAMES));
+    assert_eq!(desk.label("enter").as_deref(), Some("Зайти"));
+}
+
+#[gpui_kit::test]
 fn whoever_could_not_come_in_can_try_again(cx: &mut TestAppContext) {
     let mut desk = open_rooms(cx);
     desk.click(row(FIRE));

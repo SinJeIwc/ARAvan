@@ -20,6 +20,7 @@ impl GroupScreen {
     /// The field, or what is there instead of it.
     pub fn below(&self, cx: &mut Context<Self>) -> AnyElement {
         let (icon, why, way_out) = match self.group.standing {
+            Standing::Member if self.current().is_none() => return div().into_any_element(),
             Standing::Member => return self.composer(cx).into_any_element(),
             Standing::Suspended => (IconName::CirclePause, say::SUSPENDED, None),
             Standing::CutOff => (IconName::Unplug, say::IS_CUT_OFF, Some(say::COME_BACK)),

@@ -275,3 +275,81 @@ fn tab_works_from_the_keyboard(cx: &mut TestAppContext) {
     desk.press("right");
     assert_eq!(desk.is_chosen(nth("frame", 2)), Some(true));
 }
+
+fn named(desk: &mut Desk) -> Vec<String> {
+    let orders = desk.orders().into_iter();
+    let names = orders.filter_map(|order| match order {
+        Command::SetName(name) => Some(name),
+        _ => None,
+    });
+    names.collect()
+}
+
+fn called(name: &str) -> Group {
+    let mut group = group();
+    group.people[0].name = name.into();
+    group
+}
+
+/// Every letter would stay in the history for ever otherwise.
+#[gpui_kit::test]
+fn name_is_changed_once(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let written = |desk: &mut Desk| {
+        let field = desk.see("own-name").unwrap();
+        field.value().unwrap().to_string()
+    };
+    assert_eq!(written(&mut desk), "Аня");
+    desk.click("own-name");
+    desk.press("end");
+    desk.write(" Ива  ");
+    desk.settle();
+    assert_eq!(named(&mut desk), [""; 0], "not while it is being written");
+    desk.press("enter");
+    assert_eq!(named(&mut desk), ["Аня Ива"]);
+    desk.hear(Update::Group(called("Аня Ива")));
+    desk.click("status-field");
+    assert_eq!(named(&mut desk), [""; 0], "it is the same");
+    assert_eq!(written(&mut desk), "Аня Ива");
+
+    // Whoever turns to something else has finished.
+    desk.click("own-name");
+    desk.press("end");
+    desk.write("нка");
+    desk.click("status-field");
+    assert_eq!(named(&mut desk), ["Аня Иванка"]);
+    desk.hear(Update::Group(called("Аня Иванка")));
+
+    // A person cannot be without a name.
+    desk.click("own-name");
+    desk.press("ctrl-a");
+    desk.press("backspace");
+    desk.press("enter");
+    assert_eq!(named(&mut desk), [""; 0]);
+    desk.click("status-field");
+    assert_eq!(written(&mut desk), "Аня Иванка");
+}
+
+#[gpui_kit::test]
+fn name_from_another_computer_is_shown(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    desk.hear(Update::Group(called("Анна")));
+    assert_eq!(desk.see("own-name").unwrap().value().unwrap(), "Анна");
+    // But whoever is writing knows better.
+    desk.click("own-name");
+    desk.press("end");
+    desk.write("!");
+    desk.hear(Update::Group(called("Аня")));
+    assert_eq!(desk.see("own-name").unwrap().value().unwrap(), "Анна!");
+}
+
+#[gpui_kit::test]
+fn closed_panel_sends_the_name(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    desk.click("own-name");
+    desk.press("end");
+    desk.write("!");
+    desk.click("myself");
+    desk.settle();
+    assert_eq!(named(&mut desk), ["Аня!"]);
+}

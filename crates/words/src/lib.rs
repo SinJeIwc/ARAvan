@@ -201,6 +201,9 @@ fn node(error: &NodeError) -> String {
         NodeError::Journal(JournalError::LastAdmin) => {
             "Ты последний админ. Сначала назначь ещё одного.".into()
         }
+        NodeError::Journal(JournalError::Body(BodyError::Limit("name"))) => {
+            "Слишком длинное название. Сократи его.".into()
+        }
         NodeError::Journal(JournalError::Body(BodyError::Limit(_)) | JournalError::TooLarge) => {
             "Слишком длинно. Раздели на несколько сообщений.".into()
         }
@@ -314,7 +317,7 @@ mod tests {
     use aravan_core::net::{JoinError, NodeError};
     use aravan_core::store::StoreError;
     use aravan_core::view::Decision;
-    use aravan_protocol::{Body, DeviceId, EventId, JoinRefusal, Reject, UserId};
+    use aravan_protocol::{Body, BodyError, DeviceId, EventId, JoinRefusal, Reject, UserId};
 
     use super::{clock, decision, explain, size};
 
@@ -344,6 +347,16 @@ mod tests {
         let invites = vec![(id, None)];
         let cancelled = say(Body::InviteClose { invites }, &[]);
         assert_eq!(cancelled, "отмена приглашения");
+    }
+
+    #[test]
+    fn long_name_is_not_a_long_message() {
+        let too_long = |what| {
+            let error = JournalError::Body(BodyError::Limit(what));
+            explain(&CoreError::Node(NodeError::Journal(error)))
+        };
+        assert_eq!(too_long("name"), "Слишком длинное название. Сократи его.");
+        assert!(too_long("text").contains("на несколько сообщений"));
     }
 
     #[test]

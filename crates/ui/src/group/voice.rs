@@ -7,6 +7,7 @@ use aravan_protocol::{ChannelId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{TestSupportExt as _, Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -14,6 +15,7 @@ use gpui_kit::{
     div, point, px,
 };
 
+use super::dialogs::Naming;
 use super::{Event, GroupScreen, id};
 use crate::link::{Command, Room};
 use crate::look::face::face;
@@ -70,6 +72,7 @@ impl GroupScreen {
         let shown = self.around.room == Some(room.id);
         let bright = shown || own || !people.is_empty();
         let room_id = room.id;
+        let menu = self.menu_for((room.id, &room.name), None, cx);
         let icon = Icon::from(IconName::AudioLines).size(dp(16.));
         let name = h_flex()
             .h(dp(super::sidebar::ROW))
@@ -111,6 +114,7 @@ impl GroupScreen {
             ))
             .child(name)
             .children(faces)
+            .context_menu(move |shown, _, _| menu.clone().show(shown))
     }
 
     /// The microphone and the ears.
@@ -155,8 +159,13 @@ impl GroupScreen {
     }
 
     fn ask_room_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let words = (say::NEW, say::NAME, "create-room");
-        self.ask_name(words, Command::AddRoom, window, cx);
+        let ask = Naming {
+            title: say::NEW,
+            label: say::NAME,
+            button: ("create-room", words::group::CREATE),
+            name: String::new(),
+        };
+        self.ask_name(ask, Command::AddRoom, window, cx);
     }
 }
 

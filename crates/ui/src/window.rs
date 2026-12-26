@@ -97,8 +97,11 @@ impl AppWindow {
             landscape.pace(taste.motion, cx);
         });
         let faces = cx.new(|_| Faces::default());
-        cx.subscribe(&faces, |this, _, faces::Event::Look(look), _| {
-            let _ = this.commands.send(Command::Wear(look.clone()));
+        cx.subscribe(&faces, |this, _, event, _| {
+            let _ = this.commands.send(match event {
+                faces::Event::Look(look) => Command::Wear(look.clone()),
+                faces::Event::Name(name) => Command::SetName(name.clone()),
+            });
         })
         .detach();
         let room = {

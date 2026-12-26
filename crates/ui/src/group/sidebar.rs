@@ -257,7 +257,7 @@ impl GroupScreen {
         });
         let bright = open || mentions > 0 || unread > 0 && !muted;
         let channel_id = channel.id;
-        let screen = cx.weak_entity();
+        let menu = self.menu_for((channel.id, &channel.name), Some(muted), cx);
         h_flex()
             .id(id("channel", &channel.id.0.0))
             .test_support()
@@ -286,25 +286,7 @@ impl GroupScreen {
             .children(quiet)
             .children(calls)
             .children(count)
-            .context_menu(move |menu, _, _| {
-                let screen = screen.clone();
-                let (what, icon) = match muted {
-                    true => (say::UNMUTE, IconName::Bell),
-                    false => (say::MUTE, IconName::BellOff),
-                };
-                menu.item(
-                    PopupMenuItem::new(what)
-                        .icon(icon)
-                        .on_click(move |_, _, cx| {
-                            let _ = screen.update(cx, |screen, _| {
-                                screen.send(Command::Mute {
-                                    channel: channel_id,
-                                    muted: !muted,
-                                });
-                            });
-                        }),
-                )
-            })
+            .context_menu(move |shown, _, _| menu.clone().show(shown))
     }
 
     fn friend(&self, person: &Person, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -72,6 +72,34 @@ impl History {
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
+            Command::AddChannel(name) => {
+                self.talks.push(vec![]);
+                let id = channel(self.group.channels.len());
+                self.group.channels.push(Channel {
+                    id,
+                    name,
+                    muted: false,
+                });
+                self.tell(Update::Group(self.group.clone()));
+                self.tell(Update::Show(id));
+            }
+            Command::RenameChannel { channel, name } => {
+                let Group {
+                    channels, rooms, ..
+                } = &mut self.group;
+                let channels = channels.iter_mut().map(|it| (it.id, &mut it.name));
+                let rooms = rooms.iter_mut().map(|it| (it.id, &mut it.name));
+                if let Some((_, old)) = channels.chain(rooms).find(|(id, _)| *id == channel) {
+                    *old = name;
+                }
+                self.tell(Update::Group(self.group.clone()));
+            }
+            Command::DeleteChannel(gone) => {
+                self.group.channels.retain(|channel| channel.id != gone);
+                self.group.rooms.retain(|room| room.id != gone);
+                self.tell(Update::Group(self.group.clone()));
+            }
+            Command::SetName(name) => self.person(user(ME), |me| me.name = name),
             Command::AskInvites => self.tell(Update::Invites(self.invites.clone())),
             Command::CancelInvite(id) => {
                 self.invites.retain(|invite| invite.id != id);

@@ -331,3 +331,56 @@ async fn unwelcome_can_found_a_group() {
     let new = group(&mut link).await;
     assert!(new.me != me && new.people.len() == 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_changed() {
+    let home = Home::new();
+    let (_program, mut link, borya, []) = admin_and(&home, []).await;
+    order(&link, Command::AddChannel("игры".into()));
+    order(&link, Command::AddRoom("Костёр".into()));
+    let find = |group: &Group, name: &str| {
+        let channels = group.channels.iter().map(|it| (it.id, it.name.clone()));
+        let rooms = group.rooms.iter().map(|it| (it.id, it.name.clone()));
+        let mut all = channels.chain(rooms);
+        all.find(|(_, known)| known == name).map(|(id, _)| id)
+    };
+    let group = until(&mut link, |group| find(group, "Костёр").is_some()).await;
+    let (games, fire) = (
+        find(&group, "игры").unwrap(),
+        find(&group, "Костёр").unwrap(),
+    );
+    let name = String::from("Шахматы");
+    order(
+        &link,
+        Command::RenameChannel {
+            channel: games,
+            name,
+        },
+    );
+    until(&mut link, |group| find(group, "Шахматы") == Some(games)).await;
+    order(&link, Command::DeleteChannel(fire));
+    order(&link, Command::DeleteChannel(games));
+    until(&mut link, |group| {
+        find(group, "Шахматы").is_none() && find(group, "Костёр").is_none()
+    })
+    .await;
+
+    order(&link, Command::SetName("Анна".into()));
+    until(&mut link, |group| {
+        group.people.iter().any(|person| person.name == "Анна")
+    })
+    .await;
+    let me = group.me;
+    let heard = async {
+        loop {
+            let people = borya.people().await.unwrap();
+            if people.iter().any(|p| p.user == me && p.name == "Анна") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), heard)
+        .await
+        .expect("Borya knows");
+}

@@ -17,6 +17,16 @@ use crate::look::{dp, gives_way};
 use crate::secret::Secret;
 use crate::words::group as say;
 
+/// Asks how to call a channel or a room.
+pub struct Naming {
+    pub title: &'static str,
+    pub label: &'static str,
+    /// Its id and what is written on it.
+    pub button: (&'static str, &'static str),
+    /// How it is called now, if it is there.
+    pub name: String,
+}
+
 impl GroupScreen {
     pub fn show_secret(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
         let (title, about) = match question {
@@ -51,26 +61,43 @@ impl GroupScreen {
     }
 
     pub fn ask_channel_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let words = (say::NEW_CHANNEL, say::CHANNEL_NAME, "create-channel");
-        self.ask_name(words, Command::AddChannel, window, cx);
+        let ask = Naming {
+            title: say::NEW_CHANNEL,
+            label: say::CHANNEL_NAME,
+            button: ("create-channel", say::CREATE),
+            name: String::new(),
+        };
+        self.ask_name(ask, Command::AddChannel, window, cx);
     }
 
     pub fn ask_name(
         &mut self,
-        (title, label, button): (&'static str, &'static str, &'static str),
-        command: fn(String) -> Command,
+        ask: Naming,
+        command: impl Fn(String) -> Command + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(label));
+        let Naming {
+            title,
+            label,
+            button: (button, act),
+            name: before,
+        } = ask;
+        let name = cx.new(|cx| {
+            let field = InputState::new(window, cx).placeholder(label);
+            field.default_value(before.clone())
+        });
         let create = {
             let (commands, name) = (self.commands.clone(), name.clone());
             move |window: &mut Window, cx: &mut gpui_kit::App| {
                 let name = name.read(cx).value().trim().to_string();
-                if !name.is_empty() {
-                    let _ = commands.send(command(name));
-                    window.close_dialog(cx);
+                if name.is_empty() {
+                    return;
                 }
+                if name != before {
+                    let _ = commands.send(command(name));
+                }
+                window.close_dialog(cx);
             }
         };
         let entered = create.clone();
@@ -81,7 +108,10 @@ impl GroupScreen {
                 }
             })
             .detach();
-        name.update(cx, |name, cx| name.focus(window, cx));
+        name.update(cx, |name, cx| {
+            name.focus(window, cx);
+            name.select_all(window, cx);
+        });
         window.open_dialog(cx, move |dialog, _, _| {
             let create = create.clone();
             dialog.title(title).w(px(400.)).p(dp(24.)).child(
@@ -114,7 +144,7 @@ impl GroupScreen {
                                     .primary()
                                     .h(dp(40.))
                                     .px(dp(16.))
-                                    .label(say::CREATE)
+                                    .label(act)
                                     .on_click(move |_, window, cx| create(window, cx)),
                             ),
                     ),

@@ -118,7 +118,14 @@ impl GroupScreen {
     }
 
     fn feed(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.feed.loaded && self.feed.messages().is_empty() {
+        let empty = match self.current() {
+            None => Some((say::NO_CHANNELS, say::NO_CHANNELS_ABOUT)),
+            Some(_) if self.feed.loaded && self.feed.messages().is_empty() => {
+                Some((say::EMPTY, say::EMPTY_ABOUT))
+            }
+            Some(_) => None,
+        };
+        if let Some((title, about)) = empty {
             return v_flex()
                 .id("empty")
                 .test_support()
@@ -130,13 +137,9 @@ impl GroupScreen {
                     div()
                         .text_size(dp(18.))
                         .font_weight(FontWeight(650.))
-                        .child(say::EMPTY),
+                        .child(title),
                 )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(say::EMPTY_ABOUT),
-                )
+                .child(div().text_color(cx.theme().muted_foreground).child(about))
                 .into_any_element();
         }
         let screen = cx.weak_entity();

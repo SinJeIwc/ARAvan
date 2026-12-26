@@ -109,6 +109,15 @@ pub enum Command {
     },
     AddChannel(String),
     AddRoom(String),
+    /// A room as well.
+    RenameChannel {
+        channel: ChannelId,
+        name: String,
+    },
+    /// With everything that was said there. Only an admin may.
+    DeleteChannel(ChannelId),
+    /// How the friends call us from now on.
+    SetName(String),
     /// Sit down in this voice room, and leave the one before it.
     Enter(ChannelId),
     Leave,

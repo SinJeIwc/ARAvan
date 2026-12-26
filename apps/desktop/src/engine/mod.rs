@@ -622,6 +622,9 @@ impl Worker {
                 core.add_channel(&name, ChannelKind::Voice).await?;
                 self.tell_group().await;
             }
+            Command::RenameChannel { channel, name } => core.rename_channel(channel, &name).await?,
+            Command::DeleteChannel(channel) => core.delete_channel(channel).await?,
+            Command::SetName(name) => core.set_name(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
             Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,

@@ -3,6 +3,7 @@
 mod barred;
 mod calling;
 mod cargo;
+mod channels;
 mod composer;
 mod dialogs;
 mod enclose;
@@ -438,16 +439,14 @@ impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.household
             .update(cx, |household, cx| household.show_group(group.clone(), cx));
-        let wrote = self.may_write();
+        let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
         if wrote != self.may_write() && self.panel.is_none() && !self.around.covered {
             self.write(window, cx);
         }
         self.gather_the_caravan(cx);
-        if self.current().is_none()
-            && let Some(first) = self.group.channels.first().map(|channel| channel.id)
-        {
-            self.open(first, window, cx);
+        if self.current().is_none() {
+            self.go_beside(at.map_or(0, |(_, at)| at), window, cx);
         }
         // The names in the feed may have changed.
         self.rows.update(cx, |rows, cx| rows.remeasure(cx));

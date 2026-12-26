@@ -63,8 +63,25 @@ pub mod group {
     pub const NEW_CHANNEL: &str = "Новый канал";
     pub const CHANNEL_NAME: &str = "Название канала";
     pub const CREATE: &str = "Создать";
+    pub const SAVE: &str = "Сохранить";
     pub const CANCEL: &str = "Отмена";
+    pub const RENAME: &str = "Переименовать";
+    pub const RENAME_CHANNEL: &str = "Переименовать канал";
+    pub const RENAME_ROOM: &str = "Переименовать комнату";
+    pub const DELETE_CHANNEL_ABOUT: &str =
+        "Вместе с ним у всех пропадёт и переписка. Вернуть её не получится.";
+    pub const DELETE_ROOM_ABOUT: &str = "Те, кто сейчас в ней говорит, сразу из неё выйдут.";
+    pub const NO_CHANNELS: &str = "Каналов не осталось";
+    pub const NO_CHANNELS_ABOUT: &str = "Создай новый в списке слева, и можно писать дальше.";
     pub const INVITE: &str = "Позвать друга";
+
+    pub fn delete_channel(name: &str) -> String {
+        format!("Удалить канал «{name}»?")
+    }
+
+    pub fn delete_room(name: &str) -> String {
+        format!("Удалить комнату «{name}»?")
+    }
 
     pub const ONLINE: &str = "в сети";
     pub const OFFLINE: &str = "не в сети";
@@ -652,6 +669,7 @@ pub mod me {
         "Так тебя видят друзья. Рамка, имя и появление едут к ним вместе с профилем.";
     pub const FRAME: &str = "Рамка";
     pub const NAME: &str = "Имя";
+    pub const OWN_NAME: &str = "Как тебя зовут";
     pub const PAIR: &str = "Готовые пары цветов";
     pub const PAIRS: [&str; 8] = [
         "Закат",

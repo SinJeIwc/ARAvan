@@ -4,6 +4,7 @@
 
 mod hold;
 mod meter;
+mod picker;
 mod sound;
 mod tiles;
 mod volume;
@@ -20,10 +21,11 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::meter::Meter;
+use self::picker::{Manner, Picker};
 pub use self::sound::{Event as SoundEvent, SoundPanel};
 use self::volume::Knob;
 use crate::faces::Faces;
-use crate::link::{Command, Group, Room, Seat, Sound, Update, Voice};
+use crate::link::{Command, Group, Room, Seat, Sound, Update, Viewer, Voice};
 use crate::look;
 use crate::motion::{Moments, Motion};
 use crate::scene::Landscape;
@@ -78,6 +80,10 @@ pub struct RoomView {
     meters: HashMap<DeviceId, Meter>,
     volumes: HashMap<UserId, f32>,
     knob: Option<Knob>,
+    /// The person chooses what to show.
+    picker: Option<Entity<Picker>>,
+    manner: Manner,
+    viewers: Vec<Viewer>,
     chosen: Option<Sound>,
     sound: Entity<SoundPanel>,
     /// The button to talk is held.
@@ -132,6 +138,9 @@ impl RoomView {
             meters: HashMap::new(),
             volumes: HashMap::new(),
             knob: None,
+            picker: None,
+            manner: Manner::default(),
+            viewers: vec![],
             chosen: None,
             sound,
             talks: false,
@@ -197,6 +206,13 @@ impl RoomView {
             Update::Voice(voice) => self.seat(voice.clone(), cx),
             Update::Loud(voices) => self.listen(voices, cx),
             Update::Volumes(volumes) => self.volumes.clone_from(volumes),
+            Update::Viewers(viewers) => self.viewers.clone_from(viewers),
+            Update::Screens(found) => {
+                if let Some(picker) = &self.picker {
+                    picker.update(cx, |picker, cx| picker.hear(found.clone(), cx));
+                }
+                return;
+            }
             Update::Failed { draft: None, .. } => self.entering = None,
             _ => return,
         }

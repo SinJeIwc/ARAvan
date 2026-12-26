@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -11,12 +12,12 @@ use gpui_kit::{
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
-use crate::link::Seat;
+use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
 use crate::motion::{Motion, sprung};
 use crate::scene::rug;
-use crate::words::{self, room as say};
+use crate::words::{self, room as say, screen};
 
 const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
 const LEAVE: SpringConfig = SpringConfig::new(240., 26., 1.);
@@ -125,6 +126,7 @@ impl RoomView {
             .flex_none()
             .gap(dp(6.))
             .children(hold)
+            .children(self.screen(cx).map(small))
             .child(small(self.door(false, cx)))
             .children(self.cross(cx).map(small));
         let inside = h_flex()
@@ -248,11 +250,12 @@ impl RoomView {
             let hold = self.hold(true, cx);
             div().flex().h(dp(BUTTON)).child(hold)
         });
-        v_flex()
-            .flex_none()
-            .gap(dp(BETWEEN))
-            .children(hold)
-            .child(self.door(true, cx).h(dp(BUTTON)).flex_1())
+        v_flex().flex_none().gap(dp(BETWEEN)).children(hold).child(
+            h_flex()
+                .gap(dp(BETWEEN))
+                .child(self.door(true, cx).h(dp(BUTTON)).flex_1())
+                .children(self.screen(cx).map(|screen| screen.size(dp(BUTTON)))),
+        )
     }
 
     /// The way in or the way out.
@@ -269,19 +272,8 @@ impl RoomView {
             true => (air.danger, air.on_danger),
             false => (air.accent, air.on_accent),
         };
-        let paint = ButtonCustomVariant::new(cx)
-            .color(back)
-            .foreground(ink)
-            .hover_foreground(ink)
-            .hover(back.opacity(0.88))
-            .active(back.opacity(0.76));
-        Button::new(id)
-            .active(gives_way)
-            .custom(paint)
-            // The kit would only tint it.
-            .bg(back)
+        solid(id, (back, ink), cx)
             .accessibility_label(label)
-            .rounded(cx.theme().radius + px(2.))
             .child(
                 h_flex()
                     .gap(dp(9.))
@@ -297,6 +289,35 @@ impl RoomView {
                     _ => {}
                 }),
             )
+    }
+
+    /// Shows the own screen, or stops showing it.
+    fn screen(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let own = self.voice.as_ref()?.own()?;
+        if Some(own.room) != self.open {
+            return None;
+        }
+        let air = look::air(cx);
+        let (icon, label, back, ink) = match own.shows.is_some() {
+            true => (
+                IconName::ScreenShareOff,
+                screen::STOP,
+                air.accent,
+                air.on_accent,
+            ),
+            false => (IconName::ScreenShare, screen::SHOW, air.hover, air.text),
+        };
+        let shows = own.shows.is_some();
+        let button = solid("screen", (back, ink), cx)
+            .child(Icon::from(icon).size(dp(18.)))
+            .accessibility_label(label)
+            .tooltip(label);
+        Some(
+            button.on_click(cx.listener(move |this, _, window, cx| match shows {
+                true => this.send(Command::StopScreen),
+                false => this.choose_a_screen(window, cx),
+            })),
+        )
     }
 
     // ---------- tiles ----------
@@ -330,6 +351,7 @@ impl RoomView {
             .child(div().min_w_0().truncate().child(self.name_of(seat.user)))
             .children(silence(seat));
         let volume = (seat.user != self.me).then(|| self.volume(seat, cx));
+        let film = self.film(seat, shape, cx);
         let inside = match shape {
             Shape::Row => h_flex()
                 .size_full()
@@ -337,6 +359,7 @@ impl RoomView {
                 .gap(dp(10.))
                 .child(face(28.))
                 .child(name.flex_1())
+                .children(film)
                 .children(volume),
             Shape::Tall | Shape::Strip => {
                 let (points, left, bottom) = match shape {
@@ -356,7 +379,9 @@ impl RoomView {
                     .bottom(dp(bottom));
                 let volume =
                     volume.map(|volume| div().absolute().top(dp(6.)).right(dp(6.)).child(volume));
-                div().size_full().child(middle).child(name).children(volume)
+                let film = film.map(|film| div().absolute().top(dp(8.)).left(dp(8.)).child(film));
+                let all = div().size_full().child(middle).child(name);
+                all.children(film).children(volume)
             }
         };
         let ring = (loudness > 0.01).then(|| {
@@ -398,6 +423,40 @@ impl RoomView {
         grown(place, size).child(drawn).into_any_element()
     }
 
+    /// About the screen of this friend, or about those who watch the own one.
+    fn film(&self, seat: &Seat, shape: Shape, cx: &mut Context<Self>) -> Option<AnyElement> {
+        seat.shows?;
+        let voice = self.voice.as_ref()?;
+        (seat.device == voice.device).then(|| self.audience(shape, cx))
+    }
+
+    fn audience(&self, shape: Shape, cx: &Context<Self>) -> AnyElement {
+        let count = self.viewers.len();
+        let label = match count {
+            0 => screen::NOT_WATCHED.into(),
+            _ => screen::watched(count),
+        };
+        let viewers = self.viewers.iter();
+        let viewers = viewers.map(|it| screen::viewer(&self.name_of(it.user), it.picture));
+        let about = SharedString::from(viewers.collect::<Vec<_>>().join("\n"));
+        let words = match (shape, count) {
+            (Shape::Tall, 0) => screen::NOBODY.into(),
+            (Shape::Tall, _) => label.clone(),
+            _ => count.to_string(),
+        };
+        pill(cx)
+            .id("viewers")
+            .test_support()
+            .aria_label(label)
+            .aria_description(about.clone())
+            .child(Icon::from(IconName::Eye).size(dp(15.)))
+            .child(words)
+            .when(count > 0, |pill| {
+                pill.tooltip(move |window, cx| Tooltip::new(about.clone()).build(window, cx))
+            })
+            .into_any_element()
+    }
+
     fn label(&self, seat: &Seat) -> String {
         let name = self.name_of(seat.user);
         match (seat.deaf, seat.muted) {
@@ -406,6 +465,22 @@ impl RoomView {
             _ => name.into(),
         }
     }
+}
+
+/// A button of this colour, as the landscape would shine through one of the
+/// kit.
+fn solid(id: &'static str, (back, ink): (Hsla, Hsla), cx: &App) -> Button {
+    let paint = ButtonCustomVariant::new(cx)
+        .color(back)
+        .foreground(ink)
+        .hover_foreground(ink)
+        .hover(back.opacity(back.a * 0.88))
+        .active(back.opacity(back.a * 0.76));
+    Button::new(id)
+        .active(gives_way)
+        .custom(paint)
+        .bg(back)
+        .rounded(cx.theme().radius + px(2.))
 }
 
 /// Takes such a part of the free room.
@@ -441,6 +516,21 @@ fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool) -> Di
             place.child(halo(30., 0.1)).child(halo(15., 0.2))
         })
         .child(circle(0.045 * points * voice).child(face))
+}
+
+/// Lies on a tile. Its words are read on every rug.
+fn pill(cx: &App) -> Div {
+    let air = look::air(cx);
+    h_flex()
+        .flex_none()
+        .h(dp(28.))
+        .px(dp(10.))
+        .gap(dp(6.))
+        .rounded_full()
+        .bg(air.accent)
+        .text_color(air.on_accent)
+        .text_size(dp(13.))
+        .font_weight(FontWeight::SEMIBOLD)
 }
 
 /// Why nobody hears them.

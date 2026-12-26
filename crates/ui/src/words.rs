@@ -3,6 +3,8 @@
 use jiff::ZonedDateTime;
 use jiff::civil::Date;
 
+use crate::link::Quality;
+
 pub const APP: &str = "ARAvan";
 
 pub mod welcome {
@@ -178,6 +180,47 @@ pub mod sound {
 }
 
 pub mod screen {
+    use super::Quality;
+
+    pub const SHOW: &str = "Показать экран";
+    pub const STOP: &str = "Больше не показывать экран";
+    pub const LOOKING: &str = "Смотрю, что можно показать…";
+    pub const SYSTEM_ASKS: &str = "Что показать, спросит сама система, когда нажмёшь на кнопку.";
+    pub const SHOW_IT: &str = "Показать друзьям";
+
+    pub const MANNER: &str = "Что важнее";
+    pub const SMOOTH: &str = "Плавно";
+    pub const SHARP: &str = "Чётко";
+    pub const SMOOTH_ABOUT: &str = "Для игр и видео. Если интернет не справляется, картинка станет \
+                                    мельче, но не будет дёргаться.";
+    pub const SHARP_ABOUT: &str = "Для текста и кода. Если интернет не справляется, кадров станет \
+                                   меньше, но буквы останутся чёткими.";
+    pub const SIZE: &str = "Размер картинки";
+    pub const SOUND: &str = "Со звуком компьютера";
+
+    pub const NOT_WATCHED: &str = "Экран пока никто не смотрит";
+    pub const NOBODY: &str = "Никто не смотрит";
+
+    pub fn lines(lines: u32) -> String {
+        match lines {
+            2160 => "4K".into(),
+            lines => format!("{lines}p"),
+        }
+    }
+
+    pub fn watched(by: usize) -> String {
+        format!("Тебя смотрят: {by}")
+    }
+
+    pub fn viewer(name: &str, picture: Option<Quality>) -> String {
+        match picture {
+            Some(Quality { width, height, fps }) => {
+                format!("{name}: {width} × {height}, {fps} кадров в секунду")
+            }
+            None => format!("{name}: сейчас увидит"),
+        }
+    }
+
     pub const NO_SOUND: &str = "Экран видно, а звук компьютера эта система не отдаёт.";
 }
 

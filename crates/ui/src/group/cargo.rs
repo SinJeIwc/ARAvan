@@ -462,6 +462,7 @@ mod tests {
                 name: "Наши".into(),
                 me: UserId([1; 32]),
                 channels: vec![channel],
+                rooms: vec![],
                 people: vec![],
             };
             let screen = cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));

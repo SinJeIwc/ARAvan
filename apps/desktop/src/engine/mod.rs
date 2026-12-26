@@ -1,6 +1,7 @@
 //! Owns the core and works without a window. A window may come and go: when it
 //! comes, it is told everything it has to show.
 
+mod booth;
 mod files;
 mod pages;
 mod porter;
@@ -15,8 +16,8 @@ use aravan_core::view::{self, Message as Said};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
 use aravan_ui::link::{
-    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Unread,
-    Update,
+    Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Room,
+    Unread, Update,
 };
 use aravan_ui::words;
 use aravan_words::{explain, trouble};
@@ -24,6 +25,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
+use self::booth::Booth;
 use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
@@ -101,6 +103,7 @@ impl Engine {
             avatars: HashMap::new(),
             people: vec![],
             cargo: Cargo::default(),
+            booth: Booth::default(),
         };
         let thread = std::thread::Builder::new()
             .name("engine".into())
@@ -165,6 +168,7 @@ struct Worker {
     /// Everybody in the group, to find their names in texts.
     people: Vec<view::Person>,
     cargo: Cargo,
+    booth: Booth,
 }
 
 enum Next {
@@ -219,6 +223,7 @@ impl Worker {
                     self.seen = None;
                     self.cargo = Cargo::default();
                     self.typing = vec![];
+                    self.booth.forget();
                     self.window = Some(window);
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
@@ -317,6 +322,9 @@ impl Worker {
                 self.tell_what_to_show();
                 self.tell_what_is_owed();
                 self.tell_who_types(&core).await;
+                if let Err(e) = self.tell_voice(&core).await {
+                    self.tell(Update::Trouble(explain(&e)));
+                }
             }
             State::Outside(trouble) => self.tell(Update::Outside {
                 trouble: trouble.clone(),
@@ -397,15 +405,23 @@ impl Worker {
                 avatar,
             });
         }
-        let channels = core.channels().await?.into_iter().map(|channel| Channel {
-            id: channel.id,
-            name: channel.name,
-            muted: channel.muted,
-        });
+        let (mut channels, mut rooms) = (vec![], vec![]);
+        for channel in core.channels().await? {
+            let (id, name) = (channel.id, channel.name);
+            match channel.kind {
+                ChannelKind::Text => channels.push(Channel {
+                    id,
+                    name,
+                    muted: channel.muted,
+                }),
+                ChannelKind::Voice => rooms.push(Room { id, name }),
+            }
+        }
         Ok(Group {
             name: core.group_name().await?,
             me: core.user(),
-            channels: channels.collect(),
+            channels,
+            rooms,
             people,
         })
     }
@@ -538,6 +554,19 @@ impl Worker {
                 self.tell_group().await;
                 self.tell(Update::Show(channel));
             }
+            Command::AddRoom(name) => {
+                core.add_channel(&name, ChannelKind::Voice).await?;
+                self.tell_group().await;
+            }
+            Command::Enter(room) => {
+                core.join_room(room).await?;
+                self.tell_voice(&core).await?;
+            }
+            Command::Leave => {
+                core.leave_room().await;
+                self.tell_voice(&core).await?;
+            }
+            Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Ask(question) => {
                 let answer = match question {
@@ -636,6 +665,9 @@ impl Worker {
         // Whoever has just written is not writing any more.
         if presence || people || everything {
             self.tell_who_types(&core).await;
+            if let Err(e) = self.tell_voice(&core).await {
+                self.tell(Update::Trouble(explain(&e)));
+            }
         }
         // After the messages, or the window would not know what they are.
         let mut told = self.files_moved(&core, files).await;

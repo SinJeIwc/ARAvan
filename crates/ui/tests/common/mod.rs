@@ -265,6 +265,7 @@ pub fn group() -> Group {
         name: "Наши".into(),
         me: user(ME),
         channels: vec![channel(1, "общий"), channel(2, "игры")],
+        rooms: vec![],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
     }
 }

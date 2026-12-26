@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, OrderKey, UserId};
+use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, OrderKey, UserId};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::look::Taste;
@@ -103,6 +103,16 @@ pub enum Command {
         muted: bool,
     },
     AddChannel(String),
+    AddRoom(String),
+    /// Sit down in this voice room, and leave the one before it.
+    Enter(ChannelId),
+    Leave,
+    /// Who hears whom, in the room and in the next one. Whoever is deaf is not
+    /// heard either.
+    Hush {
+        muted: bool,
+        deaf: bool,
+    },
     /// A picture made by [`crate::look::face::prepare`], or nothing.
     Avatar(Option<Vec<u8>>),
     /// Answered with [`Update::Secret`].
@@ -180,6 +190,7 @@ pub enum Update {
         /// Not the continuation of what was found before.
         first: bool,
     },
+    Voice(Voice),
     /// Who is writing and where, without the person themselves.
     Typing(Vec<(ChannelId, UserId)>),
     Message {
@@ -246,6 +257,7 @@ pub struct Group {
     pub name: String,
     pub me: UserId,
     pub channels: Vec<Channel>,
+    pub rooms: Vec<Room>,
     pub people: Vec<Person>,
 }
 
@@ -254,6 +266,47 @@ pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub muted: bool,
+}
+
+/// Where friends talk.
+#[derive(Clone, PartialEq)]
+pub struct Room {
+    pub id: ChannelId,
+    pub name: String,
+}
+
+/// Who is in the voice rooms.
+#[derive(Clone, PartialEq)]
+pub struct Voice {
+    /// This computer.
+    pub device: DeviceId,
+    pub muted: bool,
+    pub deaf: bool,
+    pub seats: Vec<Seat>,
+}
+
+impl Voice {
+    /// The person may sit in another room with another computer.
+    pub fn own(&self) -> Option<&Seat> {
+        self.seats.iter().find(|seat| seat.device == self.device)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Seat {
+    pub room: ChannelId,
+    pub user: UserId,
+    pub device: DeviceId,
+    pub muted: bool,
+    pub deaf: bool,
+    /// Their screen can be watched.
+    pub shows: Option<Shows>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Shows {
+    /// Together with what their computer plays.
+    pub sound: bool,
 }
 
 #[derive(Clone, PartialEq)]

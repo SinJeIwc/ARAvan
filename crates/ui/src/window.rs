@@ -389,6 +389,7 @@ mod tests {
             name: "Наши".into(),
             me: UserId([1; 32]),
             channels: (1..=channels).map(channel).collect(),
+            rooms: vec![],
             people,
         }
     }

@@ -350,6 +350,7 @@ fn group() -> Group {
                 muted: n == 2,
             })
             .collect(),
+        rooms: vec![],
         people: (1..)
             .zip(PEOPLE)
             .map(|(n, (name, online))| Person {

@@ -15,6 +15,7 @@ use super::*;
 
 mod files;
 mod talk;
+mod voice;
 
 /// Only for what never comes: a busy computer with a slow disk may need many
 /// seconds to write down a few hundred messages.

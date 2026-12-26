@@ -35,17 +35,19 @@ const PEOPLE: [(&str, bool); 8] = [
     ("Мира", true),
     ("Лёша", false),
 ];
-/// How they want to be seen: a frame, two colours, whether the name shines, an
-/// entrance and a few words.
-const LOOKS: [(u16, [u32; 2], bool, u16, &str); 8] = [
-    (2, [0xff7aa8, 0xffb36b], true, 2, "слушает музыку"),
-    (7, [0x6f9bff, 0x8fe0ff], false, 3, ""),
-    (1, [0xff9a4c, 0xffd36b], true, 5, "в пути"),
-    (3, [0x46c7b2, 0xb5efc9], false, 1, "спит"),
-    (4, [0xb79cff, 0xff9ad5], true, 1, ""),
-    (0, [0x3fcf9f, 0xffe06b], false, 5, "молчит"),
-    (6, [0xff9fb8, 0xffe3a0], false, 4, ""),
-    (5, [0x5fd6ea, 0xa7b8ff], false, 4, ""),
+/// A frame, two colours, whether the name shines, an entrance and a few words.
+type Dress = (u16, [u32; 2], bool, u16, &'static str);
+
+/// How they want to be seen. One of them has never chosen anything.
+const LOOKS: [Option<Dress>; 8] = [
+    Some((2, [0xff7aa8, 0xffb36b], true, 2, "слушает музыку")),
+    Some((7, [0x6f9bff, 0x8fe0ff], false, 3, "")),
+    Some((1, [0xff9a4c, 0xffd36b], true, 5, "в пути")),
+    Some((3, [0x46c7b2, 0xb5efc9], false, 1, "спит")),
+    Some((4, [0xb79cff, 0xff9ad5], true, 1, "")),
+    None,
+    Some((6, [0xff9fb8, 0xffe3a0], false, 4, "")),
+    Some((5, [0x5fd6ea, 0xa7b8ff], false, 4, "")),
 ];
 /// Not anybody's key, only words of the usual length.
 const WORDS: &str = "camel desert ocean ladder velvet bamboo window castle honey pepper \
@@ -375,14 +377,13 @@ fn group() -> Group {
                 suspended: false,
                 online,
                 avatar: None,
-                look: Some(look_of(n)),
+                look: LOOKS[usize::from(n) - 1].map(dressed),
             })
             .collect(),
     }
 }
 
-fn look_of(n: u8) -> Look {
-    let (frame, colours, shines, entrance, status) = LOOKS[usize::from(n) - 1];
+fn dressed((frame, colours, shines, entrance, status): Dress) -> Look {
     Look {
         frame,
         colours: colours.map(|colour| {

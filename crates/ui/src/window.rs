@@ -231,6 +231,10 @@ impl AppWindow {
 
     /// It is painted together with the landscape, over everything else.
     fn finery(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let finery = self.faces.read(cx).finery();
+        if finery.plays().is_playing(cx) {
+            window.request_animation_frame();
+        }
         let mut layers = match &self.screen {
             Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(),
             _ => vec![],
@@ -240,7 +244,7 @@ impl AppWindow {
         }
         let landscape = self.landscape.read(cx);
         let time = landscape.time() * f64::from(landscape.motion(cx).pace());
-        self.faces.read(cx).finery().over(layers, time)
+        finery.over(layers, time)
     }
 
     /// Everybody gets their place in the window.

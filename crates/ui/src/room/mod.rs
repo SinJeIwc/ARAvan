@@ -27,7 +27,7 @@ pub use self::sound::{Event as SoundEvent, SoundPanel};
 pub use self::stage::{Event as StageEvent, Size, Stage};
 use self::volume::Knob;
 use crate::faces::Faces;
-use crate::guise::Layer;
+use crate::guise::{Arena, Layer};
 use crate::link::{Command, Group, Room, Seat, Sound, Update, Viewer, Voice};
 use crate::look;
 use crate::motion::{Moments, Motion};
@@ -311,13 +311,14 @@ impl RoomView {
     /// Whoever was here keeps their place, and the new ones come after them.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let mut seats = self.seats_in(self.open);
+        let mut came = vec![];
         for tile in &mut self.tiles {
             let device = tile.seat.device;
             match seats.iter().position(|seat| seat.device == device) {
                 Some(at) => {
                     let seat = seats.remove(at);
                     if std::mem::take(&mut tile.gone) {
-                        self.moments.begin(Moment::Came(device), cx);
+                        came.push((seat.user, device));
                     }
                     tile.seat = seat;
                 }
@@ -329,8 +330,14 @@ impl RoomView {
             }
         }
         for seat in seats {
-            self.moments.begin(Moment::Came(seat.device), cx);
+            came.push((seat.user, seat.device));
             self.tiles.push(Tile { seat, gone: false });
+        }
+        let faces = self.faces.read(cx);
+        for (user, device) in came {
+            self.moments.begin(Moment::Came(device), cx);
+            let (guise, arena) = (faces.guise(user), Arena::Tile(device));
+            faces.finery().plays().greet(user, arena, &guise, cx);
         }
         self.forget_the_gone(cx);
     }

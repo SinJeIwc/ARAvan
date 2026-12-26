@@ -4,7 +4,7 @@
 //! a second. The screens only leave marks here: where a face is and what is
 //! around it.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::rc::Rc;
 
 use gpui_kit::prelude::*;
@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 
 use super::name::{self, Shades};
-use super::{Frame, Guise, frames};
+use super::{Arena, Frame, Guise, Plays, frames};
 use crate::look::Ground;
 use crate::scene::Easel;
 
@@ -32,6 +32,7 @@ const LAYERS: usize = 3;
 pub struct Finery {
     marks: Rc<RefCell<[Vec<Mark>; LAYERS]>>,
     rests: Rc<[Cell<bool>; LAYERS]>,
+    plays: Rc<RefCell<Plays>>,
     #[cfg(test)]
     pub(crate) painted: Rc<Cell<usize>>,
 }
@@ -65,6 +66,22 @@ impl Finery {
     pub fn begin(&self, layer: Layer, lives: bool) {
         self.marks.borrow_mut()[layer as usize].clear();
         self.rests[layer as usize].set(!lives);
+        self.plays.borrow_mut().begin(layer);
+    }
+
+    pub fn plays(&self) -> RefMut<'_, Plays> {
+        self.plays.borrow_mut()
+    }
+
+    /// To be in the place where somebody may be greeted.
+    pub fn arena(&self, layer: Layer, arena: Arena, round: Pixels) -> impl IntoElement + use<> {
+        let finery = self.clone();
+        let remember = move |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+            if bounds.intersects(&window.content_mask().bounds) {
+                finery.plays().place(layer, arena, bounds, round);
+            }
+        };
+        canvas(|_, _, _| (), remember).absolute().inset_0()
     }
 
     fn mark(&self, layer: Layer, mark: Mark) {
@@ -177,6 +194,7 @@ impl Finery {
                 let mask = Some(ContentMask { bounds: mark.seen });
                 window.with_content_mask(mask, |window| mark.paint(time, window, cx));
             }
+            finery.plays().paint(&layers, window, cx);
         };
         canvas(|_, _, _| (), paint).absolute().inset_0()
     }
@@ -266,6 +284,7 @@ mod tests {
     use gpui_kit::{Context, Render, TestAppContext, rgb};
 
     use super::*;
+    use crate::guise::{Entrance, entrance};
 
     fn bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(width), px(height)))
@@ -313,12 +332,25 @@ mod tests {
             });
             let faces: Vec<_> = faces.collect();
             let over = finery.over(vec![Layer::Group], self.time);
+            let plays = canvas(
+                |_, _, _| (),
+                |bounds, (), window, _| {
+                    let colours = [rgb(0x6f9bff).into(), rgb(0x8fe0ff).into()];
+                    for entrance in Entrance::ALL {
+                        for time in [0., 0.1, 0.5, 1., 2., 5.] {
+                            let place = (bounds, px(14.));
+                            entrance::paint(entrance, colours, 5, time, place, window);
+                        }
+                    }
+                },
+            );
             div()
                 .flex()
                 .flex_wrap()
                 .size_full()
                 .children(faces)
                 .child(over)
+                .child(plays.absolute().size(px(200.)))
         }
     }
 

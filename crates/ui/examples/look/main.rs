@@ -4,7 +4,8 @@
 //! sees it, with `--words` there are 24 words to write down, and with
 //! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window, and
-//! with `--long` the first channel has a long history.
+//! with `--long` the first channel has a long history. With `--come 7` the
+//! friend with that number enters the first room three seconds later.
 
 mod voice;
 
@@ -723,7 +724,9 @@ fn main() {
         let _ = updates.send(Update::Picture(picture.into()));
     }
     std::thread::spawn(move || {
-        let hall = Arc::new(Mutex::new(voice::Hall::new(updates.clone())));
+        let late = after("--come").and_then(|who| who.parse().ok());
+        let hall = voice::Hall::new(updates.clone(), late);
+        let hall = Arc::new(Mutex::new(hall));
         let history = Arc::new(Mutex::new(History::new(updates)));
         let talk = hall.clone();
         std::thread::spawn(move || {

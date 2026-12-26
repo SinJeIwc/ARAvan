@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
-use crate::guise::Layer;
+use crate::guise::{Arena, Layer};
 use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
@@ -22,6 +22,8 @@ use crate::words::{self, room as say, screen};
 
 const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
 const LEAVE: SpringConfig = SpringConfig::new(240., 26., 1.);
+/// The face jumps out of nowhere, and more than once.
+const POP: SpringConfig = SpringConfig::new(260., 12., 1.);
 /// Does not swing: it would open a gap at the edge of the window.
 const OPEN: SpringConfig = SpringConfig::new(300., 35., 1.);
 
@@ -385,11 +387,16 @@ impl RoomView {
         let light = look::air(cx).text;
         let finery = faces.finery().clone();
         let seen = (2. * size).min(1.);
+        // It jumps out when its owner comes.
+        let since = self.moments.since(&Moment::Came(seat.device), cx);
+        let there = since.map_or(1., |s| 0.2 + 0.8 * sprung(POP, s));
         let face = |points: f32| {
             let face = face_of(picture.clone(), points);
             let frame = (guise.frame, guise.colours);
             let face = finery.framed(face, frame, Layer::Room, seen).size_full();
-            speaking(face, points, loudness, lively, light)
+            let face = speaking(face, points * there, loudness, lively, light);
+            let place = h_flex().flex_none().size(dp(points)).justify_center();
+            place.child(face)
         };
         let name = h_flex()
             .min_w_0()
@@ -468,6 +475,7 @@ impl RoomView {
             .bg(wall)
             .text_color(look::air(cx).text)
             .child(ground(floor, round))
+            .child(finery.arena(Layer::Room, Arena::Tile(seat.device), round))
             .child(inside)
             .children(ring);
         let place = div().flex_none().opacity(seen);

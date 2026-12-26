@@ -150,9 +150,16 @@ impl<'a> Easel<'a> {
     }
 
     pub fn bar(&mut self, x: f32, y: f32, width: f32, height: f32, colour: Hsla) {
-        let place = Bounds::from_corners(self.at(x, y), self.at(x + width, y + height));
+        self.slab([x, y], [width, height], 0., colour);
+    }
+
+    /// A bar with round corners.
+    pub fn slab(&mut self, [x, y]: [f32; 2], [w, h]: [f32; 2], round: f32, colour: Hsla) {
+        let place = Bounds::from_corners(self.at(x, y), self.at(x + w, y + h));
+        let round = Corners::all(px(round * self.height));
         let colour = colour.opacity(self.opacity);
-        self.window.paint_quad(fill(place, colour));
+        self.window
+            .paint_quad(fill(place, colour).corner_radii(round));
     }
 
     /// Patches that touch do not overlap, or the seam would be seen through

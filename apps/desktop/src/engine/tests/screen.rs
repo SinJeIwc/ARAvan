@@ -1,0 +1,254 @@
+//! Showing a screen and watching one.
+
+use aravan_core::screen::Plan;
+use aravan_ui::link::{Exhibit, Film, Viewer};
+
+use super::board::{Board, number_in};
+use super::voice::{eventually, room, seat_of, sees};
+use super::*;
+
+const SIZE: (u32, u32) = (640, 360);
+
+struct Hall {
+    program: Program,
+    link: Link,
+    borya: Core,
+    board: Board,
+    _home: Home,
+}
+
+/// Both sit in a room, and there is a board to show.
+async fn hall() -> Hall {
+    let (home, board) = (Home::new(), Board::new(SIZE.0, SIZE.1));
+    let gear = Gear {
+        screens: Screens::over(Arc::new(board.clone())),
+        ..Gear::default()
+    };
+    let (program, mut link, borya, _) = friends_with(&home, gear).await;
+    let room = room(&mut link, &borya).await;
+    order(&link, Command::Enter(room));
+    borya.join_room(room).await.unwrap();
+    sees(&mut link, |voice| {
+        voice.own().is_some() && seat_of(voice, &borya).is_some()
+    })
+    .await;
+    Hall {
+        program,
+        link,
+        borya,
+        board,
+        _home: home,
+    }
+}
+
+impl Hall {
+    fn show(&self, which: Option<usize>) {
+        let command = Command::ShowScreen {
+            which,
+            sharp: false,
+            lines: 1440,
+            sound: false,
+        };
+        order(&self.link, command);
+    }
+
+    async fn screens(&mut self) -> Vec<Exhibit> {
+        order(&self.link, Command::Screens);
+        hear(&mut self.link, |update| match update {
+            Update::Screens(screens) => Some(screens),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Whether Borya sees that Anya shows her screen.
+    async fn is_shown(&self) -> bool {
+        let seated = self.borya.rooms().await.unwrap();
+        let mut others = seated.iter().filter(|seat| seat.user != self.borya.user());
+        others.any(|seat| seat.screen.is_some())
+    }
+
+    async fn viewers(&mut self) -> Vec<Viewer> {
+        hear(&mut self.link, |update| match update {
+            Update::Viewers(viewers) => Some(viewers),
+            _ => None,
+        })
+        .await
+    }
+
+    /// Borya shows the board, and Anya watches it.
+    async fn film(&mut self) -> Film {
+        let board = self.borya.screens().await.unwrap().remove(0);
+        let shown = self.borya.show_screen(&board, Plan::default(), false);
+        shown.await.unwrap();
+        let of = self.borya.node().device();
+        sees(&mut self.link, |voice| {
+            seat_of(voice, &self.borya).is_some_and(|seat| seat.shows.is_some())
+        })
+        .await;
+        order(&self.link, Command::Watch(Some(of)));
+        let film = film(&mut self.link).await;
+        assert!(film.of == of);
+        film
+    }
+}
+
+async fn film(link: &mut Link) -> Film {
+    hear(link, |update| match update {
+        Update::Film(film) => Some(film),
+        _ => None,
+    })
+    .await
+}
+
+async fn failure(link: &mut Link) -> String {
+    hear(link, |update| match update {
+        Update::Failed { text, .. } => Some(text),
+        _ => None,
+    })
+    .await
+}
+
+/// The number on the picture that waits for the window.
+fn number(film: &mut Film) -> Option<u32> {
+    let picture = film.pictures.borrow_and_update().clone()?;
+    let size = picture.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    assert_eq!((width, height), SIZE);
+    number_in(width, height, picture.as_bytes(0).unwrap().to_vec())
+}
+
+async fn is_over(film: &mut Film) {
+    let over = async { while film.pictures.changed().await.is_ok() {} };
+    timeout(PATIENCE, over).await.expect("the film goes on");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_is_shown_and_stopped() {
+    let mut hall = hall().await;
+    let screens = hall.screens().await;
+    assert!(screens.len() == 1 && screens[0].pixels == SIZE);
+    hall.show(Some(0));
+    eventually("the screen", async || hall.is_shown().await).await;
+    let own = sees(&mut hall.link, |voice| {
+        voice.own().is_some_and(|own| own.shows.is_some())
+    });
+    assert!(!own.await.own().unwrap().shows.unwrap().sound);
+    order(&hall.link, Command::StopScreen);
+    eventually("no screen", async || !hall.is_shown().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sound_that_the_system_keeps_is_missed() {
+    let mut hall = hall().await;
+    hall.screens().await;
+    let command = Command::ShowScreen {
+        which: Some(0),
+        sharp: true,
+        lines: 720,
+        sound: true,
+    };
+    order(&hall.link, command);
+    let trouble = hear(&mut hall.link, |update| match update {
+        Update::Trouble(text) => Some(text),
+        _ => None,
+    });
+    assert!(trouble.await.contains("звук"));
+    eventually("the screen", async || hall.is_shown().await).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn viewers_are_told() {
+    let mut hall = hall().await;
+    hall.screens().await;
+    hall.show(Some(0));
+    eventually("the screen", async || hall.is_shown().await).await;
+    let mut seats = hall.borya.rooms().await.unwrap().into_iter();
+    let shown = seats.find(|seat| seat.screen.is_some()).unwrap().device;
+    let mut watching = hall.borya.watch(shown).await.unwrap();
+    let viewers = hall.viewers().await;
+    assert!(viewers.len() == 1 && viewers[0].user == hall.borya.user());
+    hall.board.draw(1);
+    watching.picture().await.unwrap();
+    // Nobody tells the program about this, it has to look.
+    while hall.viewers().await[0].picture.is_none() {}
+    drop(watching);
+    while !hall.viewers().await.is_empty() {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strange_number_shows_nothing() {
+    let mut hall = hall().await;
+    // There has been no list yet.
+    hall.show(Some(0));
+    failure(&mut hall.link).await;
+    hall.screens().await;
+    hall.show(Some(7));
+    failure(&mut hall.link).await;
+    assert!(!hall.is_shown().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn screen_of_a_friend_comes_to_the_window() {
+    let mut hall = hall().await;
+    let mut film = hall.film().await;
+    hall.board.draw(5);
+    let seen = async {
+        while number(&mut film) != Some(5) {
+            film.pictures.changed().await.unwrap();
+        }
+    };
+    timeout(PATIENCE, seen).await.expect("no picture");
+}
+
+/// The window may be busy or hidden while the pictures go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_last_picture_waits() {
+    let mut hall = hall().await;
+    let mut film = hall.film().await;
+    timeout(PATIENCE, film.pictures.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    for n in 1..=20 {
+        hall.board.draw(n);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    eventually("the last one", async || number(&mut film) == Some(20)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn film_ends_with_the_show() {
+    let mut hall = hall().await;
+    let mut film = hall.film().await;
+    hall.borya.stop_screen().await;
+    is_over(&mut film).await;
+    // The person has closed it themselves.
+    let mut film = hall.film().await;
+    order(&hall.link, Command::Watch(None));
+    is_over(&mut film).await;
+    eventually("no viewers", async || {
+        hall.borya.viewers().await.unwrap().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn closed_window_stops_watching() {
+    let mut hall = hall().await;
+    let _film = hall.film().await;
+    let count = async |hall: &Hall| hall.borya.viewers().await.unwrap().len();
+    eventually("a viewer", async || count(&hall).await == 1).await;
+    hall.link = hall.program.engine.attach();
+    eventually("nobody", async || count(&hall).await == 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watching_nobody_is_not_a_disaster() {
+    let mut hall = hall().await;
+    let nobody = hall.borya.node().device();
+    order(&hall.link, Command::Watch(Some(nobody)));
+    let mut film = film(&mut hall.link).await;
+    failure(&mut hall.link).await;
+    is_over(&mut film).await;
+}

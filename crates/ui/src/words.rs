@@ -110,6 +110,10 @@ pub mod sound {
                                     программы она будет работать.";
 }
 
+pub mod screen {
+    pub const NO_SOUND: &str = "Экран видно, а звук компьютера эта система не отдаёт.";
+}
+
 pub mod search {
     pub const TITLE: &str = "Поиск";
     pub const FIND: &str = match cfg!(target_os = "macos") {

@@ -1,0 +1,262 @@
+//! Showing the screen and watching that of a friend.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use aravan_core::screen::{Look, Painted, Picture, Plan, ScreenError, Source, Watching};
+use aravan_core::{Core, CoreError};
+use aravan_protocol::DeviceId;
+use aravan_ui::link::{Exhibit, Film, Quality, Update, Viewer};
+use aravan_ui::words;
+use aravan_words::explain;
+use gpui_kit::RenderImage;
+use tokio::sync::watch;
+use tokio::task::{JoinSet, spawn_blocking};
+use tokio::time::{Instant, sleep_until};
+
+use super::Worker;
+use super::porter::Asker;
+
+/// Nobody tells us when the quality for a viewer has changed.
+const LOOK_AT_VIEWERS: Duration = Duration::from_secs(1);
+
+pub struct Cinema {
+    /// What the person chooses from, as the window knows it.
+    found: Vec<Source>,
+    /// As the window knows them.
+    viewers: Vec<Viewer>,
+    looked: Instant,
+    search: JoinSet<Result<Vec<Source>, CoreError>>,
+    /// The system asks the person, who may think for minutes.
+    question: JoinSet<Result<Show, CoreError>>,
+    film: JoinSet<()>,
+    volume: watch::Sender<f32>,
+}
+
+/// What the person wants to show, and how.
+pub struct Show {
+    source: Source,
+    how: How,
+}
+
+#[derive(Clone, Copy)]
+pub struct How {
+    pub sharp: bool,
+    pub lines: u32,
+    pub sound: bool,
+}
+
+pub enum News {
+    Found(Result<Vec<Source>, CoreError>),
+    Chosen(Result<Show, CoreError>),
+    Viewers,
+}
+
+impl Default for Cinema {
+    fn default() -> Cinema {
+        Cinema {
+            found: vec![],
+            viewers: vec![],
+            looked: Instant::now(),
+            search: JoinSet::new(),
+            question: JoinSet::new(),
+            film: JoinSet::new(),
+            volume: watch::Sender::new(1.0),
+        }
+    }
+}
+
+impl Cinema {
+    /// There is nowhere to show a film any more, and a new window knows
+    /// nothing.
+    pub fn change_window(&mut self) {
+        self.film.abort_all();
+        self.found = vec![];
+        self.viewers = vec![];
+    }
+
+    /// Comes back when there is something to do, and maybe never.
+    pub async fn news(&mut self) -> News {
+        let is_watched = !self.viewers.is_empty();
+        tokio::select! {
+            Some(Ok(found)) = self.search.join_next() => News::Found(found),
+            Some(Ok(chosen)) = self.question.join_next() => News::Chosen(chosen),
+            () = sleep_until(self.looked + LOOK_AT_VIEWERS), if is_watched => News::Viewers,
+            else => std::future::pending().await,
+        }
+    }
+
+    /// Lets the core go.
+    pub async fn finish(&mut self) {
+        self.film.shutdown().await;
+        self.search.shutdown().await;
+        self.question.shutdown().await;
+    }
+}
+
+impl Worker {
+    pub fn look_for_screens(&mut self, core: Arc<Core>) {
+        self.cinema.search.abort_all();
+        let search = async move { core.screens().await };
+        self.cinema.search.spawn(search);
+    }
+
+    pub fn show_screen(
+        &mut self,
+        core: Arc<Core>,
+        which: Option<usize>,
+        how: How,
+    ) -> Result<(), CoreError> {
+        let Some(which) = which else {
+            let ask = async move {
+                let source = core.pick_screen().await?;
+                Ok(Show { source, how })
+            };
+            self.cinema.question.spawn(ask);
+            return Ok(());
+        };
+        let source = self.cinema.found.get(which).cloned();
+        let source = source.ok_or(ScreenError::Gone)?;
+        self.show(core, Show { source, how });
+        Ok(())
+    }
+
+    fn show(&mut self, core: Arc<Core>, show: Show) {
+        let asker = self.asker();
+        self.booth.later(async move {
+            let how = show.how;
+            let plan = Plan {
+                look: match how.sharp {
+                    true => Look::Sharp,
+                    false => Look::Smooth,
+                },
+                lines: how.lines,
+            };
+            let has_sound = core.show_screen(&show.source, plan, how.sound).await?;
+            if how.sound && !has_sound {
+                answer(&asker, Update::Trouble(words::screen::NO_SOUND.into()));
+            }
+            Ok(())
+        });
+    }
+
+    pub fn stop_screen(&mut self, core: Arc<Core>) {
+        self.booth.later(async move {
+            core.stop_screen().await;
+            Ok(())
+        });
+    }
+
+    pub async fn hear_from_the_cinema(&mut self, news: News) {
+        let Some(core) = self.core() else { return };
+        let told = match news {
+            News::Found(Ok(found)) => {
+                let screens = found.iter().map(exhibit).collect();
+                self.cinema.found = found;
+                self.tell(Update::Screens(screens));
+                Ok(())
+            }
+            News::Chosen(Ok(show)) => {
+                self.show(core, show);
+                Ok(())
+            }
+            News::Viewers => self.tell_viewers(&core).await,
+            News::Found(Err(e)) | News::Chosen(Err(e)) => Err(e),
+        };
+        if let Err(e) = told {
+            self.tell(Update::Trouble(explain(&e)));
+        }
+    }
+
+    pub async fn tell_viewers(&mut self, core: &Core) -> Result<(), CoreError> {
+        self.cinema.looked = Instant::now();
+        if self.window.is_none() {
+            return Ok(());
+        }
+        let viewers = core.viewers().await?.into_iter().map(|viewer| Viewer {
+            user: viewer.user,
+            picture: viewer.picture.as_ref().map(quality),
+        });
+        let viewers: Vec<_> = viewers.collect();
+        if viewers != self.cinema.viewers {
+            self.tell(Update::Viewers(viewers.clone()));
+            self.cinema.viewers = viewers;
+        }
+        Ok(())
+    }
+
+    pub fn watch(&mut self, core: Arc<Core>, whom: Option<DeviceId>) {
+        self.cinema.film.abort_all();
+        let Some(of) = whom else { return };
+        self.cinema.volume.send_replace(1.0);
+        let volume = self.cinema.volume.subscribe();
+        let (screen, pictures) = watch::channel(None);
+        self.tell(Update::Film(Film { of, pictures }));
+        let asker = self.asker();
+        self.cinema.film.spawn(async move {
+            match core.watch(of).await {
+                Ok(watching) => {
+                    // The program may be closed before the film is over.
+                    drop(core);
+                    play(watching, screen, volume).await;
+                }
+                Err(e) => answer(
+                    &asker,
+                    Update::Failed {
+                        draft: None,
+                        text: explain(&e),
+                    },
+                ),
+            }
+        });
+    }
+
+    pub fn set_film_volume(&self, volume: f32) {
+        self.cinema.volume.send_replace(volume);
+    }
+}
+
+type Projector = watch::Sender<Option<Arc<RenderImage>>>;
+
+async fn play(mut watching: Watching, screen: Projector, mut volume: watch::Receiver<f32>) {
+    loop {
+        tokio::select! {
+            picture = watching.picture() => {
+                let Some(picture) = picture else { return };
+                // Takes a few milliseconds, and the messages must not wait.
+                let Ok(drawn) = spawn_blocking(move || draw(&picture)).await else { return };
+                screen.send_replace(drawn);
+            }
+            Ok(()) = volume.changed() => watching.set_volume(*volume.borrow_and_update()),
+            // The window is closed or watches something else.
+            () = screen.closed() => return,
+        }
+    }
+}
+
+fn draw(picture: &Picture) -> Option<Arc<RenderImage>> {
+    Film::picture(picture.width(), picture.height(), picture.to_bgra())
+}
+
+fn answer(asker: &Asker, update: Update) {
+    if let Some(asker) = asker {
+        let _ = asker.send(update);
+    }
+}
+
+fn exhibit(source: &Source) -> Exhibit {
+    Exhibit {
+        is_window: source.is_window,
+        title: source.title.clone(),
+        app: source.app.clone(),
+        pixels: (source.width, source.height),
+    }
+}
+
+fn quality(painted: &Painted) -> Quality {
+    Quality {
+        width: painted.width,
+        height: painted.height,
+        fps: painted.fps,
+    }
+}

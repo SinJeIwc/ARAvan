@@ -7,7 +7,7 @@ use aravan_ui::link::{Seat, Sound, TalkKey, Voice};
 use super::*;
 use crate::fingers::{ESCAPE, name};
 
-async fn voice(link: &mut Link) -> Voice {
+pub async fn voice(link: &mut Link) -> Voice {
     hear(link, |update| match update {
         Update::Voice(voice) => Some(voice),
         _ => None,
@@ -16,7 +16,7 @@ async fn voice(link: &mut Link) -> Voice {
 }
 
 /// Waits until the rooms look like this.
-async fn sees(link: &mut Link, mut is: impl FnMut(&Voice) -> bool) -> Voice {
+pub async fn sees(link: &mut Link, mut is: impl FnMut(&Voice) -> bool) -> Voice {
     loop {
         let voice = voice(link).await;
         if is(&voice) {
@@ -25,13 +25,13 @@ async fn sees(link: &mut Link, mut is: impl FnMut(&Voice) -> bool) -> Voice {
     }
 }
 
-fn seat_of<'a>(voice: &'a Voice, friend: &Core) -> Option<&'a Seat> {
+pub fn seat_of<'a>(voice: &'a Voice, friend: &Core) -> Option<&'a Seat> {
     let mut seats = voice.seats.iter();
     seats.find(|seat| seat.user == friend.user())
 }
 
 /// Borya has made a voice room, and Anya knows about it.
-async fn room(link: &mut Link, borya: &Core) -> ChannelId {
+pub async fn room(link: &mut Link, borya: &Core) -> ChannelId {
     let room = borya.add_channel("болталка", ChannelKind::Voice);
     let room = room.await.unwrap();
     while !group(link).await.rooms.iter().any(|known| known.id == room) {}
@@ -39,7 +39,7 @@ async fn room(link: &mut Link, borya: &Core) -> ChannelId {
 }
 
 /// What a friend sees may come a little later.
-async fn eventually(what: &str, mut is: impl AsyncFnMut() -> bool) {
+pub async fn eventually(what: &str, mut is: impl AsyncFnMut() -> bool) {
     let wait = async {
         while !is().await {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -198,8 +198,12 @@ async fn hears(at: &Core, friend: UserId) -> bool {
 
 /// Everyone sits in a room, and Anya wants to hold a key to talk.
 async fn talk_by_key(home: &Home, hand: &Arc<Hand>) -> (Program, Link, Core, UserId) {
-    let sound = Arc::new(Talker);
-    let (program, mut link, borya, _) = friends_with(home, sound, hand.clone()).await;
+    let gear = Gear {
+        sound: Arc::new(Talker),
+        hand: hand.clone(),
+        ..Gear::default()
+    };
+    let (program, mut link, borya, _) = friends_with(home, gear).await;
     let room = room(&mut link, &borya).await;
     let me = borya.people().await.unwrap();
     let me = me.iter().find(|person| person.name == "Аня").unwrap().user;
@@ -309,7 +313,11 @@ async fn sound_settings_are_kept() {
 #[tokio::test(flavor = "multi_thread")]
 async fn devices_are_named_when_asked() {
     let home = Home::new();
-    let (_program, mut link, ..) = friends_with(&home, Arc::new(Talker), Arc::default()).await;
+    let gear = Gear {
+        sound: Arc::new(Talker),
+        ..Gear::default()
+    };
+    let (_program, mut link, ..) = friends_with(&home, gear).await;
     order(&link, Command::AskDevices);
     let devices = hear(&mut link, |update| match update {
         Update::Devices(devices) => Some(devices),

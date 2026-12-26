@@ -15,7 +15,11 @@ use crate::taste;
 
 use super::*;
 
+#[path = "../../../../crates/media/tests/common/board.rs"]
+#[allow(dead_code, reason = "we need only a part of it")]
+mod board;
 mod files;
+mod screen;
 mod talk;
 mod voice;
 
@@ -187,27 +191,41 @@ fn create(link: &Link) {
 
 /// Borya has a group and Anya's program has joined it.
 async fn two_friends(anya: &Home) -> (Program, Link, Core, ChannelId) {
-    friends_with(anya, Arc::new(NoSound), Arc::default()).await
+    friends_with(anya, Gear::default()).await
 }
 
-/// Both hear with this sound, and Anya has this hand.
-async fn friends_with(
-    anya: &Home,
+/// What the computers of both friends have.
+struct Gear {
     sound: Arc<dyn Sound>,
+    screens: Screens,
+    /// Only Anya has one.
     hand: Arc<Hand>,
-) -> (Program, Link, Core, ChannelId) {
+}
+
+impl Default for Gear {
+    fn default() -> Gear {
+        Gear {
+            sound: Arc::new(NoSound),
+            screens: Screens::none(),
+            hand: Arc::default(),
+        }
+    }
+}
+
+async fn friends_with(anya: &Home, gear: Gear) -> (Program, Link, Core, ChannelId) {
     let home = Home::new();
-    let with_sound = |config| Config {
-        sound: sound.clone(),
+    let with_gear = |config| Config {
+        sound: gear.sound.clone(),
+        screens: gear.screens.clone(),
         ..config
     };
-    let borya = Core::create(with_sound(home.config(&[])), "Наши", "Боря")
+    let borya = Core::create(with_gear(home.config(&[])), "Наши", "Боря")
         .await
         .unwrap();
     // The folder has to live as long as the test.
     std::mem::forget(home);
-    let config = with_sound(anya.config(&[&borya]));
-    let program = start_with(config, anya, hand);
+    let config = with_gear(anya.config(&[&borya]));
+    let program = start_with(config, anya, gear.hand);
     let mut link = program.engine.attach();
     let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
     order(&link, Command::Join { link: invite, name });

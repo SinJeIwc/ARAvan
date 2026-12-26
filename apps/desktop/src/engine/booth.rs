@@ -1,8 +1,9 @@
 //! Voice rooms: what the window has to know about them, and what opens the
 //! microphone.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ pub struct Booth {
     told: Option<Voice>,
     loud: Vec<(DeviceId, u8)>,
     looked: Instant,
+    /// Going in and out and the like, one after another.
+    works: VecDeque<Work>,
     fingers: Arc<dyn Fingers>,
     key: Option<u8>,
     folder: PathBuf,
@@ -46,8 +49,12 @@ pub struct Booth {
     search: JoinSet<()>,
 }
 
+/// Opening a device may take a second, and the messages must not wait for it.
+type Work = Pin<Box<dyn Future<Output = Result<(), CoreError>> + Send>>;
+
 pub enum Rumour {
     Loudness,
+    Worked(Result<(), CoreError>),
     /// `None` if the person has changed their mind.
     Key(Option<u8>),
 }
@@ -79,6 +86,7 @@ impl Booth {
             told: None,
             loud: vec![],
             looked: Instant::now(),
+            works: VecDeque::new(),
             fingers,
             key: read_key(folder),
             folder: folder.into(),
@@ -104,14 +112,20 @@ impl Booth {
         let told = self.told.as_ref();
         let is_in_a_room = told.is_some_and(|voice| voice.own().is_some());
         tokio::select! {
+            done = work(&mut self.works) => Rumour::Worked(done),
             Some(Ok(key)) = self.choice.join_next() => Rumour::Key(key),
             () = sleep_until(self.looked + LOOK_AT_LOUDNESS), if is_in_a_room => Rumour::Loudness,
-            else => std::future::pending().await,
         }
+    }
+
+    /// Does this after everything that was asked for before.
+    pub fn later(&mut self, work: impl Future<Output = Result<(), CoreError>> + Send + 'static) {
+        self.works.push_back(Box::pin(work));
     }
 
     /// Lets the core go.
     pub async fn finish(&mut self) {
+        self.works.clear();
         self.watch.shutdown().await;
         self.choice.shutdown().await;
         self.search.shutdown().await;
@@ -178,8 +192,21 @@ impl Booth {
     }
 }
 
+/// May be dropped halfway and called again.
+async fn work(works: &mut VecDeque<Work>) -> Result<(), CoreError> {
+    let Some(work) = works.front_mut() else {
+        return std::future::pending().await;
+    };
+    let done = work.await;
+    works.pop_front();
+    done
+}
+
 impl Worker {
     pub async fn tell_voice(&mut self, core: &Core) -> Result<(), CoreError> {
+        if self.window.is_none() {
+            return Ok(());
+        }
         let voice = Voice {
             device: core.node().device(),
             muted: self.booth.muted,
@@ -215,22 +242,21 @@ impl Worker {
         }
     }
 
-    pub async fn enter_the_room(
-        &mut self,
-        core: &Arc<Core>,
-        room: ChannelId,
-    ) -> Result<(), CoreError> {
-        core.join_room(room).await?;
-        let settings = core.voice_settings().await?;
-        self.booth.watch_the_key(core, settings.hold_to_talk).await;
-        self.tell_voice(core).await
+    pub fn enter_the_room(&mut self, core: Arc<Core>, room: ChannelId) {
+        self.booth.later(async move { core.join_room(room).await });
     }
 
-    pub async fn change_sound(&mut self, core: &Arc<Core>, sound: Sound) -> Result<(), CoreError> {
-        let by_key = sound.hold_to_talk;
-        core.set_voice_settings(settings(sound)).await?;
-        self.booth.watch_the_key(core, by_key).await;
-        self.tell_sound(core).await
+    pub fn leave_the_room(&mut self, core: Arc<Core>) {
+        self.booth.later(async move {
+            core.leave_room().await;
+            Ok(())
+        });
+    }
+
+    pub fn change_sound(&mut self, core: Arc<Core>, sound: Sound) {
+        let settings = settings(sound);
+        self.booth
+            .later(async move { core.set_voice_settings(settings).await });
     }
 
     pub async fn tell_sound(&mut self, core: &Core) -> Result<(), CoreError> {
@@ -274,6 +300,11 @@ impl Worker {
         let Some(core) = self.core() else { return };
         let told = match rumour {
             Rumour::Loudness => return self.tell_loudness(&core),
+            Rumour::Worked(Ok(())) => self.look_around(&core).await,
+            Rumour::Worked(Err(e)) => {
+                let text = explain(&e);
+                return self.tell(Update::Failed { draft: None, text });
+            }
             Rumour::Key(key) => self.take_the_key(&core, key).await,
         };
         if let Err(e) = told {
@@ -289,9 +320,15 @@ impl Worker {
                 self.tell(Update::Trouble(words::sound::KEY_NOT_KEPT.into()));
             }
         }
+        self.look_around(core).await
+    }
+
+    /// The room, the key or the settings may be other ones now.
+    async fn look_around(&mut self, core: &Arc<Core>) -> Result<(), CoreError> {
         let settings = core.voice_settings().await?;
         self.booth.watch_the_key(core, settings.hold_to_talk).await;
-        self.tell_sound(core).await
+        self.tell_sound(core).await?;
+        self.tell_voice(core).await
     }
 }
 

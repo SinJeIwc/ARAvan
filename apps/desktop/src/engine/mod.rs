@@ -2,6 +2,7 @@
 //! comes, it is told everything it has to show.
 
 mod booth;
+mod cinema;
 mod files;
 mod pages;
 mod porter;
@@ -26,6 +27,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinSet;
 
 use self::booth::{Booth, Rumour};
+use self::cinema::{Cinema, How, News as Showing};
 use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
@@ -89,6 +91,7 @@ impl Engine {
         let worker = Worker {
             taste: Keeper::new(&config.data_dir),
             booth: Booth::new(&config.data_dir, fingers),
+            cinema: Cinema::default(),
             porter: Porter::new(&config.data_dir, downloads, reports.errands),
             config,
             autostart,
@@ -171,6 +174,7 @@ struct Worker {
     people: Vec<view::Person>,
     cargo: Cargo,
     booth: Booth,
+    cinema: Cinema,
 }
 
 enum Next {
@@ -183,6 +187,7 @@ enum Next {
     /// It is time to write down how the person likes the window.
     Taste,
     Rumour(Rumour),
+    Showing(Showing),
 }
 
 impl Worker {
@@ -219,6 +224,7 @@ impl Worker {
                 },
                 Some(trouble) = self.porter.done() => Next::Carried(trouble),
                 rumour = self.booth.rumour() => Next::Rumour(rumour),
+                news = self.cinema.news() => Next::Showing(news),
                 event = events => Next::Event(event),
             };
             match next {
@@ -228,6 +234,7 @@ impl Worker {
                     self.cargo = Cargo::default();
                     self.typing = vec![];
                     self.booth.change_window(self.core().as_deref());
+                    self.cinema.change_window();
                     self.window = Some(window);
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
@@ -245,9 +252,11 @@ impl Worker {
                     self.window = None;
                     self.seen = None;
                     self.booth.change_window(self.core().as_deref());
+                    self.cinema.change_window();
                 }
                 Next::Event(event) => self.react(event).await,
                 Next::Rumour(rumour) => self.hear_rumour(rumour).await,
+                Next::Showing(news) => self.hear_from_the_cinema(news).await,
                 Next::Taste => self.keep_the_taste(),
                 Next::Carried(trouble) => {
                     self.owed.extend(trouble);
@@ -295,6 +304,7 @@ impl Worker {
         self.events = None;
         self.porter.finish().await;
         self.booth.finish().await;
+        self.cinema.finish().await;
         if let State::Inside(core) = std::mem::replace(&mut self.state, State::Outside(None))
             && let Some(core) = Arc::into_inner(core)
         {
@@ -344,6 +354,7 @@ impl Worker {
     async fn tell_about_rooms(&mut self, core: &Core) -> Result<(), CoreError> {
         self.tell_sound(core).await?;
         self.tell_volumes(core).await?;
+        self.tell_viewers(core).await?;
         self.tell_voice(core).await
     }
 
@@ -571,19 +582,31 @@ impl Worker {
                 core.add_channel(&name, ChannelKind::Voice).await?;
                 self.tell_group().await;
             }
-            Command::Enter(room) => {
-                self.enter_the_room(&core, room).await?;
-            }
-            Command::Leave => {
-                core.leave_room().await;
-                self.tell_voice(&core).await?;
-            }
+            Command::Enter(room) => self.enter_the_room(core, room),
+            Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
-            Command::Sound(sound) => self.change_sound(&core, sound).await?,
+            Command::Sound(sound) => self.change_sound(core, sound),
             Command::AskDevices => self.look_for_devices(core),
             Command::ChooseKey(wants) => self.choose_the_key(&core, wants).await?,
             Command::Talk(is_held) => self.hold_the_button(&core, is_held),
             Command::Volume { friend, volume } => core.set_volume(friend, volume).await?,
+            Command::Screens => self.look_for_screens(core),
+            Command::ShowScreen {
+                which,
+                sharp,
+                lines,
+                sound,
+            } => {
+                let how = How {
+                    sharp,
+                    lines,
+                    sound,
+                };
+                self.show_screen(core, which, how)?;
+            }
+            Command::StopScreen => self.stop_screen(core),
+            Command::Watch(whom) => self.watch(core, whom),
+            Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Ask(question) => {
                 let answer = match question {
@@ -636,6 +659,7 @@ impl Worker {
         let mut next = Some(first);
         let mut said = vec![];
         let (mut people, mut presence, mut everything) = (false, false, false);
+        let mut viewers = false;
         let (mut files, mut all_files) = (HashSet::new(), false);
         for _ in 0..BATCH {
             let Some(event) = next else { break };
@@ -645,6 +669,7 @@ impl Worker {
                 Ok(CoreEvent::GroupChanged) => everything = true,
                 Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
                 Ok(CoreEvent::Presence) => presence = true,
+                Ok(CoreEvent::Viewers) => viewers = true,
                 Ok(CoreEvent::File(file)) => {
                     files.insert(file);
                 }
@@ -685,6 +710,11 @@ impl Worker {
             if let Err(e) = self.tell_voice(&core).await {
                 self.tell(Update::Trouble(explain(&e)));
             }
+        }
+        if (viewers || everything)
+            && let Err(e) = self.tell_viewers(&core).await
+        {
+            self.tell(Update::Trouble(explain(&e)));
         }
         // After the messages, or the window would not know what they are.
         let mut told = self.files_moved(&core, files).await;

@@ -9,7 +9,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, OrderKey, UserId};
+use gpui_kit::RenderImage;
+use image::{Frame, RgbaImage};
+use smallvec::smallvec;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 
 use crate::look::Taste;
 
@@ -120,6 +124,24 @@ pub enum Command {
     /// The next key that is pressed becomes the key to talk; `false` keeps the
     /// one before.
     ChooseKey(bool),
+    /// What can be shown? Answered with [`Update::Screens`].
+    Screens,
+    /// Friends in the room can watch it from now on.
+    ShowScreen {
+        /// The number in the last list, or nothing to let the system ask.
+        which: Option<usize>,
+        /// For text rather than for games.
+        sharp: bool,
+        /// No picture is higher than this.
+        lines: u32,
+        /// Together with what the computer plays.
+        sound: bool,
+    },
+    StopScreen,
+    /// Answered with [`Update::Film`]. Only one screen is watched at a time.
+    Watch(Option<DeviceId>),
+    /// How loud the computer is whose screen we watch.
+    WatchVolume(f32),
     /// The button to talk in the window is held.
     Talk(bool),
     /// 1 is as loud as they speak.
@@ -213,6 +235,11 @@ pub enum Update {
         key: TalkKey,
     },
     Devices(Devices),
+    /// Empty where only the system may ask what to show.
+    Screens(Vec<Exhibit>),
+    /// Who watches our screen.
+    Viewers(Vec<Viewer>),
+    Film(Film),
     /// Only the friends who are played louder or quieter than they speak.
     Volumes(HashMap<UserId, f32>),
     /// Who is writing and where, without the person themselves.
@@ -363,6 +390,45 @@ pub enum TalkKey {
     /// The person is about to press it.
     Waiting,
     Named(String),
+}
+
+/// A screen or a window that can be shown.
+#[derive(Clone, PartialEq)]
+pub struct Exhibit {
+    pub is_window: bool,
+    pub title: String,
+    pub app: Option<String>,
+    pub pixels: (u32, u32),
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Viewer {
+    pub user: UserId,
+    /// Nothing until the first picture is on its way.
+    pub picture: Option<Quality>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Quality {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// The screen of a friend.
+pub struct Film {
+    pub of: DeviceId,
+    /// Only the last picture waits here. The other end is gone when there is
+    /// nothing more to see.
+    pub pictures: watch::Receiver<Option<Arc<RenderImage>>>,
+}
+
+impl Film {
+    /// Four bytes for every point, as the graphics card wants them.
+    pub fn picture(width: u32, height: u32, bgra: Vec<u8>) -> Option<Arc<RenderImage>> {
+        let picture = RgbaImage::from_raw(width, height, bgra)?;
+        Some(Arc::new(RenderImage::new(smallvec![Frame::new(picture)])))
+    }
 }
 
 #[derive(Clone, PartialEq)]

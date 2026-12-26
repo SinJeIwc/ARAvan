@@ -439,6 +439,7 @@ dependencies = [
  "embed-resource",
  "gpui-kit",
  "image",
+ "kessel-video",
  "tempfile",
  "tokio",
  "tray-icon",

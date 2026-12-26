@@ -500,6 +500,8 @@ fn search_works_from_the_keyboard(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn panels_take_turns(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
+    // The buttons are not under the panel.
+    desk.resize(1200., 700.);
     desk.click("tune");
     desk.settle();
     desk.press("secondary-f");

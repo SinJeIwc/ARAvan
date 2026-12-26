@@ -373,6 +373,11 @@ impl GroupScreen {
                         Self::remove_picture,
                     ))
                 })
+                .item(item(
+                    words::sound::TITLE,
+                    IconName::AudioLines,
+                    |this, window, cx| this.open_panel(Panel::Sound, window, cx),
+                ))
                 .separator()
                 .item(item(
                     say::DEVICE,

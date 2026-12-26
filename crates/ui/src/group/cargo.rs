@@ -425,6 +425,7 @@ mod tests {
     use crate::faces::Faces;
     use crate::link::{Channel, Group, Message, Part, Update};
     use crate::motion::Motion;
+    use crate::room;
     use crate::scene::{Hour, Landscape, Place};
 
     const CHANNEL: ChannelId = ChannelId(EventId([1; 32]));
@@ -467,8 +468,9 @@ mod tests {
                 people: vec![],
             };
             let faces = cx.new(|_| Faces::default());
+            let sound = cx.new(|cx| room::SoundPanel::new(commands.clone(), cx));
             let screen =
-                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
+                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
             made = Some(screen.clone());
             let stage = cx.new(|_| Stage(screen));
             Root::new(stage, window, cx)

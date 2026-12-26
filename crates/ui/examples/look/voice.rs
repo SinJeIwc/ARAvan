@@ -254,7 +254,7 @@ fn play(pictures: &watch::Sender<Option<Arc<gpui_kit::RenderImage>>>) {
     let whole = photo(0.8, (SIZE.0 + ASIDE, SIZE.1));
     let whole = image::load_from_memory(&whole).expect("it is a picture");
     let mut whole = whole.into_rgba8().into_raw();
-    for point in whole.chunks_exact_mut(4) {
+    for point in whole.as_chunks_mut::<4>().0 {
         point.swap(0, 2);
     }
     let since = Instant::now();

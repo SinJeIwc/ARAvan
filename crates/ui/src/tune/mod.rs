@@ -480,7 +480,7 @@ fn road(hour: Hour) -> AnyElement {
     div().flex().size_full().children(strips).into_any_element()
 }
 
-fn title(words: &'static str) -> AnyElement {
+pub fn title(words: &'static str) -> AnyElement {
     div()
         .pt(dp(22.))
         .pb(dp(9.))
@@ -489,7 +489,7 @@ fn title(words: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn note(words: &'static str, cx: &App) -> AnyElement {
+pub fn note(words: &'static str, cx: &App) -> AnyElement {
     div()
         .pb(dp(10.))
         .text_size(dp(13.))

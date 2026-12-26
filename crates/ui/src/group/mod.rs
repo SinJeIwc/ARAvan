@@ -49,7 +49,7 @@ use crate::faces::Faces;
 use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
-use crate::room;
+use crate::room::{self, SoundPanel};
 use crate::scene::{Landscape, Walker, rug};
 use crate::secret::Secret;
 use crate::tune::{self, Tune};
@@ -63,8 +63,9 @@ pub const SIDEBAR: f32 = 232.;
 
 /// What may be to the right of the messages.
 #[derive(Clone, Copy, PartialEq)]
-enum Panel {
+pub enum Panel {
     Tune,
+    Sound,
     Search,
 }
 
@@ -120,6 +121,7 @@ pub struct GroupScreen {
     secret: Option<Entity<Secret>>,
     /// Lives on when it is closed: a picture may still be prepared there.
     tune: Option<Entity<Tune>>,
+    sound: Entity<SoundPanel>,
     /// Remembers what was found last.
     search: Option<Entity<Search>>,
     panel: Option<Panel>,
@@ -138,6 +140,7 @@ impl GroupScreen {
         commands: UnboundedSender<Command>,
         faces: Entity<Faces>,
         landscape: Entity<Landscape>,
+        sound: Entity<SoundPanel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GroupScreen {
@@ -158,6 +161,9 @@ impl GroupScreen {
                 this.typed(event, window, cx);
             }),
             cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&sound, window, |this, _, event, window, cx| match event {
+                room::SoundEvent::Close => this.close_panel(window, cx),
+            }),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {
                     cx.notify();
@@ -189,6 +195,7 @@ impl GroupScreen {
             seen: None,
             secret: None,
             tune: None,
+            sound,
             search: None,
             panel: None,
             preparing: None,
@@ -236,7 +243,7 @@ impl GroupScreen {
         Some((id, at))
     }
 
-    fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
         match self.panel == Some(panel) {
             true => self.close_panel(window, cx),
             false => self.open_panel(panel, window, cx),
@@ -248,8 +255,13 @@ impl GroupScreen {
         if self.panel.is_none() {
             self.moments.begin(Moment::PanelOpened, cx);
         }
+        self.leave_panel(cx);
         self.panel = Some(panel);
         match panel {
+            Panel::Sound => {
+                self.sound.read(cx).begin();
+                window.focus(&self.sound.focus_handle(cx), cx);
+            }
             Panel::Tune => {
                 let tune = match self.tune.clone() {
                     Some(tune) => tune,
@@ -284,8 +296,14 @@ impl GroupScreen {
         tune
     }
 
+    fn leave_panel(&mut self, cx: &App) {
+        if self.panel.take() == Some(Panel::Sound) {
+            self.sound.read(cx).end();
+        }
+    }
+
     fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel = None;
+        self.leave_panel(cx);
         self.composer
             .field()
             .update(cx, |field, cx| field.focus(window, cx));
@@ -595,6 +613,7 @@ impl Render for GroupScreen {
             .child(enclose::drop_here(cx));
         let panel = self.panel.and_then(|panel| match panel {
             Panel::Tune => self.tune.clone().map(AnyView::from),
+            Panel::Sound => Some(AnyView::from(self.sound.clone())),
             Panel::Search => self.search.clone().map(AnyView::from),
         });
         let panel = panel.map(|content| {
@@ -613,6 +632,8 @@ impl Render for GroupScreen {
             match self.is_roomy(window) {
                 true => panel,
                 false => panel
+                    // Clicks would go through it to the messages.
+                    .occlude()
                     .absolute()
                     .right_0()
                     .top_0()

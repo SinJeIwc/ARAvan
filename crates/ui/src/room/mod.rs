@@ -2,7 +2,9 @@
 //! it is drawn thirty times a second while somebody talks, and the messages
 //! need not be.
 
+mod hold;
 mod meter;
+mod sound;
 mod tiles;
 mod volume;
 
@@ -12,14 +14,16 @@ use std::time::{Duration, Instant};
 use aravan_protocol::{ChannelId, DeviceId, UserId};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Context, ElementId, Entity, EventEmitter, Rems, SharedString, Subscription, Task, Window,
+    Context, ElementId, Entity, EventEmitter, FocusHandle, Rems, SharedString, Subscription, Task,
+    Window,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::meter::Meter;
+pub use self::sound::{Event as SoundEvent, SoundPanel};
 use self::volume::Knob;
 use crate::faces::Faces;
-use crate::link::{Command, Group, Room, Seat, Update, Voice};
+use crate::link::{Command, Group, Room, Seat, Sound, Update, Voice};
 use crate::look;
 use crate::motion::{Moments, Motion};
 use crate::scene::Landscape;
@@ -42,6 +46,8 @@ const FRAME: Duration = Duration::from_micros(33_400);
 pub enum Event {
     /// Another room is open, or none.
     Moved,
+    /// The person wants to see the settings of sound.
+    Sound,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,6 +78,11 @@ pub struct RoomView {
     meters: HashMap<DeviceId, Meter>,
     volumes: HashMap<UserId, f32>,
     knob: Option<Knob>,
+    chosen: Option<Sound>,
+    sound: Entity<SoundPanel>,
+    /// The button to talk is held.
+    talks: bool,
+    focus: FocusHandle,
     moments: Moments<Moment>,
     /// Runs while somebody speaks.
     clock: Option<Task<()>>,
@@ -88,6 +99,7 @@ impl RoomView {
         commands: UnboundedSender<Command>,
         faces: Entity<Faces>,
         landscape: Entity<Landscape>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RoomView {
         let watching = vec![
@@ -98,7 +110,14 @@ impl RoomView {
                     this.step(cx);
                 }
             }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                // The mouse may be let go over another window.
+                if !window.is_window_active() {
+                    this.talk(false, cx);
+                }
+            }),
         ];
+        let sound = cx.new(|cx| SoundPanel::new(commands.clone(), cx));
         RoomView {
             commands,
             faces,
@@ -113,6 +132,10 @@ impl RoomView {
             meters: HashMap::new(),
             volumes: HashMap::new(),
             knob: None,
+            chosen: None,
+            sound,
+            talks: false,
+            focus: cx.focus_handle().tab_stop(true),
             moments: Moments::default(),
             clock: None,
             before: cx.background_executor().now(),
@@ -142,6 +165,10 @@ impl RoomView {
         self.open
     }
 
+    pub fn sound(&self) -> &Entity<SoundPanel> {
+        &self.sound
+    }
+
     // ---------- news ----------
 
     pub fn regroup(&mut self, group: &Group, cx: &mut Context<Self>) {
@@ -161,7 +188,12 @@ impl RoomView {
     }
 
     pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
+        self.sound.update(cx, |sound, cx| sound.hear(update, cx));
         match update {
+            Update::Sound { chosen, .. } => {
+                self.chosen = Some(chosen.clone());
+                self.let_go(cx);
+            }
             Update::Voice(voice) => self.seat(voice.clone(), cx),
             Update::Loud(voices) => self.listen(voices, cx),
             Update::Volumes(volumes) => self.volumes.clone_from(volumes),
@@ -188,7 +220,23 @@ impl RoomView {
         let ours = seats.filter(|seat| Some(seat.room) == own);
         let heard: Vec<_> = ours.map(|seat| seat.device).collect();
         self.meters.retain(|device, _| heard.contains(device));
+        self.let_go(cx);
+        self.show_level(cx);
         self.tell_the_caravan(cx);
+    }
+
+    /// The button may be gone while it is held.
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        if !self.has_to_hold() {
+            self.talk(false, cx);
+        }
+    }
+
+    fn show_level(&self, cx: &mut Context<Self>) {
+        let own = self.voice.as_ref().filter(|voice| voice.own().is_some());
+        let level = own.map(|voice| self.loudness(voice.device));
+        self.sound
+            .update(cx, |sound, cx| sound.show_level(level, cx));
     }
 
     /// Where friends are already.
@@ -265,6 +313,7 @@ impl RoomView {
             self.moments.begin(Moment::Opened, cx);
         }
         self.open = room;
+        self.let_go(cx);
         self.knob = None;
         let seats = self.seats_in(room).into_iter();
         self.tiles = seats.map(|seat| Tile { seat, gone: false }).collect();
@@ -295,8 +344,9 @@ impl RoomView {
                 meter.arrive();
             }
         }
-        if !still {
-            self.wake(cx);
+        match still {
+            true => self.show_level(cx),
+            false => self.wake(cx),
         }
     }
 
@@ -343,6 +393,7 @@ impl RoomView {
         for meter in self.meters.values_mut() {
             meter.step(passed);
         }
+        self.show_level(cx);
         self.tell_the_caravan(cx);
         if self.open.is_some() && self.open == self.own() {
             cx.notify();

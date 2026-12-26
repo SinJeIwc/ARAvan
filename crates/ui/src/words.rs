@@ -125,6 +125,9 @@ pub mod room {
     pub const LEAVE: &str = "Выйти";
     pub const CLOSE: &str = "Закрыть комнату";
 
+    pub const HOLD: &str = "Держи и говори";
+    pub const HEARD: &str = "Тебя слышно";
+
     pub const VOLUME: &str = "Громкость";
 
     pub fn volume(volume: f32) -> String {
@@ -137,6 +140,39 @@ pub mod room {
 }
 
 pub mod sound {
+    pub const TITLE: &str = "Звук";
+    pub const MICROPHONE: &str = "Микрофон";
+    pub const SPEAKERS: &str = "Колонки";
+    pub const USUAL: &str = "Как в системе";
+    pub const NO_MICROPHONE: &str = "не подключён";
+    pub const NO_SPEAKERS: &str = "не подключены";
+    pub const LEVEL: &str = "Громкость голоса";
+    pub const NO_LEVEL: &str = "Зайди в комнату, и здесь будет видно, как тебя слышно.";
+
+    pub const VOICE: &str = "Обработка голоса";
+    pub const ECHO: &str = "Убирать эхо";
+    pub const NOISE: &str = "Убирать шум";
+    pub const GAIN: &str = "Тихий голос делать громче";
+    pub const MUSIC: &str = "Чистый звук";
+    pub const MUSIC_ABOUT: &str = "Чистый звук нужен, чтобы сыграть друзьям на гитаре. Голос идёт \
+                                   как есть, без всего, что выше, так что надень наушники.";
+
+    pub const WHEN: &str = "Когда тебя слышно";
+    pub const ALWAYS: &str = "Всегда";
+    pub const HOLD: &str = "Пока держу кнопку";
+    pub const CHOOSE_KEY: &str = "Выбрать кнопку";
+    pub const PRESS_KEY: &str = "Нажми её сейчас";
+    pub const PRESS_ABOUT: &str = "Подойдёт любая клавиша и боковые кнопки мыши. Esc оставит всё \
+                                   как было.";
+    pub const KEY_ABOUT: &str = "Работает и тогда, когда впереди игра. В комнате есть такая же \
+                                 кнопка для мыши.";
+    pub const NO_KEY: &str = "Эта система не говорит программам о клавишах, которые нажимают в \
+                              других окнах. Зато в комнате есть большая кнопка для мыши.";
+
+    pub fn key(name: &str) -> String {
+        format!("Кнопка: {name}")
+    }
+
     pub const KEY_NOT_KEPT: &str = "Не получается запомнить кнопку разговора. До выхода из \
                                     программы она будет работать.";
 }

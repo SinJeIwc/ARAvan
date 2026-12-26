@@ -13,7 +13,7 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::Faces;
-use crate::group::{self, Around, GroupScreen, Side};
+use crate::group::{self, Around, GroupScreen, Panel, Side};
 use crate::link::{Command, Group, Link, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::paper::{Done, Paper};
@@ -91,7 +91,7 @@ impl AppWindow {
         let room = {
             let (commands, faces) = (link.commands.clone(), faces.clone());
             let landscape = landscape.clone();
-            cx.new(|cx| RoomView::new(commands, faces, landscape, cx))
+            cx.new(|cx| RoomView::new(commands, faces, landscape, window, cx))
         };
         AppWindow {
             commands: link.commands,
@@ -111,6 +111,11 @@ impl AppWindow {
             }),
             _room: cx.subscribe_in(&room, window, |this, _, event, window, cx| match event {
                 room::Event::Moved => this.arrange(window, cx),
+                room::Event::Sound => {
+                    if let Screen::Group(screen) = &this.screen {
+                        screen.update(cx, |screen, cx| screen.toggle(Panel::Sound, window, cx));
+                    }
+                }
             }),
             room,
         }
@@ -177,7 +182,9 @@ impl AppWindow {
         }
         let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
         let faces = self.faces.clone();
-        let screen = cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
+        let sound = self.room.read(cx).sound().clone();
+        let screen =
+            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
         cx.subscribe(&screen, |this, _, event, cx| {

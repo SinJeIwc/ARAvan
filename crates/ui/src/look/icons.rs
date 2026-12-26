@@ -35,6 +35,7 @@ icon_assets!(
         Search,
         ShieldAlert,
         ShieldCheck,
+        SlidersHorizontal,
         Trash,
         UserPlus,
         Volume2,

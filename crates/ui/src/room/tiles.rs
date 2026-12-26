@@ -10,7 +10,7 @@ use gpui_kit::{
     SpringConfig, Window, canvas, div, point, px, white,
 };
 
-use super::{Moment, RoomView, Tile, id};
+use super::{Event, Moment, RoomView, Tile, id};
 use crate::link::Seat;
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
@@ -116,10 +116,15 @@ impl RoomView {
             .items_stretch()
             .overflow_x_scroll()
             .children(tiles);
+        let hold = self.has_to_hold().then(|| {
+            let hold = div().w(dp(46.)).flex_1().flex().flex_col();
+            hold.child(self.hold(false, cx).into_any_element())
+        });
         let small = |button: Button| button.w(dp(46.)).flex_1();
         let buttons = v_flex()
             .flex_none()
             .gap(dp(6.))
+            .children(hold)
             .child(small(self.door(false, cx)))
             .children(self.cross(cx).map(small));
         let inside = h_flex()
@@ -200,7 +205,19 @@ impl RoomView {
                     .text_color(air.muted)
                     .child(words::seated(self.people())),
             )
+            .child(self.tuner(cx).size(dp(32.)))
             .children(self.cross(cx).map(|cross| cross.size(dp(32.))))
+    }
+
+    fn tuner(&self, cx: &mut Context<Self>) -> Button {
+        let air = look::air(cx);
+        Button::new("sound")
+            .active(gives_way)
+            .custom(air.button(cx))
+            .icon(IconName::SlidersHorizontal)
+            .accessibility_label(words::sound::TITLE)
+            .tooltip(words::sound::TITLE)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Sound)))
     }
 
     /// The room where the person sits stays before their eyes.
@@ -227,9 +244,14 @@ impl RoomView {
     }
 
     fn foot(&self, cx: &mut Context<Self>) -> Div {
-        h_flex()
+        let hold = self.has_to_hold().then(|| {
+            let hold = self.hold(true, cx);
+            div().flex().h(dp(BUTTON)).child(hold)
+        });
+        v_flex()
             .flex_none()
             .gap(dp(BETWEEN))
+            .children(hold)
             .child(self.door(true, cx).h(dp(BUTTON)).flex_1())
     }
 

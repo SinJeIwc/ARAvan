@@ -1,0 +1,4 @@
+# Whoever has the other half of one of these keys can give everybody a new
+# version of the program. `just release-key` makes a pair and writes its open
+# half here, one key per line. As long as there is none, the program does not
+# look for new versions.

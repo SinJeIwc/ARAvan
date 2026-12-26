@@ -1,17 +1,14 @@
 //! Who is being greeted at the moment, and where.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use aravan_protocol::{DeviceId, UserId};
+use aravan_protocol::DeviceId;
 use gpui_kit::{App, Bounds, Hsla, Pixels, Window};
 
 use super::{Entrance, Guise, Layer, entrance};
 use crate::look;
 use crate::motion::Motion;
 
-/// Whoever enters a room is greeted, but not after every lost line.
-const PAUSE: Duration = Duration::from_secs(60);
 /// The tile comes first.
 const LATE: Duration = Duration::from_millis(430);
 /// More of them at once are only noise.
@@ -29,7 +26,6 @@ pub struct Plays {
     plays: Vec<Play>,
     /// In which view it is, where, and how round its corners are.
     arenas: Vec<(Layer, Arena, Bounds<Pixels>, Pixels)>,
-    greeted: HashMap<UserId, Instant>,
     /// No two of them look the same.
     seed: u16,
 }
@@ -53,12 +49,9 @@ impl Plays {
     }
 
     /// Greets a friend who enters.
-    pub fn greet(&mut self, who: UserId, arena: Arena, guise: &Guise, cx: &App) {
-        let now = cx.background_executor().now();
-        self.greeted.retain(|_, since| now - *since < PAUSE);
-        if !self.greeted.contains_key(&who) && self.start(guise, arena, now + LATE, cx) {
-            self.greeted.insert(who, now);
-        }
+    pub fn greet(&mut self, arena: Arena, guise: &Guise, cx: &App) {
+        let since = cx.background_executor().now() + LATE;
+        self.start(guise, arena, since, cx);
     }
 
     /// The person wants to see how friends will see them.
@@ -68,11 +61,11 @@ impl Plays {
         self.start(guise, Arena::Card, since, cx);
     }
 
-    fn start(&mut self, guise: &Guise, arena: Arena, since: Instant, cx: &App) -> bool {
+    fn start(&mut self, guise: &Guise, arena: Arena, since: Instant, cx: &App) {
         let lively = look::taste(cx).motion.allowed(cx) == Motion::All;
         let is_full = self.is_playing(cx) && self.plays.len() >= MOST;
         if !lively || is_full || guise.entrance == Entrance::Quiet {
-            return false;
+            return;
         }
         self.seed = self.seed.wrapping_add(17);
         self.plays.push(Play {
@@ -82,7 +75,6 @@ impl Plays {
             since,
             seed: self.seed,
         });
-        true
     }
 
     /// As long as it is so, every frame should be painted.
@@ -118,7 +110,7 @@ impl Plays {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::Look;
+    use aravan_protocol::{Look, UserId};
     use gpui_kit::TestAppContext;
 
     use super::*;
@@ -134,7 +126,7 @@ mod tests {
         cx.update(|cx| {
             for n in 0..5 {
                 let (who, arena) = (UserId([n; 32]), Arena::Tile(DeviceId([n; 32])));
-                plays.greet(who, arena, &Guise::new(who, Some(&look)), cx);
+                plays.greet(arena, &Guise::new(who, Some(&look)), cx);
             }
             assert!(plays.is_playing(cx) && plays.plays.len() == MOST);
         });

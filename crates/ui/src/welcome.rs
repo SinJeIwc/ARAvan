@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::link::Command;
 use crate::look::face::{drawn, face};
 use crate::look::{self, Look, dp, gives_way};
+use crate::naming;
 use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
@@ -50,8 +51,11 @@ impl Welcome {
         cx: &mut Context<Self>,
     ) -> Welcome {
         let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
-        let group = field(say::GROUP_EXAMPLE);
-        let name = field(say::NAME_EXAMPLE);
+        let (group, name) = (field(say::GROUP_EXAMPLE), field(say::NAME_EXAMPLE));
+        for field in [&group, &name] {
+            field.update(cx, |field, cx| field.set_validator(naming::fits, cx));
+        }
+        let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
         let link = field("aravan://…");
         let phrase = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -259,6 +263,16 @@ impl Welcome {
             .disabled(waiting)
             .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx)));
         let ready = self.command(cx).is_some();
+        let gives_up = (self.has_group && way != Way::Recover).then(|| {
+            div()
+                .id("gives-up")
+                .test_support()
+                .aria_label(say::GIVES_UP)
+                .text_size(dp(14.))
+                .line_height(dp(21.))
+                .text_color(cx.theme().muted_foreground)
+                .child(say::GIVES_UP)
+        });
         v_flex()
             .items_start()
             .gap(dp(22.))
@@ -272,6 +286,7 @@ impl Welcome {
             )
             .child(fields)
             .child(autostart)
+            .children(gives_up)
             .child(
                 submit(
                     "go",

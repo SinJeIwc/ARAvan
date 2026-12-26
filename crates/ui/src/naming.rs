@@ -1,5 +1,6 @@
 //! Asks how to call something.
 
+use aravan_protocol::MAX_NAME_BYTES;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
@@ -8,6 +9,11 @@ use gpui_kit::{App, Window, px};
 
 use crate::look::{dp, gives_way};
 use crate::words::group as say;
+
+/// Whether the core would take such a name.
+pub fn fits(name: &str, _: &mut App) -> bool {
+    name.len() <= MAX_NAME_BYTES
+}
 
 pub struct Naming {
     pub title: &'static str,
@@ -33,7 +39,7 @@ impl Naming {
         } = self;
         let name = cx.new(|cx| {
             let field = InputState::new(window, cx).placeholder(label);
-            field.default_value(before.clone())
+            field.validate(fits).default_value(before.clone())
         });
         let done = {
             let name = name.clone();

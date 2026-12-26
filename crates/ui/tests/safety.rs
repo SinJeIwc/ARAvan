@@ -146,7 +146,6 @@ fn who_is_out_sees_it_instead_of_the_field(cx: &mut TestAppContext) {
         (Standing::Suspended, "приостановил", false),
         (Standing::CutOff, "24 словам", true),
         (Standing::Out, "больше нет в группе", true),
-        (Standing::Unwelcome, "не принимают", true),
     ] {
         desk.hear(Update::Group(as_(standing)));
         desk.orders();
@@ -164,6 +163,52 @@ fn who_is_out_sees_it_instead_of_the_field(cx: &mut TestAppContext) {
     assert!(desk.see("send").is_some());
 }
 
+/// Friends who have not heard of a newcomer yet refuse them just as they refuse
+/// somebody who was removed.
+#[gpui_kit::test]
+fn unwelcome_can_still_write(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(Update::Group(as_(Standing::Unwelcome)));
+    let label = desk.label("standing").unwrap();
+    assert!(label.contains("подожди"), "{label}");
+    desk.write("привет");
+    desk.press("enter");
+    let orders = desk.orders();
+    let sent = orders
+        .iter()
+        .any(|order| matches!(order, Command::Send { .. }));
+    assert!(sent, "it will come to them later");
+    desk.click("start-over");
+    assert!(matches!(desk.orders()[..], [Command::StartOver]));
+}
+
+/// The answer may come when the question is gone, and it is not about others.
+#[gpui_kit::test]
+fn late_answer_closes_nothing_else(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let ways: [fn(&mut Desk); 3] = [
+        |desk| desk.click("cancel"),
+        |desk| desk.hear(Update::Sworn { trouble: None }),
+        |desk| desk.press("escape"),
+    ];
+    for way in ways {
+        desk.click("leave");
+        desk.write(WORDS);
+        desk.click("swear");
+        way(&mut desk);
+        desk.settle();
+        assert_eq!(written(&mut desk), None);
+        desk.click("new-channel");
+        desk.settle();
+        assert!(desk.see("name-field").is_some());
+        desk.hear(Update::Sworn { trouble: None });
+        desk.settle();
+        assert!(desk.see("name-field").is_some());
+        desk.press("escape");
+        desk.settle();
+    }
+}
+
 #[gpui_kit::test]
 fn one_can_go_back_from_the_first_screen(cx: &mut TestAppContext) {
     let mut desk = open(cx);
@@ -173,7 +218,16 @@ fn one_can_go_back_from_the_first_screen(cx: &mut TestAppContext) {
     };
     desk.hear(outside(false));
     assert!(desk.see("go-back").is_none());
+    desk.click("create");
+    assert!(desk.see("gives-up").is_none());
+    desk.click("back");
     desk.hear(outside(true));
+    // Whoever goes elsewhere is told what that means.
+    for way in ["create", "join"] {
+        desk.click(way);
+        assert!(desk.label("gives-up").unwrap().contains("по 24 словам"));
+        desk.click("back");
+    }
     desk.click("go-back");
     assert!(matches!(desk.orders()[..], [Command::GoBack]));
     desk.hear(Update::Group(group()));

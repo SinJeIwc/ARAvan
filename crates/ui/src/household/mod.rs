@@ -10,7 +10,8 @@ use aravan_protocol::UserId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::dialog::DialogId;
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -56,7 +57,7 @@ pub struct Household {
     /// What was decided in our name on other computers.
     own: Vec<Decision>,
     invites: Vec<Invite>,
-    oath: Option<Entity<Oath>>,
+    oath: Option<(DialogId, Entity<Oath>)>,
     /// How everyone who is online is connected. `None` until the program has
     /// told.
     paths: Option<Vec<Path>>,
@@ -175,10 +176,10 @@ impl Household {
                 self.decisions = Some(Some(decisions.clone()));
             }
             Update::Sworn { trouble } => match (trouble, &self.oath) {
-                (Some(trouble), Some(oath)) => {
+                (Some(trouble), Some((_, oath))) => {
                     oath.update(cx, |oath, cx| oath.stop(trouble.clone(), cx));
                 }
-                (None, Some(_)) => window.close_dialog(cx),
+                (None, _) => self.end_the_oath(window, cx),
                 (_, None) => {}
             },
             Update::Paths(paths) => self.paths = Some(paths.clone()),

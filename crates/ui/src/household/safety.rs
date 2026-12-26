@@ -7,7 +7,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, FontWeight, Window, div, px};
 
 use super::Household;
-use super::oath::{Oath, wording};
+use super::oath::{Cancelled, Oath, wording};
 use super::people::Act;
 use crate::link::{Deed, Standing};
 use crate::look::dp;
@@ -89,9 +89,12 @@ impl Household {
     ) {
         let commands = self.commands.clone();
         let oath = cx.new(|cx| Oath::new(deed, commands, window, cx));
-        self.oath = Some(oath.clone());
-        let this = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, _| {
+        cx.subscribe_in(&oath, window, |this, _, _: &Cancelled, window, cx| {
+            this.end_the_oath(window, cx);
+        })
+        .detach();
+        let (this, asked) = (cx.weak_entity(), oath.clone());
+        let dialog = window.open_dialog(cx, move |dialog, _, _| {
             let this = this.clone();
             dialog
                 .title(wording(deed)[0])
@@ -100,8 +103,16 @@ impl Household {
                 .on_close(move |_, _, cx| {
                     let _ = this.update(cx, |this, _| this.oath = None);
                 })
-                .child(oath.clone())
+                .child(asked.clone())
         });
+        self.oath = Some((dialog, oath));
+    }
+
+    /// The words are forgotten. Another dialog may be open by now.
+    pub(super) fn end_the_oath(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = self.oath.take() {
+            window.close_dialog_by_id(dialog, cx);
+        }
     }
 }
 

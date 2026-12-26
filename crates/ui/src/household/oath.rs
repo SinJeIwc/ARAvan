@@ -4,11 +4,9 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div};
+use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Window, div};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::link::{Command, Deed};
@@ -24,6 +22,10 @@ pub struct Oath {
     trouble: Option<SharedString>,
     _typing: Subscription,
 }
+
+pub struct Cancelled;
+
+impl EventEmitter<Cancelled> for Oath {}
 
 /// The question, what follows from it and the button.
 pub fn wording(deed: Deed) -> [&'static str; 3] {
@@ -104,7 +106,7 @@ impl Render for Oath {
                     .h(dp(40.))
                     .px(dp(16.))
                     .label(CANCEL)
-                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Cancelled))),
             )
             .child(
                 Button::new("swear")

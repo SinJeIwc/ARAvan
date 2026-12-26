@@ -20,6 +20,7 @@ use crate::faces::Faces;
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
 use crate::look::{self, Ground, dp};
 use crate::motion::{Moments, Motion};
+use crate::naming;
 use crate::scene::{Vista, round_corners};
 use crate::words::me as say;
 
@@ -70,7 +71,10 @@ impl Me {
             watching.push(cx.subscribe(&state, changed));
             state
         });
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(say::OWN_NAME));
+        let name = cx.new(|cx| {
+            let field = InputState::new(window, cx).placeholder(say::OWN_NAME);
+            field.validate(naming::fits)
+        });
         watching.push(
             cx.subscribe_in(&name, window, |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {

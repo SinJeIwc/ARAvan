@@ -200,3 +200,22 @@ fn badge_is_read_as_a_name(cx: &mut TestAppContext) {
     desk.hear(Update::Group(group()));
     assert_eq!(desk.label("badge").unwrap(), "ARAvan");
 }
+
+/// The core takes 128 bytes, and it is better to know that at once.
+#[gpui_kit::test]
+fn name_cannot_become_too_long(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    let long = "ы".repeat(64);
+    desk.click("create");
+    desk.write(&long);
+    desk.write("ы");
+    desk.press("tab");
+    desk.write(&long);
+    desk.write("ы");
+    desk.click("go");
+    let orders = desk.orders();
+    let Some(Command::Create { group, name }) = orders.last() else {
+        panic!("not a group");
+    };
+    assert!(*group == long && *name == long);
+}

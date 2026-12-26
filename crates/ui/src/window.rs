@@ -12,8 +12,9 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+use crate::faces::Faces;
 use crate::group::GroupScreen;
-use crate::link::{Command, Link, Update};
+use crate::link::{Command, Group, Link, Update};
 use crate::look::{self, BAR, dp};
 use crate::paper::{Done, Paper};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
@@ -36,6 +37,7 @@ const START: Place = Place::Dunes;
 
 pub struct AppWindow {
     commands: UnboundedSender<Command>,
+    faces: Entity<Faces>,
     screen: Screen,
     /// The person still has to write down their 24 words.
     paper: Option<Entity<Paper>>,
@@ -83,6 +85,7 @@ impl AppWindow {
         });
         AppWindow {
             commands: link.commands,
+            faces: cx.new(|_| Faces::default()),
             screen: Screen::Waiting,
             paper: None,
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
@@ -137,19 +140,7 @@ impl AppWindow {
             }
             Update::Broken(why) => self.screen = Screen::Broken(why.into()),
             Update::Picture(file) => self.hang(file, window, cx),
-            Update::Group(group) => match &self.screen {
-                Screen::Group(screen) => {
-                    screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
-                }
-                _ => {
-                    let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
-                    let screen =
-                        cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));
-                    cx.observe(&screen, |this, _, cx| this.look_around(cx))
-                        .detach();
-                    self.screen = Screen::Group(screen);
-                }
-            },
+            Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             update => {
                 if let Screen::Group(screen) = &self.screen {
@@ -159,6 +150,21 @@ impl AppWindow {
         }
         self.look_around(cx);
         cx.notify();
+    }
+
+    fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        self.faces
+            .update(cx, |faces, cx| faces.meet(&group.people, window, cx));
+        if let Screen::Group(screen) = &self.screen {
+            screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
+            return;
+        }
+        let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
+        let faces = self.faces.clone();
+        let screen = cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
+        cx.observe(&screen, |this, _, cx| this.look_around(cx))
+            .detach();
+        self.screen = Screen::Group(screen);
     }
 
     fn hang(&mut self, file: Arc<[u8]>, window: &Window, cx: &mut Context<Self>) {

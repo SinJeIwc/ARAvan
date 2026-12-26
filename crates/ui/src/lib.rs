@@ -2,6 +2,7 @@
 //! disk, and talks to the rest of the program through [`link`].
 #![forbid(unsafe_code)]
 
+mod faces;
 mod files;
 mod group;
 pub mod link;

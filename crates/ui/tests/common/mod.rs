@@ -3,8 +3,10 @@
 
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
-use aravan_ui::link::{Channel, Command, Group, Link, Message, Part, Person, Unread, Update};
+use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+use aravan_ui::link::{
+    Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Unread, Update, Voice,
+};
 use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
@@ -267,6 +269,55 @@ pub fn group() -> Group {
         channels: vec![channel(1, "общий"), channel(2, "игры")],
         rooms: vec![],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
+    }
+}
+
+/// Two voice rooms, and nobody is there yet.
+pub fn open_rooms(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = open_group(cx);
+    desk.hear(Update::Group(with_rooms()));
+    desk.hear(Update::Voice(voice(vec![])));
+    desk.orders();
+    desk
+}
+
+pub const FIRE: u8 = 11;
+pub const GAMES: u8 = 12;
+pub const VASYA: u8 = 3;
+
+pub fn with_rooms() -> Group {
+    let room = |n, name: &str| Room {
+        id: channel_id(n),
+        name: name.into(),
+    };
+    let mut group = group();
+    group.rooms = vec![room(FIRE, "Костёр"), room(GAMES, "Рейд")];
+    group.people.push(person(VASYA, "Вася"));
+    group
+}
+
+/// The one of this person that has such a number.
+pub fn device(n: u8) -> DeviceId {
+    DeviceId([n; 32])
+}
+
+pub fn seat(room: u8, who: u8) -> Seat {
+    Seat {
+        room: channel_id(room),
+        user: user(who),
+        device: device(who),
+        muted: false,
+        deaf: false,
+        shows: None,
+    }
+}
+
+pub fn voice(seats: Vec<Seat>) -> Voice {
+    Voice {
+        device: device(ME),
+        muted: false,
+        deaf: false,
+        seats,
     }
 }
 

@@ -29,6 +29,9 @@ pub struct Air {
     pub hover: Hsla,
     pub accent: Hsla,
     pub on_accent: Hsla,
+    /// What is off or is about to end.
+    pub danger: Hsla,
+    pub on_danger: Hsla,
 }
 
 /// Lies under the open channel. The landscape is as bright there as white words
@@ -56,6 +59,8 @@ impl Air {
         // The veil never lets anything brighter than this through.
         let under = Hsla { l: 0.35, ..black() };
         let (accent, on_accent) = with_words(legible(accent, under, FAINT));
+        let danger = legible(rgb(0xe5432f).into(), under, FAINT);
+        let (danger, on_danger) = with_words(danger);
         Air {
             text: white(),
             muted: white().opacity(0.84),
@@ -63,6 +68,8 @@ impl Air {
             hover: white().opacity(0.18),
             accent,
             on_accent,
+            danger,
+            on_danger,
         }
     }
 }
@@ -516,6 +523,7 @@ mod tests {
             (theme.button_primary, theme.button_primary_foreground),
             (theme.danger, theme.danger_foreground),
             (air.accent, air.on_accent),
+            (air.danger, air.on_danger),
             (over(curtain(), white()), over(air.muted, black())),
         ] {
             let contrast = contrast(on_it, accent);

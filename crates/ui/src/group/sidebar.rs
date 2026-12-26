@@ -19,7 +19,7 @@ use crate::motion::slide;
 use crate::words::{self, group as say};
 
 /// How high a channel is, and how far from the next one.
-const ROW: f32 = 38.;
+pub(super) const ROW: f32 = 38.;
 const BETWEEN: f32 = 2.;
 
 /// Lies under the open channel and slides to the next one.
@@ -41,6 +41,43 @@ fn mark(at: usize, window: &mut Window, cx: &mut App) -> impl IntoElement + use<
         .bg(look::mark())
         .border_1()
         .border_color(look::air(cx).hover)
+}
+
+/// A button as wide as the list, for something new in it.
+pub(super) fn wide(button: Button, words: &'static str) -> Button {
+    button
+        .accessibility_label(words)
+        .h(dp(ROW))
+        .w_full()
+        .px(dp(14.))
+        .child(
+            h_flex()
+                .w_full()
+                .gap(dp(8.))
+                .child(Icon::from(IconName::Plus))
+                .child(words),
+        )
+}
+
+pub(super) fn heading(words: &'static str, button: Option<Button>, cx: &App) -> Div {
+    h_flex()
+        .justify_between()
+        .min_h(dp(46.))
+        .items_end()
+        .pl(dp(14.))
+        .pr(dp(4.))
+        .child(
+            h_flex()
+                .id(words)
+                .test_support()
+                .aria_label(words)
+                .h(dp(32.))
+                .text_size(dp(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(look::air(cx).faint)
+                .child(words),
+        )
+        .children(button.map(|button| button.size(dp(32.))))
 }
 
 impl GroupScreen {
@@ -68,18 +105,8 @@ impl GroupScreen {
         let new_channel = Button::new("new-channel")
             .active(gives_way)
             .custom(air.button(cx))
-            .accessibility_label(say::NEW_CHANNEL)
-            .h(dp(38.))
-            .w_full()
-            .px(dp(14.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(dp(8.))
-                    .child(Icon::from(IconName::Plus))
-                    .child(say::NEW_CHANNEL),
-            )
             .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
+        let new_channel = wide(new_channel, say::NEW_CHANNEL);
         let invite = self.am_admin().then(|| {
             Button::new("invite")
                 .active(gives_way)
@@ -98,19 +125,8 @@ impl GroupScreen {
             .gap(dp(BETWEEN))
             .child(channels)
             .child(new_channel)
-            .child(
-                h_flex()
-                    .justify_between()
-                    .pl(dp(14.))
-                    .pr(dp(4.))
-                    .pt(dp(14.))
-                    .pb(dp(4.))
-                    .text_size(dp(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(air.faint)
-                    .child(say::FRIENDS)
-                    .children(invite),
-            )
+            .child(self.rooms(cx))
+            .child(heading(say::FRIENDS, invite, cx))
             .children(friends);
         v_flex()
             .h_full()
@@ -118,7 +134,7 @@ impl GroupScreen {
             .text_color(air.text)
             .child(everyone)
             .child(self.road())
-            .child(self.myself(cx))
+            .child(self.myself(window, cx))
     }
 
     /// Nothing but room for the caravan that walks behind the window.
@@ -255,6 +271,7 @@ impl GroupScreen {
         let air = look::air(cx);
         let status = match (person.suspended, person.online) {
             (true, _) => say::SUSPENDED,
+            (_, true) if self.is_in_a_room(person.id) => words::room::IN_VOICE,
             (_, true) => say::ONLINE,
             (_, false) => say::OFFLINE,
         };
@@ -271,7 +288,7 @@ impl GroupScreen {
             .child(
                 div()
                     .when(!person.online, |face| face.opacity(0.5))
-                    .child(face(self.faces.of(person.id), 26.)),
+                    .child(face(self.faces.read(cx).of(person.id), 26.)),
             )
             .child(
                 div()
@@ -292,7 +309,7 @@ impl GroupScreen {
 
     /// The person's own name and picture. A click opens the menu, and a file
     /// dropped here becomes the new picture.
-    fn myself(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn myself(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.group.me;
         let name = self.name_of(me);
         let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
@@ -306,20 +323,23 @@ impl GroupScreen {
             .icon(IconName::Settings)
             .tooltip(words::look::TITLE)
             .selected(self.panel == Some(Panel::Tune))
-            .size(dp(38.))
+            .w(dp(32.))
+            .h(dp(38.))
             .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Tune, window, cx)));
+        let senses = self.senses(window, cx);
         let button = Button::new("myself")
             .active(gives_way)
             .custom(air.button(cx).foreground(air.text))
             .accessibility_label(label)
             .w_full()
             .h(dp(50.))
-            .px(dp(12.))
+            .pl(dp(12.))
+            .pr(dp(4.))
             .child(
                 h_flex()
                     .w_full()
                     .gap(dp(11.))
-                    .child(face(self.faces.of(me), 34.))
+                    .child(face(self.faces.read(cx).of(me), 34.))
                     .child(
                         div()
                             .flex_1()
@@ -385,6 +405,7 @@ impl GroupScreen {
                 }
             }))
             .child(div().flex_1().min_w_0().child(button))
+            .child(senses)
             .child(gear)
     }
 }

@@ -5,7 +5,6 @@ mod cargo;
 mod composer;
 mod dialogs;
 mod enclose;
-mod faces;
 mod feed;
 mod gallery;
 mod messages;
@@ -16,6 +15,7 @@ mod sidebar;
 mod text;
 mod typing;
 mod viewer;
+mod voice;
 mod way;
 
 use std::collections::HashMap;
@@ -29,14 +29,14 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyView, App, Context, ElementId, Entity, ExternalPaths, Focusable as _, ListAlignment,
-    ListOffset, Rems, SharedString, StyleRefinement, Subscription, Task, Window, div, px,
+    AnyView, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, Focusable as _,
+    ListAlignment, ListOffset, Rems, SharedString, StyleRefinement, Subscription, Task, Window,
+    div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::cargo::Cargo;
 use self::composer::Composer;
-use self::faces::Faces;
 use self::feed::{Change, Feed};
 use self::gallery::Gallery;
 use self::moments::Moment;
@@ -45,7 +45,8 @@ use self::search::Search;
 use self::typing::Typing;
 use self::viewer::Viewer;
 use self::way::Way;
-use crate::link::{Channel, Command, Group, Person, Unread, Update};
+use crate::faces::Faces;
+use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::scene::{Landscape, Walker, rug};
@@ -67,13 +68,39 @@ enum Panel {
     Search,
 }
 
+pub enum Event {
+    /// The person wants to see this voice room.
+    Room(ChannelId),
+    /// They have opened a channel, or the same one again.
+    Channel,
+}
+
+/// What is beside the messages or over them, and not in this view.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct Around {
+    pub room: Option<ChannelId>,
+    pub side: Side,
+    /// Something lies where the messages are.
+    pub covered: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Side {
+    #[default]
+    None,
+    Right,
+    Top,
+}
+
 pub struct GroupScreen {
     commands: UnboundedSender<Command>,
     landscape: Entity<Landscape>,
     group: Group,
+    voice: Option<Voice>,
+    around: Around,
     /// `None` until the program has told.
     unread: Option<HashMap<ChannelId, Unread>>,
-    faces: Faces,
+    faces: Entity<Faces>,
     channel: Option<ChannelId>,
     feed: Feed,
     rows: Entity<MessageScrollerState>,
@@ -111,6 +138,7 @@ impl GroupScreen {
     pub fn new(
         group: Group,
         commands: UnboundedSender<Command>,
+        faces: Entity<Faces>,
         landscape: Entity<Landscape>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -131,6 +159,7 @@ impl GroupScreen {
             cx.subscribe_in(composer.field(), window, |this, _, event, window, cx| {
                 this.typed(event, window, cx);
             }),
+            cx.observe(&faces, |_, _, cx| cx.notify()),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {
                     cx.notify();
@@ -142,8 +171,10 @@ impl GroupScreen {
             commands,
             landscape,
             group,
+            voice: None,
+            around: Around::default(),
             unread: None,
-            faces: Faces::default(),
+            faces,
             channel: None,
             feed: Feed::default(),
             rows,
@@ -168,7 +199,6 @@ impl GroupScreen {
             #[cfg(test)]
             drawn: 0,
         };
-        screen.faces.meet(&screen.group.people, window, cx);
         screen.gather_the_caravan(cx);
         if let Some(first) = first {
             screen.open(first, window, cx);
@@ -292,7 +322,6 @@ impl GroupScreen {
     // ---------- news ----------
 
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        self.faces.meet(&group.people, window, cx);
         self.group = group;
         self.gather_the_caravan(cx);
         if self.current().is_none()
@@ -386,6 +415,7 @@ impl GroupScreen {
                     secret.update(cx, |secret, cx| secret.answer(answer, cx));
                 }
             }
+            Update::Voice(voice) => self.voice = Some(voice),
             Update::Typing(who) => self.hear_typing(who, cx),
             Update::Autostart(on) => self.autostart = Some(on),
             Update::Show(channel) if Some(channel) == self.channel => {
@@ -510,6 +540,8 @@ impl GroupScreen {
         }
     }
 }
+
+impl EventEmitter<Event> for GroupScreen {}
 
 impl Render for GroupScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

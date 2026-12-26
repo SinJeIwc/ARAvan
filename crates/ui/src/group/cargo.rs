@@ -422,6 +422,7 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
+    use crate::faces::Faces;
     use crate::link::{Channel, Group, Message, Part, Update};
     use crate::motion::Motion;
     use crate::scene::{Hour, Landscape, Place};
@@ -465,7 +466,9 @@ mod tests {
                 rooms: vec![],
                 people: vec![],
             };
-            let screen = cx.new(|cx| GroupScreen::new(group, commands, landscape, window, cx));
+            let faces = cx.new(|_| Faces::default());
+            let screen =
+                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
             made = Some(screen.clone());
             let stage = cx.new(|_| Stage(screen));
             Root::new(stage, window, cx)

@@ -6,7 +6,6 @@ use std::sync::Arc;
 use aravan_protocol::{BlobHash, UserId};
 use gpui_kit::{Context, RenderImage, Window};
 
-use super::GroupScreen;
 use crate::link::Person;
 use crate::look::face::{hand_out, read};
 
@@ -26,7 +25,7 @@ impl Faces {
             .unwrap_or_else(|| hand_out(&[user]).remove(&user).expect("one for one"))
     }
 
-    pub fn meet(&mut self, people: &[Person], window: &mut Window, cx: &mut Context<GroupScreen>) {
+    pub fn meet(&mut self, people: &[Person], window: &mut Window, cx: &mut Context<Self>) {
         let ids: Vec<_> = people.iter().map(|person| person.id).collect();
         self.drawn = hand_out(&ids);
         self.chosen.clear();
@@ -41,11 +40,11 @@ impl Faces {
             self.pictures.insert(avatar.hash, None);
             let (hash, data) = (avatar.hash, avatar.data.clone());
             let reading = cx.background_executor().spawn(async move { read(&data) });
-            cx.spawn(async move |screen, cx| {
+            cx.spawn(async move |faces, cx| {
                 let picture = reading.await;
-                let _ = screen.update(cx, |screen, cx| {
+                let _ = faces.update(cx, |faces, cx| {
                     // It may have been replaced in the meantime.
-                    if let Some(place) = screen.faces.pictures.get_mut(&hash) {
+                    if let Some(place) = faces.pictures.get_mut(&hash) {
                         *place = picture;
                         cx.notify();
                     }
@@ -62,5 +61,6 @@ impl Faces {
             }
             used
         });
+        cx.notify();
     }
 }

@@ -105,6 +105,18 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+pub mod room {
+    pub const ROOMS: &str = "Комнаты";
+    pub const NEW: &str = "Новая комната";
+    pub const NAME: &str = "Название комнаты";
+    pub const IN_VOICE: &str = "в голосе";
+
+    pub const MUTE: &str = "Выключить микрофон";
+    pub const UNMUTE: &str = "Включить микрофон";
+    pub const DEAFEN: &str = "Выключить звук";
+    pub const UNDEAFEN: &str = "Включить звук";
+}
+
 pub mod sound {
     pub const KEY_NOT_KEPT: &str = "Не получается запомнить кнопку разговора. До выхода из \
                                     программы она будет работать.";
@@ -420,6 +432,14 @@ fn new_messages(n: usize) -> &'static str {
     }
 }
 
+/// How many are in a voice room.
+pub fn seated(n: usize) -> String {
+    match n {
+        0 => "никого".into(),
+        n => format!("{n} {}", people(n)),
+    }
+}
+
 fn people(n: usize) -> &'static str {
     let last_two = n % 100;
     match n % 10 {
@@ -509,6 +529,10 @@ mod tests {
         assert_eq!(online(5), "сейчас в сети 5 человек");
         assert_eq!(online(13), "сейчас в сети 13 человек");
         assert_eq!(online(22), "сейчас в сети 22 человека");
+        assert_eq!(
+            [0, 1, 3, 11].map(seated),
+            ["никого", "1 человек", "3 человека", "11 человек"]
+        );
         assert_eq!(news("Боря", "общий", 21), "«общий»: 21 новое сообщение");
         assert_eq!(news("Боря", "общий", 112), "«общий»: 112 новых сообщений");
         assert_eq!(news("Боря", "общий", 3), "«общий»: 3 новых сообщения");

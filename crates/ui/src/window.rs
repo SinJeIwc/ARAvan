@@ -858,6 +858,102 @@ mod tests {
         assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Petals]);
     }
 
+    /// The frames are painted over the window, so whatever lies on the faces
+    /// has to say so.
+    #[gpui_kit::test]
+    fn nothing_shines_through_what_lies_on_the_faces(cx: &mut TestAppContext) {
+        use crate::group::Panel;
+        use crate::guise::Frame;
+        use gpui_kit::{ExternalPaths, FileDropEvent, point};
+        cx.update(look::init);
+        cx.update(|cx| look::change(cx, |taste| taste.talk = look::Talk::Bubbles));
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let dressed = |n, frame: Frame| Person {
+            look: Some(aravan_protocol::Look {
+                frame: frame.number(),
+                ..Default::default()
+            }),
+            ..person(n, true)
+        };
+        let people = vec![dressed(1, Frame::Snow), dressed(2, Frame::Fire)];
+        updates.send(Update::Group(group(1, people))).unwrap();
+        cx.run_until_parked();
+        let frames = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                root.faces.read(cx).finery().frames(Layer::Group)
+            })
+        };
+        let aside = [Frame::Fire, Frame::Snow];
+        assert_eq!(frames(cx), aside, "only the list of friends");
+        let said = |n: u8| Message {
+            id: EventId([n; 32]),
+            author: UserId([n; 32]),
+            at: aravan_protocol::Hlc {
+                ms: u64::from(n) * 3_600_000,
+                c: 0,
+            },
+            text: Some("привет".into()),
+            edited: false,
+            reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
+        };
+        let page = Update::Page {
+            channel: channel(1).id,
+            messages: vec![said(1), said(2)],
+            whole: true,
+            part: crate::link::Part::Last,
+        };
+        updates.send(page).unwrap();
+        let mut all = frames(cx);
+        assert_eq!(all.len(), 4);
+
+        let toggle = |cx: &mut TestAppContext, panel| {
+            VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    group.update(cx, |group, cx| group.toggle(panel, window, cx));
+                });
+            });
+        };
+        // In bubbles the own face is on the right.
+        toggle(cx, Panel::Sound);
+        let beside = frames(cx);
+        let count = |frames: &[Frame], of| frames.iter().filter(|frame| **frame == of).count();
+        assert_eq!(count(&beside, Frame::Snow), 1, "it lies under the panel");
+        assert_eq!(count(&beside, Frame::Fire), 2, "and this one does not");
+        toggle(cx, Panel::Sound);
+        assert_eq!(frames(cx).len(), 4);
+
+        let position = point(px(500.), px(400.));
+        let paths = ExternalPaths(vec!["кот.png".into()].into());
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        assert_eq!(frames(cx), aside, "files are held over the talk");
+        VisualTestContext::from_window(window.into(), cx).simulate_event(FileDropEvent::Exited);
+        let mut again = frames(cx);
+        let number = |frame: &Frame| frame.number();
+        all.sort_by_key(number);
+        again.sort_by_key(number);
+        assert_eq!(again, all);
+    }
+
     #[gpui_kit::test]
     fn pictures_do_not_redraw_the_talk(cx: &mut TestAppContext) {
         cx.update(look::init);

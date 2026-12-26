@@ -603,6 +603,7 @@ impl GroupScreen {
                     .invisible()
                     .group_hover(group, |actions| actions.visible())
             })
+            .child(self.faces.read(cx).finery().cover(Layer::Group))
             .child(self.smile(choosing, cx))
             .child(
                 Button::new(id("reply", &message.0))

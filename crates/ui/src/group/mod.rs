@@ -673,7 +673,7 @@ impl Render for GroupScreen {
             .child(self.messages(cx))
             .child(self.aside(cx))
             .child(self.composer(cx))
-            .child(enclose::drop_here(cx));
+            .child(enclose::drop_here(self.faces.read(cx).finery(), cx));
         let panel = self.panel.and_then(|panel| match panel {
             Panel::Tune => self.tune.clone().map(AnyView::from),
             Panel::Sound => Some(AnyView::from(self.sound.clone())),

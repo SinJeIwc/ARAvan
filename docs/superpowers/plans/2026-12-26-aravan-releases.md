@@ -37,7 +37,7 @@
 2. **Подмена сорвалась на середине** (нет прав, занято, диск кончился). На месте остаётся старая программа и запускается. Тест: `failed_swap_leaves_the_old_program`.
 3. **Программа перезапускается по кругу.** После обновления она не пробует поставить его ещё раз. Тест: `what_is_put_on_is_not_put_on_again`.
 4. **Интернета нет, GitHub не отвечает или связь пропала на середине.** Человека не беспокоим, пока он сам не нажал кнопку, а после нажатия говорим, что не вышло. Тесты: `silence_of_github_is_not_a_trouble`, `broken_download_is_offered_again`.
-5. **Человек нажал «Обновить», а сам в разговоре.** Программа ждёт, пока он выйдет из комнаты. Тест: `call_is_not_interrupted`.
+5. **Человек скачал новую версию, а сам в разговоре.** Программа не перезапускается сама. Перед перезапуском она предупреждает, что разговор прервётся. Тест: `call_is_not_torn_without_a_word`.
 
 ---
 
@@ -90,10 +90,10 @@
 
 **Files:** Create `apps/desktop/src/engine/renewal.rs`; Modify `apps/desktop/src/{main.rs,args.rs,autostart.rs,single.rs,program.rs,engine/mod.rs}`, `crates/ui/src/link.rs`.
 
-**Interfaces — Produces:** `Command::Renew(When)`, `When::{Now, Later}`, `Command::ReleasePage`, `Update::News(News)`, `News { version, about, step }`, `Step::{Offered, Coming(u8), WaitsForSilence, Ready, ByHand}`, `Errand::Restart`; скрытый ключ запуска `--after-update`.
+**Interfaces — Produces:** `Command::{FetchNews, Restart, ReleasePage}`, `Update::News(News)`, `News { version, about, step }`, `Step::{ByHand, Offered, Coming(u8), Ready}`, `Errand::Restart`; скрытый ключ запуска `--after-update`.
 
-- [ ] Тесты: `silence_of_github_is_not_a_trouble`, `nothing_is_fetched_without_asking`, `broken_download_is_offered_again`, `call_is_not_interrupted`, `later_means_the_next_start`, `whoever_waits_gets_the_door`.
-- [ ] Первый взгляд через полминуты после запуска, потом раз в шесть часов. «Сейчас»: скачать, дождаться тишины (не в комнате и ни один файл не принимается), подменить, закрыться и запуститься снова. «Потом»: скачать и оставить на полке, `main` поставит до того, как откроет историю.
+- [ ] Тесты: `silence_of_github_is_not_a_trouble`, `nothing_is_fetched_without_asking`, `broken_download_is_offered_again`, `fetched_version_waits_for_a_restart`, `next_start_puts_it_on`, `whoever_waits_gets_the_door`.
+- [ ] Первый взгляд через полминуты после запуска, потом раз в шесть часов. По кнопке «Скачать» новая версия ложится на полку. Дальше либо кнопка «Перезапустить» (подменить, закрыться, запуститься снова), либо `main` поставит её при следующем запуске, до того как откроет историю.
 - [ ] Автозапуск у AppImage указывает на сам файл `.AppImage`, а не внутрь него.
 - [ ] Коммит `feat(desktop): find and put on new versions`.
 
@@ -101,8 +101,8 @@
 
 **Files:** Create `crates/ui/src/news.rs`; Modify `crates/ui/src/{window.rs,words.rs,household/links.rs}`, `crates/ui/examples/look`.
 
-- [ ] Тесты: `news_waits_in_the_bar` (кнопка «Вышла версия 0.2.0» есть и на первом экране, и в группе), `person_chooses_when` (обе кнопки шлют свою команду), `progress_is_seen`, `where_it_cannot_renew_itself_it_opens_the_page`.
-- [ ] Кнопка в верхней полосе, по ней диалог: что нового, «Обновить и перезапустить», «При следующем запуске». Внизу вкладки «Связь» — версия программы.
+- [ ] Тесты: `news_waits_in_the_bar` (кнопка «Вышла версия 0.2.0» есть и на первом экране, и в группе), `person_decides` (сначала «Скачать», потом «Перезапустить»), `call_is_not_torn_without_a_word`, `progress_is_seen`, `where_it_cannot_renew_itself_it_opens_the_page`.
+- [ ] Кнопка в верхней полосе, по ней диалог: что нового, «Скачать» и «Потом». Когда скачано, в полосе «Перезапустить». Внизу вкладки «Связь» — версия программы.
 - [ ] Снимки в тёмном и светлом виде.
 - [ ] Коммит `feat(ui): tell about a new version`.
 

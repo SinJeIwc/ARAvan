@@ -16,12 +16,15 @@ aravan-core = { path = "../../crates/core" }
 aravan-media = { path = "../../crates/media", features = ["devices"] }
 aravan-protocol = { path = "../../crates/protocol" }
 aravan-ui = { path = "../../crates/ui" }
+aravan-updates = { path = "../../crates/updates", features = ["net"] }
 aravan-words = { path = "../../crates/words" }
 auto-launch = "0.6"
 clap = { version = "4", features = ["derive"] }
 directories = "6"
 gpui-kit = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
+semver = "1"
+thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing = "0.1"
 # What the program has been doing, for whoever repairs it.
@@ -37,6 +40,7 @@ winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 embed-resource = "3"
 
 [dev-dependencies]
+ed25519-dalek = "3"
 aravan-core = { path = "../../crates/core", features = ["testkit"] }
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
 kessel-video = { path = "../../vendor/kessel-video", default-features = false }

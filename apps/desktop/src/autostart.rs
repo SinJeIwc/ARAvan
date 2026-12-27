@@ -1,5 +1,6 @@
 //! Starting together with the computer.
 
+use aravan_updates::Home;
 use auto_launch::{AutoLaunch, AutoLaunchBuilder, WindowsEnableMode};
 
 /// Empty when the program has no place of its own to start from, as in tests.
@@ -11,7 +12,7 @@ impl Autostart {
     }
 
     pub fn of(profile: &str) -> Autostart {
-        let program = std::env::current_exe().ok();
+        let program = Home::find().program();
         let path = program.as_deref().and_then(|path| path.to_str());
         // Every profile is a person of its own and starts on its own.
         let name = match profile {

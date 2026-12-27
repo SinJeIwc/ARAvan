@@ -29,6 +29,8 @@ pub enum Errand {
     Show(PathBuf),
     Open(PathBuf),
     Browse(String),
+    /// Another version of the program lies in this place now.
+    Restart(PathBuf),
 }
 
 /// A message with files.
@@ -74,6 +76,11 @@ impl Porter {
             saved: Arc::default(),
             works: JoinSet::new(),
         }
+    }
+
+    /// Without the main thread there is nobody to do it.
+    pub fn run(&self, errand: Errand) {
+        let _ = self.errands.send(errand);
     }
 
     /// The program may have been stopped halfway the last time.

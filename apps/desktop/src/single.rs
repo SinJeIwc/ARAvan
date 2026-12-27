@@ -3,7 +3,7 @@
 
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -35,6 +35,20 @@ pub fn claim(folder: &Path, show: bool) -> io::Result<Claim> {
         .name("door".into())
         .spawn(move || runtime.block_on(door.answer(calls)))?;
     Ok(Claim::First(inbox))
+}
+
+/// The same, but the other program is about to end, so it is worth waiting.
+pub fn wait(folder: &Path, patience: Duration) -> io::Result<Claim> {
+    let end = Instant::now() + patience;
+    loop {
+        match claim(folder, false) {
+            // On its way out it may already not answer.
+            Ok(Claim::Second) | Err(_) if Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            claimed => return claimed,
+        }
+    }
 }
 
 /// Returns false when nobody needs the calls any more.
@@ -192,6 +206,26 @@ mod tests {
         let quiet = start(place, false).await.unwrap();
         assert!(matches!(quiet.unwrap(), Claim::Second));
         assert!(!is_called(&mut calls).await);
+    }
+
+    #[test]
+    fn whoever_waits_gets_the_door() {
+        let folder = tempfile::tempdir().unwrap();
+        let old = tokio::runtime::Runtime::new().unwrap();
+        let door = old.block_on(Door::open(folder.path(), true)).unwrap();
+        assert!(door.is_some());
+        let place = folder.path().to_path_buf();
+        let new = std::thread::spawn(move || wait(&place, Duration::from_secs(20)));
+        // A program that is ending keeps the door for a while, and does not
+        // answer.
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!new.is_finished());
+        drop(door);
+        drop(old);
+        let _held = first(new.join().unwrap());
+        // If it never ends, the new one gives up.
+        let given_up = wait(folder.path(), Duration::from_millis(300)).unwrap();
+        assert!(matches!(given_up, Claim::Second));
     }
 
     #[test]

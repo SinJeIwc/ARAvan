@@ -46,6 +46,7 @@ icon_assets!(
         PictureInPicture2,
         Radar,
         RadioTower,
+        RefreshCw,
         Reply,
         ScreenShare,
         ScreenShareOff,

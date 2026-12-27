@@ -113,7 +113,7 @@ impl Shop {
         &self,
         found: &Found,
         part: &Part,
-        heard: impl Fn(u64),
+        heard: impl FnMut(u64),
     ) -> Result<Vec<u8>, Trouble> {
         let (version, file) = (&found.release.version, &part.file);
         let page = format!("{}/releases/download/v{version}/{file}", self.page);
@@ -126,7 +126,11 @@ impl Shop {
     }
 }
 
-async fn receive(mut answer: Response, most: u64, heard: impl Fn(u64)) -> Result<Vec<u8>, Trouble> {
+async fn receive(
+    mut answer: Response,
+    most: u64,
+    mut heard: impl FnMut(u64),
+) -> Result<Vec<u8>, Trouble> {
     let mut bytes = vec![];
     loop {
         let piece = timeout(PATIENCE, answer.chunk()).await;

@@ -344,7 +344,7 @@ async fn file_is_saved_once() {
     for _ in 0..2 {
         match errand(&mut program).await {
             Errand::Show(path) | Errand::Open(path) => assert_eq!(path, song),
-            Errand::Browse(_) => panic!("not a page"),
+            Errand::Browse(_) | Errand::Restart(_) => panic!("not a file"),
         }
     }
     let copies = everything_in(&home.downloads());
@@ -382,7 +382,7 @@ async fn click_opens_the_file_that_was_clicked() {
         shown.push(match errand(&mut program).await {
             Errand::Show(path) => (false, path),
             Errand::Open(path) => (true, path),
-            Errand::Browse(_) => panic!("not a page"),
+            Errand::Browse(_) | Errand::Restart(_) => panic!("not a file"),
         });
     }
     shown.sort();

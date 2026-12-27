@@ -1,18 +1,21 @@
 //! Everything that lives on the main thread: the window, the tray and notices.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use aravan_protocol::ChannelId;
 use aravan_ui::look::Taste;
 use aravan_ui::{AppWindow, look, window_options, words};
+use aravan_updates::home;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Global, QuitMode, SharedString,
-    SystemNotification, TaskExt as _, WindowBounds, WindowId,
+    AnyWindowHandle, App, AppContext as _, Global, QuitMode, SharedString, SystemNotification,
+    TaskExt as _, WindowBounds, WindowId,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
+use crate::args;
 use crate::engine::{Air, Engine, Errand, Notice};
 use crate::notices::{Gather, say};
 use crate::tray::{Tray, Wish};
@@ -44,6 +47,8 @@ struct Program {
     tray: Option<Tray>,
     /// What the friends hear and see.
     air: Air,
+    /// The next version of the program, to be started when this one has ended.
+    next: Option<PathBuf>,
 }
 
 impl Global for Program {}
@@ -73,12 +78,20 @@ pub fn run(start: Start) {
             shown: HashMap::new(),
             tray,
             air: Air::default(),
+            next: None,
         });
 
         cx.on_app_quit(|cx| {
-            let engine = cx.update_global::<Program, _>(|program, _| program.engine.take());
+            let program = cx.global_mut::<Program>();
+            let (engine, next) = (program.engine.take(), program.next.take());
             if let Some(engine) = engine {
                 engine.stop();
+            }
+            // It waits until nothing is left of this one.
+            if let Some(next) = next
+                && let Err(e) = home::start(&next, &args::next_start(true))
+            {
+                tracing::error!("the next version does not start: {e}");
             }
             async {}
         })
@@ -195,6 +208,10 @@ fn run_errands(mut errands: UnboundedReceiver<Errand>, cx: &App) {
                 Errand::Show(path) => cx.reveal_path(&path),
                 Errand::Open(path) => cx.open_with_system(&path),
                 Errand::Browse(page) => cx.open_url(&page),
+                Errand::Restart(place) => {
+                    cx.global_mut::<Program>().next = Some(place);
+                    quit(cx);
+                }
             });
         }
     })
@@ -291,6 +308,7 @@ mod tests {
                 shown: HashMap::new(),
                 tray: None,
                 air,
+                next: None,
             });
             cx.on_window_closed(remind_of_the_screen).detach();
             close(cx);

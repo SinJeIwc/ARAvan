@@ -18,6 +18,7 @@ use tokio::sync::watch;
 use crate::args;
 use crate::engine::{Air, Engine, Errand, Notice};
 use crate::notices::{Gather, say};
+use crate::single::Call;
 use crate::tray::{Tray, Wish};
 
 /// How long notices gather before they are shown.
@@ -31,8 +32,8 @@ pub struct Start {
     pub notices: UnboundedReceiver<Notice>,
     pub errands: UnboundedReceiver<Errand>,
     pub on_air: watch::Receiver<Air>,
-    /// Somebody has started the program once more.
-    pub calls: Option<UnboundedReceiver<()>>,
+    /// What others say at the door.
+    pub calls: Option<UnboundedReceiver<Call>>,
     pub background: bool,
 }
 
@@ -139,10 +140,13 @@ fn follow(mut wishes: UnboundedReceiver<Wish>, cx: &App) {
     .detach();
 }
 
-fn answer(mut calls: UnboundedReceiver<()>, cx: &App) {
+fn answer(mut calls: UnboundedReceiver<Call>, cx: &App) {
     cx.spawn(async move |cx| {
-        while let Some(()) = calls.recv().await {
-            cx.update(open);
+        while let Some(call) = calls.recv().await {
+            cx.update(|cx| match call {
+                Call::Show => open(cx),
+                Call::Leave => quit(cx),
+            });
         }
     })
     .detach();

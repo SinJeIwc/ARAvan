@@ -14,6 +14,7 @@ mod single;
 mod taste;
 mod tray;
 
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,9 +29,10 @@ use crate::diary::Diary;
 use crate::engine::{Engine, Reports, Source};
 use crate::fingers::Keyboard;
 use crate::program::Start;
-use crate::single::Claim;
+use crate::single::{Call, Claim};
 
-/// The version before this one closes the history and says goodbye to friends.
+/// Before a program ends, it sends the last files, closes the history and says
+/// goodbye to friends.
 const LAST_WORDS: Duration = Duration::from_secs(90);
 
 fn main() -> ExitCode {
@@ -43,8 +45,27 @@ fn main() -> ExitCode {
     }
 }
 
+/// The programs of all these folders, at the same time.
+fn leave(homes: &[PathBuf]) -> Result<(), String> {
+    let gone = std::thread::scope(|scope| {
+        let asked = homes
+            .iter()
+            .map(|home| scope.spawn(|| single::leave(home, LAST_WORDS)));
+        let asked: Vec<_> = asked.collect();
+        let mut gone = asked.into_iter().map(|asked| asked.join());
+        gone.all(|gone| matches!(gone, Ok(Ok(true))))
+    });
+    match gone {
+        true => Ok(()),
+        false => Err("ARAvan ещё работает".into()),
+    }
+}
+
 fn run() -> Result<(), String> {
     let args = Args::parse();
+    if args.leave {
+        return leave(&args.homes());
+    }
     let (background, after_update) = (args.background, args.after_update);
     let autostart = args.autostart();
     let downloads = args.downloads();
@@ -53,7 +74,7 @@ fn run() -> Result<(), String> {
         true => single::wait(&config.data_dir, LAST_WORDS),
         false => single::claim(&config.data_dir, !background),
     };
-    let calls = match door {
+    let mut calls = match door {
         Ok(Claim::Second) => return Ok(()),
         Ok(Claim::First(calls)) => Some(calls),
         // Two programs cannot open one history anyway, the core sees to it.
@@ -65,9 +86,14 @@ fn run() -> Result<(), String> {
     // Whatever goes wrong, it is not tried again right after it was done.
     if let Some(versions) = versions.as_ref().filter(|_| !after_update)
         && let Ok(Some(place)) = versions.put_on()
-        && home::start(place, &args::next_start(false)).is_ok()
     {
-        return Ok(());
+        // It has taken a moment, and somebody may have come to the door.
+        let call = calls.as_mut().and_then(|calls| calls.try_recv().ok());
+        let is_asked_for = call == Some(Call::Show);
+        if call == Some(Call::Leave) || home::start(place, &args::next_start(is_asked_for)).is_ok()
+        {
+            return Ok(());
+        }
     }
     let taste = taste::read(&config.data_dir);
     let (notice, notices) = unbounded_channel();

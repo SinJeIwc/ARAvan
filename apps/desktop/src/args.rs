@@ -30,6 +30,9 @@ pub struct Args {
     /// Не открывать окно, остаться возле часов
     #[arg(long)]
     pub background: bool,
+    /// Попросить программу закончить работу, в каком бы профиле она ни была
+    #[arg(long)]
+    pub leave: bool,
     /// Прошлая версия вот-вот закончит работу
     #[arg(long, hide = true)]
     pub after_update: bool,
@@ -58,6 +61,18 @@ impl Args {
         }
     }
 
+    /// The folders of all people on this computer, or the only one that was
+    /// named.
+    pub fn homes(&self) -> Vec<PathBuf> {
+        if let Some(dir) = &self.data_dir {
+            return vec![dir.clone()];
+        }
+        let folders = everybody().and_then(|all| std::fs::read_dir(all).ok());
+        let folders = folders.into_iter().flatten().flatten();
+        let folders = folders.map(|folder| folder.path());
+        folders.filter(|path| path.is_dir()).collect()
+    }
+
     /// Where files go when a person opens or saves them.
     pub fn downloads(&self) -> PathBuf {
         let dirs = directories::UserDirs::new();
@@ -68,10 +83,8 @@ impl Args {
     pub fn config(self) -> Result<Config, String> {
         let data_dir = match self.data_dir {
             Some(dir) => dir,
-            None => directories::BaseDirs::new()
+            None => everybody()
                 .ok_or("Не удалось найти папку для данных. Укажи её сам: --data-dir ПАПКА")?
-                .data_local_dir()
-                .join("ARAvan")
                 .join(&self.profile),
         };
         let keys: Arc<dyn KeyStore> = match self.local {
@@ -106,6 +119,12 @@ impl Args {
             },
         })
     }
+}
+
+/// Has a folder for every profile.
+fn everybody() -> Option<PathBuf> {
+    let dirs = directories::BaseDirs::new()?;
+    Some(dirs.data_local_dir().join("ARAvan"))
 }
 
 #[cfg(test)]

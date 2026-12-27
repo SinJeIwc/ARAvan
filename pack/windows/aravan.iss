@@ -20,7 +20,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.17763
-; The program lives near the clock and does not end when its window is closed.
+; For whatever is left after the program has been asked to leave, see below.
 CloseApplications=force
 RestartApplications=no
 WizardStyle=modern
@@ -43,18 +43,37 @@ Source: "..\..\target\release\aravan.exe"; DestDir: "{app}"; Flags: ignoreversio
 Source: "..\..\dist\licences.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\ARAvan"; Filename: "{app}\aravan.exe"
-Name: "{autodesktop}\ARAvan"; Filename: "{app}\aravan.exe"; Tasks: desktopicon
+; The same name as in apps/desktop/src/program.rs, or Windows would take the
+; window and its notices for another program.
+Name: "{autoprograms}\ARAvan"; Filename: "{app}\aravan.exe"; AppUserModelID: "ARAvan.Desktop"
+Name: "{autodesktop}\ARAvan"; Filename: "{app}\aravan.exe"; AppUserModelID: "ARAvan.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\aravan.exe"; Description: "{cm:LaunchProgram,ARAvan}"; Flags: nowait postinstall skipifsilent
 
+[UninstallRun]
+; The program lives near the clock, does not end with its window and would stay
+; with the friends after it has been removed.
+Filename: "{app}\aravan.exe"; Parameters: "--leave"; Flags: runhidden skipifdoesntexist; RunOnceId: "Leave"
+
 [UninstallDelete]
 ; What an update leaves behind.
-Type: files; Name: "{app}\aravan.exe.old"
+Type: files; Name: "{app}\aravan.exe.old*"
 Type: files; Name: "{app}\aravan.exe.new"
 
 [Code]
+{ Lets the last version close the history itself instead of being killed. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Installed: String;
+  Code: Integer;
+begin
+  Installed := ExpandConstant('{app}\aravan.exe');
+  if FileExists(Installed) then
+    Exec(Installed, '--leave', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := '';
+end;
+
 { The program has put itself here, once for every profile. }
 procedure ForgetAutostart(const Key: String);
 var

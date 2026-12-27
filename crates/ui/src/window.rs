@@ -514,8 +514,18 @@ impl Render for AppWindow {
         let clear = cx.theme().title_bar;
         let air = look::air(cx);
         let news = self.news.as_ref().map(|news| {
-            let in_a_call = self.room.read(cx).own().is_some();
-            news::sign(news, in_a_call, &self.commands, cx)
+            let (room, group) = (
+                self.room.clone(),
+                match &self.screen {
+                    Screen::Group(group) => Some(group.clone()),
+                    _ => None,
+                },
+            );
+            let cost = move |cx: &App| news::Cost {
+                call: room.read(cx).own().is_some(),
+                words: group.as_ref().is_some_and(|it| it.read(cx).has_unsent(cx)),
+            };
+            news::sign(news, cost, &self.commands, cx)
         });
         let bar = TitleBar::new()
             .bg(clear)

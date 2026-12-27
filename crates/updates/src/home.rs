@@ -11,8 +11,7 @@ use std::time::Duration;
 pub enum Home {
     /// Nobody else looks after this file, or this folder on macOS.
     Alone(PathBuf),
-    /// Somebody else has put the program here and knows how to renew it, or it
-    /// lies where nothing can be written.
+    /// Somebody else has put the program here and knows how to renew it.
     Kept,
 }
 
@@ -75,11 +74,26 @@ pub(crate) fn draft(place: &Path) -> PathBuf {
     beside(place, ".new")
 }
 
+/// Whether this person may put anything there at all. It is better to know it
+/// before the new version is fetched.
+pub fn can_change(place: &Path) -> bool {
+    let probe = beside(place, ".probe");
+    let written = std::fs::File::create(&probe).is_ok();
+    remove(&probe).is_ok() && written
+}
+
+/// Where the old program goes. Usually one name is enough, but another profile
+/// may still run the program from before the last update.
+fn aside(place: &Path) -> impl Iterator<Item = PathBuf> {
+    let names = [".old", ".old2", ".old3", ".old4"];
+    names.into_iter().map(|name| beside(place, name))
+}
+
 /// Puts `new` in the place of the program. The one that is running moves aside
 /// and works on. If anything goes wrong, everything is as it was.
 pub(crate) fn swap(place: &Path, new: &Path) -> io::Result<()> {
-    let old = beside(place, ".old");
-    remove(&old)?;
+    let old = aside(place).find(|old| remove(old).is_ok());
+    let old = old.ok_or(io::ErrorKind::ResourceBusy)?;
     rename(place, &old)?;
     rename(new, place).inspect_err(|_| {
         let _ = rename(&old, place);
@@ -103,8 +117,9 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Removes what the last update has left. The old program may still be running,
 /// then it waits for another time.
 pub fn tidy(place: &Path) {
-    let _ = remove(&beside(place, ".old"));
-    let _ = remove(&draft(place));
+    for left in aside(place).chain([draft(place)]) {
+        let _ = remove(&left);
+    }
 }
 
 pub(crate) fn remove(path: &Path) -> io::Result<()> {
@@ -129,6 +144,10 @@ pub fn start(place: &Path, args: &[OsString]) -> io::Result<()> {
         }
         false => Command::new(place),
     };
+    // Whatever macOS has started by itself, it ends with all its group, and
+    // `open` would not have the time to do its work.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     command.args(args).spawn().map(drop)
 }
 
@@ -189,6 +208,42 @@ mod tests {
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
         tidy(&place);
         assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    /// Another profile may still run the program from before the last update.
+    #[cfg(windows)]
+    #[test]
+    fn old_program_that_still_runs_is_in_nobodys_way() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().join("aravan.exe");
+        let mut running = vec![];
+        for version in ["one", "two", "three"] {
+            std::fs::write(&place, "old").unwrap();
+            std::fs::write(draft(&place), version).unwrap();
+            swap(&place, &draft(&place)).unwrap();
+            assert_eq!(std::fs::read_to_string(&place).unwrap(), version);
+            for file in std::fs::read_dir(folder.path()).unwrap() {
+                let path = file.unwrap().path();
+                if path != place {
+                    let mut held = std::fs::OpenOptions::new();
+                    running.extend(held.read(true).share_mode(0).open(path));
+                }
+            }
+        }
+        tidy(&place);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 4);
+        drop(running);
+        tidy(&place);
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn place_has_to_let_us_in() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(can_change(&folder.path().join("aravan.exe")));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0);
+        assert!(!can_change(&folder.path().join("nowhere/aravan.exe")));
     }
 
     #[test]

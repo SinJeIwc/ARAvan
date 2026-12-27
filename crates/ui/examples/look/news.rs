@@ -26,6 +26,7 @@ pub fn first(said: Option<String>) -> Option<Update> {
     let step = match said.as_deref()? {
         "coming" => Step::Coming(62),
         "ready" => Step::Ready,
+        "changing" => Step::Changing,
         "by-hand" => Step::ByHand,
         _ => Step::Offered,
     };

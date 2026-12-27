@@ -137,6 +137,63 @@ async fn next_start_puts_it_on() {
     assert!(!new.shelf.exists());
 }
 
+/// It may not even start, and then the person brings the old one back.
+#[tokio::test(flavor = "multi_thread")]
+async fn version_is_put_on_only_once() {
+    let stand = Stand::new().await;
+    let (program, link) = stand.fetched().await;
+    drop(link);
+    program.engine.stop();
+    assert!(stand.source().put_on().unwrap().is_some());
+    std::fs::write(stand.place(), OLD).unwrap();
+    assert_eq!(stand.source().put_on().unwrap(), None);
+    assert!(is_here(&stand.place(), OLD));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn impatient_person_restarts_once() {
+    let stand = Stand::new().await;
+    let (mut program, mut link) = stand.fetched().await;
+    for _ in 0..3 {
+        order(&link, Command::Restart);
+    }
+    news(&mut link, Step::Changing).await;
+    assert!(matches!(errand(&mut program).await, Errand::Restart(_)));
+    let more = hear(&mut link, |update| match update {
+        Update::News(_) | Update::Trouble(_) => Some(()),
+        _ => None,
+    });
+    let more = timeout(Duration::from_millis(500), more).await;
+    assert!(more.is_err() && program.errands.try_recv().is_err());
+    assert!(is_here(&stand.place(), PROGRAM));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trouble_is_called_by_its_name() {
+    let mut stand = Stand::new().await;
+    stand.github.releases("0.2.0");
+    let mut other = PROGRAM.to_vec();
+    other[3] ^= 1;
+    let path = download("0.2.0");
+    stand.github.says(&path, promised(other.len(), &other));
+    let (_program, mut link) = stand.start();
+    news(&mut link, Step::Offered).await;
+    order(&link, Command::FetchNews);
+    assert_eq!(trouble(&mut link).await, words::news::NOT_THAT);
+
+    stand.home = Home::new();
+    std::fs::write(stand.place(), OLD).unwrap();
+    stand.github.releases("0.2.0");
+    let (_program, mut link) = stand.start_with(Source {
+        // Nothing can be written there.
+        shelf: stand.place().join("update"),
+        ..stand.source()
+    });
+    news(&mut link, Step::Offered).await;
+    order(&link, Command::FetchNews);
+    assert_eq!(trouble(&mut link).await, words::news::NOT_KEPT);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn broken_download_is_offered_again() {
     let stand = Stand::new().await;

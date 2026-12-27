@@ -39,8 +39,8 @@ impl Source {
             shop: Shop::github()?,
             shelf: data.join("update"),
             place: match Home::find() {
-                Home::Alone(place) => Some(place),
-                Home::Kept => None,
+                Home::Alone(place) if home::can_change(&place) => Some(place),
+                _ => None,
             },
             target: target()?,
             running: env!("CARGO_PKG_VERSION").parse().ok()?,
@@ -60,10 +60,11 @@ impl Source {
         };
         let version = &ready.release.version;
         tracing::info!("putting on version {version}");
-        ready.put_on(place).inspect_err(|e| {
-            tracing::warn!("version {version} could not be put on: {e}");
-            let _ = shelf.clear();
-        })?;
+        let done = ready.put_on(place);
+        // Once is enough: if the new version does not start, the person brings
+        // the old one back, and it must stay.
+        let _ = shelf.clear();
+        done.inspect_err(|e| tracing::warn!("version {version} could not be put on: {e}"))?;
         Ok(Some(place))
     }
 }
@@ -81,7 +82,8 @@ pub struct Renewal {
 pub enum Word {
     Found(Found),
     Coming(u8),
-    Fetched(Result<(), ()>),
+    /// Or what to tell the person.
+    Fetched(Result<(), &'static str>),
     /// The new version has taken the place of this one.
     PutOn(PathBuf),
     NotPutOn,
@@ -152,15 +154,20 @@ impl Renewal {
         let (source, found, says) = (source.clone(), found.clone(), self.says.clone());
         self.works.spawn(async move {
             let done = fetch(&source, &found, &says).await;
-            let done = done.map_err(|e| tracing::warn!("the new version did not come: {e}"));
+            let done = done.map_err(|e| {
+                tracing::warn!("the new version did not come: {e}");
+                e.explain()
+            });
             let _ = says.send(Word::Fetched(done));
         });
     }
 
-    fn put_on(&mut self) {
+    /// Returns false if there is nothing to put on, or it is being done.
+    fn put_on(&mut self) -> bool {
         let (Some(source), Some(Step::Ready)) = (self.source.clone(), self.step()) else {
-            return;
+            return false;
         };
+        self.set(Step::Changing);
         let says = self.says.clone();
         self.works.spawn_blocking(move || {
             let word = match source.put_on() {
@@ -169,6 +176,7 @@ impl Renewal {
             };
             let _ = says.send(word);
         });
+        true
     }
 
     fn set(&mut self, new: Step) {
@@ -217,6 +225,16 @@ enum Lost {
     Disk(#[from] std::io::Error),
 }
 
+impl Lost {
+    fn explain(&self) -> &'static str {
+        match self {
+            Lost::Shop(Trouble::Network(_) | Trouble::Silence) => words::news::NOT_FETCHED,
+            Lost::Shop(_) | Lost::Part => words::news::NOT_THAT,
+            Lost::Disk(_) => words::news::NOT_KEPT,
+        }
+    }
+}
+
 impl Worker {
     pub(super) fn tell_news(&self) {
         let Some((found, step)) = &self.renewal.news else {
@@ -237,7 +255,7 @@ impl Worker {
                     |(known, _): &(Found, Step)| known.release.version == found.release.version;
                 // While one is on its way, the next one can wait.
                 if renewal.news.as_ref().is_some_and(is_known)
-                    || matches!(renewal.step(), Some(Step::Coming(_)))
+                    || matches!(renewal.step(), Some(Step::Coming(_) | Step::Changing))
                 {
                     return;
                 }
@@ -250,9 +268,9 @@ impl Worker {
             }
             Word::Coming(percent) => renewal.set(Step::Coming(percent)),
             Word::Fetched(Ok(())) => renewal.set(Step::Ready),
-            Word::Fetched(Err(())) => {
+            Word::Fetched(Err(why)) => {
                 renewal.set(Step::Offered);
-                self.tell(Update::Trouble(words::news::NOT_FETCHED.into()));
+                self.tell(Update::Trouble(why.into()));
             }
             Word::PutOn(place) => return self.porter.run(Errand::Restart(place)),
             Word::NotPutOn => {
@@ -269,7 +287,9 @@ impl Worker {
     }
 
     pub(super) fn put_on_the_version(&mut self) {
-        self.renewal.put_on();
+        if self.renewal.put_on() {
+            self.tell_news();
+        }
     }
 
     pub(super) fn show_the_release(&self) {

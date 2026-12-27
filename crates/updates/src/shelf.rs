@@ -44,10 +44,7 @@ impl Shelf {
     /// What can take the place of the program of this version. Whatever cannot
     /// is thrown away.
     pub fn take(&self, keys: &[VerifyingKey], target: &str, running: &Version) -> Option<Ready> {
-        let sealed = match read(&self.0.join(SEALED), MOST_BYTES as u64) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
-            sealed => sealed.ok(),
-        };
+        let sealed = read(&self.0.join(SEALED), MOST_BYTES as u64).ok();
         let ready = sealed.and_then(|sealed| {
             let release = unseal(&sealed, keys).ok()?;
             let part = release.part(target)?.clone();
@@ -243,6 +240,7 @@ mod tests {
         room.keep(Version::new(0, 2, 0), b"new");
         std::fs::remove_file(room.shelf.0.join(SEALED)).unwrap();
         assert!(room.take(&RUNNING).is_none());
+        assert!(room.is_bare(), "nobody needs it");
         // Another key, for example after the old one was taken away.
         room.keep(Version::new(0, 2, 0), b"new");
         let other = [SigningKey::from_bytes(&[2; 32]).verifying_key()];

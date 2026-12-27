@@ -15,13 +15,27 @@ use crate::words::news as say;
 
 type Commands = UnboundedSender<Command>;
 
-/// What the bar says about it.
-pub fn sign(news: &News, in_a_call: bool, commands: &Commands, cx: &App) -> AnyElement {
+/// What a restart would cost right now.
+#[derive(Clone, Copy, Default)]
+pub struct Cost {
+    pub call: bool,
+    /// Something is written or still on its way.
+    pub words: bool,
+}
+
+/// What the bar says about it. The cost is asked for when it matters.
+pub fn sign(
+    news: &News,
+    cost: impl Fn(&App) -> Cost + 'static,
+    commands: &Commands,
+    cx: &App,
+) -> AnyElement {
     let theme = cx.theme();
     let (label, icon): (SharedString, _) = match news.step {
         Step::ByHand | Step::Offered => (say::is_out(&news.version).into(), IconName::Download),
         Step::Coming(percent) => (say::is_coming(percent).into(), IconName::Download),
         Step::Ready => (say::RESTART.into(), IconName::RefreshCw),
+        Step::Changing => (say::CHANGING.into(), IconName::RefreshCw),
     };
     let come = match news.step {
         Step::Coming(percent) => f32::from(percent) / 100.,
@@ -43,11 +57,12 @@ pub fn sign(news: &News, in_a_call: bool, commands: &Commands, cx: &App) -> AnyE
         .px(dp(12.))
         .gap(dp(7.))
         .rounded_full()
-        .cursor_pointer()
         .text_size(dp(13.))
         .font_weight(FontWeight::SEMIBOLD)
         .map(|sign| match news.step {
-            Step::Coming(_) => sign.bg(theme.popover).text_color(theme.popover_foreground),
+            Step::Coming(_) | Step::Changing => {
+                sign.bg(theme.popover).text_color(theme.popover_foreground)
+            }
             _ => sign
                 .bg(theme.primary)
                 .hover(|sign| sign.bg(theme.primary_hover))
@@ -67,24 +82,35 @@ pub fn sign(news: &News, in_a_call: bool, commands: &Commands, cx: &App) -> AnyE
         })
         .child(Icon::from(icon).size(dp(14.)))
         .child(label)
-        .on_click(move |_, window, cx| match told.step {
-            Step::Ready if in_a_call => ask_to_tear_the_call(&commands, window, cx),
-            Step::Ready => {
-                let _ = commands.send(Command::Restart);
-            }
-            _ => tell(told.clone(), commands.clone(), window, cx),
+        .when(news.step != Step::Changing, |sign| {
+            sign.cursor_pointer()
+                .on_click(move |_, window, cx| match told.step {
+                    Step::Ready => restart(cost(cx), &commands, window, cx),
+                    _ => tell(told.clone(), commands.clone(), window, cx),
+                })
         })
         .into_any_element()
 }
 
-fn ask_to_tear_the_call(commands: &Commands, window: &mut Window, cx: &mut App) {
+fn restart(cost: Cost, commands: &Commands, window: &mut Window, cx: &mut App) {
     let commands = commands.clone();
+    let title = match cost {
+        Cost { call: true, .. } => say::TEAR_THE_CALL,
+        Cost { words: true, .. } => say::RESTART_NOW,
+        _ => {
+            let _ = commands.send(Command::Restart);
+            return;
+        }
+    };
+    let why = [(cost.call, say::IN_A_CALL), (cost.words, say::UNSENT)];
+    let why = why.into_iter().filter_map(|(is, why)| is.then_some(why));
+    let why: SharedString = why.chain([say::LATER]).collect::<Vec<_>>().join(" ").into();
     window.open_alert_dialog(cx, move |dialog, _, _| {
         let commands = commands.clone();
         dialog
             .confirm()
-            .title(say::TEAR_THE_CALL)
-            .description(say::IN_A_CALL)
+            .title(title)
+            .description(why.clone())
             .ok_text(say::RESTART)
             .ok_variant(ButtonVariant::Primary)
             .cancel_text(say::NOT_NOW)
@@ -124,7 +150,7 @@ fn tell(news: News, commands: Commands, window: &mut Window, cx: &mut App) {
             Step::ByHand => Some(act("release-page", say::OPEN_THE_PAGE, || {
                 Command::ReleasePage
             })),
-            Step::Coming(_) | Step::Ready => None,
+            Step::Coming(_) | Step::Ready | Step::Changing => None,
         };
         let hint = match news.step {
             Step::ByHand => Some(say::BY_HAND),

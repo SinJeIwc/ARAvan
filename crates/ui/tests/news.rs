@@ -96,6 +96,43 @@ fn call_is_not_torn_without_a_word(cx: &mut TestAppContext) {
     assert_eq!(orders(&mut desk), (0, 1, 0));
 }
 
+/// Drafts live only in the window.
+#[gpui_kit::test]
+fn half_a_message_is_not_lost_without_a_word(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(news(Step::Ready));
+    desk.write("Приду в во");
+    desk.click("news");
+    desk.settle();
+    assert_eq!(orders(&mut desk), (0, 0, 0));
+    assert!(desk.sees_label(say::RESTART_NOW));
+    desk.click_label(say::NOT_NOW);
+    desk.settle();
+    assert_eq!(desk.field(), "Приду в во");
+    desk.press("enter");
+    desk.settle();
+    let sent = desk.orders().into_iter().find_map(|order| match order {
+        Command::Send { draft, .. } => Some(draft),
+        _ => None,
+    });
+    desk.hear(Update::Sent {
+        draft: sent.unwrap(),
+    });
+    desk.click("news");
+    assert_eq!(orders(&mut desk), (0, 1, 0));
+}
+
+#[gpui_kit::test]
+fn nothing_can_be_pressed_while_it_changes(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(news(Step::Changing));
+    assert_eq!(desk.label("news").as_deref(), Some(say::CHANGING));
+    desk.click("news");
+    desk.settle();
+    assert_eq!(orders(&mut desk), (0, 0, 0));
+    assert!(!desk.sees_label("Песни"));
+}
+
 #[gpui_kit::test]
 fn where_it_cannot_renew_itself_it_opens_the_page(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);

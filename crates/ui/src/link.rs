@@ -244,6 +244,8 @@ pub enum Step {
     Coming(u8),
     /// Waits for a restart.
     Ready,
+    /// Is taking the place of this one.
+    Changing,
 }
 
 /// What to send with a message.

@@ -1,5 +1,11 @@
 [advisories]
 yanked = "deny"
+ignore = [
+    # On Linux another program can cut ours off from D-Bus, nothing more. GPUI,
+    # the tray and the keyring still need zbus 5, which has no repair yet:
+    # https://github.com/z-galaxy/zbus/issues/2264
+    { id = "RUSTSEC-2026-0724", reason = "take it out when zbus 5 is repaired or gone" },
+]
 
 [licenses]
 allow = [

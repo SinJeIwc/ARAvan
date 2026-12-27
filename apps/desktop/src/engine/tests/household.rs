@@ -289,14 +289,25 @@ async fn cut_off_computer_comes_back_with_words() {
     assert_eq!(back.me, me);
 }
 
+/// Anya was removed while her program was closed. Otherwise she might have
+/// heard of it before the connection broke, and then she would be `Out`.
+async fn unwelcome(home: &Home) -> (Program, Link, Core, UserId) {
+    let (program, link, borya, _) = two_friends(home).await;
+    let me = borya.people().await.unwrap();
+    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
+    drop(link);
+    program.engine.stop();
+    borya.remove(me).await.unwrap();
+    let program = start(home, &[&borya]);
+    let mut link = program.engine.attach();
+    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    (program, link, borya, me)
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unwelcome_can_come_in_again() {
     let home = Home::new();
-    let (_program, mut link, borya, _) = two_friends(&home).await;
-    let me = borya.people().await.unwrap();
-    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
-    borya.remove(me).await.unwrap();
-    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    let (_program, mut link, borya, me) = unwelcome(&home).await;
     order(&link, Command::StartOver);
     assert_eq!(outside(&mut link).await, (None, true));
 
@@ -335,11 +346,7 @@ async fn window_leaves_the_group_at_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn group_is_still_there_if_the_way_out_was_cut_short() {
     let home = Home::new();
-    let (program, mut link, borya, _) = two_friends(&home).await;
-    let me = borya.people().await.unwrap();
-    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
-    borya.remove(me).await.unwrap();
-    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    let (program, mut link, _borya, me) = unwelcome(&home).await;
     order(&link, Command::StartOver);
     outside(&mut link).await;
     let nobody = vec![aravan_protocol::DeviceKey::from_seed([8; 32]).id()];
@@ -358,11 +365,7 @@ async fn group_is_still_there_if_the_way_out_was_cut_short() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unwelcome_can_found_a_group() {
     let home = Home::new();
-    let (_program, mut link, borya, _) = two_friends(&home).await;
-    let me = borya.people().await.unwrap();
-    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
-    borya.remove(me).await.unwrap();
-    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    let (_program, mut link, _borya, me) = unwelcome(&home).await;
     order(&link, Command::StartOver);
     outside(&mut link).await;
     create(&link);

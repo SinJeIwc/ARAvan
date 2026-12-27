@@ -36,5 +36,10 @@ codesign --verify --strict "$app"
 
 COPYFILE_DISABLE=1 tar -czf "dist/aravan-$version-macos.app.tar.gz" -C "$work/image" ARAvan.app
 ln -s /Applications "$work/image/Applications"
-hdiutil create -volname ARAvan -srcfolder "$work/image" -ov -format UDZO \
-    "dist/ARAvan-$version-macos.dmg"
+# Left to itself, hdiutil makes the image too small for the program. The empty
+# space is compressed away.
+size=$(du -smA "$work/image" | cut -f1)
+echo "the image needs $size MB"
+df -h .
+hdiutil create -volname ARAvan -srcfolder "$work/image" -size "$((size + 100))m" \
+    -ov -format UDZO "dist/ARAvan-$version-macos.dmg"

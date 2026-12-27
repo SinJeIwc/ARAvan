@@ -1,0 +1,4 @@
+# The C library goes into the program: a computer that has never seen a
+# compiler does not have it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

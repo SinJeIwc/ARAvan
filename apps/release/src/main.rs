@@ -31,6 +31,8 @@ enum Task {
         /// Куда положить закрытую половину. Только не в репозиторий
         file: PathBuf,
     },
+    /// Какая сейчас версия у программы
+    Version,
     /// Всё ли готово к выпуску с таким тегом
     Check { tag: String },
     /// Что нового в этой версии
@@ -68,6 +70,7 @@ fn run(task: Task) -> Result<(), String> {
             key::make(&file, &root)?;
             println!("{}", key::what_next(&file));
         }
+        Task::Version => println!("{}", project::version()?),
         Task::Check { tag } => {
             changes::check(&tag, &project::version()?, &changes()?, &keys)?;
             println!("Всё готово к выпуску {tag}");

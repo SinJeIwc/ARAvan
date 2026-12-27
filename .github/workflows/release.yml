@@ -1,0 +1,163 @@
+# A tag like v0.2.0 builds the program for every system and leaves a draft of a
+# release. Only the owner makes it public, see docs/guides/release.md. Started
+# by hand, it builds the same without signing or publishing anything.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  # Whoever changes the packages sees at once whether they can still be made.
+  pull_request:
+    paths: [".github/workflows/release.yml", "pack/**", ".cargo/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Everything here is pinned to a commit: whoever moves a tag of one of
+      # these must not get into the program.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      - id: version
+        run: |
+          version=$(cargo run --locked -q -p aravan-release -- version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # The tag, the version, the news and the key have to fit each other.
+      - if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: cargo run --locked -q -p aravan-release -- check "$TAG"
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: x86_64-pc-windows-msvc
+          - os: macos-latest
+            platform: aarch64-apple-darwin
+          # In an old system: a program does not start where the C library is
+          # older than the one it was built with.
+          - os: ubuntu-latest
+            container: ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
+            platform: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      # Without it the program does not look for new versions.
+      ARAVAN_RELEASE: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare the old system
+        if: matrix.container
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends ca-certificates curl git g++ make \
+            clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libssl-dev libzstd-dev libvulkan1 libasound2-dev pkg-config dpkg-dev desktop-file-utils file
+          curl --fail --silent --show-error --output rustup-init \
+            https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init
+          echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  rustup-init" | sha256sum --check
+          chmod +x rustup-init
+          ./rustup-init -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # No cache on purpose: other jobs could have put anything into it.
+      - run: rustup show
+      - run: |
+          mkdir -p dist
+          cargo run --locked -q -p aravan-release -- licences --platform "$PLATFORM" dist/licences.txt
+        env:
+          PLATFORM: ${{ matrix.platform }}
+
+      - name: Build for Windows
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --locked --release -p aravan-desktop
+          gzip -9 -n -c target/release/aravan.exe > "dist/aravan-$VERSION-windows-x86_64.exe.gz"
+          MSYS2_ARG_CONV_EXCL='*' "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" "/DVersion=$VERSION" 'pack\windows\aravan.iss'
+
+      - name: Build for macOS
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "12.3"
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --locked --release -p aravan-desktop --target aarch64-apple-darwin
+          cargo build --locked --release -p aravan-desktop --target x86_64-apple-darwin
+          pack/macos/bundle.sh "$VERSION"
+
+      - name: Build for Linux
+        if: runner.os == 'Linux'
+        env:
+          # The AppImage brings libraries with it, and they lie beside.
+          RUSTFLAGS: -C link-arg=-Wl,--disable-new-dtags,-rpath,$ORIGIN/../lib
+        run: |
+          cargo build --locked --release -p aravan-desktop
+          pack/linux/deb.sh "$VERSION"
+          pack/linux/appimage.sh "$VERSION"
+
+      # The packages have their own copy, but not the update for Windows.
+      - if: runner.os == 'Windows'
+        run: mv dist/licences.txt "dist/aravan-$VERSION-windows-licences.txt"
+      - if: runner.os != 'Windows'
+        run: rm dist/licences.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ runner.os }}
+          path: dist
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    # The key lives in this environment, and the owner allows every use of it.
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show
+      # Built apart, so that nobody's build script ever sees the key.
+      - run: cargo build --locked -p aravan-release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          ARAVAN_RELEASE_KEY: ${{ secrets.ARAVAN_RELEASE_KEY }}
+        run: target/debug/aravan-release seal dist "$VERSION"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          target/debug/aravan-release news "$VERSION" > news.md
+          case "$VERSION" in *-*) early=--prerelease ;; *) early= ;; esac
+          gh release create "$TAG" dist/* --draft $early --verify-tag \
+            --title "ARAvan $VERSION" --notes-file news.md

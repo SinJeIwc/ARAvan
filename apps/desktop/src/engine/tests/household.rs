@@ -316,6 +316,21 @@ async fn unwelcome_can_come_in_again() {
     assert!(back.me == me && back.people.len() == 2);
 }
 
+/// Files that are being sent hold the group for up to a minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn window_leaves_the_group_at_once() {
+    let home = Home::new();
+    let (_program, mut link, ..) = two_friends(&home).await;
+    order(&link, Command::StartOver);
+    let is_first = hear(&mut link, |update| match update {
+        Update::Busy => Some(true),
+        Update::Outside { .. } => Some(false),
+        _ => None,
+    });
+    assert!(is_first.await, "it waited for the end");
+    outside(&mut link).await;
+}
+
 /// The way to another group may take a while, and the program may be closed.
 #[tokio::test(flavor = "multi_thread")]
 async fn group_is_still_there_if_the_way_out_was_cut_short() {

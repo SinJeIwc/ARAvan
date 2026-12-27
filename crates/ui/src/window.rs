@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::apply_system_reduce_motion;
-use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, Rems, SharedString, StyleRefinement,
@@ -167,13 +167,12 @@ impl AppWindow {
     fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Outside { trouble, has_group } => {
-                self.stop_watching(window, cx);
-                self.landscape
-                    .update(cx, |landscape, cx| landscape.empty(cx));
+                self.leave_the_group(window, cx);
                 let welcome = self.welcome(window, cx);
                 welcome.update(cx, |welcome, cx| welcome.stop(trouble, has_group, cx));
             }
             Update::Busy => {
+                self.leave_the_group(window, cx);
                 let welcome = self.welcome(window, cx);
                 welcome.update(cx, |welcome, cx| welcome.wait(cx));
             }
@@ -382,6 +381,16 @@ impl AppWindow {
         }));
     }
 
+    fn leave_the_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_watching(window, cx);
+        self.landscape
+            .update(cx, |landscape, cx| landscape.empty(cx));
+        // Somebody may have been typing the 24 words into one of them.
+        if let Screen::Group(_) = self.screen {
+            window.close_all_dialogs(cx);
+        }
+    }
+
     fn welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Welcome> {
         if let Screen::Welcome(welcome) = &self.screen {
             return welcome.clone();
@@ -526,6 +535,7 @@ impl Render for AppWindow {
 #[cfg(test)]
 mod tests {
     use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+    use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
     use tokio::sync::watch;
@@ -882,10 +892,13 @@ mod tests {
             commands,
             updates: news,
         };
+        let mut root = None;
         let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
-            AppWindow::new(link, window, cx)
+            let view = cx.new(|cx| AppWindow::new(link, window, cx));
+            root = Some(view.clone());
+            Root::new(view, window, cx)
         });
-        let root = window.root(cx).unwrap();
+        let root = root.unwrap();
         let fire = ChannelId(EventId([9; 32]));
         let mut group = group(1, vec![person(1, true), person(2, true)]);
         group.rooms = vec![Room {
@@ -895,8 +908,9 @@ mod tests {
         let left = |cx: &mut TestAppContext| {
             cx.executor().advance_clock(Duration::from_secs(2));
             cx.run_until_parked();
-            let has_room =
-                window.update(cx, |root, window, cx| root.side(window, cx) != Side::None);
+            let has_room = window.update(cx, |_, window, cx| {
+                root.read(cx).side(window, cx) != Side::None
+            });
             root.read_with(cx, |root, cx| {
                 let landscape = root.landscape.read(cx);
                 let camels = landscape.caravan().camels.len();

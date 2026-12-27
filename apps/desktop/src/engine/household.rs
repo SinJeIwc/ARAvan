@@ -47,6 +47,8 @@ impl Worker {
 
     /// To the first screen. The history stays where it is.
     pub(super) async fn start_over(&mut self) {
+        // Files that are being sent hold the group for a while.
+        self.tell(Update::Busy);
         self.leave().await;
         self.words_wait = false;
         self.typing = vec![];

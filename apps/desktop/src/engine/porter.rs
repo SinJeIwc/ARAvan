@@ -133,6 +133,7 @@ impl Porter {
             let story = links::story(&core, &diary, &data).await;
             match diary::save(&downloads, &story) {
                 Ok(path) => {
+                    diary::forget_the_crash(&data);
                     let _ = errands.send(Errand::Show(path));
                     None
                 }

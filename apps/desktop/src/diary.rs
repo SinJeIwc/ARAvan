@@ -103,6 +103,11 @@ pub fn last_crash(folder: &Path) -> Option<String> {
     fs::read_to_string(folder.join(LAST_CRASH)).ok()
 }
 
+/// It is in a log now, and the next one will be about something else.
+pub fn forget_the_crash(folder: &Path) {
+    let _ = fs::remove_file(folder.join(LAST_CRASH));
+}
+
 /// Next to those that have been saved before.
 pub fn save(folder: &Path, text: &str) -> io::Result<PathBuf> {
     fs::create_dir_all(folder)?;

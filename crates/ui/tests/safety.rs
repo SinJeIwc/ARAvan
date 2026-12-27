@@ -209,6 +209,33 @@ fn late_answer_closes_nothing_else(cx: &mut TestAppContext) {
     }
 }
 
+/// Closing a group takes a while, and the first screen is there at once.
+#[gpui_kit::test]
+fn nothing_of_the_group_stays_on_the_first_screen(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let outside = Update::Outside {
+        trouble: None,
+        has_group: true,
+    };
+    for way_out in [Update::Busy, outside] {
+        desk.hear(Update::Group(group()));
+        if desk.see("leave").is_none() {
+            desk.click("household");
+            desk.settle();
+            desk.click(nth("tab", 1));
+            desk.settle();
+        }
+        desk.click("leave");
+        desk.write(WORDS);
+        desk.settle();
+        assert_eq!(written(&mut desk).as_deref(), Some(WORDS));
+        desk.hear(way_out);
+        desk.settle();
+        assert_eq!(written(&mut desk), None);
+        assert!(desk.see("create").is_some() && desk.see("send").is_none());
+    }
+}
+
 #[gpui_kit::test]
 fn one_can_go_back_from_the_first_screen(cx: &mut TestAppContext) {
     let mut desk = open(cx);

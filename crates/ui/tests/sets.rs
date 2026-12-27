@@ -6,8 +6,7 @@ use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, MOST_SETS, Set, Sheet, Talk, Taste, ready_sets};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Logo, Place};
-use common::{Desk, open_group};
-use gpui_kit::component::WindowExt as _;
+use common::{Desk, notices, open_group};
 use gpui_kit::{ElementId, TestAppContext};
 
 fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
@@ -156,11 +155,13 @@ fn there_are_not_too_many_sets(cx: &mut TestAppContext) {
     desk.resize(1200., 2600.);
     let many = (1..=MOST_SETS).map(|number| own(&format!("Вид {number}")));
     desk.hear(Update::Sets(many.collect()));
-    desk.click("keep-set");
-    desk.settle();
-    assert!(desk.see("name-field").is_none());
-    let told = desk.at(|window, cx| window.notifications(cx).len());
-    assert_eq!(told, 1, "the person is told why");
+    save(&mut desk, "Вид 3");
+    let sets = kept(&mut desk).unwrap();
+    assert_eq!((sets.len(), &sets[2].taste), (MOST_SETS, &Taste::default()));
+    assert_eq!(notices(&mut desk), 0, "an old one needs no more room");
+    save(&mut desk, "Двадцатый");
+    assert!(kept(&mut desk).is_none());
+    assert_eq!(notices(&mut desk), 1, "the person is told why");
     desk.click(nth("delete-set", 3));
     desk.settle();
     desk.click_label("Удалить");

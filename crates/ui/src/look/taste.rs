@@ -176,12 +176,12 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Taste)) {
     }
 }
 
-/// Calls back whenever something is chosen.
 /// The same as [`on_change`], for the program itself.
 pub fn watch(cx: &mut App, act: impl FnMut(&mut App) + 'static) -> gpui_kit::Subscription {
     cx.observe_global::<Chosen>(act)
 }
 
+/// Calls back whenever something is chosen.
 pub fn on_change<T: 'static>(
     cx: &mut gpui_kit::Context<T>,
     act: impl FnMut(&mut T, &mut gpui_kit::Context<T>) + 'static,

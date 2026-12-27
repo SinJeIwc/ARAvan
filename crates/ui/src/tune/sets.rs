@@ -85,9 +85,6 @@ fn keep(sets: Vec<Set>, cx: &mut Context<Tune>) {
 }
 
 fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
-    if own_sets(cx).len() >= look::MOST_SETS {
-        return window.push_notification(Notification::warning(say::TOO_MANY_SETS), cx);
-    }
     let ask = Naming {
         title: say::KEEP_SET,
         label: say::SET_NAME,
@@ -95,12 +92,15 @@ fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
         name: String::new(),
     };
     let this = cx.weak_entity();
-    let then = move |name: String, _: &mut Window, cx: &mut App| {
+    let then = move |name: String, window: &mut Window, cx: &mut App| {
         let _ = this.update(cx, |_, cx| {
             let mut sets = own_sets(cx).to_vec();
-            let new = Set::named(&name, look::taste(cx).clone());
-            if new.is_some_and(|new| add_set(&mut sets, new)) {
-                keep(sets, cx);
+            let Some(new) = Set::named(&name, look::taste(cx).clone()) else {
+                return;
+            };
+            match add_set(&mut sets, new) {
+                true => keep(sets, cx),
+                false => window.push_notification(Notification::warning(say::TOO_MANY_SETS), cx),
             }
         });
     };

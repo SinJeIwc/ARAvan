@@ -105,6 +105,14 @@ async fn crash_is_told_the_next_time() {
     };
     let text = std::fs::read_to_string(path).unwrap();
     assert!(text.contains("src/a.rs:1"));
+    // The next log is about something else.
+    order(&link, Command::SaveDiary);
+    let errand = timeout(PATIENCE, program.errands.recv()).await;
+    let Some(Errand::Show(path)) = errand.expect("nothing is saved") else {
+        panic!("it has to be shown");
+    };
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(!text.contains("src/a.rs:1"));
     assert_eq!(
         told(&mut program.engine.attach()).await,
         None,

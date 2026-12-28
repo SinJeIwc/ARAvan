@@ -6,7 +6,7 @@ use aravan_protocol::Look;
 use aravan_ui::link::{Command, Group, Update};
 use aravan_ui::look;
 use aravan_ui::motion::Motion;
-use common::{Desk, group, open_group};
+use common::{Desk, group, open_group, tab};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
 
@@ -17,7 +17,7 @@ fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     desk.click("myself");
     desk.click_label("Как меня видят");
     desk.settle();
-    assert_eq!(desk.is_chosen(nth("tab", 1)), Some(true));
+    assert_eq!(desk.is_chosen(nth("tab", tab::ME)), Some(true));
     desk
 }
 
@@ -228,7 +228,7 @@ fn small_window_goes_up_to_the_card(cx: &mut TestAppContext) {
         });
     };
     let scroll = |desk: &mut Desk| {
-        desk.click(nth("tab", 1));
+        desk.click(nth("tab", tab::ME));
         wheel(desk);
         desk.settle();
     };
@@ -239,7 +239,7 @@ fn small_window_goes_up_to_the_card(cx: &mut TestAppContext) {
     assert_eq!(top(&mut desk), Some(before));
 
     // Right after that one may go down to the next one.
-    desk.click(nth("tab", 1));
+    desk.click(nth("tab", tab::ME));
     desk.settle();
     scroll(&mut desk);
     desk.click(nth("entrance", 2));
@@ -344,12 +344,12 @@ fn name_from_another_computer_is_shown(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn closed_panel_sends_the_name(cx: &mut TestAppContext) {
+fn closed_settings_send_the_name(cx: &mut TestAppContext) {
     let mut desk = open_tab(cx);
     desk.click("own-name");
     desk.press("end");
     desk.write("!");
-    desk.click("myself");
+    desk.click("settings");
     desk.settle();
     assert_eq!(named(&mut desk), ["Аня!"]);
 }

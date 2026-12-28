@@ -11,10 +11,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, FontWeight, Role, WeakEntity, Window, div, px};
 
 use super::RoomView;
+use crate::controls::{Choice, toggle};
 use crate::link::{Command, Exhibit};
 use crate::look::{dp, gives_way};
-use crate::tune::controls::{Choice, toggle};
-use crate::tune::note;
+use crate::options::parts::note;
 use crate::words::screen as say;
 
 const LINES: [u32; 4] = [720, 1080, 1440, 2160];
@@ -221,7 +221,14 @@ impl Picker {
             look.segments(window, cx),
             note(about, cx),
             lines.segments(window, cx),
-            toggle("with-sound", say::SOUND, manner.sound, Some(sound), cx),
+            toggle(
+                "with-sound",
+                say::SOUND,
+                None,
+                manner.sound,
+                Some(sound),
+                cx,
+            ),
         ]
     }
 }

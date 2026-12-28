@@ -180,7 +180,6 @@ pub mod room {
 }
 
 pub mod sound {
-    pub const TITLE: &str = "Звук";
     pub const MICROPHONE: &str = "Микрофон";
     pub const SPEAKERS: &str = "Колонки";
     pub const USUAL: &str = "Как в системе";
@@ -194,6 +193,7 @@ pub mod sound {
     pub const NOISE: &str = "Убирать шум";
     pub const GAIN: &str = "Тихий голос делать громче";
     pub const MUSIC: &str = "Чистый звук";
+    pub const MUSIC_MORE: &str = "Зачем он нужен";
     pub const MUSIC_ABOUT: &str = "Чистый звук нужен, чтобы сыграть друзьям на гитаре. Голос идёт \
                                    как есть, без всего, что выше, так что надень наушники.";
 
@@ -416,16 +416,12 @@ pub mod reactions {
     }
 }
 
-/// The panel where a person makes the window their own.
+/// How a person makes the window their own.
 pub mod look {
     use crate::look::{Sheet, Talk};
     use crate::motion::Motion;
     use crate::scene::{Hour, Logo, Place, Weather};
 
-    pub const TITLE: &str = "Вид";
-    pub const CLOSE: &str = "Закрыть";
-    pub const MY_WINDOW: &str = "Моё окно";
-    pub const ME: &str = "Я";
     pub const MOTION: &str = "Движение";
 
     pub const SETS: &str = "Готовые виды";
@@ -467,13 +463,15 @@ pub mod look {
     pub const LOGO_ABOUT: &str = "Верблюд в окне и значок возле часов. Ярлык на рабочем столе остаётся \
          прежним: его рисует сама система, и программа его поменять не может.";
     pub const HOW_MUCH: &str = "Сколько движения";
+    pub const RESTS_MORE: &str = "Не тратит ли это компьютер";
     pub const RESTS: &str =
         "Когда ты смотришь в другое окно, всё замирает само и не тратит компьютер.";
     pub const SYSTEM_STILL: &str =
         "В настройках компьютера анимации выключены, поэтому и здесь всё стоит на месте.";
 
     pub const THEME: &str = "Поделиться видом";
-    pub const THEME_ABOUT: &str = "Всё, что выбрано здесь, можно сохранить в файл и отдать другу. Он откроет его и увидит \
+    pub const THEME_MORE: &str = "Как это работает";
+    pub const THEME_ABOUT: &str = "Всё, что выбрано на этой вкладке, можно сохранить в файл и отдать другу. Он откроет его и увидит \
          такое же окно. Твоя картинка в файл не попадает.";
     pub const SAVE: &str = "Сохранить в файл";
     pub const OPEN: &str = "Открыть файл";
@@ -570,9 +568,6 @@ pub mod look {
 
 /// The panel where the group is looked after.
 pub mod household {
-    pub const TITLE: &str = "Группа";
-    pub const CLOSE: &str = "Закрыть";
-
     pub const YOU: &str = "это ты";
     pub const ADMIN: &str = "админ";
 
@@ -629,10 +624,6 @@ pub mod household {
         }
     }
 
-    pub const PEOPLE: &str = "Люди";
-    pub const SAFETY: &str = "Защита";
-    pub const LINKS: &str = "Связь";
-
     pub const WAYS: &str = "Кто на связи";
     pub const NOBODY: &str = "Сейчас никого нет в сети.";
     pub const DIRECT: &str = "напрямую";
@@ -645,6 +636,7 @@ pub mod household {
                                    включён и хранит переписку для всех. Такой режим появится \
                                    позже.";
     pub const SPACE: &str = "Место под файлы";
+    pub const SPACE_MORE: &str = "Что будет, когда место кончится";
     pub const SPACE_ABOUT: &str = "Когда оно кончится, с этого компьютера пропадут файлы, \
                                    которые дольше всех не открывали. Скачать их снова можно \
                                    будет у друзей. Твои файлы и те, что ты просил сам, \
@@ -660,8 +652,8 @@ pub mod household {
                                     вы соединяетесь. Отправь её тому, кто чинит.";
     pub const SAVE_LOG: &str = "Сохранить журнал";
     pub const SAVE_LOG_ABOUT: &str = "Ляжет в «Загрузки», и папка откроется";
-    pub const HAS_CRASHED: &str = "В прошлый раз в программе что-то сломалось. Открой «Связь» в \
-                                   панели группы, сохрани журнал и отправь тому, кто чинит: что \
+    pub const HAS_CRASHED: &str = "В прошлый раз в программе что-то сломалось. Открой в настройках \
+                                   «О программе», сохрани журнал и отправь тому, кто чинит: что \
                                    случилось, записано там.";
 
     pub fn cannot_save_log(why: &std::io::Error) -> String {
@@ -681,6 +673,7 @@ pub mod household {
                                       Вернись по ним с чистого, и этот отключится сам. Пока \
                                       чистого нет, попроси админа приостановить тебя.";
     pub const OWN_DECISIONS: &str = "Решения с других твоих компьютеров";
+    pub const OWN_DECISIONS_MORE: &str = "Что с ними делать";
     pub const OWN_DECISIONS_ABOUT: &str = "Если чего-то ты не решал, отмени самое первое такое.";
 
     pub const ONESELF: &str = "Для этого понадобятся 24 слова";
@@ -715,7 +708,7 @@ pub mod household {
     pub const COME_BACK: &str = "Вернуться";
     pub const START_OVER: &str = "Начать заново";
 
-    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Защита».";
+    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Безопасность».";
     pub const IS_SENIOR: &str =
         "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
 
@@ -755,13 +748,53 @@ fn counted(n: usize, [one, few, many]: [&'static str; 3]) -> &'static str {
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";
 pub const AUTOSTART_FAILED: &str = "Не получилось изменить запуск вместе с компьютером.";
 
+/// The settings, all of them.
+pub mod options {
+    use crate::options::Tab;
+
+    pub const TITLE: &str = "Настройки";
+    pub const BACK: &str = "Назад к друзьям";
+
+    pub const YOU: &str = "Ты";
+    pub const PROGRAM: &str = "Программа";
+    pub const GROUP: &str = "Группа";
+
+    pub fn tab(tab: Tab) -> &'static str {
+        match tab {
+            Tab::Me => "Профиль",
+            Tab::Safety => "Безопасность",
+            Tab::Look => "Внешний вид",
+            Tab::Sound => "Звук и голос",
+            Tab::Space => "Файлы и место",
+            Tab::Friends => "Друзья",
+            Tab::Ways => "Связь",
+            Tab::About => "О программе",
+        }
+    }
+
+    pub const ME_LEAD: &str = "Таким тебя видят друзья.";
+    pub const SAFETY_LEAD: &str = "Что делать в плохой день и что можно решить о себе.";
+    pub const LOOK_LEAD: &str = "Меняется сразу и только у тебя.";
+    pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
+    pub const SPACE_LEAD: &str =
+        "Программа хранит у себя то, что ты открывал, и сама убирает старое.";
+    pub const WAYS_LEAD: &str = "Компьютеры друзей говорят друг с другом сами, без сервера.";
+    pub const ABOUT_LEAD: &str = "Мессенджер для своих, без сервера посередине.";
+
+    pub fn friends_lead(all: usize, online: usize) -> String {
+        let people = super::counted(all, ["человек", "человека", "человек"]);
+        format!("{all} {people}, в сети {online}.")
+    }
+
+    pub const LICENCE: &str = "Программа свободная, под лицензией GPL-3.0: её код можно читать, менять и отдавать дальше.";
+    pub const START: &str = "Запуск";
+}
+
 /// How friends see the person.
 pub mod me {
     use crate::guise::{Entrance, Frame};
 
     pub const HOW_SEEN: &str = "Как меня видят";
-    pub const ABOUT: &str =
-        "Так тебя видят друзья. Рамка, имя и появление едут к ним вместе с профилем.";
     pub const FRAME: &str = "Рамка";
     pub const NAME: &str = "Имя";
     pub const OWN_NAME: &str = "Как тебя зовут";

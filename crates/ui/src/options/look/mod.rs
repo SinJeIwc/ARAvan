@@ -1,8 +1,6 @@
-//! The panel where a person makes the window their own. To add a setting, add
-//! a field to [`look::Taste`] and a line to one of the tabs here.
+//! How the window looks. To add a setting, add a field to
+//! [`crate::look::Taste`] and a line here.
 
-pub mod controls;
-mod me;
 mod sets;
 mod share;
 
@@ -10,62 +8,65 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
-use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Div, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyDownEvent, Point, Rgba, ScrollHandle, Subscription, Task,
-    Window, div, relative,
+    Anchor, AnyElement, App, Context, Div, Entity, ExternalPaths, Hsla, Rgba, SharedString,
+    Subscription, Task, Window, div, relative,
 };
+use tokio::sync::mpsc::UnboundedSender;
 
-use self::controls::{Choice, slider};
-use self::me::Me;
-use crate::faces::Faces;
+use super::page::Page;
+use super::parts::{note, title, title_and};
+use crate::controls::{Choice, slider};
 use crate::files;
-use crate::guise::Layer;
 use crate::hint::hint;
-use crate::look::{self, GLASS, PAINTS, RADIUS, Set, Sheet, TEXT, Talk, Taste, dp, gives_way};
+use crate::link::Command;
+use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Logo, Picture, Place, Vista, Weather, still};
-use crate::words::look as say;
+use crate::words::{look as say, options};
 
-pub const WIDTH: f32 = 348.;
-
-pub enum Event {
-    /// The person has seen enough of it.
-    Close,
-    /// To be behind the window. It has to be kept.
-    Picture(Vec<u8>),
-    /// All that the person has now.
-    Sets(Vec<Set>),
-}
-
-pub struct Tune {
-    tab: Tab,
+pub struct LookPage {
+    commands: UnboundedSender<Command>,
     glass: Entity<SliderState>,
     radius: Entity<SliderState>,
     text: Entity<SliderState>,
     accent: Entity<ColorPickerState>,
-    faces: Entity<Faces>,
-    me: Entity<Me>,
-    scroll: ScrollHandle,
-    focus: FocusHandle,
     /// The picture that will be behind the window, unless the person chooses
-    /// something else before it is ready.
+    /// something else before it is ready. They need not wait for it here.
     preparing: Option<Task<()>>,
     _watching: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Tab {
-    Window,
-    Me,
-    Motion,
+impl Page for LookPage {
+    fn lead(&self) -> SharedString {
+        options::LOOK_LEAD.into()
+    }
+
+    fn begin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow(window, cx);
+    }
+}
+
+impl Render for LookPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = cx.theme().primary;
+        v_flex()
+            .flex_1()
+            .rounded(cx.theme().radius)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(accent))
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(file) = files.paths().first() {
+                    this.take(file.clone(), window, cx);
+                }
+            }))
+            .children(self.settings(window, cx))
+    }
 }
 
 /// What can be behind the window.
@@ -103,16 +104,12 @@ impl Outside {
     }
 }
 
-impl EventEmitter<Event> for Tune {}
-
-impl Focusable for Tune {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
-}
-
-impl Tune {
-    pub fn new(faces: Entity<Faces>, window: &mut Window, cx: &mut Context<Self>) -> Tune {
+impl LookPage {
+    pub fn new(
+        commands: UnboundedSender<Command>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LookPage {
         let mut watching = vec![];
         let mut scale = |range: RangeInclusive<u8>, set: fn(&mut Taste, u8)| {
             let (least, most) = (f32::from(*range.start()), f32::from(*range.end()));
@@ -137,36 +134,24 @@ impl Tune {
         }));
         watching.push(look::on_change(cx, |_, cx| cx.notify()));
         watching.push(look::on_new_sets(cx, |_, cx| cx.notify()));
-        let scroll = ScrollHandle::new();
-        let me = {
-            let (faces, scroll) = (faces.clone(), scroll.clone());
-            cx.new(|cx| Me::new(faces, scroll, window, cx))
-        };
-        Tune {
-            tab: Tab::Window,
+        LookPage {
+            commands,
             glass,
             radius,
             text,
             accent,
-            faces,
-            me,
-            scroll,
-            focus: cx.focus_handle(),
             preparing: None,
             _watching: watching,
         }
     }
 
-    pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tab = tab;
-            self.scroll.set_offset(Point::default());
-            cx.notify();
-        }
+    fn send(&self, command: Command) {
+        // Without the engine the whole program is closing.
+        let _ = self.commands.send(command);
     }
 
     /// The look may be changed by something else, such as a file of a friend.
-    pub fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
         let taste = look::taste(cx).clone();
         for (state, value) in [
             (&self.glass, taste.glass),
@@ -180,7 +165,7 @@ impl Tune {
         }
     }
 
-    fn window_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let taste = look::taste(cx).clone();
         let hour = taste.hour.unwrap_or_else(Hour::now);
         let now = Outside::now(cx);
@@ -192,7 +177,7 @@ impl Tune {
             Outside::all(),
             Outside::name,
             move |outside, window, cx| {
-                let _ = this.update(cx, |tune, cx| tune.look_at(outside, window, cx));
+                let _ = this.update(cx, |this, cx| this.look_at(outside, window, cx));
             },
         );
         let hours = Choice::new(
@@ -290,12 +275,7 @@ impl Tune {
             weather.pills(window, cx),
             title(say::SHEET),
             sheet.segments(window, cx),
-            v_flex()
-                .pt(dp(8.))
-                .child(slider(say::DENSE, &self.glass, cx))
-                .child(slider(say::ROUND, &self.radius, cx))
-                .child(slider(say::TEXT, &self.text, cx))
-                .into_any_element(),
+            self.scales(&taste, cx),
             title(say::ACCENT),
             paint.paints(colour, Some(sun), Some(any), window, cx),
             title(say::TALK),
@@ -305,11 +285,28 @@ impl Tune {
                 hint("about-logo", say::LOGO_MORE, say::LOGO_ABOUT, cx),
             ),
             logo.samples(logos, window, cx),
-            title(say::THEME),
-            note(say::THEME_ABOUT, cx),
-            self.share(cx),
         ]);
+        settings.extend(self.motion(window, cx));
+        let more = hint("about-theme", say::THEME_MORE, say::THEME_ABOUT, cx);
+        settings.extend([title_and(say::THEME, more), self.share(cx)]);
         settings
+    }
+
+    fn scales(&self, taste: &Taste, cx: &App) -> AnyElement {
+        let glass = format!("{}%", taste.glass);
+        h_flex()
+            .pt(dp(16.))
+            .flex_wrap()
+            .gap(dp(24.))
+            .child(slider(say::DENSE, glass, &self.glass, cx))
+            .child(slider(
+                say::ROUND,
+                taste.radius.to_string(),
+                &self.radius,
+                cx,
+            ))
+            .child(slider(say::TEXT, taste.text.to_string(), &self.text, cx))
+            .into_any_element()
     }
 
     fn look_at(&mut self, outside: Outside, window: &mut Window, cx: &mut Context<Self>) {
@@ -331,10 +328,10 @@ impl Tune {
     }
 
     fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let prepared = files::picture(file, Picture::prepare, window, cx, |tune, picture, cx| {
-            tune.preparing = None;
+        let prepared = files::picture(file, Picture::prepare, window, cx, |this, picture, cx| {
+            this.preparing = None;
             if let Some(picture) = picture {
-                cx.emit(Event::Picture(picture));
+                this.send(Command::Picture(picture));
                 look::change(cx, |taste| taste.picture = true);
             }
             cx.notify();
@@ -349,14 +346,13 @@ impl Tune {
             .icon(IconName::ImagePlus)
             .label(say::OTHER_PICTURE)
             .h(dp(40.))
-            .w_full()
             .on_click(cx.listener(|_, _, window, cx| {
                 files::choose(window, cx, Self::take_picture);
             }));
-        div().pt(dp(10.)).child(button).into_any_element()
+        h_flex().pt(dp(10.)).child(button).into_any_element()
     }
 
-    fn motion_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn motion(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let motion = look::taste(cx).motion;
         let choice = Choice::new(
             "motion",
@@ -370,104 +366,12 @@ impl Tune {
             true => say::motion_about(motion),
             false => say::SYSTEM_STILL,
         };
+        let more = hint("about-motion", say::RESTS_MORE, say::RESTS, cx);
         vec![
+            title_and(say::MOTION, more),
             choice.segments(window, cx),
-            div().h(dp(12.)).into_any_element(),
-            note(about, cx),
-            note(say::RESTS, cx),
+            div().pt(dp(12.)).child(note(about, cx)).into_any_element(),
         ]
-    }
-
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .flex_none()
-            .justify_between()
-            .pt(dp(16.))
-            .pb(dp(6.))
-            .pl(dp(20.))
-            .pr(dp(14.))
-            .child(
-                div()
-                    .text_size(dp(24.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(say::TITLE),
-            )
-            .child(
-                Button::new("close-tune")
-                    .active(gives_way)
-                    .ghost()
-                    .icon(IconName::X)
-                    .tooltip(say::CLOSE)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-            )
-    }
-}
-
-impl Render for Tune {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui_kit::base::TestSupportExt as _;
-
-        self.faces.read(cx).finery().begin(Layer::Panel, true);
-        let this = cx.weak_entity();
-        let tabs = Choice::new(
-            "tab",
-            say::TITLE,
-            self.tab,
-            [Tab::Window, Tab::Me, Tab::Motion],
-            |tab| match tab {
-                Tab::Window => say::MY_WINDOW,
-                Tab::Me => say::ME,
-                Tab::Motion => say::MOTION,
-            },
-            move |tab, _, cx| {
-                let _ = this.update(cx, |tune, cx| tune.show(tab, cx));
-            },
-        );
-        let tabs = tabs.segments(window, cx);
-        let (tab, content) = match self.tab {
-            Tab::Window => ("window-tab", self.window_tab(window, cx)),
-            Tab::Me => ("me-tab", vec![self.me.clone().into_any_element()]),
-            Tab::Motion => ("motion-tab", self.motion_tab(window, cx)),
-        };
-        let theme = cx.theme();
-        let accent = theme.primary;
-        v_flex()
-            .id("tune-panel")
-            .test_support()
-            .track_focus(&self.focus)
-            .size_full()
-            .rounded_t(theme.radius_lg)
-            .overflow_hidden()
-            // Round corners are painted over with this colour, so nothing may
-            // shine through.
-            .bg(theme.background)
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    cx.emit(Event::Close);
-                }
-            }))
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_2().border_color(accent))
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                if let Some(file) = files.paths().first() {
-                    this.take(file.clone(), window, cx);
-                }
-            }))
-            .child(self.header(cx))
-            .child(div().flex_none().px(dp(20.)).pb(dp(4.)).child(tabs))
-            .child(
-                v_flex()
-                    .id(tab)
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(dp(20.))
-                    .pt(dp(14.))
-                    .pb(dp(24.))
-                    .children(content),
-            )
     }
 }
 
@@ -532,34 +436,4 @@ fn road(hour: Hour) -> AnyElement {
             .child(if number == last { view } else { view.sunless() })
     });
     div().flex().size_full().children(strips).into_any_element()
-}
-
-pub fn title(words: &'static str) -> AnyElement {
-    div()
-        .pt(dp(22.))
-        .pb(dp(9.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(words)
-        .into_any_element()
-}
-
-/// A title with a sign beside it.
-pub fn title_and(words: &'static str, hint: Popover) -> AnyElement {
-    h_flex()
-        .gap(dp(4.))
-        .items_end()
-        .child(title(words))
-        // The sign is taller than the words.
-        .child(div().pb(dp(8.)).child(hint))
-        .into_any_element()
-}
-
-pub fn note(words: &'static str, cx: &App) -> AnyElement {
-    div()
-        .pb(dp(10.))
-        .text_size(dp(13.))
-        .line_height(dp(19.))
-        .text_color(cx.theme().muted_foreground)
-        .child(words)
-        .into_any_element()
 }

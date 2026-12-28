@@ -19,7 +19,7 @@ use super::dialogs::follow;
 use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
-use super::{GroupScreen, Panel, id};
+use super::{GroupScreen, id};
 use crate::guise::Layer;
 use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
@@ -88,8 +88,8 @@ impl GroupScreen {
             .icon(IconName::Search)
             .size(dp(34.))
             .tooltip(words::search::FIND)
-            .selected(self.panel == Some(Panel::Search))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Search, window, cx)))
+            .selected(self.searches)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
     }
 
     /// Whether the channel may disturb.

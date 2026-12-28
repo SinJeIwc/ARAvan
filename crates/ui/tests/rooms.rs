@@ -466,7 +466,7 @@ fn panel_and_room_share_the_window(cx: &mut TestAppContext) {
     for (width, over) in [(1500., false), (1180., true), (1010., true), (860., true)] {
         desk.resize(width, 760.);
         let chat = desk.see("chat").expect("not drawn").bounds();
-        desk.click("tune");
+        desk.press("secondary-f");
         desk.settle();
         let panel = desk.see("panel").expect("not drawn").bounds();
         let room = desk.see("room").expect("not drawn").bounds();
@@ -474,7 +474,7 @@ fn panel_and_room_share_the_window(cx: &mut TestAppContext) {
         let now = desk.see("chat").expect("not drawn").bounds();
         assert_eq!(now == chat, over, "{width}");
         assert!(now.size.width > px(390.), "{width}: {now:?}");
-        desk.click("tune");
+        desk.press("escape");
         desk.settle();
     }
 }

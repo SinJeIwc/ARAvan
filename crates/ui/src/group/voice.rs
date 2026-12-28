@@ -54,7 +54,10 @@ impl GroupScreen {
             .custom(air.button(cx))
             .on_click(ask);
         let (plus, first) = match rooms.is_empty() {
-            true => (None, Some(super::sidebar::wide(new, say::NEW))),
+            true => (
+                None,
+                Some(super::sidebar::wide(new, IconName::Plus, say::NEW)),
+            ),
             false => (Some(new.icon(IconName::Plus).tooltip(say::NEW)), None),
         };
         v_flex()
@@ -75,7 +78,7 @@ impl GroupScreen {
         let menu = self.menu_for((room.id, &room.name), None, cx);
         let icon = Icon::from(IconName::AudioLines).size(dp(16.));
         let name = h_flex()
-            .h(dp(super::sidebar::ROW))
+            .h(dp(crate::rows::ROW))
             .gap(dp(9.))
             .font_weight(match bright {
                 true => FontWeight::SEMIBOLD,

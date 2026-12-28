@@ -5,12 +5,13 @@ use gpui_kit::component::button::{
     Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
 };
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Window, div, px, relative, transparent_black};
 
-use super::controls::Choice;
-use super::{Event, Tune};
+use super::LookPage;
+use crate::controls::Choice;
+use crate::link::Command;
 use crate::look::{
     self, Set, Swatch, Talk, Taste, add_set, dp, gives_way, own_sets, ready_sets, swatch,
 };
@@ -18,7 +19,7 @@ use crate::naming::Naming;
 use crate::scene::{Hour, Place, Scene, Vista};
 use crate::words::look as say;
 
-impl Tune {
+impl LookPage {
     pub(super) fn sets(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = ready_sets();
         let first = ready.len();
@@ -44,7 +45,7 @@ impl Tune {
             move |set, window, cx| {
                 let set = set.and_then(|set| sets.get(set));
                 if let Some(set) = set {
-                    let _ = this.update(cx, |tune, cx| tune.put_on(&set.taste, window, cx));
+                    let _ = this.update(cx, |page, cx| page.put_on(&set.taste, window, cx));
                 }
             },
         );
@@ -53,12 +54,12 @@ impl Tune {
             .icon(IconName::Plus)
             .label(say::KEEP_SET)
             .h(dp(40.))
-            .w_full()
             .on_click(cx.listener(|_, _, window, cx| ask_to_keep(window, cx)));
         v_flex()
+            .pt(dp(22.))
             .gap(dp(12.))
             .child(choice.cards(cards, window, cx))
-            .child(keep)
+            .child(h_flex().child(keep))
             .into_any_element()
     }
 
@@ -79,12 +80,12 @@ fn with(new: &Taste, old: &Taste) -> Taste {
     }
 }
 
-fn keep(sets: Vec<Set>, cx: &mut Context<Tune>) {
-    cx.emit(Event::Sets(sets.clone()));
+fn keep(page: &LookPage, sets: Vec<Set>, cx: &mut Context<LookPage>) {
+    page.send(Command::Sets(sets.clone()));
     look::keep_sets(sets, cx);
 }
 
-fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
+fn ask_to_keep(window: &mut Window, cx: &mut Context<LookPage>) {
     let ask = Naming {
         title: say::KEEP_SET,
         label: say::SET_NAME,
@@ -93,13 +94,13 @@ fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
     };
     let this = cx.weak_entity();
     let then = move |name: String, window: &mut Window, cx: &mut App| {
-        let _ = this.update(cx, |_, cx| {
+        let _ = this.update(cx, |this, cx| {
             let mut sets = own_sets(cx).to_vec();
             let Some(new) = Set::named(&name, look::taste(cx).clone()) else {
                 return;
             };
             match add_set(&mut sets, new) {
-                true => keep(sets, cx),
+                true => keep(this, sets, cx),
                 false => window.push_notification(Notification::warning(say::TOO_MANY_SETS), cx),
             }
         });
@@ -108,7 +109,7 @@ fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
 }
 
 /// Deletes one's own set.
-fn cross(number: usize, set: &Set, cx: &mut Context<Tune>) -> AnyElement {
+fn cross(number: usize, set: &Set, cx: &mut Context<LookPage>) -> AnyElement {
     let name = set.name.clone();
     let theme = cx.theme();
     let (back, hover) = (theme.background, theme.muted);
@@ -137,10 +138,10 @@ fn cross(number: usize, set: &Set, cx: &mut Context<Tune>) -> AnyElement {
                     .ok_variant(ButtonVariant::Danger)
                     .cancel_text(say::KEEP)
                     .on_ok(move |_, _, cx| {
-                        let _ = this.update(cx, |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
                             let mut sets = own_sets(cx).to_vec();
                             sets.retain(|set| set.name != name);
-                            keep(sets, cx);
+                            keep(this, sets, cx);
                         });
                         true
                     })

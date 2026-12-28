@@ -3,7 +3,7 @@
 mod common;
 
 use aravan_ui::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
-use common::{BORYA, Desk, FIRE, GAMES, ME, device, open_rooms, seat, voice};
+use common::{BORYA, Desk, FIRE, GAMES, ME, device, open_rooms, seat, tab, voice};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
     InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -33,16 +33,13 @@ fn devices() -> Update {
     })
 }
 
-/// With the panel open.
+/// With the tab open.
 fn open_sound<'a>(cx: &'a mut TestAppContext, sound: Sound, key: TalkKey) -> Desk<'a> {
     let mut desk = open_rooms(cx);
     desk.resize(1500., 1200.);
     desk.hear(told(sound, key));
-    desk.click("myself");
-    desk.settle();
-    desk.click_label("Звук");
-    desk.settle();
-    assert!(desk.see("sound-panel").is_some());
+    desk.open_tab(tab::SOUND);
+    assert!(desk.see("sound-tab").is_some());
     let orders = desk.orders();
     let asked = orders.iter().any(|o| matches!(o, Command::AskDevices));
     assert!(asked, "a headset may have been put on just now");
@@ -160,9 +157,11 @@ fn key_is_asked_for_and_named(cx: &mut TestAppContext) {
 
     // Nobody is going to press it when they do not see the question any more.
     desk.hear(told(sound, TalkKey::Waiting));
-    desk.click("close-sound");
-    assert!(desk.see("sound-panel").is_none());
-    assert!(matches!(desk.orders()[..], [Command::ChooseKey(false)]));
+    desk.click("close-options");
+    assert!(desk.see("sound-tab").is_none());
+    let mut orders = desk.orders();
+    orders.retain(|order| !matches!(order, Command::Look(_)));
+    assert!(matches!(orders[..], [Command::ChooseKey(false)]));
 }
 
 #[gpui_kit::test]
@@ -189,7 +188,9 @@ fn level_is_seen_only_in_a_room(cx: &mut TestAppContext) {
     assert!(now.is_some_and(|now| now > 60.), "{now:?}");
 
     // They hear themselves in another room than the one before their eyes.
+    desk.click("close-options");
     desk.click(common::id("room", [GAMES; 32]));
+    desk.open_tab(tab::SOUND);
     desk.hear(Update::Loud(vec![(device(ME), 0.)]));
     desk.wait(1500);
     let now = desk.see("level").expect("not drawn").numeric_value();

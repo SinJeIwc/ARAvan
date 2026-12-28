@@ -11,18 +11,19 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     Anchor, AnyElement, App, Context, Entity, Focusable as _, FontWeight, Pixels, ScrollHandle,
-    Subscription, Window, div, linear_color_stop, linear_gradient, point, px,
+    SharedString, Subscription, Window, div, linear_color_stop, linear_gradient, point, px,
 };
 
-use super::controls::{Choice, toggle};
-use super::{note, title};
+use super::page::Page;
+use super::parts::{note, title};
+use crate::controls::{Choice, toggle};
 use crate::faces::Faces;
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
 use crate::look::{self, Ground, dp};
 use crate::motion::{Moments, Motion};
 use crate::naming;
 use crate::scene::{Vista, round_corners};
-use crate::words::me as say;
+use crate::words::{me as say, options};
 
 /// How long it takes to go back to the card.
 const GLIDE: Duration = Duration::from_millis(300);
@@ -39,30 +40,41 @@ const PAIRS: [[u32; 2]; 8] = [
     [0xff9fb8, 0xffe3a0],
 ];
 
-pub struct Me {
+pub struct MePage {
     faces: Entity<Faces>,
     colours: [Entity<ColorPickerState>; 2],
     name: Entity<InputState>,
     status: Entity<InputState>,
-    /// That of the panel around it.
+    /// That of the sheet around it.
     scroll: ScrollHandle,
     glides: Moments<()>,
     from: Pixels,
     _watching: Vec<Subscription>,
 }
 
-impl Me {
+impl Page for MePage {
+    fn lead(&self) -> SharedString {
+        options::ME_LEAD.into()
+    }
+
+    /// The name may still be being written.
+    fn end(&mut self, cx: &mut Context<Self>) {
+        self.rename(cx);
+    }
+}
+
+impl MePage {
     pub fn new(
         faces: Entity<Faces>,
         scroll: ScrollHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Me {
+    ) -> MePage {
         let mut watching = vec![];
         let colours = [0, 1].map(|n| {
             let state = cx.new(|cx| ColorPickerState::new(window, cx));
             let changed =
-                move |this: &mut Me, _, event: &ColorPickerEvent, cx: &mut Context<Me>| {
+                move |this: &mut MePage, _, event: &ColorPickerEvent, cx: &mut Context<MePage>| {
                     if let ColorPickerEvent::Change(Some(colour)) = event {
                         let colour = bytes(*colour);
                         this.try_on(cx, |look| look.colours[n] = colour);
@@ -85,8 +97,6 @@ impl Me {
                 }
             }),
         );
-        // The panel may be closed while the name is being written.
-        watching.push(cx.on_release(|this, cx| this.rename(cx)));
         let status = cx.new(|cx| InputState::new(window, cx).placeholder(say::STATUS_EXAMPLE));
         watching.push(
             cx.subscribe_in(&status, window, |this, _, event, window, cx| {
@@ -99,7 +109,7 @@ impl Me {
             this.follow(window, cx);
             cx.notify();
         }));
-        let mut me = Me {
+        let mut me = MePage {
             faces,
             colours,
             name,
@@ -323,7 +333,7 @@ impl Me {
         vec![
             pair.paints(paint, None, None, window, cx),
             own.into_any_element(),
-            toggle("shines", say::SHINES, look.shines, Some(act), cx),
+            toggle("shines", say::SHINES, None, look.shines, Some(act), cx),
         ]
     }
 
@@ -347,7 +357,7 @@ fn lively(cx: &App) -> bool {
     look::taste(cx).motion.allowed(cx) == Motion::All
 }
 
-impl Render for Me {
+impl Render for MePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glide(window, cx);
         let look = self.faces.read(cx).worn();
@@ -362,9 +372,7 @@ impl Render for Me {
             false => say::ENTRANCE_CALM,
         };
         let mut settings = vec![
-            self.card(cx),
-            div().h(dp(14.)).into_any_element(),
-            note(say::ABOUT, cx),
+            div().pt(dp(22.)).child(self.card(cx)).into_any_element(),
             title(say::FRAME),
             self.frames(&look, window, cx),
             title(say::NAME),

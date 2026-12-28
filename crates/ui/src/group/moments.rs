@@ -12,7 +12,6 @@ use gpui_kit::{
 use super::{GroupScreen, id};
 use crate::look::{self, dp};
 use crate::motion::{Motion, sprung};
-use crate::tune::WIDTH;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Moment {
@@ -40,7 +39,7 @@ const ARRIVAL: SpringConfig = SpringConfig::new(300., 24., 1.);
 const POP: SpringConfig = SpringConfig::new(260., 12., 1.);
 const TURN: SpringConfig = SpringConfig::new(190., 24., 1.);
 /// Does not swing: it would open a gap at the edge of the window.
-const PANEL: SpringConfig = SpringConfig::new(300., 35., 1.);
+const OPENING: SpringConfig = SpringConfig::new(300., 35., 1.);
 const ARROW: SpringConfig = SpringConfig::new(300., 26., 1.);
 
 impl GroupScreen {
@@ -96,8 +95,8 @@ impl GroupScreen {
 
     /// The panel comes from behind the edge of the window.
     pub fn panel_opening(&self, panel: Div, cx: &App) -> Div {
-        match self.along(Moment::PanelOpened, PANEL, cx) {
-            Some(there) => panel.left(dp((WIDTH + 12.) * (1. - there))),
+        match self.along(Moment::PanelOpened, OPENING, cx) {
+            Some(there) => panel.left(dp((super::PANEL + 12.) * (1. - there))),
             None => panel,
         }
     }

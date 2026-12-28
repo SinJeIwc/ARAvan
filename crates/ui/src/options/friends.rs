@@ -1,5 +1,5 @@
-//! Friends one under another. A click tells more about one of them and shows
-//! what may be done.
+//! Who is in the group, what may be done about them and who can still come in.
+//! A click on a friend tells more about them.
 
 use aravan_protocol::{EventId, UserId};
 use gpui_kit::assets::IconName;
@@ -10,51 +10,130 @@ use gpui_kit::component::button::{
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, SharedString, Window, div, px, radians, transparent_black,
+    AnyElement, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, radians,
+    transparent_black,
 };
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::{Event, Household, id};
+use super::page::Page;
+use super::parts::{self, Act, note, title, two_lines};
+use crate::faces::Faces;
+use crate::group;
 use crate::guise::Layer;
-use crate::link::{Command, Decision, Deed, Invite, Person};
+use crate::link::{Command, Decision, Group, Invite, Person, Question, Update};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::slide;
 use crate::room::ground;
-use crate::tune::{note, title};
-use crate::words::{group, household as say};
+use crate::words::{self, household as say, options};
 
-/// Something that may be done about a person.
-pub(super) struct Act {
-    pub id: &'static str,
-    pub icon: IconName,
-    pub title: &'static str,
-    pub about: &'static str,
+pub enum Event {
+    /// The person wants a link for a friend.
+    Invite,
 }
 
-impl Household {
-    pub(super) fn people(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let me = self.group.me;
-        let mut people: Vec<_> = self.group.people.iter().collect();
-        people.sort_by_key(|person| (person.id != me, !person.admin, person.name.to_lowercase()));
-        let people: Vec<_> = people.iter().map(|person| person.id).collect();
-        let people: Vec<_> = people
-            .into_iter()
-            .map(|person| self.friend(person, window, cx))
-            .collect();
-        let mut all = vec![v_flex().gap(dp(4.)).children(people).into_any_element()];
-        if self.am_admin() {
-            all.push(title(say::INVITES));
-            all.push(self.open_invites(cx));
-            let gone: Vec<_> = self.group.gone.iter().map(|(gone, _)| *gone).collect();
-            if !gone.is_empty() {
-                let gone: Vec<_> = gone
-                    .into_iter()
-                    .map(|gone| self.friend(gone, window, cx))
-                    .collect();
-                all.push(title(say::GONE));
-                all.push(v_flex().gap(dp(4.)).children(gone).into_any_element());
-            }
+pub struct FriendsPage {
+    commands: UnboundedSender<Command>,
+    faces: Entity<Faces>,
+    group: Group,
+    /// It is before the eyes.
+    is_open: bool,
+    /// Of whom more is told than of the others.
+    card: Option<UserId>,
+    /// What they have decided, if that was asked. `None` until the program has
+    /// told.
+    decisions: Option<Option<Vec<Decision>>>,
+    invites: Vec<Invite>,
+}
+
+impl EventEmitter<Event> for FriendsPage {}
+
+impl Page for FriendsPage {
+    fn lead(&self) -> SharedString {
+        let people = &self.group.people;
+        let online = people.iter().filter(|person| person.online).count();
+        options::friends_lead(people.len(), online).into()
+    }
+
+    fn begin(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.is_open = true;
+        self.ask();
+    }
+
+    fn end(&mut self, _: &mut Context<Self>) {
+        self.is_open = false;
+    }
+
+    fn regroup(&mut self, group: &Group, cx: &mut Context<Self>) {
+        if let Some(card) = self.card
+            && self.group.person(card).is_some() != group.person(card).is_some()
+        {
+            self.look_at(None, cx);
         }
-        all
+        self.group = group.clone();
+        if self.is_open {
+            self.ask();
+        }
+        cx.notify();
+    }
+
+    fn hear(&mut self, update: &Update, _: &mut Window, cx: &mut Context<Self>) {
+        match update {
+            Update::Invites(invites) => self.invites.clone_from(invites),
+            Update::Decisions { by, decisions }
+                if self.card == Some(*by) && self.decisions.is_some() =>
+            {
+                self.decisions = Some(Some(decisions.clone()));
+            }
+            // There is one more now.
+            Update::Secret(Question::Invite, _) if self.is_open => self.ask(),
+            _ => return,
+        }
+        cx.notify();
+    }
+}
+
+impl FriendsPage {
+    pub fn new(
+        group: Group,
+        commands: UnboundedSender<Command>,
+        faces: Entity<Faces>,
+    ) -> FriendsPage {
+        FriendsPage {
+            commands,
+            faces,
+            group,
+            is_open: false,
+            card: None,
+            decisions: None,
+            invites: vec![],
+        }
+    }
+
+    fn send(&self, command: Command) {
+        // Without the engine the whole program is closing.
+        let _ = self.commands.send(command);
+    }
+
+    fn am_admin(&self) -> bool {
+        self.group.person(self.group.me).is_some_and(|me| me.admin)
+    }
+
+    /// What may have changed since the last time.
+    fn ask(&self) {
+        if self.am_admin() {
+            self.send(Command::AskInvites);
+        }
+        if let (Some(whose), Some(_)) = (self.card, &self.decisions) {
+            self.send(Command::AskDecisions(whose));
+        }
+    }
+
+    /// More about this friend.
+    pub fn look_at(&mut self, whom: Option<UserId>, cx: &mut Context<Self>) {
+        if self.card != whom {
+            (self.card, self.decisions) = (whom, None);
+            cx.notify();
+        }
     }
 
     /// Nothing for those who are gone.
@@ -63,13 +142,13 @@ impl Household {
             return String::new();
         };
         let presence = match who.online {
-            true => group::ONLINE,
-            false => group::OFFLINE,
+            true => words::group::ONLINE,
+            false => words::group::OFFLINE,
         };
         let states = [
             (who.id == self.group.me).then_some(say::YOU),
             who.admin.then_some(say::ADMIN),
-            who.suspended.then_some(group::SUSPENDED),
+            who.suspended.then_some(words::group::SUSPENDED),
             (who.id != self.group.me).then_some(presence),
         ];
         states.into_iter().flatten().collect::<Vec<_>>().join(", ")
@@ -78,7 +157,7 @@ impl Household {
     fn friend(&self, who: UserId, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let is_open = self.card == Some(who);
         let whole = f32::from(u8::from(is_open));
-        let seen = slide(id("opening", who), whole, window, cx).clamp(0., 1.);
+        let seen = slide(group::id("opening", &who.0), whole, window, cx).clamp(0., 1.);
         let round = cx.theme().radius + px(2.);
         let (paper, clear) = (cx.theme().muted, transparent_black());
         let name = self.group.name_of(who);
@@ -128,7 +207,7 @@ impl Household {
         };
         let paint = ButtonCustomVariant::new(cx).color(clear);
         let paint = paint.hover(under).active(under).foreground(ink);
-        let head = Button::new(id("person", who))
+        let head = Button::new(group::id("person", &who.0))
             .active(gives_way)
             .custom(paint)
             .accessibility_label(label)
@@ -152,7 +231,7 @@ impl Household {
             }));
         let more = is_open.then(|| {
             v_flex()
-                .id(id("card", who))
+                .id(group::id("card", &who.0))
                 .test_support()
                 .opacity(seen)
                 .p(dp(6.))
@@ -186,20 +265,18 @@ impl Household {
             all.extend(self.acts(person, cx));
         }
         if is_under_us || is_gone {
-            all.push(self.act(
-                Act {
-                    id: "ask-decisions",
-                    icon: IconName::ScrollText,
-                    title: say::DECISIONS,
-                    about: say::DECISIONS_ABOUT,
-                },
-                cx,
-                move |this, _, cx| {
-                    this.decisions = Some(None);
-                    this.send(Command::AskDecisions(who));
-                    cx.notify();
-                },
-            ));
+            let act = Act {
+                id: "ask-decisions",
+                icon: IconName::ScrollText,
+                title: say::DECISIONS,
+                about: say::DECISIONS_ABOUT,
+            };
+            let ask = cx.listener(move |this, _, _, cx| {
+                this.decisions = Some(None);
+                this.send(Command::AskDecisions(who));
+                cx.notify();
+            });
+            all.push(act.button(cx, ask));
             all.extend(self.decided(who, cx));
         } else {
             let why = self.why_not(who);
@@ -249,12 +326,13 @@ impl Household {
                     false => say::MAKE_ADMIN_ABOUT,
                 },
             };
-            all.push(self.act(act, cx, move |this, _, _| {
+            let change = cx.listener(move |this, _, _, _| {
                 this.send(Command::SetAdmin {
                     user,
                     admin: !admin,
                 });
-            }));
+            });
+            all.push(act.button(cx, change));
         }
         let act = match suspended {
             true => Act {
@@ -270,71 +348,24 @@ impl Household {
                 about: say::SUSPEND_ABOUT,
             },
         };
-        all.push(self.act(act, cx, move |this, _, _| {
+        let change = cx.listener(move |this, _, _, _| {
             this.send(Command::Suspend {
                 user,
                 suspended: !suspended,
             });
-        }));
+        });
+        all.push(act.button(cx, change));
         let act = Act {
             id: "remove",
             icon: IconName::UserMinus,
             title: say::REMOVE,
             about: say::REMOVE_ABOUT,
         };
-        all.push(self.act(act, cx, move |this, window, cx| {
+        let ask = cx.listener(move |this, _, window, cx| {
             this.ask_to_remove(user, &name, window, cx);
-        }));
+        });
+        all.push(act.button(cx, ask));
         all
-    }
-
-    pub(super) fn act(
-        &self,
-        act: Act,
-        cx: &mut Context<Self>,
-        does: impl Fn(&mut Household, &mut Window, &mut Context<Household>) + 'static,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        let (muted, hover) = (theme.muted_foreground, theme.accent);
-        let paint = ButtonCustomVariant::new(cx)
-            .color(transparent_black())
-            .foreground(theme.foreground)
-            .hover(hover)
-            .active(hover);
-        let words = v_flex()
-            .flex_1()
-            .min_w_0()
-            .items_start()
-            .child(
-                div()
-                    .line_height(dp(20.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(act.title),
-            )
-            .child(
-                div()
-                    .text_size(dp(13.))
-                    .line_height(dp(17.))
-                    .font_weight(FontWeight::NORMAL)
-                    .text_color(muted)
-                    .child(act.about),
-            );
-        Button::new(act.id)
-            .active(gives_way)
-            .custom(paint)
-            .accessibility_label(act.title)
-            .w_full()
-            .h(dp(50.))
-            .px(dp(12.))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(dp(14.))
-                    .child(Icon::from(act.icon).size(dp(18.)))
-                    .child(words),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| does(this, window, cx)))
-            .into_any_element()
     }
 
     fn ask_to_remove(&self, who: UserId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -347,7 +378,7 @@ impl Household {
                 .description(say::REMOVE_DETAILS)
                 .ok_text(say::DO_REMOVE)
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text(group::CANCEL)
+                .cancel_text(words::group::CANCEL)
                 .on_ok(move |_, _, _| {
                     let _ = commands.send(Command::Remove(who));
                     true
@@ -368,40 +399,15 @@ impl Household {
                 .child(note(say::NO_DECISIONS, cx));
             return Some(nothing.into_any_element());
         }
-        let rows: Vec<_> = decisions
-            .iter()
-            .enumerate()
-            .map(|(number, decision)| self.decision(number, by, decision, cx))
-            .collect();
+        let rows = decisions.iter().enumerate().map(|(number, decision)| {
+            let id = decision.id;
+            let undo = cx.listener(move |this, _, window, cx| {
+                this.ask_to_disown(by, id, window, cx);
+            });
+            parts::decision(number, decision, cx, undo)
+        });
+        let rows: Vec<_> = rows.collect();
         Some(v_flex().pl(dp(44.)).children(rows).into_any_element())
-    }
-
-    pub(super) fn decision(
-        &self,
-        number: usize,
-        by: UserId,
-        decision: &Decision,
-        cx: &mut Context<Self>,
-    ) -> impl ParentElement + Styled + IntoElement + use<> {
-        let (id, ago) = (decision.id, say::ago(decision.ago_ms));
-        let undo = Button::new(("disown", number))
-            .active(gives_way)
-            .ghost()
-            .icon(IconName::Undo2)
-            .tooltip(say::DISOWN)
-            .on_click(
-                cx.listener(move |this, _, window, cx| match by == this.group.me {
-                    true => this.ask_for_words(Deed::Disown(id), window, cx),
-                    false => this.ask_to_disown(by, id, window, cx),
-                }),
-            );
-        two_lines(
-            ("decision", number),
-            decision.what.clone().into(),
-            ago.into(),
-            cx,
-        )
-        .child(undo)
     }
 
     fn ask_to_disown(
@@ -420,7 +426,7 @@ impl Household {
                 .description(say::DISOWN_ABOUT)
                 .ok_text(say::DO_DISOWN)
                 .ok_variant(ButtonVariant::Danger)
-                .cancel_text(group::CANCEL)
+                .cancel_text(words::group::CANCEL)
                 .on_ok(move |_, _, _| {
                     let _ = commands.send(Command::Disown { by, decision });
                     true
@@ -441,7 +447,7 @@ impl Household {
         let call = Button::new("new-invite")
             .active(gives_way)
             .icon(IconName::UserPlus)
-            .label(group::INVITE)
+            .label(words::group::INVITE)
             .h(dp(40.))
             .w_full()
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Invite)));
@@ -472,32 +478,32 @@ impl Household {
     }
 }
 
-/// What it is, and when.
-fn two_lines(
-    id: (&'static str, usize),
-    what: SharedString,
-    when: SharedString,
-    cx: &App,
-) -> impl ParentElement + Styled + IntoElement + use<> {
-    let label = format!("{what}, {when}");
-    h_flex()
-        .id(id)
-        .test_support()
-        .min_h(dp(48.))
-        .py(dp(4.))
-        .gap(dp(8.))
-        .aria_label(label)
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .child(div().line_height(dp(20.)).child(what))
-                .child(
-                    div()
-                        .text_size(dp(13.))
-                        .line_height(dp(18.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(when),
-                ),
-        )
+impl Render for FriendsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let me = self.group.me;
+        let mut people: Vec<_> = self.group.people.iter().collect();
+        people.sort_by_key(|person| (person.id != me, !person.admin, person.name.to_lowercase()));
+        let people: Vec<_> = people.iter().map(|person| person.id).collect();
+        let people: Vec<_> = people
+            .into_iter()
+            .map(|person| self.friend(person, window, cx))
+            .collect();
+        let all = v_flex()
+            .pt(dp(18.))
+            .child(v_flex().gap(dp(4.)).children(people));
+        if !self.am_admin() {
+            return all;
+        }
+        let all = all.child(title(say::INVITES)).child(self.open_invites(cx));
+        let gone: Vec<_> = self.group.gone.iter().map(|(gone, _)| *gone).collect();
+        if gone.is_empty() {
+            return all;
+        }
+        let gone: Vec<_> = gone
+            .into_iter()
+            .map(|gone| self.friend(gone, window, cx))
+            .collect();
+        all.child(title(say::GONE))
+            .child(v_flex().gap(dp(4.)).children(gone))
+    }
 }

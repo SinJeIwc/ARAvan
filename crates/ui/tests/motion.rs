@@ -140,7 +140,7 @@ fn nothing_moves_when_asked_not_to(cx: &mut TestAppContext) {
     desk.click(channel(2));
     desk.hear(page);
     assert_eq!(desk.wait(100), 0);
-    desk.click("tune");
+    desk.click("settings");
     assert!(desk.wait(100) <= 1);
     assert_eq!(desk.wait(100), 0);
     desk.at(|_, cx| look::change(cx, |taste| taste.motion = Motion::All));

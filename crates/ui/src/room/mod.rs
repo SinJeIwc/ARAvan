@@ -6,7 +6,6 @@ mod guests;
 mod hold;
 mod meter;
 mod picker;
-mod sound;
 mod stage;
 mod tiles;
 mod volume;
@@ -25,7 +24,6 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::guests::Guests;
 use self::meter::Meter;
 use self::picker::{Manner, Picker};
-pub use self::sound::{Event as SoundEvent, SoundPanel};
 pub use self::stage::{Event as StageEvent, Size, Stage};
 pub use self::tiles::ground;
 use self::volume::Knob;
@@ -96,7 +94,8 @@ pub struct RoomView {
     /// That screen, when it is small.
     stage: Option<Entity<Stage>>,
     chosen: Option<Sound>,
-    sound: Entity<SoundPanel>,
+    /// How loud the person is while they are in a room.
+    level: Entity<Option<f32>>,
     /// The button to talk is held.
     talks: bool,
     focus: FocusHandle,
@@ -134,11 +133,9 @@ impl RoomView {
                 // The mouse may be let go over another window.
                 if !window.is_window_active() {
                     this.talk(false, cx);
-                    this.sound.read(cx).stop_asking();
                 }
             }),
         ];
-        let sound = cx.new(|cx| SoundPanel::new(commands.clone(), cx));
         RoomView {
             commands,
             faces,
@@ -160,7 +157,7 @@ impl RoomView {
             watched: None,
             stage: None,
             chosen: None,
-            sound,
+            level: cx.new(|_| None),
             talks: false,
             focus,
             moments: Moments::default(),
@@ -212,8 +209,8 @@ impl RoomView {
         cx.notify();
     }
 
-    pub fn sound(&self) -> &Entity<SoundPanel> {
-        &self.sound
+    pub fn level(&self) -> &Entity<Option<f32>> {
+        &self.level
     }
 
     // ---------- news ----------
@@ -236,7 +233,6 @@ impl RoomView {
     }
 
     pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
-        self.sound.update(cx, |sound, cx| sound.hear(update, cx));
         match update {
             Update::Sound { chosen, .. } => {
                 self.chosen = Some(chosen.clone());
@@ -295,8 +291,12 @@ impl RoomView {
     fn show_level(&self, cx: &mut Context<Self>) {
         let own = self.voice.as_ref().filter(|voice| voice.own().is_some());
         let level = own.map(|voice| self.loudness(voice.device));
-        self.sound
-            .update(cx, |sound, cx| sound.show_level(level, cx));
+        self.level.update(cx, |old, cx| {
+            if *old != level {
+                *old = level;
+                cx.notify();
+            }
+        });
     }
 
     /// Where friends are already.

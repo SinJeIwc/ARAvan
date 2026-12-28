@@ -4,7 +4,9 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{Radio, RadioGroup};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
@@ -14,8 +16,9 @@ use gpui_kit::{
     div, px, relative,
 };
 
-use crate::look::dp;
+use crate::look::{self, dp, gives_way};
 use crate::motion::slide;
+use crate::rows::{BETWEEN, ROW, mark};
 use crate::scene::round_corners;
 
 type Act<T> = Rc<dyn Fn(T, &mut Window, &mut App)>;
@@ -148,6 +151,58 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
+    /// One under another, right on the landscape. Something may stand above a
+    /// row, and it says how high it is.
+    pub fn list(
+        self,
+        rows: impl IntoIterator<Item = (IconName, Option<(f32, AnyElement)>)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let radius = cx.theme().radius;
+        let air = look::air(cx);
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(rows);
+        let (mut top, mut place) = (0., 0.);
+        let mut all = vec![];
+        for (button, (icon, above)) in buttons {
+            if let Some((height, above)) = above {
+                let above = v_flex().h(dp(height)).justify_end().child(above);
+                all.push(above.into_any_element());
+                top += height;
+            }
+            let (chosen, name) = (button.chosen, button.name.clone());
+            if chosen {
+                place = top / (ROW + BETWEEN);
+            }
+            top += ROW + BETWEEN;
+            let icon = Icon::from(icon).size(dp(18.));
+            let name = div().min_w_0().truncate().child(name);
+            let row = h_flex().size_full().gap(dp(13.)).child(icon).child(name);
+            let row = button.with(row).radio(|radio| {
+                radio
+                    .h(dp(ROW))
+                    .px(dp(14.))
+                    .rounded(radius)
+                    .text_color(if chosen { air.text } else { air.muted })
+                    .active(gives_way)
+                    .map(|radio| match chosen {
+                        true => radio.font_weight(FontWeight::SEMIBOLD),
+                        false => radio
+                            .font_weight(FontWeight::MEDIUM)
+                            .hover(|radio| radio.bg(air.hover.opacity(0.5))),
+                    })
+            });
+            all.push(div().pb(dp(BETWEEN)).child(row).into_any_element());
+        }
+        let mark = mark("list-mark", place, window, cx);
+        self.group()
+            .relative()
+            .flex_none()
+            .child(mark)
+            .children(all)
+            .into_any_element()
+    }
+
     /// As many in a row as there is room for.
     pub fn pills(self, window: &mut Window, cx: &mut App) -> AnyElement {
         let theme = cx.theme();
@@ -204,16 +259,17 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                     .text_color(colour)
                     .child(button.name.clone());
                 let view = frame.around(view);
-                button.with(view).with(name).radio(|radio| {
-                    radio
-                        .h(dp(74.))
-                        .when(number == 0, |radio| radio.col_span(2))
-                })
+                // As wide as two of the others with what is between them.
+                let width = if number == 0 { 375. } else { 183. };
+                button
+                    .with(view)
+                    .with(name)
+                    .radio(|radio| radio.flex_none().w(dp(width)).h(dp(86.)))
             })
             .collect();
         self.group()
-            .grid()
-            .grid_cols(2)
+            .flex()
+            .flex_wrap()
             .gap(dp(9.))
             .text_size(dp(13.5))
             .font_weight(FontWeight::SEMIBOLD)
@@ -221,8 +277,8 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
-    /// Pictures with their names below, three in a row. Something else may lie
-    /// on the corner of a picture and be pressed.
+    /// Pictures with their names below. Something else may lie on the corner of
+    /// a picture and be pressed.
     pub fn cards(
         self,
         cards: impl IntoIterator<Item = (AnyElement, Option<AnyElement>)>,
@@ -241,7 +297,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                 let card = div()
                     .relative()
                     .w_full()
-                    .h(dp(60.))
+                    .h(dp(74.))
                     .child(frame.around(card));
                 let name = div().w_full().truncate().text_center().child(name);
                 let radio = button.with(card).with(name).radio(|radio| {
@@ -260,12 +316,17 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                         .right(dp(5.))
                         .child(corner)
                 });
-                div().relative().min_w_0().child(radio).children(corner)
+                div()
+                    .relative()
+                    .flex_none()
+                    .w(dp(119.))
+                    .child(radio)
+                    .children(corner)
             })
             .collect();
         self.group()
-            .grid()
-            .grid_cols(3)
+            .flex()
+            .flex_wrap()
             .gap(dp(9.))
             .text_size(dp(12.5))
             .line_height(dp(17.))
@@ -274,7 +335,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
-    /// Small pictures with their names below, four in a row.
+    /// Small pictures with their names below.
     pub fn samples(
         self,
         samples: impl IntoIterator<Item = AnyElement>,
@@ -302,12 +363,12 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                     .child(name);
                 button
                     .with(frame.around(view))
-                    .radio(|radio| radio.h(dp(84.)))
+                    .radio(|radio| radio.flex_none().w(dp(87.)).h(dp(84.)))
             })
             .collect();
         self.group()
-            .grid()
-            .grid_cols(4)
+            .flex()
+            .flex_wrap()
             .gap(dp(8.))
             .text_size(dp(12.))
             .line_height(dp(16.))
@@ -347,7 +408,8 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .collect();
         self.group()
             .flex()
-            .justify_between()
+            .flex_wrap()
+            .gap(dp(22.))
             .text_size(dp(12.5))
             .font_weight(FontWeight::MEDIUM)
             .children(buttons)
@@ -382,8 +444,8 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             })
         });
         h_flex()
-            .justify_between()
-            .child(self.group().flex().gap(dp(2.)).children(buttons))
+            .gap(dp(10.))
+            .child(self.group().flex().gap(dp(4.)).children(buttons))
             .children(after)
             .into_any_element()
     }
@@ -451,28 +513,39 @@ impl Frame {
     }
 }
 
-pub fn slider(label: &'static str, state: &Entity<SliderState>, cx: &App) -> AnyElement {
+/// `value` is what it is now, in words.
+pub fn slider(
+    label: &'static str,
+    value: String,
+    state: &Entity<SliderState>,
+    cx: &App,
+) -> AnyElement {
     let (paint, muted) = (cx.theme().primary, cx.theme().muted_foreground);
-    h_flex()
-        .h(dp(36.))
-        .gap(dp(10.))
+    let words = h_flex()
+        .justify_between()
         .text_size(dp(14.))
-        .text_color(muted)
-        .child(div().flex_none().w(dp(112.)).child(label))
+        .child(div().text_color(muted).child(label))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(value));
+    v_flex()
+        .flex_1()
+        .min_w(dp(200.))
+        .gap(dp(8.))
+        .child(words)
         .child(
             Slider::new(state)
                 .accessibility_label(label)
-                .flex_1()
                 .bg(paint)
                 .text_color(paint),
         )
         .into_any_element()
 }
 
-/// Something that is on or off. Without `act` nobody can change it now.
+/// Something that is on or off. Without `act` nobody can change it now. `more`
+/// is a sign beside the words.
 pub fn toggle(
     id: &'static str,
     label: &'static str,
+    more: Option<Popover>,
     on: bool,
     act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
     cx: &App,
@@ -493,7 +566,7 @@ pub fn toggle(
     // The words can be clicked as well.
     let words = div()
         .id(ElementId::NamedChild(Arc::new(id.into()), "words".into()))
-        .flex_1()
+        .when(more.is_none(), |words| words.flex_1())
         .text_color(words)
         .child(label)
         .when_some(act, |words, act| {
@@ -502,9 +575,9 @@ pub fn toggle(
                 .on_click(move |_, window, cx| act(!on, window, cx))
         });
     h_flex()
-        .min_h(dp(38.))
+        .min_h(dp(42.))
         .gap(dp(12.))
-        .child(words)
+        .child(h_flex().flex_1().gap(dp(4.)).child(words).children(more))
         .child(switch)
         .into_any_element()
 }

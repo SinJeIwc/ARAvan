@@ -15,11 +15,12 @@ use crate::words;
 
 impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        self.household
-            .update(cx, |household, cx| household.show_group(group.clone(), cx));
+        self.options
+            .update(cx, |options, cx| options.regroup(&group, cx));
         let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
-        if wrote != self.may_write() && self.panel.is_none() && !self.around.covered {
+        let is_there = !self.searches && !self.around.covered && !self.is_tuned(cx);
+        if wrote != self.may_write() && is_there {
             self.write(window, cx);
         }
         self.gather_the_caravan(cx);
@@ -46,8 +47,8 @@ impl GroupScreen {
         {
             self.refresh_found(*channel, message, cx);
         }
-        self.household
-            .update(cx, |household, cx| household.hear(&update, window, cx));
+        self.options
+            .update(cx, |options, cx| options.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
             Update::Stale => self.reload(cx),
@@ -116,9 +117,9 @@ impl GroupScreen {
             }
             Update::Voice(voice) => self.voice = Some(voice),
             Update::Typing(who) => self.hear_typing(who, cx),
-            Update::Autostart(on) => self.autostart = Some(on),
             Update::Show(channel) if Some(channel) == self.channel => {
                 self.close_viewer(window, cx);
+                self.visit(channel, window, cx);
                 self.go_to_the_news(cx);
             }
             Update::Show(channel) => self.visit(channel, window, cx),

@@ -13,11 +13,12 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::{self, Faces};
-use crate::group::{self, Around, GroupScreen, Panel, Side};
+use crate::group::{self, Around, GroupScreen, Side};
 use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, News, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::news::{self, Version};
+use crate::options::Tab;
 use crate::paper::{Done, Paper};
 use crate::room::{self, RoomView, Size, Stage, StageEvent};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
@@ -135,7 +136,9 @@ impl AppWindow {
                 room::Event::Moved => this.arrange(window, cx),
                 room::Event::Sound => {
                     if let Screen::Group(screen) = &this.screen {
-                        screen.update(cx, |screen, cx| screen.toggle(Panel::Sound, window, cx));
+                        screen.update(cx, |screen, cx| {
+                            screen.toggle_options(Some(Tab::Sound), window, cx)
+                        });
                     }
                 }
             }),
@@ -219,9 +222,9 @@ impl AppWindow {
         }
         let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
         let faces = self.faces.clone();
-        let sound = self.room.read(cx).sound().clone();
+        let level = self.room.read(cx).level().clone();
         let screen =
-            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
+            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
         cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
@@ -267,7 +270,7 @@ impl AppWindow {
             window.request_animation_frame();
         }
         let mut layers = match &self.screen {
-            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(),
+            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(cx),
             _ => vec![],
         };
         if self.side(window, cx) != Side::None {
@@ -963,7 +966,6 @@ mod tests {
     /// has to say so.
     #[gpui_kit::test]
     fn nothing_shines_through_what_lies_on_the_faces(cx: &mut TestAppContext) {
-        use crate::group::Panel;
         use crate::guise::Frame;
         use gpui_kit::{ExternalPaths, FileDropEvent, point};
         cx.update(look::init);
@@ -1023,23 +1025,23 @@ mod tests {
         let mut all = frames(cx);
         assert_eq!(all.len(), 4);
 
-        let toggle = |cx: &mut TestAppContext, panel| {
+        let toggle = |cx: &mut TestAppContext| {
             VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
                 root.update(cx, |root, cx| {
                     let Screen::Group(group) = &root.screen else {
                         panic!("no group on the screen");
                     };
-                    group.update(cx, |group, cx| group.toggle(panel, window, cx));
+                    group.update(cx, |group, cx| group.toggle_search(window, cx));
                 });
             });
         };
         // In bubbles the own face is on the right.
-        toggle(cx, Panel::Sound);
+        toggle(cx);
         let beside = frames(cx);
         let count = |frames: &[Frame], of| frames.iter().filter(|frame| **frame == of).count();
         assert_eq!(count(&beside, Frame::Snow), 1, "it lies under the panel");
         assert_eq!(count(&beside, Frame::Fire), 2, "and this one does not");
-        toggle(cx, Panel::Sound);
+        toggle(cx);
         assert_eq!(frames(cx).len(), 4);
 
         let position = point(px(500.), px(400.));

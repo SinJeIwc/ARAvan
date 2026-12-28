@@ -28,6 +28,8 @@ pub enum Event {
 #[derive(Default)]
 pub struct Faces {
     me: Option<(UserId, SharedString)>,
+    /// The name they have just taken, until the group says the same.
+    named: Option<String>,
     /// How the person has just decided to look, until the group says the same.
     draft: Option<Look>,
     /// There is one while the draft has not been sent.
@@ -62,10 +64,12 @@ impl Faces {
     }
 
     /// It is not tried on: every name stays in the history for ever.
-    pub fn rename(&self, name: &str, cx: &mut Context<Self>) {
+    pub fn rename(&mut self, name: &str, cx: &mut Context<Self>) {
         let name = name.trim();
         let known = self.me.as_ref().map(|(_, name)| name.as_ref());
+        let known = self.named.as_deref().or(known);
         if !name.is_empty() && known.is_some_and(|known| known != name) {
+            self.named = Some(name.into());
             cx.emit(Event::Name(name.into()));
         }
     }
@@ -155,6 +159,7 @@ impl Faces {
         let me = people.iter().find(|person| person.id == group.me);
         let before = self.known();
         self.me = me.map(|me| (me.id, me.name.clone().into()));
+        self.named = None;
         let looks = people.iter();
         let looks = looks.filter_map(|person| Some((person.id, person.look.clone()?)));
         self.looks = looks.collect();

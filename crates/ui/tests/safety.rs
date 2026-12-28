@@ -4,7 +4,7 @@ mod common;
 
 use aravan_protocol::EventId;
 use aravan_ui::link::{Command, Decision, Deed, Group, Standing, Update};
-use common::{BORYA, Desk, ME, group, id, open, open_group, said, user};
+use common::{BORYA, Desk, ME, group, id, open, open_group, said, tab, user};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{ElementId, TestAppContext};
 
@@ -22,11 +22,8 @@ fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     group.people[0].admin = true;
     desk.hear(Update::Group(group));
     desk.page(1, vec![], true);
-    desk.click("household");
-    desk.settle();
     desk.orders();
-    desk.click(nth("tab", 1));
-    desk.settle();
+    desk.open_tab(tab::SAFETY);
     desk
 }
 
@@ -107,7 +104,8 @@ fn infected_computer_is_advised_first(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn own_decisions_are_shown_if_there_are_any(cx: &mut TestAppContext) {
     let mut desk = open_tab(cx);
-    let orders = desk.orders();
+    let mut orders = desk.orders();
+    orders.retain(|order| !matches!(order, Command::Look(_)));
     assert!(matches!(orders[..], [Command::AskDecisions(u)] if u == user(ME)));
     let told = |decisions| Update::Decisions {
         by: user(ME),
@@ -198,6 +196,9 @@ fn late_answer_closes_nothing_else(cx: &mut TestAppContext) {
         way(&mut desk);
         desk.settle();
         assert_eq!(written(&mut desk), None);
+        if desk.see("options").is_some() {
+            desk.click("close-options");
+        }
         desk.click("new-channel");
         desk.settle();
         assert!(desk.see("name-field").is_some());
@@ -206,6 +207,7 @@ fn late_answer_closes_nothing_else(cx: &mut TestAppContext) {
         assert!(desk.see("name-field").is_some());
         desk.press("escape");
         desk.settle();
+        desk.open_tab(tab::SAFETY);
     }
 }
 
@@ -220,10 +222,7 @@ fn nothing_of_the_group_stays_on_the_first_screen(cx: &mut TestAppContext) {
     for way_out in [Update::Busy, outside] {
         desk.hear(Update::Group(group()));
         if desk.see("leave").is_none() {
-            desk.click("household");
-            desk.settle();
-            desk.click(nth("tab", 1));
-            desk.settle();
+            desk.open_tab(tab::SAFETY);
         }
         desk.click("leave");
         desk.write(WORDS);

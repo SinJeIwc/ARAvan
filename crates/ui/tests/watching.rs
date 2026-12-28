@@ -283,15 +283,34 @@ fn panel_lies_beside_the_screen_or_over_it(cx: &mut TestAppContext) {
         desk.resize(width, 800.);
         desk.settle();
         let alone = desk.see("stage").unwrap().bounds();
-        desk.click("sound");
+        desk.press("secondary-f");
         desk.settle();
         let stage = desk.see("stage").unwrap().bounds();
         let panel = desk.see("panel").unwrap().bounds();
         assert_eq!(stage.right() <= panel.left(), beside);
         assert!(panel.right() <= alone.right() + gpui_kit::px(1.));
-        desk.click("close-sound");
+        desk.click("close-search");
         desk.settle();
         assert_eq!(desk.see("stage").unwrap().bounds(), alone);
+    }
+}
+
+#[gpui_kit::test]
+fn settings_shrink_the_screen_of_a_friend(cx: &mut TestAppContext) {
+    let mut desk = open_show(cx);
+    let projector = watched(&mut desk);
+    for way in ["settings", "sound"] {
+        assert!(is_large(&mut desk));
+        desk.click(way);
+        desk.settle();
+        let sheet = desk.see("options").expect("not drawn").bounds();
+        let stage = desk.see("stage").expect("it is small now").bounds();
+        assert!(!sheet.intersects(&stage), "{way}: {sheet:?} {stage:?}");
+        assert!(!projector.is_closed());
+        // Whoever makes it large again wants to see it.
+        desk.click("grow");
+        desk.settle();
+        assert!(desk.see("options").is_none(), "{way}");
     }
 }
 

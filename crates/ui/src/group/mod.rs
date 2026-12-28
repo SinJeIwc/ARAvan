@@ -31,8 +31,9 @@ use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyView, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable as _,
-    ListAlignment, Rems, SharedString, StyleRefinement, Subscription, Task, Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    KeyDownEvent, ListAlignment, Rems, SharedString, StyleRefinement, Subscription, Task, Window,
+    div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -48,29 +49,21 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::household::{self, Household};
 use crate::link::{Channel, Command, Group, Person, Question, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
-use crate::room::{self, SoundPanel};
+use crate::options::{self, Options, Tab};
+use crate::room;
 use crate::scene::{Landscape, Walker};
 use crate::secret::Secret;
-use crate::tune::{self, Tune};
 
-/// In a narrower window the panel lies over the messages.
+/// The panel to the right of the messages, where one searches.
+const PANEL: f32 = 348.;
+/// In a narrower window it lies over the messages.
 const ROOMY: Rems = Rems(1080. / 15.);
 
 /// The channels and the friends.
 pub const SIDEBAR: f32 = 232.;
-
-/// What may be to the right of the messages.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Panel {
-    Tune,
-    Sound,
-    Search,
-    Household,
-}
 
 pub enum Event {
     /// The person wants to see this voice room.
@@ -126,17 +119,14 @@ pub struct GroupScreen {
     /// The channel whose end the person has before their eyes.
     seen: Option<ChannelId>,
     secret: Option<Entity<Secret>>,
-    /// Lives on when it is closed: a picture may still be prepared there.
-    tune: Option<Entity<Tune>>,
-    sound: Entity<SoundPanel>,
+    /// While they are open, there are no channels and no messages.
+    options: Entity<Options>,
     /// Remembers what was found last.
     search: Option<Entity<Search>>,
-    household: Entity<Household>,
-    panel: Option<Panel>,
+    /// The panel is there.
+    searches: bool,
     /// The picture that friends will see next to the name.
     preparing: Option<Task<()>>,
-    /// `None` where it cannot be changed.
-    autostart: Option<bool>,
     focus: FocusHandle,
     _watching: Vec<Subscription>,
     #[cfg(test)]
@@ -144,12 +134,13 @@ pub struct GroupScreen {
 }
 
 impl GroupScreen {
+    /// `level` is how loud the person is while they are in a voice room.
     pub fn new(
         group: Group,
         commands: UnboundedSender<Command>,
         faces: Entity<Faces>,
         landscape: Entity<Landscape>,
-        sound: Entity<SoundPanel>,
+        level: Entity<Option<f32>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GroupScreen {
@@ -160,9 +151,9 @@ impl GroupScreen {
                 .with_uniform_item_height(px(44.))
         });
         let composer = Composer::new(window, cx);
-        let household = {
+        let options = {
             let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
-            cx.new(|cx| Household::new(group, commands, faces, cx))
+            cx.new(|cx| Options::new(group, commands, faces, level, window, cx))
         };
         let watching = vec![
             cx.observe_window_activation(window, |this, window, cx| this.look(window, cx)),
@@ -177,17 +168,10 @@ impl GroupScreen {
                 this.gather_the_caravan(cx);
                 cx.notify();
             }),
-            cx.subscribe_in(&sound, window, |this, _, event, window, cx| match event {
-                room::SoundEvent::Close => this.close_panel(window, cx),
+            cx.observe(&options, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&options, window, |this, _, event, window, cx| match event {
+                options::Event::Invite => this.show_secret(Question::Invite, window, cx),
             }),
-            cx.subscribe_in(
-                &household,
-                window,
-                |this, _, event, window, cx| match event {
-                    household::Event::Close => this.close_panel(window, cx),
-                    household::Event::Invite => this.show_secret(Question::Invite, window, cx),
-                },
-            ),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {
                     cx.notify();
@@ -218,13 +202,10 @@ impl GroupScreen {
             side: 0.,
             seen: None,
             secret: None,
-            tune: None,
-            sound,
+            options,
             search: None,
-            household,
-            panel: None,
+            searches: false,
             preparing: None,
-            autostart: None,
             focus: cx.focus_handle(),
             _watching: watching,
             #[cfg(test)]
@@ -244,11 +225,12 @@ impl GroupScreen {
         }
         if around.covered && !before.covered {
             self.close_viewer(window, cx);
-            if self.panel.is_none() {
+            self.options.update(cx, |options, cx| options.close(cx));
+            if !self.searches {
                 // The field is not there, and the shortcuts have to work.
                 window.focus(&self.focus, cx);
             }
-        } else if before.covered && !around.covered && self.panel.is_none() {
+        } else if before.covered && !around.covered && !self.searches && !self.is_tuned(cx) {
             self.write(window, cx);
         }
         self.look(window, cx);
@@ -271,8 +253,8 @@ impl GroupScreen {
 
     /// How much of the window the panel takes, if it has a place of its own.
     pub fn panel_width(&self, window: &Window) -> Rems {
-        match self.panel.is_some() && self.is_roomy(window) {
-            true => dp(tune::WIDTH) + GAP,
+        match self.searches && self.is_roomy(window) {
+            true => dp(PANEL) + GAP,
             false => Rems(0.),
         }
     }
@@ -298,97 +280,100 @@ impl GroupScreen {
         Some((id, at))
     }
 
-    pub fn toggle(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        match self.panel == Some(panel) {
-            true => self.close_panel(window, cx),
-            false => self.open_panel(panel, window, cx),
+    pub fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.searches {
+            true => self.close_search(window, cx),
+            false => self.open_search(window, cx),
         }
     }
 
-    fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_viewer(window, cx);
-        if self.panel.is_none() {
+        if self.is_tuned(cx) {
+            self.close_options(window, cx);
+        }
+        if !self.searches {
             self.moments.begin(Moment::PanelOpened, cx);
         }
-        self.leave_panel(cx);
-        self.panel = Some(panel);
-        match panel {
-            Panel::Sound => {
-                self.sound.read(cx).begin();
-                window.focus(&self.sound.focus_handle(cx), cx);
-            }
-            Panel::Household => {
-                self.household
-                    .update(cx, |household, cx| household.begin(cx));
-                window.focus(&self.household.focus_handle(cx), cx);
-            }
-            Panel::Tune => {
-                let tune = match self.tune.clone() {
-                    Some(tune) => tune,
-                    None => self.make_tune(window, cx),
-                };
-                tune.update(cx, |tune, cx| tune.follow(window, cx));
-                window.focus(&tune.focus_handle(cx), cx);
-            }
-            Panel::Search => {
-                let search = match self.search.clone() {
-                    Some(search) => search,
-                    None => self.make_search(window, cx),
-                };
-                self.search_here(cx);
-                search.update(cx, |search, cx| {
-                    search.focus(window, cx);
-                    search.select(cx);
-                });
-            }
-        }
+        self.searches = true;
+        let search = match self.search.clone() {
+            Some(search) => search,
+            None => self.make_search(window, cx),
+        };
+        self.search_here(cx);
+        search.update(cx, |search, cx| {
+            search.focus(window, cx);
+            search.select(cx);
+        });
         cx.notify();
     }
 
-    fn make_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tune> {
-        let faces = self.faces.clone();
-        let tune = cx.new(|cx| Tune::new(faces, window, cx));
-        cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
-            tune::Event::Close => this.close_panel(window, cx),
-            tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
-            tune::Event::Sets(sets) => this.send(Command::Sets(sets.clone())),
-        })
-        .detach();
-        self.tune = Some(tune.clone());
-        tune
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searches = false;
+        self.go_back(window, cx);
+        cx.notify();
     }
 
-    fn show_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_panel(Panel::Tune, window, cx);
-        if let Some(tune) = &self.tune {
-            tune.update(cx, |tune, cx| tune.show(tune::Tab::Me, cx));
-        }
-    }
-
-    /// Who this friend is and what may be done about them.
-    fn show_friend(&mut self, friend: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel != Some(Panel::Household) {
-            self.open_panel(Panel::Household, window, cx);
-        }
-        self.household
-            .update(cx, |household, cx| household.look_at(Some(friend), cx));
-    }
-
-    fn leave_panel(&mut self, cx: &mut Context<Self>) {
-        match self.panel.take() {
-            Some(Panel::Sound) => self.sound.read(cx).stop_asking(),
-            Some(Panel::Household) => self.household.update(cx, |household, cx| household.end(cx)),
-            _ => {}
-        }
-    }
-
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.leave_panel(cx);
+    /// To what was there before something was opened.
+    fn go_back(&self, window: &mut Window, cx: &mut Context<Self>) {
         match self.around.covered {
             true => window.focus(&self.focus, cx),
             false => self.write(window, cx),
         }
+    }
+
+    // ---------- settings ----------
+
+    fn is_tuned(&self, cx: &App) -> bool {
+        self.options.read(cx).shown().is_some()
+    }
+
+    /// Opens or closes them. Without a tab it is the one that was there last.
+    pub fn toggle_options(
+        &mut self,
+        tab: Option<Tab>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.options.read(cx).shown();
+        match shown.is_some() && (tab.is_none() || tab == shown) {
+            true => self.close_options(window, cx),
+            false => self.open_options(tab, window, cx),
+        }
+    }
+
+    fn open_options(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_viewer(window, cx);
+        self.searches = false;
+        self.options
+            .update(cx, |options, cx| options.show(tab, window, cx));
+        // The field is not there, and the shortcuts have to work.
+        window.focus(&self.focus, cx);
+        self.look(window, cx);
+        cx.emit(Event::Talk);
         cx.notify();
+    }
+
+    fn close_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.options.update(cx, |options, cx| options.close(cx));
+        self.go_back(window, cx);
+        self.look(window, cx);
+        cx.notify();
+    }
+
+    /// Who this friend is and what may be done about them.
+    fn show_friend(&mut self, friend: UserId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_options(Some(Tab::Friends), window, cx);
+        self.options
+            .update(cx, |options, cx| options.show_friend(friend, cx));
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.searches, self.is_tuned(cx)) {
+            (true, _) => self.close_search(window, cx),
+            (_, true) => self.close_options(window, cx),
+            _ => cx.propagate(),
+        }
     }
 
     fn send(&self, command: Command) {
@@ -438,6 +423,9 @@ impl GroupScreen {
 
     /// The person wants to see it.
     fn visit(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_tuned(cx) {
+            self.close_options(window, cx);
+        }
         self.open(channel, window, cx);
         cx.emit(Event::Talk);
     }
@@ -484,7 +472,8 @@ impl GroupScreen {
     /// Tells what the person sees, so that it counts as read.
     fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let at_the_end = self.feed.has_end() && !self.rows.read(cx).is_scrolled_up();
-        let sees = at_the_end && window.is_window_active() && !self.around.covered;
+        let is_there = !self.around.covered && !self.is_tuned(cx);
+        let sees = at_the_end && window.is_window_active() && is_there;
         let seen = self.channel.filter(|_| sees);
         if self.seen != seen {
             self.seen = seen;
@@ -498,12 +487,80 @@ impl EventEmitter<Event> for GroupScreen {}
 
 impl GroupScreen {
     /// Where faces are seen now. The large picture lies over all of them.
-    pub fn finery(&self) -> Vec<Layer> {
-        match (&self.viewer, self.panel) {
+    pub fn finery(&self, cx: &App) -> Vec<Layer> {
+        match (&self.viewer, self.is_tuned(cx)) {
             (Some(_), _) => vec![],
-            (None, Some(Panel::Tune | Panel::Household)) => vec![Layer::Group, Layer::Panel],
-            (None, _) => vec![Layer::Group],
+            (None, true) => vec![Layer::Group, Layer::Panel],
+            (None, false) => vec![Layer::Group],
         }
+    }
+
+    /// The open channel: what is written there and the field to write.
+    fn chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .id("chat")
+            .test_support()
+            .size_full()
+            .rounded_t(cx.theme().radius_lg)
+            .overflow_hidden()
+            .bg(cx.theme().panel())
+            .group("chat")
+            .relative()
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                if let Some(channel) = this.channel.filter(|_| this.may_write()) {
+                    this.attach_files(channel, files.paths().to_vec(), window, cx);
+                }
+            }))
+            .child(self.header(cx))
+            .child(self.messages(cx))
+            .child(self.aside(cx))
+            .child(self.below(cx))
+            .when(self.may_write(), |chat| {
+                chat.child(enclose::drop_here(self.faces.read(cx).finery(), cx))
+            })
+            .into_any_element()
+    }
+
+    /// What is in the middle of the window, if the screen of a friend is not.
+    fn sheet(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.around.covered {
+            return None;
+        }
+        // The cursor in a field blinks, and the rest need not be drawn anew for
+        // that.
+        let whole = StyleRefinement::default().size_full();
+        Some(match self.is_tuned(cx) {
+            true => self.options.clone().cached(whole).into_any_element(),
+            false => self.chat(cx),
+        })
+    }
+
+    fn panel(&self, window: &Window, cx: &App) -> Option<AnyElement> {
+        let search = self.search.clone().filter(|_| self.searches)?;
+        let panel = div()
+            .id("panel")
+            .test_support()
+            .h_full()
+            .w(dp(PANEL))
+            .flex_none();
+        let whole = StyleRefinement::default().size_full();
+        let content = div().size_full().child(search.cached(whole));
+        let content = self.panel_opening(content, cx);
+        let panel = match self.is_roomy(window) {
+            true => panel.child(content),
+            false => panel
+                .child(self.faces.read(cx).finery().cover(Layer::Group))
+                .child(content)
+                // Clicks would go through it to the messages.
+                .occlude()
+                .absolute()
+                .right_0()
+                .top_0()
+                .bottom_0()
+                .rounded_t(cx.theme().radius_lg)
+                .shadow(vec![look::shade(cx)]),
+        };
+        Some(panel.into_any_element())
     }
 }
 
@@ -520,63 +577,9 @@ impl Render for GroupScreen {
         self.forget_pictures(window);
         self.lively = false;
         self.load_older(cx);
-        let round = cx.theme().radius_lg;
-        let chat = v_flex()
-            .id("chat")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .rounded_t(round)
-            .overflow_hidden()
-            .bg(cx.theme().panel())
-            .group("chat")
-            .relative()
-            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                if let Some(channel) = this.channel.filter(|_| this.may_write()) {
-                    this.attach_files(channel, files.paths().to_vec(), window, cx);
-                }
-            }))
-            .child(self.header(cx))
-            .child(self.messages(cx))
-            .child(self.aside(cx))
-            .child(self.below(cx))
-            .when(self.may_write(), |chat| {
-                chat.child(enclose::drop_here(self.faces.read(cx).finery(), cx))
-            });
-        let panel = self.panel.and_then(|panel| match panel {
-            Panel::Tune => self.tune.clone().map(AnyView::from),
-            Panel::Sound => Some(AnyView::from(self.sound.clone())),
-            Panel::Search => self.search.clone().map(AnyView::from),
-            Panel::Household => Some(AnyView::from(self.household.clone())),
-        });
-        let panel = panel.map(|content| {
-            let panel = div()
-                .id("panel")
-                .test_support()
-                .h_full()
-                .w(dp(tune::WIDTH))
-                .flex_none();
-            // The cursor in the field blinks, and the pictures in the panel
-            // need not be drawn anew for that.
-            let content = div()
-                .size_full()
-                .child(content.cached(StyleRefinement::default().size_full()));
-            let content = self.panel_opening(content, cx);
-            match self.is_roomy(window) {
-                true => panel.child(content),
-                false => panel
-                    .child(self.faces.read(cx).finery().cover(Layer::Group))
-                    .child(content)
-                    // Clicks would go through it to the messages.
-                    .occlude()
-                    .absolute()
-                    .right_0()
-                    .top_0()
-                    .bottom_0()
-                    .rounded_t(round)
-                    .shadow(vec![look::shade(cx)]),
-            }
-        });
+        let sheet = self.sheet(cx);
+        let is_tuned = self.is_tuned(cx);
+        let keeps_keys = self.options.read(cx).keeps_keys(cx);
         let desk = h_flex()
             .relative()
             .flex_1()
@@ -590,26 +593,29 @@ impl Render for GroupScreen {
             .when(self.around.side == Side::Top, |desk| {
                 desk.mt(dp(room::STRIP) + GAP)
             })
-            .child(match self.around.covered {
-                true => div().flex_1().into_any_element(),
-                false => chat.into_any_element(),
-            })
-            .children(panel);
+            .child(div().flex_1().min_w_0().children(sheet))
+            .children(self.panel(window, cx));
         h_flex()
             .relative()
             // Otherwise every click beside the field would take the cursor out
             // of it.
-            .when(self.around.covered || !self.may_write(), |all| {
-                all.track_focus(&self.focus)
-            })
-            .on_action(
-                cx.listener(|this, _: &Escape, window, cx| match this.panel {
-                    Some(_) => this.close_panel(window, cx),
-                    None => cx.propagate(),
-                }),
+            .when(
+                self.around.covered || is_tuned || !self.may_write(),
+                |all| all.track_focus(&self.focus),
             )
+            .when(keeps_keys, |all| {
+                all.capture_key_down(|_, _, cx| cx.stop_propagation())
+                    .capture_key_up(|_, _, cx| cx.stop_propagation())
+            })
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.escape(window, cx)))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.escape(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &input::Search, window, cx| {
-                this.open_panel(Panel::Search, window, cx);
+                this.open_search(window, cx);
             }))
             .size_full()
             .items_stretch()

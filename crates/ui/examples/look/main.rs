@@ -776,6 +776,7 @@ fn main() {
             let _ = updates.send(Update::Words(WORDS.into()));
         }
         let _ = updates.send(Update::Group(group()));
+        let _ = updates.send(Update::Autostart(true));
     }
     if let Some(file) = after("--picture") {
         let photo = std::fs::read(file).expect("there is no such file");

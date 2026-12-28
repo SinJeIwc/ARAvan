@@ -61,9 +61,11 @@ icon_assets!(
         Unplug,
         UserMinus,
         UserPlus,
+        UserRound,
         UsersRound,
         Volume2,
         VolumeX,
+        Waypoints,
         X,
         Zap
     ]

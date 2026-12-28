@@ -19,11 +19,11 @@ use jiff::ZonedDateTime;
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::feed::local;
-use super::{GroupScreen, Panel, id};
+use super::{GroupScreen, id};
+use crate::controls::Choice;
 use crate::link::{Command, Message};
 use crate::look::face::face;
 use crate::look::{Look, dp, gives_way};
-use crate::tune::controls::Choice;
 use crate::words;
 use crate::words::search as say;
 
@@ -526,13 +526,13 @@ impl GroupScreen {
         let search = cx.new(|cx| Search::new(commands, window, cx));
         cx.subscribe_in(&search, window, |this, search, event, window, cx| {
             match event {
-                Event::Close => this.close_panel(window, cx),
+                Event::Close => this.close_search(window, cx),
                 Event::Go(channel, message) => {
                     this.go_to(*channel, *message, window, cx);
                     // Otherwise the panel would lie over the message.
                     match this.is_roomy(window) {
                         true => search.update(cx, |search, cx| search.focus(window, cx)),
-                        false => this.close_panel(window, cx),
+                        false => this.close_search(window, cx),
                     }
                 }
             }
@@ -544,7 +544,7 @@ impl GroupScreen {
 
     /// The person has gone to another channel.
     pub fn search_here(&self, cx: &mut Context<Self>) {
-        let is_open = self.panel == Some(Panel::Search);
+        let is_open = self.searches;
         if let Some(search) = &self.search {
             search.update(cx, |search, cx| {
                 search.open_in(self.channel);

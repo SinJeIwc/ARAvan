@@ -1,4 +1,4 @@
-//! The panel where a person makes the window their own.
+//! The tab where a person makes the window their own.
 
 mod common;
 
@@ -7,16 +7,15 @@ use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Hour, Logo, Place, Weather};
 use aravan_ui::words;
-use common::{Desk, open_group};
+use common::{Desk, open_group, tab};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
+use gpui_kit::{ElementId, TestAppContext};
 
-/// All settings fit into a window of this size.
-fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
+/// The whole tab fits into a window of this size.
+fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open_group(cx);
     desk.resize(1200., 2300.);
-    desk.click("tune");
-    desk.settle();
+    desk.open_tab(tab::LOOK);
     desk
 }
 
@@ -39,7 +38,7 @@ fn nth(kind: &'static str, number: usize) -> ElementId {
 
 #[gpui_kit::test]
 fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     type Read = fn(&Taste) -> String;
     let settings: [(&'static str, Vec<String>, Read); 8] = [
         (
@@ -104,9 +103,6 @@ fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
         ),
     ];
     for (kind, values, read) in settings {
-        if kind == "motion" {
-            desk.click(nth("tab", 2));
-        }
         assert_eq!(desk.is_chosen(nth(kind, 0)), Some(true), "{kind}");
         // The first one is chosen already, so it comes last.
         for (number, value) in values.iter().enumerate().cycle().skip(1).take(values.len()) {
@@ -129,7 +125,7 @@ fn debug(value: impl std::fmt::Debug) -> String {
 
 #[gpui_kit::test]
 fn sliders_follow_the_keys(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     type Read = fn(&Taste) -> u8;
     let sliders: [(&str, _, Read); 3] = [
         ("Плотность", GLASS, |taste| taste.glass),
@@ -149,35 +145,8 @@ fn sliders_follow_the_keys(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn panel_closes_with_escape(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    assert!(desk.see("tune-panel").is_none());
-    desk.click("tune");
-    desk.settle();
-    assert!(desk.see("tune-panel").is_some());
-    desk.press("escape");
-    assert!(desk.see("tune-panel").is_none());
-    // And one can go on writing at once.
-    desk.write("привет");
-    assert_eq!(desk.field(), "привет");
-
-    desk.click("tune");
-    desk.settle();
-    desk.click_label("Сообщение");
-    desk.press("escape");
-    assert!(desk.see("tune-panel").is_none(), "from the field too");
-    for close in ["tune", "close-tune"] {
-        desk.click("tune");
-        desk.settle();
-        assert!(desk.see("tune-panel").is_some());
-        desk.click(close);
-        assert!(desk.see("tune-panel").is_none(), "{close}");
-    }
-}
-
-#[gpui_kit::test]
-fn panel_works_from_the_keyboard(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+fn tab_works_from_the_keyboard(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
     let mut stops = vec![];
     for _ in 0..40 {
         desk.press("tab");
@@ -220,30 +189,11 @@ fn panel_works_from_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn panel_leaves_room_for_the_chat(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    for (width, height, over) in [(720., 480., true), (1180., 760., false)] {
-        desk.resize(width, height);
-        let before = desk.see("chat").unwrap().bounds();
-        desk.click("tune");
-        desk.settle();
-        let (chat, panel) = (desk.see("chat"), desk.see("tune-panel"));
-        let (chat, panel) = (chat.unwrap().bounds(), panel.unwrap().bounds());
-        assert!(panel.right() <= px(width) && panel.bottom() <= px(height));
-        match over {
-            true => assert_eq!(chat, before),
-            false => assert!(chat.right() < panel.left() && chat.size.width > px(500.)),
-        }
-        desk.press("escape");
-    }
-}
-
-#[gpui_kit::test]
 fn look_of_a_friend_is_worn(cx: &mut TestAppContext) {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("наш вечер.aravan-look");
     cx.executor().allow_parking();
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.at(|_, cx| {
         look::change(cx, |taste| {
             taste.place = Some(Place::Sea);
@@ -318,7 +268,7 @@ fn own_picture_is_behind_the_window(cx: &mut TestAppContext) {
         desk.orders()
     };
     cx.executor().allow_parking();
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.orders();
 
     desk.click(nth("place", PICTURE));
@@ -366,7 +316,7 @@ fn saved_look_replaces_nothing_without_asking(cx: &mut TestAppContext) {
     let file = |name: &str| folder.path().join(name);
     std::fs::write(file("мой.aravan-look"), "precious").unwrap();
     cx.executor().allow_parking();
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     let save = |desk: &mut Desk, name: &str| {
         let chosen = file(name);
         desk.click("save-look");
@@ -390,7 +340,7 @@ fn saved_look_replaces_nothing_without_asking(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn missing_picture_falls_back_to_the_landscape(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     let sea = Taste {
         place: Some(Place::Sea),
         picture: true,
@@ -440,20 +390,19 @@ fn picture_is_not_lost_while_it_is_prepared(cx: &mut TestAppContext) {
     let file = folder.path().join("meadow.png");
     std::fs::write(&file, photo([40, 160, 60])).unwrap();
     cx.executor().allow_parking();
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.orders();
 
     desk.click(nth("place", PICTURE));
     give(&mut desk, &file);
     desk.meanwhile(|window, cx| window.press("escape", cx));
-    assert_eq!(pictures(&mut desk), 1, "the panel is closed");
-    assert!(desk.see("tune-panel").is_none());
+    assert_eq!(pictures(&mut desk), 1, "the settings are closed");
+    assert!(desk.see("options").is_none());
     assert!(taste(&mut desk).picture);
 
     // The person has changed their mind before it was ready.
     desk.at(|_, cx| look::change(cx, |taste| taste.picture = false));
-    desk.click("tune");
-    desk.settle();
+    desk.open_tab(tab::LOOK);
     desk.click(nth("place", PICTURE));
     give(&mut desk, &file);
     desk.meanwhile(|window, cx| window.click(nth("place", 2), cx));
@@ -474,7 +423,7 @@ fn last_chosen_picture_wins(cx: &mut TestAppContext) {
         file
     });
     cx.executor().allow_parking();
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.orders();
     desk.click(nth("place", PICTURE));
     give(&mut desk, &meadow);
@@ -489,29 +438,9 @@ fn last_chosen_picture_wins(cx: &mut TestAppContext) {
     assert!(picture.into_rgb8().get_pixel(0, 0).0[2] > 150, "it is blue");
 }
 
-/// In a narrow window the bell of the channel is right under the cross.
-#[gpui_kit::test]
-fn clicks_do_not_go_through_the_panel(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    desk.resize(900., 640.);
-    let under = ["search", "mute"];
-    let under: Vec<_> = under.map(|id| desk.see(id).unwrap().bounds()).into();
-    desk.click("tune");
-    desk.settle();
-    let panel = desk.see("panel").unwrap().bounds();
-    assert!(under.iter().all(|under| panel.contains(&under.center())));
-    desk.orders();
-    for place in under {
-        VisualTestContext::from_window(desk.window, desk.cx)
-            .simulate_click(place.center(), Modifiers::default());
-        assert!(desk.orders().is_empty());
-        assert!(desk.see("search-panel").is_none());
-    }
-}
-
 #[gpui_kit::test]
 fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     assert!(desk.see("hint").is_none());
     for away in ["escape", "beside"] {
         desk.click("about-logo");
@@ -519,10 +448,10 @@ fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
         assert_eq!(more, words::look::LOGO_ABOUT);
         match away {
             "escape" => desk.press("escape"),
-            _ => desk.click("channel-name"),
+            _ => desk.click("tab-title"),
         }
         desk.settle();
         assert!(desk.see("hint").is_none(), "{away}");
-        assert!(desk.see("tune-panel").is_some(), "{away}");
+        assert!(desk.see("look-tab").is_some(), "{away}");
     }
 }

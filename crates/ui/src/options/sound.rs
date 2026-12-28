@@ -1,4 +1,4 @@
-//! The panel about the microphone, the speakers and the key to talk.
+//! The microphone, the speakers and the key to talk.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -7,42 +7,30 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, EventEmitter, FocusHandle, Focusable, FontWeight,
-    KeyDownEvent, Role, SharedString, Window, div,
+    Anchor, AnyElement, App, Context, Entity, Role, SharedString, Subscription, Window, div,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use super::page::Page;
+use super::parts::{note, title};
+use crate::controls::{Choice, toggle};
+use crate::hint::hint;
 use crate::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
 use crate::look::{dp, gives_way};
-use crate::tune::controls::{Choice, toggle};
-use crate::tune::{note, title};
-use crate::words::sound as say;
+use crate::words::{options, sound as say};
 
 /// Of the bar that shows the voice.
-const TICKS: usize = 32;
+const TICKS: usize = 48;
 
-pub enum Event {
-    /// The person has seen enough of it.
-    Close,
-}
-
-pub struct SoundPanel {
+pub struct SoundPage {
     commands: UnboundedSender<Command>,
     /// `None` until the program has told.
     chosen: Option<Sound>,
     key: TalkKey,
     devices: Devices,
     /// How loud the person is, while they are in a room.
-    level: Option<f32>,
-    focus: FocusHandle,
-}
-
-impl EventEmitter<Event> for SoundPanel {}
-
-impl Focusable for SoundPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
-    }
+    level: Entity<Option<f32>>,
+    _watching: [Subscription; 2],
 }
 
 /// What a part of the sound comes from or goes to.
@@ -52,24 +40,21 @@ enum Way {
     Out,
 }
 
-impl SoundPanel {
-    pub fn new(commands: UnboundedSender<Command>, cx: &mut Context<Self>) -> SoundPanel {
-        SoundPanel {
-            commands,
-            chosen: None,
-            key: TalkKey::Unset,
-            devices: Devices::default(),
-            level: None,
-            focus: cx.focus_handle(),
-        }
+impl Page for SoundPage {
+    fn lead(&self) -> SharedString {
+        options::SOUND_LEAD.into()
     }
 
-    fn send(&self, command: Command) {
-        // Without the engine the whole program is closing.
-        let _ = self.commands.send(command);
+    fn begin(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        // Something may have been plugged in since the last time.
+        self.send(Command::AskDevices);
     }
 
-    pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
+    fn end(&mut self, _: &mut Context<Self>) {
+        self.stop_asking();
+    }
+
+    fn hear(&mut self, update: &Update, _: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Sound { chosen, key } => {
                 (self.chosen, self.key) = (Some(chosen.clone()), key.clone());
@@ -80,23 +65,51 @@ impl SoundPanel {
         cx.notify();
     }
 
-    /// `None` is outside of any room.
-    pub fn show_level(&mut self, level: Option<f32>, cx: &mut Context<Self>) {
-        if self.level != level {
-            self.level = level;
-            cx.notify();
+    /// The program sees the key by itself.
+    fn keeps_keys(&self) -> bool {
+        self.key == TalkKey::Waiting
+    }
+}
+
+impl Render for SoundPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex().children(self.content(window, cx))
+    }
+}
+
+impl SoundPage {
+    pub fn new(
+        commands: UnboundedSender<Command>,
+        level: Entity<Option<f32>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SoundPage {
+        let watching = [
+            cx.observe(&level, |_, _, cx| cx.notify()),
+            cx.observe_window_activation(window, |this, window, _| {
+                if !window.is_window_active() {
+                    this.stop_asking();
+                }
+            }),
+        ];
+        SoundPage {
+            commands,
+            chosen: None,
+            key: TalkKey::Unset,
+            devices: Devices::default(),
+            level,
+            _watching: watching,
         }
     }
 
-    /// The panel is before the eyes.
-    pub fn begin(&self) {
-        // Something may have been plugged in since the last time.
-        self.send(Command::AskDevices);
+    fn send(&self, command: Command) {
+        // Without the engine the whole program is closing.
+        let _ = self.commands.send(command);
     }
 
     /// Whoever does not see the question any more does not answer it with the
     /// key they press.
-    pub fn stop_asking(&self) {
+    fn stop_asking(&self) {
         if self.key == TalkKey::Waiting {
             self.send(Command::ChooseKey(false));
         }
@@ -186,7 +199,7 @@ impl SoundPanel {
     }
 
     fn level(&self, cx: &App) -> AnyElement {
-        let Some(level) = self.level else {
+        let Some(level) = *self.level.read(cx) else {
             return note(say::NO_LEVEL, cx);
         };
         let (on, off) = (cx.theme().primary, cx.theme().muted);
@@ -224,7 +237,9 @@ impl SoundPanel {
         let act = move |on, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.change(set(on), cx));
         };
-        toggle(id, label, on && is_free, is_free.then_some(act), cx)
+        let more = || hint("about-music", say::MUSIC_MORE, say::MUSIC_ABOUT, cx);
+        let more = (id == "music").then(more);
+        toggle(id, label, more, on && is_free, is_free.then_some(act), cx)
     }
 
     fn talking(
@@ -286,30 +301,6 @@ impl SoundPanel {
         ]
     }
 
-    fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
-            .flex_none()
-            .justify_between()
-            .pt(dp(16.))
-            .pb(dp(6.))
-            .pl(dp(20.))
-            .pr(dp(14.))
-            .child(
-                div()
-                    .text_size(dp(24.))
-                    .font_weight(FontWeight::BOLD)
-                    .child(say::TITLE),
-            )
-            .child(
-                Button::new("close-sound")
-                    .active(gives_way)
-                    .ghost()
-                    .icon(IconName::X)
-                    .tooltip(crate::words::look::CLOSE)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Close))),
-            )
-    }
-
     fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(sound) = self.chosen.clone() else {
             return vec![];
@@ -331,48 +322,7 @@ impl SoundPanel {
             self.part("noise", say::NOISE, sound.noise, SoundChange::Noise, cx),
             self.part("gain", say::GAIN, sound.gain, SoundChange::Gain, cx),
             self.part("music", say::MUSIC, sound.music, SoundChange::Music, cx),
-            gap(),
-            note(say::MUSIC_ABOUT, cx),
         ]);
         all
-    }
-}
-
-impl Render for SoundPanel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.content(window, cx);
-        let is_waiting = self.key == TalkKey::Waiting;
-        let theme = cx.theme();
-        v_flex()
-            .id("sound-panel")
-            .test_support()
-            .track_focus(&self.focus)
-            .size_full()
-            .rounded_t(theme.radius_lg)
-            .overflow_hidden()
-            .bg(theme.background)
-            // The program sees the key by itself, and here it must do nothing.
-            .when(is_waiting, |panel| {
-                panel
-                    .capture_key_down(|_, _, cx| cx.stop_propagation())
-                    .capture_key_up(|_, _, cx| cx.stop_propagation())
-            })
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    cx.emit(Event::Close);
-                }
-            }))
-            .child(self.header(cx))
-            .child(
-                v_flex()
-                    .id("sound-settings")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .px(dp(20.))
-                    .pb(dp(24.))
-                    .children(content),
-            )
     }
 }

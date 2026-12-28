@@ -6,18 +6,23 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, FontWeight, div, px};
+use gpui_kit::{AnyElement, App, Context, FontWeight, Window, div, px};
 
 use super::people::Act;
 use super::{Household, Tab, id};
 use crate::guise::Layer;
-use crate::link::{Check, Command, Path};
+use crate::link::{Check, Command, Path, Space};
 use crate::look::{Ground, Look as _, dp};
 use crate::news::Version;
+use crate::tune::controls::Choice;
 use crate::tune::{note, title};
-use crate::words::{household as say, news as say_news};
+use crate::words::{files::size, household as say, news as say_news};
 
 const EVERY: Duration = Duration::from_secs(2);
+
+const GB: u64 = 1 << 30;
+/// How much of the disk may be given to files.
+const SPACES: [u64; 6] = [2 * GB, 5 * GB, 10 * GB, 25 * GB, 50 * GB, 100 * GB];
 
 /// Whether the network has been looked at.
 #[derive(Default)]
@@ -29,8 +34,8 @@ pub(super) enum Checked {
 }
 
 impl Household {
-    /// The ways change all the time, so they are asked for again and again, but
-    /// only while somebody looks.
+    /// The ways change all the time, and so does the place that files take. They
+    /// are asked for again and again, but only while somebody looks.
     pub(super) fn follow_the_ways(&mut self, cx: &mut Context<Self>) {
         if !self.is_open || self.tab != Tab::Links {
             self.asking = None;
@@ -41,7 +46,10 @@ impl Household {
         }
         self.asking = Some(cx.spawn(async move |this, cx| {
             while this
-                .update(cx, |this, _| this.send(Command::AskPaths))
+                .update(cx, |this, _| {
+                    this.send(Command::AskPaths);
+                    this.send(Command::AskSpace);
+                })
                 .is_ok()
             {
                 cx.background_executor().timer(EVERY).await;
@@ -49,7 +57,7 @@ impl Household {
         }));
     }
 
-    pub(super) fn links(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn links(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut all = vec![title(say::WAYS)];
         match &self.paths {
             Some(paths) if paths.is_empty() => {
@@ -90,12 +98,11 @@ impl Household {
         };
         let save = self.act(save, cx, |this, _, _| this.send(Command::SaveDiary));
         let wide = |act| div().mx(dp(-12.)).child(act).into_any_element();
-        all.extend([
-            wide(check),
-            title(say::BROKEN),
-            note(say::BROKEN_ABOUT, cx),
-            wide(save),
-        ]);
+        all.push(wide(check));
+        if let Some(space) = self.space {
+            all.extend(self.space(space, window, cx));
+        }
+        all.extend([title(say::BROKEN), note(say::BROKEN_ABOUT, cx), wide(save)]);
         all.extend(cx.try_global::<Version>().map(|Version(version)| {
             let version = say_news::this_is(version);
             div()
@@ -109,6 +116,36 @@ impl Household {
                 .into_any_element()
         }));
         all
+    }
+
+    fn space(&self, space: Space, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 4] {
+        let Space { taken, limit } = space;
+        let this = cx.weak_entity();
+        let choice = Choice::new(
+            "space",
+            say::SPACE,
+            limit,
+            SPACES,
+            size,
+            move |bytes, _, cx| {
+                let _ = this.update(cx, |this, _| this.send(Command::GiveSpace(bytes)));
+            },
+        );
+        let taken = say::taken(taken);
+        let taken = div()
+            .id("taken")
+            .test_support()
+            .aria_label(taken.clone())
+            .pt(dp(10.))
+            .text_size(dp(13.))
+            .text_color(cx.theme().muted_foreground)
+            .child(taken);
+        [
+            title(say::SPACE),
+            note(say::SPACE_ABOUT, cx),
+            choice.pills(window, cx),
+            taken.into_any_element(),
+        ]
     }
 
     fn way(&self, path: &Path, cx: &App) -> AnyElement {

@@ -20,7 +20,7 @@ use std::time::Duration;
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
     Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link,
-    Message, Part, Path, Person, Reaction, Reply, Shape, Standing, Unread, Update,
+    Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread, Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -422,6 +422,7 @@ struct History {
     unread: HashMap<ChannelId, Unread>,
     invites: Vec<Invite>,
     decisions: Vec<Decision>,
+    space: Space,
 }
 
 fn own_sets() -> Vec<look::Set> {
@@ -458,6 +459,10 @@ impl History {
             coming: HashMap::new(),
             invites: household::invites(),
             decisions: household::decisions(),
+            space: Space {
+                taken: 3_435_973_837,
+                limit: 10 << 30,
+            },
             unread: HashMap::from([(
                 channel(1),
                 Unread {

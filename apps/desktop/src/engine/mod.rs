@@ -677,6 +677,11 @@ impl Worker {
             Command::AskDevices => self.look_for_devices(core),
             Command::AskPaths => self.tell_paths(&core).await?,
             Command::CheckNetwork => self.check_network(core),
+            Command::AskSpace => self.tell_space(&core).await?,
+            Command::GiveSpace(bytes) => {
+                core.set_file_limit(bytes).await?;
+                self.tell_space(&core).await?;
+            }
             Command::SaveDiary => {
                 let data = self.config.data_dir.clone();
                 self.porter.save_diary(core, data, self.asker());

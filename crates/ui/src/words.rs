@@ -106,6 +106,22 @@ pub mod group {
     pub const DELETE_ASK: &str = "Удалить сообщение?";
     pub const DELETE_ABOUT: &str = "Оно исчезнет у всех друзей, и вернуть его не получится.";
 
+    pub const FOLLOW_ASK: &str = "Точно открыть эту ссылку?";
+    pub const FOLLOW_ANYWAY: &str = "Всё равно открыть";
+
+    /// Where a link leads is decided by the end of the address, so that is what
+    /// stays of a long one.
+    pub fn disguised(site: &str) -> String {
+        const MOST: usize = 60;
+        let signs = site.chars().count();
+        let end: String = site.chars().skip(signs.saturating_sub(MOST)).collect();
+        let dots = if signs > MOST { "…" } else { "" };
+        format!(
+            "В адресе «{dots}{end}» перемешаны буквы из разных алфавитов. Так подделывают адреса \
+             знакомых сайтов: русская «о» выглядит точно так же, как латинская."
+        )
+    }
+
     pub const MESSAGE: &str = "Сообщение";
     pub const SEND: &str = "Отправить";
     pub const EDITING: &str = "Исправляешь сообщение";
@@ -627,6 +643,16 @@ pub mod household {
     pub const FITS_A_NODE: &str = "Здесь сможет работать и узел группы: компьютер, который всегда \
                                    включён и хранит переписку для всех. Такой режим появится \
                                    позже.";
+    pub const SPACE: &str = "Место под файлы";
+    pub const SPACE_ABOUT: &str = "Когда оно кончится, с этого компьютера пропадут файлы, \
+                                   которые дольше всех не открывали. Скачать их снова можно \
+                                   будет у друзей. Твои файлы и те, что ты просил сам, \
+                                   останутся.";
+
+    pub fn taken(bytes: u64) -> String {
+        format!("Сейчас занято {}.", super::files::size(bytes))
+    }
+
     pub const BROKEN: &str = "Если что-то сломалось";
     pub const BROKEN_ABOUT: &str = "Программа помнит, что она делала последнее время. Сообщений, \
                                     имён и секретов в этой записи нет, но есть адреса, с которых \
@@ -893,6 +919,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_address_is_shown_by_its_end() {
+        let short = group::disguised("g\u{43e}ogle.com");
+        assert!(short.contains("«g\u{43e}ogle.com»"), "{short}");
+        let long = format!("{}.ya.ru.g\u{43e}ogle.com", "a".repeat(200));
+        let long = group::disguised(&long);
+        assert!(long.contains("a.ya.ru.g\u{43e}ogle.com»"), "{long}");
+        assert!(long.contains("«…a") && long.chars().count() < 250, "{long}");
+    }
+
+    #[test]
     fn sizes_are_short() {
         use files::{come, size};
         const KB: u64 = 1024;
@@ -913,6 +949,7 @@ mod tests {
         assert_eq!(come(216 * MB, 412 * MB), "216 из 412 МБ");
         assert_eq!(come(0, 3 * MB), "0 из 3 МБ");
         assert_eq!(come(10 * MB, 3 * MB), "3 из 3 МБ");
+        assert_eq!(size(10 << 30), "10 ГБ");
         assert_eq!(come(0, 0), "0 из 0 байт");
     }
 

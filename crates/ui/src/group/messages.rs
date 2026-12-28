@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use jiff::ZonedDateTime;
 
+use super::dialogs::follow;
 use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
@@ -553,8 +554,12 @@ impl GroupScreen {
                 .inset_0()
                 .text_color(transparent_black())
                 .child(
-                    InteractiveText::new(id("links", &message.id.0), unseen)
-                        .on_click(links, move |link, _, cx| cx.open_url(&addresses[link])),
+                    InteractiveText::new(id("links", &message.id.0), unseen).on_click(
+                        links,
+                        move |link, window, cx| {
+                            follow(&addresses[link], window, cx);
+                        },
+                    ),
                 )
         });
         let edited = message.edited.then(|| {

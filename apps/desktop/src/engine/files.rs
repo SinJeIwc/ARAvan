@@ -6,7 +6,7 @@ use aravan_core::files::{Attached, Choice, FileState, MAX_AUTOMATIC};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
-use aravan_ui::link::{Delivery, File, Shape, Update};
+use aravan_ui::link::{Delivery, File, Shape, Space, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
@@ -48,6 +48,14 @@ impl Worker {
         if !news.is_empty() {
             self.tell(Update::Files(news));
         }
+    }
+
+    pub(super) async fn tell_space(&self, core: &Core) -> Result<(), CoreError> {
+        self.tell(Update::Space(Space {
+            taken: core.files_size(),
+            limit: core.file_limit().await?,
+        }));
+        Ok(())
     }
 
     /// More of these files has come.

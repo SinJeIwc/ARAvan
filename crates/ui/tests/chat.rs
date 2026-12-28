@@ -402,17 +402,43 @@ fn switching_the_channel_keeps_the_draft(cx: &mut TestAppContext) {
     assert_eq!(desk.field(), "другое");
 }
 
-#[gpui_kit::test]
-fn links_open_in_the_browser(cx: &mut TestAppContext) {
+/// A message with nothing but a link, and a click on it.
+fn follow<'a>(cx: &'a mut TestAppContext, link: &str) -> Desk<'a> {
     let mut desk = open_group(cx);
-    let message = said(BORYA, 0, "https://ya.ru/a");
+    let message = said(BORYA, 0, link);
     desk.page(1, vec![message.clone()], true);
     let text = desk.at(|window, _| window.find(row(&message)).bounds());
     // Past the picture and the name.
     let place = text.origin + point(px(90.), text.size.height - px(14.));
     gpui_kit::VisualTestContext::from_window(desk.window, desk.cx)
         .simulate_click(place, gpui_kit::Modifiers::default());
+    desk.settle();
+    desk
+}
+
+#[gpui_kit::test]
+fn links_open_in_the_browser(cx: &mut TestAppContext) {
+    let desk = follow(cx, "https://ya.ru/a");
     assert_eq!(desk.cx.opened_url().as_deref(), Some("https://ya.ru/a"));
+}
+
+#[gpui_kit::test]
+fn disguised_link_opens_only_after_a_question(cx: &mut TestAppContext) {
+    // The second letter is Russian.
+    let link = "https://g\u{43e}ogle.com/a";
+    let mut desk = follow(cx, link);
+    assert_eq!(desk.cx.opened_url(), None);
+    desk.click("ok");
+    assert_eq!(desk.cx.opened_url().as_deref(), Some(link));
+}
+
+#[gpui_kit::test]
+fn disguised_link_can_be_left_alone(cx: &mut TestAppContext) {
+    let mut desk = follow(cx, "https://g\u{43e}ogle.com/a");
+    desk.click("cancel");
+    desk.settle();
+    assert!(desk.see("cancel").is_none());
+    assert_eq!(desk.cx.opened_url(), None);
 }
 
 #[gpui_kit::test]

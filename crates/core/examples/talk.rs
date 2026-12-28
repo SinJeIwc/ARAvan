@@ -80,7 +80,7 @@ async fn main() -> Result<(), Failure> {
         tokio::time::sleep(Duration::from_millis(10)).await;
     };
     forget(&mouth, &ear);
-    borya.choose_file(file, FileChoice::Keep).await?;
+    borya.choose_file(file, FileChoice::Asked).await?;
     while borya.file(file) != FileState::Here {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

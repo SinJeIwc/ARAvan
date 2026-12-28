@@ -2,11 +2,11 @@
 
 use std::collections::{HashMap, HashSet};
 
-use aravan_core::files::{Attached, Choice, FileState, MAX_AUTOMATIC};
+use aravan_core::files::{Attached, Automatic, Choice, FileState, MAX_AUTOMATIC};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
-use aravan_ui::link::{Delivery, File, Shape, Space, Update};
+use aravan_ui::link::{self, Delivery, File, Shape, Space, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
@@ -54,8 +54,27 @@ impl Worker {
         self.tell(Update::Space(Space {
             taken: core.files_size(),
             limit: core.file_limit().await?,
+            automatic: match core.automatic().await? {
+                Automatic::Nothing => link::Automatic::Nothing,
+                Automatic::Pictures => link::Automatic::Pictures,
+                Automatic::Small => link::Automatic::Small,
+            },
         }));
         Ok(())
+    }
+
+    pub(super) async fn load_by_itself(
+        &self,
+        core: &Core,
+        what: link::Automatic,
+    ) -> Result<(), CoreError> {
+        let what = match what {
+            link::Automatic::Nothing => Automatic::Nothing,
+            link::Automatic::Pictures => Automatic::Pictures,
+            link::Automatic::Small => Automatic::Small,
+        };
+        core.set_automatic(what).await?;
+        self.tell_space(core).await
     }
 
     /// More of these files has come.
@@ -121,7 +140,7 @@ impl Worker {
     }
 
     pub(super) async fn fetch(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
-        core.choose_file(file, Choice::Keep).await
+        core.choose_file(file, Choice::Asked).await
     }
 }
 

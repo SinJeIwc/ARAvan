@@ -1,4 +1,5 @@
-//! How much of the disk the files of the friends may take.
+//! Which files of the friends come by themselves, and how much of the disk they
+//! may take.
 
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use super::page::Page;
 use super::parts::title_and;
 use crate::controls::Choice;
 use crate::hint::hint;
-use crate::link::{Command, Space, Update};
+use crate::link::{Automatic, Command, Space, Update};
 use crate::look::dp;
 use crate::words::files::size;
 use crate::words::{household as say, options};
@@ -20,6 +21,7 @@ use crate::words::{household as say, options};
 const EVERY: Duration = Duration::from_secs(2);
 
 const GB: u64 = 1 << 30;
+const AUTOMATIC: [Automatic; 3] = [Automatic::Nothing, Automatic::Pictures, Automatic::Small];
 const SPACES: [u64; 6] = [2 * GB, 5 * GB, 10 * GB, 25 * GB, 50 * GB, 100 * GB];
 
 pub struct SpacePage {
@@ -76,9 +78,31 @@ impl Page for SpacePage {
 
 impl Render for SpacePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(Space { taken, limit }) = self.space else {
+        let Some(space) = self.space else {
             return v_flex();
         };
+        let Space {
+            taken,
+            limit,
+            automatic,
+        } = space;
+        let this = cx.weak_entity();
+        let come = Choice::new(
+            "automatic",
+            say::AUTOMATIC,
+            automatic,
+            AUTOMATIC,
+            say::automatic,
+            move |what, _, cx| {
+                let _ = this.update(cx, |this, _| this.send(Command::LoadByItself(what)));
+            },
+        );
+        let about = hint(
+            "about-automatic",
+            say::AUTOMATIC_MORE,
+            say::AUTOMATIC_ABOUT,
+            cx,
+        );
         let this = cx.weak_entity();
         let choice = Choice::new(
             "space",
@@ -101,6 +125,8 @@ impl Render for SpacePage {
             .child(taken);
         let more = hint("about-space", say::SPACE_MORE, say::SPACE_ABOUT, cx);
         v_flex()
+            .child(title_and(say::AUTOMATIC, about))
+            .child(come.segments(window, cx))
             .child(title_and(say::SPACE, more))
             .child(choice.pills(window, cx))
             .child(taken)

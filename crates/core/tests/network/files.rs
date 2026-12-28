@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use aravan_core::files::Automatic;
 use iroh::endpoint::Connection;
 
 use super::*;
@@ -47,7 +48,7 @@ async fn greet(to: &Node, member: &Member) -> Connection {
 }
 
 /// Three members who know about a message with this file. The first one is
-/// running and has the files in `folder`.
+/// running, wants to have it and keeps files in `folder`.
 async fn group_with(file: Attachment, folder: &Path) -> (Node, Vec<Member>) {
     let mut members = group_of(3);
     let text = message("держи");
@@ -72,6 +73,7 @@ async fn group_with(file: Attachment, folder: &Path) -> (Node, Vec<Member>) {
     };
     let channel = write(None, channel);
     write(Some(ChannelId(channel)), body);
+    first.journal.set_automatic(Automatic::Small).unwrap();
     for member in &mut members {
         copy(&first.journal, &mut member.journal);
     }

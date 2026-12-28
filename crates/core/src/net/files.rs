@@ -110,7 +110,12 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         changed.mark_unchanged();
         let calm = Instant::now() + CALM;
         hub.files.shelf.before_the_list();
-        let Ok(wanted) = hub.try_journal(|journal| journal.wanted_files()).await else {
+        let mut here = hub.files.shelf.here();
+        // The last byte of these may be here, but nobody has looked inside.
+        here.retain(|file, _| !running.contains_key(file));
+        let now_ms = hub.now_ms();
+        let wanted = hub.try_journal(move |journal| journal.wanted_files(&here, now_ms));
+        let Ok(wanted) = wanted.await else {
             return;
         };
         let all: HashSet<BlobHash> = wanted.iter().map(|file| file.hash).collect();
@@ -126,7 +131,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         let (deleted, here) = blocking(move || (shelf.keep_only(&all), shelf.here())).await;
         let mut queue = wanted;
         // One that has just come is still being looked into.
-        queue.retain(|file| running.contains_key(&file.hash) || !here.contains(&file.hash));
+        queue.retain(|file| running.contains_key(&file.hash) || !here.contains_key(&file.hash));
         let expected = queue.iter().map(|file| {
             let expected = Expected {
                 size: file.size,
@@ -229,12 +234,9 @@ async fn get(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
 async fn look_inside(hub: &Hub, hash: BlobHash) {
     let shelf = hub.files.shelf.clone();
     let inside = blocking(move || look(&mut shelf.read(&hash)?)).await;
-    if let Ok(danger) = inside.map(|look| look.danger)
-        && danger.is_some()
-    {
-        let keep = hub.try_journal(move |journal| journal.file_is(&hash, danger));
-        let _ = keep.await;
-    }
+    let (danger, now_ms) = (inside.ok().and_then(|look| look.danger), hub.now_ms());
+    let keep = hub.try_journal(move |journal| journal.file_came(&hash, danger, now_ms));
+    let _ = keep.await;
 }
 
 #[cfg(test)]

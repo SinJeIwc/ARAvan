@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Sound, Space, TalkKey, Update};
+use aravan_ui::link::{Automatic, Command, Sound, Space, TalkKey, Update};
 use common::{
     BORYA, Desk, FIRE, ME, channel_id, id, open_group, open_rooms, said, seat, tab, voice,
 };
@@ -206,7 +206,13 @@ fn place_for_files_is_chosen(cx: &mut TestAppContext) {
     };
     assert_eq!(asks(&mut desk), 1);
     assert!(desk.see("taken").is_none(), "it is not known yet");
-    let space = |taken, limit| Update::Space(Space { taken, limit });
+    let space = |taken, limit| {
+        Update::Space(Space {
+            taken,
+            limit,
+            automatic: Automatic::Nothing,
+        })
+    };
     desk.hear(space(GB * 3 / 2, 10 * GB));
     assert_eq!(desk.label("taken").unwrap(), "Сейчас занято 1,5 ГБ.");
     let given = |desk: &mut Desk| {
@@ -225,6 +231,29 @@ fn place_for_files_is_chosen(cx: &mut TestAppContext) {
     desk.hear(space(0, 7 * GB));
     desk.click(("space", 2usize));
     assert_eq!(given(&mut desk), [10]);
+}
+
+#[gpui_kit::test]
+fn files_come_by_themselves_only_if_told_to(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.open_tab(tab::SPACE);
+    let space = |automatic| {
+        Update::Space(Space {
+            taken: 0,
+            limit: 10 << 30,
+            automatic,
+        })
+    };
+    desk.hear(space(Automatic::Nothing));
+    assert_eq!(desk.is_chosen(("automatic", 0usize)), Some(true));
+    desk.orders();
+    desk.click(("automatic", 1usize));
+    let mut orders = desk.orders().into_iter();
+    let told = orders.any(|it| matches!(it, Command::LoadByItself(Automatic::Pictures)));
+    assert!(told);
+    desk.hear(space(Automatic::Small));
+    desk.settle();
+    assert_eq!(desk.is_chosen(("automatic", 2usize)), Some(true));
 }
 
 #[gpui_kit::test]

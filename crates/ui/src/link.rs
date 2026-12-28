@@ -140,6 +140,8 @@ pub enum Command {
     /// So many bytes are for files from now on. Answered with
     /// [`Update::Space`].
     GiveSpace(u64),
+    /// Answered with [`Update::Space`].
+    LoadByItself(Automatic),
     /// Puts what the program has been doing into the downloads and shows it
     /// there.
     SaveDiary,
@@ -493,8 +495,19 @@ pub struct Check {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Space {
     pub taken: u64,
-    /// More than that is taken only by what the person has asked for.
+    /// More than that is taken only by one's own files and by those that were
+    /// asked for a moment ago.
     pub limit: u64,
+    pub automatic: Automatic,
+}
+
+/// Which files of the friends come without being asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Automatic {
+    Nothing,
+    Pictures,
+    /// Everything that is small and not dangerous.
+    Small,
 }
 
 /// Of an admin about somebody else, such as a removal.

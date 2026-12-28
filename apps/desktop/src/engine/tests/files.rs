@@ -38,6 +38,13 @@ pub fn write(home: &Home, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
+/// As somebody who wants to have all of them.
+fn press(link: &Link, message: &Message) {
+    for file in &message.files {
+        order(link, Command::Fetch(file.hash));
+    }
+}
+
 /// The last a window knows about a message with one file when it has come.
 async fn delivered(link: &mut Link) -> (Message, Vec<Delivery>) {
     let (mut last, mut way) = (None, vec![]);
@@ -49,6 +56,10 @@ async fn delivered(link: &mut Link) -> (Message, Vec<Delivery>) {
         match update.await {
             Update::Message { message, .. } => {
                 assert!(!way.is_empty(), "nothing is known about the file");
+                if last.is_none() {
+                    assert!(way == [Delivery::Absent], "nobody has asked for it");
+                    press(link, &message);
+                }
                 last = Some(message);
             }
             Update::Files(files) => way.extend(files.into_iter().map(|(_, now)| now)),
@@ -141,6 +152,7 @@ async fn picture_is_told_when_it_is_here() {
     });
     let message = message.await;
     assert!(early.is_none(), "seen before the message");
+    press(&link, &message);
     let shapes: Vec<_> = message
         .files
         .iter()

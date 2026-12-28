@@ -12,7 +12,7 @@ use aravan_protocol::BlobHash;
 
 pub(crate) use content::look;
 pub(crate) use index::Wanted;
-pub use index::{DEFAULT_LIMIT, MAX_AUTOMATIC};
+pub use index::{Automatic, DEFAULT_LIMIT, MAX_AUTOMATIC};
 pub use name::{clean_name, danger_of_name};
 pub use plan::Choice;
 pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};

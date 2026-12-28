@@ -66,7 +66,7 @@ async fn main() -> Result<(), Failure> {
     };
 
     let begin = Instant::now();
-    borya.choose_file(file, Choice::Keep).await?;
+    borya.choose_file(file, Choice::Asked).await?;
     let mut slowest = Duration::ZERO;
     while borya.file(file) != FileState::Here {
         // Friends keep talking while the film comes.

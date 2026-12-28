@@ -682,6 +682,7 @@ impl Worker {
                 core.set_file_limit(bytes).await?;
                 self.tell_space(&core).await?;
             }
+            Command::LoadByItself(what) => self.load_by_itself(&core, what).await?,
             Command::SaveDiary => {
                 let data = self.config.data_dir.clone();
                 self.porter.save_diary(core, data, self.asker());

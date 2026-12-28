@@ -172,9 +172,9 @@ impl Shelf {
         Pieces::check(*file, u64::from_le_bytes(*size), hashes)
     }
 
-    /// Whole files.
-    pub fn here(&self) -> HashSet<BlobHash> {
-        self.state.lock().unwrap().here.keys().copied().collect()
+    /// Whole files and how large they are.
+    pub fn here(&self) -> HashMap<BlobHash, u64> {
+        self.state.lock().unwrap().here.clone()
     }
 
     /// How many bytes all of them take.
@@ -502,6 +502,10 @@ mod tests {
         Arc::new(Shelf::open(dir.path().join("files")).unwrap())
     }
 
+    fn whole(shelf: &Shelf) -> HashSet<BlobHash> {
+        shelf.here().into_keys().collect()
+    }
+
     fn bytes(pieces: usize) -> Vec<u8> {
         let size = pieces * PIECE_BYTES - 5;
         (0..size).map(|i| (i / 1000 % 251) as u8).collect()
@@ -651,7 +655,7 @@ mod tests {
         let part = shelf.begin(pieces_of(b"part")).unwrap();
         shelf.before_the_list();
         shelf.keep_only(&HashSet::from([wanted]));
-        assert_eq!(shelf.here(), HashSet::from([wanted, held.hash]));
+        assert_eq!(whole(&shelf), HashSet::from([wanted, held.hash]));
         assert_eq!(shelf.size(&old), None);
         assert_eq!(lying(&dir), ["", ""]);
         // The last piece has been on its way.
@@ -661,7 +665,7 @@ mod tests {
         drop(again);
         shelf.before_the_list();
         shelf.keep_only(&HashSet::new());
-        assert_eq!(shelf.here(), HashSet::from([held.hash]));
+        assert_eq!(whole(&shelf), HashSet::from([held.hash]));
         drop(held);
         shelf.before_the_list();
         shelf.keep_only(&HashSet::new());
@@ -679,7 +683,7 @@ mod tests {
         let both = HashSet::from([before.hash, after.hash]);
         drop((before, after));
         shelf.keep_only(&HashSet::new());
-        assert_eq!(shelf.here(), both);
+        assert_eq!(whole(&shelf), both);
     }
 
     #[test]

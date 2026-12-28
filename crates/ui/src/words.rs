@@ -564,6 +564,8 @@ pub mod look {
 
 /// The panel where the group is looked after.
 pub mod household {
+    use crate::link::Automatic;
+
     pub const YOU: &str = "это ты";
     pub const ADMIN: &str = "админ";
 
@@ -635,8 +637,23 @@ pub mod household {
     pub const SPACE_MORE: &str = "Что будет, когда место кончится";
     pub const SPACE_ABOUT: &str = "Когда оно кончится, с этого компьютера пропадут файлы, \
                                    которые дольше всех не открывали. Скачать их снова можно \
-                                   будет у друзей. Твои файлы и те, что ты просил сам, \
-                                   останутся.";
+                                   будет у друзей. Твои собственные файлы останутся, и всё, \
+                                   что ты загрузил за последние сутки, тоже.";
+    pub const AUTOMATIC: &str = "Загружать без нажатия";
+    pub const AUTOMATIC_MORE: &str = "Что приедет само";
+    pub const AUTOMATIC_ABOUT: &str = "Обычно файл друга приезжает, только когда на него нажмёшь. \
+                                       Можно сделать так, чтобы картинки или вообще всё \
+                                       небольшое приезжало само. Программы и архивы всё равно \
+                                       подождут нажатия, а то, что уже загружено, никуда не \
+                                       денется.";
+
+    pub fn automatic(what: Automatic) -> &'static str {
+        match what {
+            Automatic::Nothing => "Ничего",
+            Automatic::Pictures => "Картинки",
+            Automatic::Small => "Всё до 25 МБ",
+        }
+    }
 
     pub fn taken(bytes: u64) -> String {
         format!("Сейчас занято {}.", super::files::size(bytes))

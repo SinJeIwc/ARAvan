@@ -429,7 +429,7 @@ impl Chat<'_> {
             }
             return Ok(());
         }
-        self.core.choose_file(file.hash, Choice::Keep).await?;
+        self.core.choose_file(file.hash, Choice::Asked).await?;
         self.asked.insert(file.hash);
         println!("Скачиваю. Как только придёт, сохраню.");
         Ok(())

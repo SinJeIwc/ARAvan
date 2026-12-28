@@ -11,6 +11,7 @@ mod feed;
 mod gallery;
 mod messages;
 mod moments;
+mod news;
 mod reactions;
 mod search;
 mod sidebar;
@@ -27,19 +28,17 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{self, Escape};
 use gpui_kit::component::message_scroller::MessageScrollerState;
-use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyView, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable as _, ListAlignment, ListOffset, Rems, SharedString, StyleRefinement, Subscription,
-    Task, Window, div, px,
+    AnyView, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable as _,
+    ListAlignment, Rems, SharedString, StyleRefinement, Subscription, Task, Window, div, px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::cargo::Cargo;
 use self::composer::Composer;
-use self::feed::{Change, Feed};
+use self::feed::Feed;
 use self::gallery::Gallery;
 use self::moments::Moment;
 use self::reactions::Choosing;
@@ -50,14 +49,13 @@ use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
 use crate::household::{self, Household};
-use crate::link::{Channel, Command, Group, Person, Question, Unread, Update, Voice};
+use crate::link::{Channel, Command, Group, Person, Question, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::room::{self, SoundPanel};
 use crate::scene::{Landscape, Walker};
 use crate::secret::Secret;
 use crate::tune::{self, Tune};
-use crate::words;
 
 /// In a narrower window the panel lies over the messages.
 const ROOMY: Rems = Rems(1080. / 15.);
@@ -434,180 +432,6 @@ impl GroupScreen {
         let walkers = walkers.collect();
         self.landscape
             .update(cx, |landscape, cx| landscape.walk(walkers, cx));
-    }
-
-    // ---------- news ----------
-
-    pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
-        self.household
-            .update(cx, |household, cx| household.show_group(group.clone(), cx));
-        let (wrote, at) = (self.may_write(), self.open_channel());
-        self.group = group;
-        if wrote != self.may_write() && self.panel.is_none() && !self.around.covered {
-            self.write(window, cx);
-        }
-        self.gather_the_caravan(cx);
-        if self.current().is_none() {
-            self.go_beside(at.map_or(0, |(_, at)| at), window, cx);
-        }
-        // The names in the feed may have changed.
-        self.rows.update(cx, |rows, cx| rows.remeasure(cx));
-        cx.notify();
-    }
-
-    pub fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
-        if let Update::Message {
-            message, new: true, ..
-        } = &update
-        {
-            let author = message.author;
-            self.landscape
-                .update(cx, |landscape, cx| landscape.hop(author, cx));
-        }
-        if let Update::Message {
-            channel, message, ..
-        } = &update
-        {
-            self.refresh_found(*channel, message, cx);
-        }
-        self.household
-            .update(cx, |household, cx| household.hear(&update, window, cx));
-        match update {
-            Update::Unread(unread) => self.count(unread, cx),
-            Update::Stale => self.reload(cx),
-            Update::Page {
-                channel,
-                messages,
-                whole,
-                part,
-            } if Some(channel) == self.channel => {
-                if !self.feed.loaded && self.side != 0. {
-                    self.moments.begin(Moment::Turned, cx);
-                }
-                self.turn_page(messages, whole, part, cx);
-                self.look(window, cx);
-            }
-            Update::Found {
-                words,
-                channel,
-                messages,
-                more,
-                first,
-            } => self.found((words, channel), &messages, more, first, cx),
-            Update::Message {
-                channel, message, ..
-            } if Some(channel) == self.channel => {
-                let (id, deleted) = (message.id, message.text.is_none());
-                let old = self.feed.get(id);
-                let had_text = old.is_some_and(|old| old.text.is_some());
-                if let Some(old) = old.map(|old| old.reactions.clone()) {
-                    self.notice_reactions(&old, &message, cx);
-                }
-                let change = self.feed.put(message);
-                match change {
-                    Change::Added(_) => self.moments.begin(Moment::Arrived(id), cx),
-                    _ if deleted && had_text => self.moments.begin(Moment::Deleted(id), cx),
-                    _ => {}
-                }
-                self.apply(change, cx);
-            }
-            Update::Files(files) => self.deliver(files, cx),
-            Update::Seen { picture, bytes } => {
-                if let Some(bytes) = &bytes {
-                    self.view_whole(picture, bytes.clone(), window, cx);
-                }
-                self.seen(picture, bytes, cx);
-            }
-            Update::Saved { folder } => {
-                let saved = Notification::success(words::files::saved(&folder));
-                window.push_notification(saved, cx);
-            }
-            Update::Sent { draft } => self.composer.sent(draft),
-            Update::Failed {
-                draft: Some(draft),
-                text,
-            } => self.not_sent(draft, text, window, cx),
-            Update::Failed { draft: None, text } => {
-                window.push_notification(Notification::error(text), cx);
-            }
-            Update::Trouble(text) => window.push_notification(Notification::warning(text), cx),
-            Update::Secret(question, answer) => {
-                if let Some(secret) = &self.secret
-                    && secret.read(cx).question == question
-                {
-                    secret.update(cx, |secret, cx| secret.answer(answer, cx));
-                }
-            }
-            Update::Voice(voice) => self.voice = Some(voice),
-            Update::Typing(who) => self.hear_typing(who, cx),
-            Update::Autostart(on) => self.autostart = Some(on),
-            Update::Show(channel) if Some(channel) == self.channel => {
-                self.close_viewer(window, cx);
-                self.go_to_the_news(cx);
-            }
-            Update::Show(channel) => self.visit(channel, window, cx),
-            // Pages and messages of other channels, and what the window
-            // itself takes care of.
-            _ => return,
-        }
-        cx.notify();
-    }
-
-    fn count(&mut self, unread: HashMap<ChannelId, Unread>, cx: &App) {
-        // What was there before the window is no news.
-        if let Some(old) = &self.unread {
-            for (channel, count) in &unread {
-                let old = old.get(channel).copied().unwrap_or_default();
-                let is_more = match self.is_muted(*channel) {
-                    true => count.mentions > old.mentions,
-                    false => count.messages > old.messages,
-                };
-                if is_more {
-                    self.moments.begin(Moment::Counted(*channel), cx);
-                }
-            }
-        }
-        self.unread = Some(unread);
-    }
-
-    fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
-        let all = self.feed.messages().len();
-        self.rows.update(cx, |rows, cx| {
-            // A row may lose its name or its date to the new one above.
-            let changed = match change {
-                Change::None => return,
-                Change::Changed(row) => row,
-                Change::Added(row) => {
-                    rows.splice(row..row, 1, cx);
-                    row + 1
-                }
-                Change::Before(added) => {
-                    rows.prepend(added, cx);
-                    added
-                }
-                Change::After(added) => {
-                    let end = rows.item_count();
-                    let mut top = rows.logical_scroll_top();
-                    if top.item_ix >= end {
-                        // The list would follow its new end, and the person
-                        // has not read what is above it.
-                        top = ListOffset {
-                            item_ix: end.saturating_sub(1),
-                            offset_in_item: px(0.),
-                        };
-                    }
-                    rows.append(added, cx);
-                    if added > 0 {
-                        rows.scroll_to_offset(top, cx);
-                    }
-                    return;
-                }
-                Change::All => return rows.reset(all, cx),
-            };
-            if changed < rows.item_count() {
-                rows.remeasure_items(changed..changed + 1, cx);
-            }
-        });
     }
 
     // ---------- channels ----------

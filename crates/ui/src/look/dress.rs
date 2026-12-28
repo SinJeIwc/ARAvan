@@ -20,6 +20,14 @@ const TEXT: f32 = 7.;
 const MUTED: f32 = 4.5;
 const FAINT: f32 = 3.;
 
+/// The veil never lets anything brighter than this through under words.
+const UNDER: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.35,
+    a: 1.,
+};
+
 /// The colours of what lies right on the landscape and not on the sheet.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Air {
@@ -61,10 +69,8 @@ impl Air {
     }
 
     fn new(accent: Hsla) -> Air {
-        // The veil never lets anything brighter than this through.
-        let under = Hsla { l: 0.35, ..black() };
-        let (accent, on_accent) = with_words(legible(accent, under, FAINT));
-        let danger = legible(rgb(0xe5432f).into(), under, FAINT);
+        let (accent, on_accent) = with_words(legible(accent, UNDER, FAINT));
+        let danger = legible(rgb(0xe5432f).into(), UNDER, FAINT);
         let (danger, on_danger) = with_words(danger);
         Air {
             text: white(),
@@ -88,6 +94,7 @@ struct Wardrobe {
     mine: Hsla,
     called: Hsla,
     lit: Hsla,
+    hardest: Hsla,
     still: bool,
 }
 
@@ -102,6 +109,7 @@ pub(super) fn init(cx: &mut App) {
         mine: transparent_black(),
         called: transparent_black(),
         lit: transparent_black(),
+        hardest: black(),
         still: false,
     });
     dress(cx);
@@ -181,6 +189,29 @@ pub fn lit(cx: &App) -> Hsla {
     cx.global::<Wardrobe>().lit
 }
 
+/// What coloured words may lie on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ground {
+    /// The sheet with the messages, whatever lights it up.
+    Sheet,
+    /// Right on the landscape.
+    Air,
+}
+
+/// Any colour at all, made lighter or darker until words in it can be read.
+pub fn written(colour: Hsla, on: Ground, cx: &App) -> Hsla {
+    let hardest = match on {
+        Ground::Sheet => cx.global::<Wardrobe>().hardest,
+        Ground::Air => UNDER,
+    };
+    // Pure colours are hard on the eyes when they lie on something dark.
+    let colour = match brightness(hardest) > 0.18 {
+        true => colour,
+        false => over(white().opacity(0.12), colour),
+    };
+    legible(colour, hardest, MUTED + MARGIN)
+}
+
 /// The wall and the floor of a tile in a voice room, made of the colour that is
 /// the person's own. White words are read on both.
 pub fn tile(own: Hsla) -> (Hsla, Hsla) {
@@ -188,7 +219,8 @@ pub fn tile(own: Hsla) -> (Hsla, Hsla) {
         s: own.s * 0.72,
         ..own
     };
-    let wall = legible(calm, white(), MUTED + MARGIN);
+    // The floor of a black one would not be seen.
+    let wall = legible(legible(calm, black(), FAINT), white(), MUTED + MARGIN);
     let floor = Hsla {
         h: (wall.h + 0.95).fract(),
         l: wall.l * 0.6,
@@ -213,6 +245,7 @@ pub(super) fn dress(cx: &mut App) {
     (wardrobe.air, wardrobe.mine) = (clothes.air, clothes.mine);
     wardrobe.called = clothes.called;
     wardrobe.lit = clothes.lit;
+    wardrobe.hardest = clothes.hardest;
     let still = taste(cx).motion == Motion::Still;
     let before = std::mem::replace(&mut cx.global_mut::<Wardrobe>().still, still);
     if before != still {
@@ -238,6 +271,8 @@ struct Clothes {
     mine: Hsla,
     called: Hsla,
     lit: Hsla,
+    /// Of all that words may lie on, what coloured ones are read worst on.
+    hardest: Hsla,
 }
 
 fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
@@ -255,13 +290,26 @@ fn sewn(taste: &Taste, light: bool, backdrop: &dyn Backdrop) -> Clothes {
         "shadow": false,
         "colors": colours(&cloth).into_iter().collect::<serde_json::Map<_, _>>(),
     });
+    // Friends' bubbles lie on them.
+    let [called, lit] = [0.09, 0.2].map(|most| cloth.tint(most, &[cloth.ink.opacity(BUBBLE)]));
+    let calls = over(called, cloth.worst);
+    let papers = [calls, over(lit, cloth.worst), over(lit, calls)];
+    // In the panels nothing shines through, and that may be worse.
+    let card = over(cloth.ink.opacity(BUBBLE), cloth.paper);
+    let papers = papers.into_iter();
+    let papers = papers.chain([cloth.bubble(), cloth.raised(), card]);
+    let dark = |a: &Hsla, b: &Hsla| brightness(*a).total_cmp(&brightness(*b));
+    let hardest = match light {
+        true => papers.min_by(dark),
+        false => papers.max_by(dark),
+    };
     Clothes {
         theme: Rc::new(serde_json::from_value(theme).expect("checked by a test")),
         air: Air::new(on_dark),
         mine: cloth.tint(0.26, &[]),
-        // Friends' bubbles lie on it.
-        called: cloth.tint(0.09, &[cloth.ink.opacity(BUBBLE)]),
-        lit: cloth.tint(0.2, &[cloth.ink.opacity(BUBBLE)]),
+        called,
+        lit,
+        hardest: hardest.unwrap_or(cloth.worst),
     }
 }
 
@@ -608,6 +656,66 @@ mod tests {
         }
     }
 
+    fn names_are_read(cx: &gpui_kit::App, whose: &str) {
+        let theme = Theme::global(cx);
+        let card = over(theme.muted, theme.background);
+        let mut papers = vec![theme.popover, theme.background, card];
+        for behind in with_backdrop(cx, |backdrop| backdrop.colours()) {
+            let sheet = over(theme.panel(), behind);
+            let calls = over(called(cx), sheet);
+            papers.extend([sheet, calls, over(lit(cx), sheet), over(lit(cx), calls)]);
+        }
+        // Nothing on the landscape is brighter than this under words.
+        let air = [0., 0.2, 0.35].map(|l| Hsla { l, ..black() });
+        let paints = [
+            0x000000, 0xffffff, 0xffff00, 0x0000ff, 0xff0000, 0x00ff00, 0xff00ff, 0x808080,
+            0x15101f, 0xfbf8f3,
+        ];
+        for (n, from) in paints.into_iter().enumerate() {
+            for to in paints[n..].iter().copied() {
+                let colours = [from, to].map(|colour| rgb(colour).into());
+                for (ground, papers) in [(Ground::Sheet, &papers[..]), (Ground::Air, &air)] {
+                    for colour in crate::guise::shades(colours, ground, cx) {
+                        for paper in papers {
+                            let read = contrast(colour, *paper);
+                            assert!(
+                                read >= 4.5,
+                                "{whose}: {from:06x} {to:06x} {ground:?} {read}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Friends choose the colours, so they may be black on black.
+    #[gpui_kit::test]
+    fn any_name_is_read_anywhere(cx: &mut TestAppContext) {
+        cx.update(crate::look::init);
+        for sheet in [Sheet::Dark, Sheet::Light] {
+            for glass in [70, 100] {
+                cx.update(|cx| {
+                    change(cx, |taste| (taste.sheet, taste.glass) = (sheet, glass));
+                });
+                for (place, hour) in Place::ALL.into_iter().zip(Hour::ALL.into_iter().cycle()) {
+                    cx.update(|cx| {
+                        overlook(place, hour, cx);
+                        names_are_read(cx, &format!("{place:?} {hour:?} {sheet:?} {glass}"));
+                    });
+                }
+                for (name, picture) in crate::scene::worst_pictures() {
+                    cx.update(|cx| {
+                        change(cx, |taste| taste.picture = true);
+                        hang(Some(Arc::new(picture)), cx);
+                        names_are_read(cx, &format!("{name} {sheet:?} {glass}"));
+                        change(cx, |taste| taste.picture = false);
+                    });
+                }
+            }
+        }
+    }
+
     #[gpui_kit::test]
     fn window_wears_what_is_outside(cx: &mut TestAppContext) {
         cx.update(crate::look::init);
@@ -663,8 +771,10 @@ mod tests {
 
     #[test]
     fn names_are_read_on_the_tiles() {
-        for n in 0..8 {
-            let own = crate::scene::rug(aravan_protocol::UserId([n; 32]));
+        let given = (0..8).map(|n| crate::scene::rug(aravan_protocol::UserId([n; 32])));
+        let chosen = [0x000000, 0xffffff, 0xffff00, 0x0000ff, 0x808080, 0x100000];
+        let chosen = chosen.map(|colour| Hsla::from(rgb(colour)));
+        for (n, own) in given.chain(chosen).enumerate() {
             let (wall, floor) = tile(own);
             for colour in [wall, floor] {
                 assert!(contrast(white(), colour) >= 4.5, "{n} {colour:?}");

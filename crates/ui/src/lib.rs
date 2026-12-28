@@ -5,6 +5,7 @@
 mod faces;
 mod files;
 mod group;
+mod guise;
 pub mod link;
 pub mod look;
 pub mod motion;

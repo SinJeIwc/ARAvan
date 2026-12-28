@@ -268,6 +268,7 @@ pub fn person(n: u8, name: &str) -> Person {
         suspended: false,
         online: true,
         avatar: None,
+        look: None,
     }
 }
 

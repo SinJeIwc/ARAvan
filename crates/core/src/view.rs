@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, ChannelKind, DeviceId, EventId, Hlc, OrderKey, Role, UserId,
+    BlobHash, Body, ChannelId, ChannelKind, DeviceId, EventId, Hlc, Look, OrderKey, Role, UserId,
     VerifiedEvent,
 };
 use rusqlite::params;
@@ -26,8 +26,18 @@ pub struct Person {
     /// Chosen by the person. Two people may have the same one.
     pub name: String,
     pub avatar: Option<BlobHash>,
+    /// `None` until the person chooses something.
+    pub look: Option<Look>,
     pub role: Role,
     pub suspended: bool,
+}
+
+/// What a person says about themselves.
+#[derive(Default)]
+struct Profile {
+    name: String,
+    avatar: Option<BlobHash>,
+    look: Option<Look>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -163,13 +173,12 @@ impl Journal {
         let mut profiles = self.profiles()?;
         let members = self.timeline().members().iter();
         let people = members.map(|(&user, member)| {
-            let (name, avatar) = profiles
-                .remove(&user)
-                .unwrap_or_else(|| (short_id(&user), None));
+            let Profile { name, avatar, look } = profiles.remove(&user).unwrap_or_default();
             Person {
                 user,
-                name,
+                name: or_id(name, &user),
                 avatar,
+                look,
                 role: member.role,
                 suspended: member.suspended,
             }
@@ -185,22 +194,30 @@ impl Journal {
         let is_member = |user: &UserId| self.timeline().members().contains_key(user);
         let profiles = self.profiles()?.into_iter();
         let left = profiles.filter(|(user, _)| !is_member(user));
-        let mut left: Vec<_> = left.map(|(user, (name, _))| (user, name)).collect();
+        let left = left.map(|(user, profile)| (user, or_id(profile.name, &user)));
+        let mut left: Vec<_> = left.collect();
         left.sort();
         everyone.extend(left);
         Ok(everyone)
     }
 
-    /// Names and avatars, also of those who are not in the group any more.
-    fn profiles(&self) -> Result<HashMap<UserId, (String, Option<BlobHash>)>, JournalError> {
-        let updated = format!("{RARE} AND kind = 'profile.update' AND status = ?1 ORDER BY pos");
-        let mut profiles = HashMap::new();
+    /// Also of those who are not in the group any more.
+    fn profiles(&self) -> Result<HashMap<UserId, Profile>, JournalError> {
+        let updated = format!(
+            "{RARE} AND kind IN ('profile.update', 'profile.look') AND status = ?1 ORDER BY pos"
+        );
+        let mut profiles: HashMap<_, Profile> = HashMap::new();
         for (event, _) in self.store().select(&updated, [ACCEPTED])? {
-            if let Ok(Body::ProfileUpdate { name, avatar }) = event.body() {
-                let user = event.content.author;
-                let name = Some(clean_line(&name)).filter(|name| !name.is_empty());
-                let name = name.unwrap_or_else(|| short_id(&user));
-                profiles.insert(user, (name, avatar));
+            let profile = profiles.entry(event.content.author).or_default();
+            match event.body() {
+                Ok(Body::ProfileUpdate { name, avatar }) => {
+                    (profile.name, profile.avatar) = (clean_line(&name), avatar);
+                }
+                Ok(Body::ProfileLook(look)) => {
+                    let status = clean_line(&look.status);
+                    profile.look = Some(Look { status, ..look });
+                }
+                _ => {}
             }
         }
         Ok(profiles)
@@ -241,7 +258,7 @@ impl Journal {
     pub fn decisions_of(&self, author: &UserId) -> Result<Vec<Decision>, JournalError> {
         let profiles = self.profiles()?;
         let name = |user: &UserId| match profiles.get(user) {
-            Some((name, _)) => name.clone(),
+            Some(profile) => or_id(profile.name.clone(), user),
             None => short_id(user),
         };
         let decisions = self.control_elsewhere(author).filter_map(|event| {
@@ -409,6 +426,13 @@ impl Journal {
 /// How to call a person who has not chosen a name.
 pub fn short_id(user: &UserId) -> String {
     user.0[..4].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn or_id(name: String, user: &UserId) -> String {
+    match name.is_empty() {
+        true => short_id(user),
+        false => name,
+    }
 }
 
 /// Removes what can deceive the reader or the terminal: control characters and
@@ -678,6 +702,32 @@ mod tests {
         let people = chat.journal.people().unwrap();
         let borya = people.iter().find(|p| p.role == Role::Member).unwrap();
         assert_eq!(borya.name, "8139770e", "a name must not be empty");
+    }
+
+    #[test]
+    fn last_look_counts() {
+        let mut chat = Chat::new();
+        let look = |frame, status: &str| {
+            Body::ProfileLook(Look {
+                frame,
+                status: status.into(),
+                ..Look::default()
+            })
+        };
+        let name = "Боря".into();
+        chat.emit(false, None, look(1, "сплю"));
+        chat.emit(false, None, Body::ProfileUpdate { name, avatar: None });
+        chat.emit(false, None, look(700, "в \u{202E}пути\n"));
+        let people = chat.journal.people().unwrap();
+        let person = |actor: &Actor| {
+            let id = actor.user.id();
+            people.iter().find(|p| p.user == id).unwrap()
+        };
+        let borya = person(&chat.borya);
+        let look = borya.look.as_ref().unwrap();
+        assert_eq!((look.frame, look.status.as_str()), (700, "в пути"));
+        assert_eq!(borya.name, "Боря");
+        assert_eq!(person(&chat.anya).look, None);
     }
 
     #[test]

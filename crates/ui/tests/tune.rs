@@ -101,7 +101,7 @@ fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
     ];
     for (kind, values, read) in settings {
         if kind == "motion" {
-            desk.click(nth("tab", 1));
+            desk.click(nth("tab", 2));
         }
         assert_eq!(desk.is_chosen(nth(kind, 0)), Some(true), "{kind}");
         // The first one is chosen already, so it comes last.

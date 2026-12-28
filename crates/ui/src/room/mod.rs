@@ -2,6 +2,7 @@
 //! it is drawn thirty times a second while somebody talks, and the messages
 //! need not be.
 
+mod guests;
 mod hold;
 mod meter;
 mod picker;
@@ -21,12 +22,14 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::guests::Guests;
 use self::meter::Meter;
 use self::picker::{Manner, Picker};
 pub use self::sound::{Event as SoundEvent, SoundPanel};
 pub use self::stage::{Event as StageEvent, Size, Stage};
 use self::volume::Knob;
 use crate::faces::Faces;
+use crate::guise::{Arena, Layer};
 use crate::link::{Command, Group, Room, Seat, Sound, Update, Viewer, Voice};
 use crate::look;
 use crate::motion::{Moments, Motion};
@@ -73,6 +76,7 @@ pub struct RoomView {
     landscape: Entity<Landscape>,
     me: UserId,
     names: HashMap<UserId, SharedString>,
+    guests: Guests,
     rooms: Vec<Room>,
     voice: Option<Voice>,
     open: Option<ChannelId>,
@@ -140,6 +144,7 @@ impl RoomView {
             landscape,
             me: UserId([0; 32]),
             names: HashMap::new(),
+            guests: Guests::default(),
             rooms: vec![],
             voice: None,
             open: None,
@@ -217,6 +222,7 @@ impl RoomView {
         let names = group.people.iter();
         let names = names.map(|person| (person.id, person.name.clone().into()));
         self.names = names.collect();
+        self.guests.meet(group, cx.background_executor().now());
         self.rooms.clone_from(&group.rooms);
         if self.open.is_some_and(|open| !self.is_room(open)) {
             self.show(self.own().filter(|own| self.is_room(*own)), cx);
@@ -253,7 +259,12 @@ impl RoomView {
 
     fn seat(&mut self, voice: Voice, cx: &mut Context<Self>) {
         let before = self.own();
-        let first = self.voice.replace(voice).is_none();
+        let last = self.voice.replace(voice);
+        let first = last.is_none();
+        if let Some(last) = last {
+            let now = cx.background_executor().now();
+            self.guests.remember(&last.seats, now);
+        }
         let own = self.own();
         if own.is_some() && own == self.entering {
             self.entering = None;
@@ -310,15 +321,16 @@ impl RoomView {
     /// Whoever was here keeps their place, and the new ones come after them.
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let mut seats = self.seats_in(self.open);
+        let mut came = vec![];
         for tile in &mut self.tiles {
             let device = tile.seat.device;
             match seats.iter().position(|seat| seat.device == device) {
                 Some(at) => {
                     let seat = seats.remove(at);
-                    if std::mem::take(&mut tile.gone) {
-                        self.moments.begin(Moment::Came(device), cx);
-                    }
                     tile.seat = seat;
+                    if std::mem::take(&mut tile.gone) {
+                        came.push(tile.seat.clone());
+                    }
                 }
                 None if !tile.gone => {
                     tile.gone = true;
@@ -328,8 +340,17 @@ impl RoomView {
             }
         }
         for seat in seats {
-            self.moments.begin(Moment::Came(seat.device), cx);
+            came.push(seat.clone());
             self.tiles.push(Tile { seat, gone: false });
+        }
+        let faces = self.faces.read(cx);
+        let now = cx.background_executor().now();
+        for seat in came {
+            self.moments.begin(Moment::Came(seat.device), cx);
+            if self.guests.is_new(&seat, now) {
+                let (guise, arena) = (faces.guise(seat.user), Arena::Tile(seat.device));
+                faces.finery().plays().greet(arena, &guise, cx);
+            }
         }
         self.forget_the_gone(cx);
     }
@@ -472,6 +493,7 @@ impl Render for RoomView {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
+        self.faces.read(cx).finery().begin(Layer::Room, true);
         self.forget_the_gone(cx);
         match is_beside(window) {
             true => self.column(window, cx),

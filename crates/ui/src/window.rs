@@ -12,8 +12,9 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use crate::faces::Faces;
+use crate::faces::{self, Faces};
 use crate::group::{self, Around, GroupScreen, Panel, Side};
+use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::paper::{Done, Paper};
@@ -81,15 +82,25 @@ impl AppWindow {
         look::overlook(place, hour, cx);
         // The person may have changed it since the last window.
         apply_system_reduce_motion(cx);
-        // It takes as much memory as all the rest, and the program may stay
-        // for days without a window.
-        cx.on_release(|_, cx| drop(look::hang(None, cx))).detach();
+        cx.on_release(|this, cx| {
+            // It takes as much memory as all the rest, and the program may
+            // stay for days without a window.
+            drop(look::hang(None, cx));
+            if let Some(look) = this.faces.update(cx, |faces, _| faces.unsent()) {
+                let _ = this.commands.send(Command::Wear(look));
+            }
+        })
+        .detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);
         });
         let faces = cx.new(|_| Faces::default());
+        cx.subscribe(&faces, |this, _, faces::Event::Look(look), _| {
+            let _ = this.commands.send(Command::Wear(look.clone()));
+        })
+        .detach();
         let room = {
             let (commands, faces) = (link.commands.clone(), faces.clone());
             let landscape = landscape.clone();
@@ -180,7 +191,7 @@ impl AppWindow {
 
     fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.faces
-            .update(cx, |faces, cx| faces.meet(&group.people, window, cx));
+            .update(cx, |faces, cx| faces.meet(&group, window, cx));
         self.room.update(cx, |room, cx| room.regroup(&group, cx));
         if let Screen::Group(screen) = &self.screen {
             screen.update(cx, |screen, cx| screen.regroup(group, window, cx));
@@ -226,6 +237,24 @@ impl AppWindow {
         // It is drawn when somebody speaks and not when the landscape moves.
         let whole = StyleRefinement::default().size_full();
         Some(place.child(self.room.clone().cached(whole)))
+    }
+
+    /// It is painted together with the landscape, over everything else.
+    fn finery(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
+        let finery = self.faces.read(cx).finery();
+        if finery.plays().is_playing(cx) {
+            window.request_animation_frame();
+        }
+        let mut layers = match &self.screen {
+            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(),
+            _ => vec![],
+        };
+        if self.side(window, cx) != Side::None {
+            layers.push(Layer::Room);
+        }
+        let landscape = self.landscape.read(cx);
+        let time = landscape.time() * f64::from(landscape.motion(cx).pace());
+        finery.over(layers, time)
     }
 
     /// Everybody gets their place in the window.
@@ -479,6 +508,7 @@ impl Render for AppWindow {
             )
             .child(bar)
             .child(div().flex_1().min_h_0().w_full().child(screen))
+            .child(self.finery(window, cx))
     }
 }
 
@@ -558,6 +588,7 @@ mod tests {
             suspended: false,
             online,
             avatar: None,
+            look: None,
         }
     }
 
@@ -711,6 +742,216 @@ mod tests {
         watch(cx);
         let ([talk, room, _], ..) = watch(cx);
         assert!(talk <= 2 && room == 0, "{talk} {room}: it is quiet again");
+    }
+
+    /// The frames around the faces live, and what they lie on is not drawn.
+    #[gpui_kit::test]
+    fn frames_do_not_redraw_the_talk(cx: &mut TestAppContext) {
+        use crate::guise::Frame;
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let fire = ChannelId(EventId([9; 32]));
+        let dressed = |n, frame: Frame, online| Person {
+            look: Some(aravan_protocol::Look {
+                frame: frame.number(),
+                shines: n > 1,
+                ..Default::default()
+            }),
+            ..person(n, online)
+        };
+        let people = vec![
+            dressed(1, Frame::Snow, true),
+            dressed(2, Frame::Fire, true),
+            dressed(3, Frame::Orbit, false),
+        ];
+        let mut group = group(1, people);
+        group.rooms = vec![Room {
+            id: fire,
+            name: "Костёр".into(),
+        }];
+        updates.send(Update::Group(group)).unwrap();
+        let seat = |n| Seat {
+            room: fire,
+            user: UserId([n; 32]),
+            device: DeviceId([n; 32]),
+            muted: false,
+            deaf: false,
+            shows: None,
+        };
+        let voice = Voice {
+            device: DeviceId([1; 32]),
+            muted: false,
+            deaf: false,
+            seats: vec![seat(1), seat(2)],
+        };
+        updates.send(Update::Voice(voice)).unwrap();
+        cx.run_until_parked();
+        // How many times the talk, the room and the frames were drawn.
+        let watch = |cx: &mut TestAppContext| {
+            let drawn = |cx: &mut TestAppContext| {
+                root.read_with(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    let frames = root.faces.read(cx).finery().painted.get();
+                    [group.read(cx).drawn, root.room.read(cx).drawn, frames]
+                })
+            };
+            let before = drawn(cx);
+            for _ in 0..200 {
+                cx.executor().advance_clock(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            let after = drawn(cx);
+            std::array::from_fn::<_, 3, _>(|k| after[k] - before[k])
+        };
+        let frames = |cx: &mut TestAppContext, layer| {
+            root.read_with(cx, |root, cx| root.faces.read(cx).finery().frames(layer))
+        };
+        watch(cx);
+        // The room has come from behind the edge of the window, but nobody
+        // asks for frames in a test.
+        root.update(cx, |root, cx| root.room.update(cx, |_, cx| cx.notify()));
+        watch(cx);
+        let [talk, room, painted] = watch(cx);
+        assert!(
+            painted > 25 && talk <= 2 && room == 0,
+            "{talk} {room} {painted}"
+        );
+        // Whoever is away is hardly seen, and so there is no frame.
+        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Snow]);
+        assert_eq!(frames(cx, Layer::Room), [Frame::Snow, Frame::Fire]);
+
+        // The light runs only over the names whose owners want it.
+        let names = |cx: &mut TestAppContext| {
+            root.read_with(cx, |root, cx| {
+                root.faces.read(cx).finery().names(Layer::Group)
+            })
+        };
+        assert_eq!(names(cx), ["2"]);
+
+        // What the person tries on is on them everywhere, and at once.
+        root.update(cx, |root, cx| {
+            root.faces.update(cx, |faces, cx| {
+                faces.try_on(|look| look.frame = Frame::Petals.number(), cx);
+            });
+        });
+        cx.run_until_parked();
+        let own = |frames: Vec<Frame>| frames.contains(&Frame::Petals);
+        assert!(own(frames(cx, Layer::Group)) && own(frames(cx, Layer::Room)));
+
+        cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
+        watch(cx);
+        let [.., painted] = watch(cx);
+        assert!(painted <= 2, "{painted}: nothing moves");
+        assert_eq!(names(cx), [""; 0]);
+        assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Petals]);
+    }
+
+    /// The frames are painted over the window, so whatever lies on the faces
+    /// has to say so.
+    #[gpui_kit::test]
+    fn nothing_shines_through_what_lies_on_the_faces(cx: &mut TestAppContext) {
+        use crate::group::Panel;
+        use crate::guise::Frame;
+        use gpui_kit::{ExternalPaths, FileDropEvent, point};
+        cx.update(look::init);
+        cx.update(|cx| look::change(cx, |taste| taste.talk = look::Talk::Bubbles));
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+            AppWindow::new(link, window, cx)
+        });
+        let root = window.root(cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .update(|window, _| window.activate_window());
+        let dressed = |n, frame: Frame| Person {
+            look: Some(aravan_protocol::Look {
+                frame: frame.number(),
+                ..Default::default()
+            }),
+            ..person(n, true)
+        };
+        let people = vec![dressed(1, Frame::Snow), dressed(2, Frame::Fire)];
+        updates.send(Update::Group(group(1, people))).unwrap();
+        cx.run_until_parked();
+        let frames = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| {
+                root.faces.read(cx).finery().frames(Layer::Group)
+            })
+        };
+        let aside = [Frame::Fire, Frame::Snow];
+        assert_eq!(frames(cx), aside, "only the list of friends");
+        let said = |n: u8| Message {
+            id: EventId([n; 32]),
+            author: UserId([n; 32]),
+            at: aravan_protocol::Hlc {
+                ms: u64::from(n) * 3_600_000,
+                c: 0,
+            },
+            text: Some("привет".into()),
+            edited: false,
+            reply: None,
+            files: vec![],
+            reactions: vec![],
+            names: vec![],
+            to_me: false,
+        };
+        let page = Update::Page {
+            channel: channel(1).id,
+            messages: vec![said(1), said(2)],
+            whole: true,
+            part: crate::link::Part::Last,
+        };
+        updates.send(page).unwrap();
+        let mut all = frames(cx);
+        assert_eq!(all.len(), 4);
+
+        let toggle = |cx: &mut TestAppContext, panel| {
+            VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
+                root.update(cx, |root, cx| {
+                    let Screen::Group(group) = &root.screen else {
+                        panic!("no group on the screen");
+                    };
+                    group.update(cx, |group, cx| group.toggle(panel, window, cx));
+                });
+            });
+        };
+        // In bubbles the own face is on the right.
+        toggle(cx, Panel::Sound);
+        let beside = frames(cx);
+        let count = |frames: &[Frame], of| frames.iter().filter(|frame| **frame == of).count();
+        assert_eq!(count(&beside, Frame::Snow), 1, "it lies under the panel");
+        assert_eq!(count(&beside, Frame::Fire), 2, "and this one does not");
+        toggle(cx, Panel::Sound);
+        assert_eq!(frames(cx).len(), 4);
+
+        let position = point(px(500.), px(400.));
+        let paths = ExternalPaths(vec!["кот.png".into()].into());
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_event(FileDropEvent::Entered { position, paths });
+        assert_eq!(frames(cx), aside, "files are held over the talk");
+        VisualTestContext::from_window(window.into(), cx).simulate_event(FileDropEvent::Exited);
+        let mut again = frames(cx);
+        let number = |frame: &Frame| frame.number();
+        all.sort_by_key(number);
+        again.sort_by_key(number);
+        assert_eq!(again, all);
     }
 
     #[gpui_kit::test]

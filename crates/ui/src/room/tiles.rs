@@ -13,15 +13,17 @@ use gpui_kit::{
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
+use crate::guise::{Arena, Layer, REACH};
 use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
 use crate::motion::{Motion, sprung};
-use crate::scene::rug;
 use crate::words::{self, room as say, screen};
 
 const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
 const LEAVE: SpringConfig = SpringConfig::new(240., 26., 1.);
+/// The face jumps out of nowhere, and more than once.
+const POP: SpringConfig = SpringConfig::new(260., 12., 1.);
 /// Does not swing: it would open a gap at the edge of the window.
 const OPEN: SpringConfig = SpringConfig::new(300., 35., 1.);
 
@@ -32,8 +34,8 @@ const BUTTON: f32 = 48.;
 const BOTTOM: f32 = 12.;
 /// A lower tile is a row, and it is never lower than the least.
 const TALL: f32 = 84.;
-/// A large face would not leave enough place under itself here.
-const ROOMY: f32 = 124.;
+/// What the name takes from the bottom of a tile.
+const NAME: f32 = 32.;
 const LEAST: f32 = 40.;
 /// One friend on a tile as high as the window would be lost there.
 const MOST: f32 = 260.;
@@ -46,8 +48,8 @@ const HIGHEST: f32 = 180.;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
-    Tall,
-    Low,
+    /// It is as high as this.
+    Tall(f32),
     Row,
     /// One of those in the strip over the messages.
     Strip,
@@ -57,8 +59,7 @@ impl RoomView {
     pub(super) fn column(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let shape = match self.share(window, cx) {
             high if high < TALL => Shape::Row,
-            high if high < ROOMY => Shape::Low,
-            _ => Shape::Tall,
+            high => Shape::Tall(high.min(MOST - BETWEEN)),
         };
         let tiles: Vec<_> = self.tiles.iter().collect();
         let tiles: Vec<_> = tiles
@@ -377,21 +378,28 @@ impl RoomView {
         let seat = &tile.seat;
         let size = self.size_of(tile, cx);
         let loudness = self.loudness(seat.device);
-        let (wall, floor) = look::tile(rug(seat.user));
+        let faces = self.faces.read(cx);
+        let (picture, guise) = (faces.of(seat.user), faces.guise(seat.user));
+        let (wall, floor) = look::tile(guise.own());
         let round = cx.theme().radius + px(2.);
-        let picture = self.faces.read(cx).of(seat.user);
         let lively = self.motion(cx) == Motion::All;
         let light = look::air(cx).text;
+        let finery = faces.finery().clone();
+        let seen = (2. * size).min(1.);
+        // It jumps out when its owner comes.
+        let since = self.moments.since(&Moment::Came(seat.device), cx);
+        let there = since.map_or(1., |s| 0.2 + 0.8 * sprung(POP, s));
         let face = |points: f32| {
-            speaking(
-                face_of(picture.clone(), points),
-                points,
-                loudness,
-                lively,
-                light,
-            )
+            let face = face_of(picture.clone(), points);
+            let frame = (guise.frame, guise.colours);
+            let face = finery.framed(face, frame, Layer::Room, seen).size_full();
+            let face = speaking(face, points * there, loudness, lively, light);
+            let place = h_flex().flex_none().size(dp(points)).justify_center();
+            place.child(face)
         };
         let name = h_flex()
+            .id(id("name", &seat.device.0))
+            .test_support()
             .min_w_0()
             .gap(dp(7.))
             .text_size(dp(14.))
@@ -410,26 +418,18 @@ impl RoomView {
                 .child(name.flex_1())
                 .children(film)
                 .children(volume),
-            Shape::Tall | Shape::Low | Shape::Strip => {
-                let (points, below) = match shape {
-                    Shape::Tall => (64., 12.),
-                    _ => (44., 18.),
+            Shape::Tall(_) | Shape::Strip => {
+                let (high, left, right) = match shape {
+                    Shape::Tall(high) => (high, 13., 7.),
+                    _ => (super::STRIP, 9., 5.),
                 };
-                let (left, right) = match shape {
-                    Shape::Strip => (9., 5.),
-                    _ => (13., 7.),
-                };
-                let middle = h_flex()
-                    .size_full()
-                    .justify_center()
-                    // The name is below, so the face is a little higher.
-                    .pb(dp(below))
-                    .child(
-                        div()
-                            .id(id("face", &seat.device.0))
-                            .test_support()
-                            .child(face(points)),
-                    );
+                let (points, below) = over_the_name(high);
+                let middle = h_flex().size_full().justify_center().pb(dp(below)).child(
+                    div()
+                        .id(id("face", &seat.device.0))
+                        .test_support()
+                        .child(face(points)),
+                );
                 let volume =
                     volume.map(|volume| div().absolute().top(dp(6.)).right(dp(6.)).child(volume));
                 let bottom = h_flex()
@@ -468,9 +468,10 @@ impl RoomView {
             .bg(wall)
             .text_color(look::air(cx).text)
             .child(ground(floor, round))
+            .child(finery.arena(Layer::Room, Arena::Tile(seat.device), round))
             .child(inside)
             .children(ring);
-        let place = div().flex_none().opacity((2. * size).min(1.));
+        let place = div().flex_none().opacity(seen);
         let place = match shape {
             Shape::Strip => place
                 .h_full()
@@ -494,7 +495,7 @@ impl RoomView {
         if self.voice.as_ref()?.device == device {
             return Some(self.audience(shape, cx));
         }
-        let words = |what: &'static str| matches!(shape, Shape::Tall | Shape::Low).then_some(what);
+        let words = |what: &'static str| matches!(shape, Shape::Tall(_)).then_some(what);
         let film = if self.own() != Some(seat.room) {
             let come =
                 |window: &mut Window, cx: &mut App| Tooltip::new(screen::COME_IN).build(window, cx);
@@ -548,8 +549,8 @@ impl RoomView {
         let viewers = viewers.map(|it| screen::viewer(&self.name_of(it.user), it.picture));
         let about = SharedString::from(viewers.collect::<Vec<_>>().join("\n"));
         let words = match (shape, count) {
-            (Shape::Tall | Shape::Low, 0) => screen::NOBODY.into(),
-            (Shape::Tall | Shape::Low, _) => label.clone(),
+            (Shape::Tall(_), 0) => screen::NOBODY.into(),
+            (Shape::Tall(_), _) => label.clone(),
             _ => count.to_string(),
         };
         pill(cx)
@@ -597,6 +598,14 @@ fn solid(id: impl Into<ElementId>, (back, ink): (Hsla, Hsla), cx: &App) -> Butto
         .rounded(cx.theme().radius + px(2.))
 }
 
+/// How large a face is on a tile of this height, and how far from its bottom
+/// it stays, so that the frame does not touch the name.
+fn over_the_name(high: f32) -> (f32, f32) {
+    let points = ((high - NAME) / REACH).clamp(28., 64.);
+    let below = 2. * NAME + points * REACH - high;
+    (points, below.max(12.))
+}
+
 /// Takes such a part of the free room.
 fn grown(mut place: Div, share: f32) -> Div {
     let style = place.style();
@@ -610,7 +619,7 @@ fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_
 }
 
 /// The face moves with the voice, and the voice is seen around it.
-fn speaking(face: gpui_kit::Img, points: f32, loudness: f32, lively: bool, light: Hsla) -> Div {
+fn speaking(face: Div, points: f32, loudness: f32, lively: bool, light: Hsla) -> Div {
     let voice = if lively { loudness } else { 0. };
     let up = 7. * voice * points / 64.;
     let circle = |more: f32| {

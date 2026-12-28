@@ -338,6 +338,7 @@ mod tests {
             ("member.add", false),
             ("invite.close", false),
             ("profile.update", false),
+            ("profile.look", false),
         ] {
             let mut c = sample(&user, &dev);
             c.kind = kind.into();

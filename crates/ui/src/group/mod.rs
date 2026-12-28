@@ -46,11 +46,12 @@ use self::typing::Typing;
 use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
+use crate::guise::Layer;
 use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::room::{self, SoundPanel};
-use crate::scene::{Landscape, Walker, rug};
+use crate::scene::{Landscape, Walker};
 use crate::secret::Secret;
 use crate::tune::{self, Tune};
 use crate::words;
@@ -165,7 +166,10 @@ impl GroupScreen {
             cx.subscribe_in(composer.field(), window, |this, _, event, window, cx| {
                 this.typed(event, window, cx);
             }),
-            cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.observe(&faces, |this, _, cx| {
+                this.gather_the_caravan(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&sound, window, |this, _, event, window, cx| match event {
                 room::SoundEvent::Close => this.close_panel(window, cx),
             }),
@@ -316,7 +320,8 @@ impl GroupScreen {
     }
 
     fn make_tune(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Tune> {
-        let tune = cx.new(|cx| Tune::new(window, cx));
+        let faces = self.faces.clone();
+        let tune = cx.new(|cx| Tune::new(faces, window, cx));
         cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
             tune::Event::Close => this.close_panel(window, cx),
             tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
@@ -324,6 +329,13 @@ impl GroupScreen {
         .detach();
         self.tune = Some(tune.clone());
         tune
+    }
+
+    fn show_me(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_panel(Panel::Tune, window, cx);
+        if let Some(tune) = &self.tune {
+            tune.update(cx, |tune, cx| tune.show(tune::Tab::Me, cx));
+        }
     }
 
     fn leave_panel(&mut self, cx: &App) {
@@ -377,9 +389,10 @@ impl GroupScreen {
         let mut online: Vec<_> = self.group.people.iter().collect();
         online.retain(|person| person.id == me || person.online && !person.suspended);
         online.sort_by_key(|person| person.id != me);
+        let faces = self.faces.read(cx);
         let walkers = online.iter().map(|person| Walker {
             id: person.id,
-            rug: rug(person.id),
+            rug: faces.guise(person.id).own(),
         });
         let walkers = walkers.collect();
         self.landscape
@@ -616,6 +629,17 @@ impl GroupScreen {
 
 impl EventEmitter<Event> for GroupScreen {}
 
+impl GroupScreen {
+    /// Where faces are seen now. The large picture lies over all of them.
+    pub fn finery(&self) -> Vec<Layer> {
+        match (&self.viewer, self.panel) {
+            (Some(_), _) => vec![],
+            (None, Some(Panel::Tune)) => vec![Layer::Group, Layer::Panel],
+            (None, _) => vec![Layer::Group],
+        }
+    }
+}
+
 impl Render for GroupScreen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -623,6 +647,8 @@ impl Render for GroupScreen {
             self.drawn += 1;
         }
         self.moments.go_on(window, cx);
+        let lives = self.viewer.is_none();
+        self.faces.read(cx).finery().begin(Layer::Group, lives);
         self.cargo.begin_frame();
         self.forget_pictures(window);
         self.lively = false;
@@ -647,7 +673,7 @@ impl Render for GroupScreen {
             .child(self.messages(cx))
             .child(self.aside(cx))
             .child(self.composer(cx))
-            .child(enclose::drop_here(cx));
+            .child(enclose::drop_here(self.faces.read(cx).finery(), cx));
         let panel = self.panel.and_then(|panel| match panel {
             Panel::Tune => self.tune.clone().map(AnyView::from),
             Panel::Sound => Some(AnyView::from(self.sound.clone())),
@@ -665,10 +691,12 @@ impl Render for GroupScreen {
             let content = div()
                 .size_full()
                 .child(content.cached(StyleRefinement::default().size_full()));
-            let panel = panel.child(self.panel_opening(content, cx));
+            let content = self.panel_opening(content, cx);
             match self.is_roomy(window) {
-                true => panel,
+                true => panel.child(content),
                 false => panel
+                    .child(self.faces.read(cx).finery().cover(Layer::Group))
+                    .child(content)
                     // Clicks would go through it to the messages.
                     .occlude()
                     .absolute()

@@ -4,7 +4,8 @@
 //! sees it, with `--words` there are 24 words to write down, and with
 //! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window, and
-//! with `--long` the first channel has a long history.
+//! with `--long` the first channel has a long history. With `--come 7` the
+//! friend with that number enters the first room three seconds later.
 
 mod voice;
 
@@ -13,7 +14,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, UserId};
+use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
     Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reaction,
     Reply, Shape, Unread, Update,
@@ -33,6 +34,20 @@ const PEOPLE: [(&str, bool); 8] = [
     ("Эржан", true),
     ("Мира", true),
     ("Лёша", false),
+];
+/// A frame, two colours, whether the name shines, an entrance and a few words.
+type Dress = (u16, [u32; 2], bool, u16, &'static str);
+
+/// How they want to be seen. One of them has never chosen anything.
+const LOOKS: [Option<Dress>; 8] = [
+    Some((2, [0xff7aa8, 0xffb36b], true, 2, "слушает музыку")),
+    Some((7, [0x6f9bff, 0x8fe0ff], false, 3, "")),
+    Some((1, [0xff9a4c, 0xffd36b], true, 5, "в пути")),
+    Some((3, [0x46c7b2, 0xb5efc9], false, 1, "спит")),
+    Some((4, [0xb79cff, 0xff9ad5], true, 1, "")),
+    None,
+    Some((6, [0xff9fb8, 0xffe3a0], false, 4, "")),
+    Some((5, [0x5fd6ea, 0xa7b8ff], false, 4, "")),
 ];
 /// Not anybody's key, only words of the usual length.
 const WORDS: &str = "camel desert ocean ladder velvet bamboo window castle honey pepper \
@@ -362,8 +377,22 @@ fn group() -> Group {
                 suspended: false,
                 online,
                 avatar: None,
+                look: LOOKS[usize::from(n) - 1].map(dressed),
             })
             .collect(),
+    }
+}
+
+fn dressed((frame, colours, shines, entrance, status): Dress) -> Look {
+    Look {
+        frame,
+        colours: colours.map(|colour| {
+            let [_, r, g, b] = colour.to_be_bytes();
+            [r, g, b]
+        }),
+        shines,
+        entrance,
+        status: status.into(),
     }
 }
 
@@ -588,6 +617,14 @@ impl History {
             }),
             Command::Delete(id) => self.change(id, |message| message.text = None),
             Command::Picture(picture) => self.tell(Update::Picture(picture.into())),
+            Command::Wear(look) => {
+                let me = user(ME);
+                let mut people = self.group.people.iter_mut();
+                if let Some(person) = people.find(|person| person.id == me) {
+                    person.look = Some(look);
+                }
+                self.tell(Update::Group(self.group.clone()));
+            }
             _ => {}
         }
     }
@@ -696,7 +733,9 @@ fn main() {
         let _ = updates.send(Update::Picture(picture.into()));
     }
     std::thread::spawn(move || {
-        let hall = Arc::new(Mutex::new(voice::Hall::new(updates.clone())));
+        let late = after("--come").and_then(|who| who.parse().ok());
+        let hall = voice::Hall::new(updates.clone(), late);
+        let hall = Arc::new(Mutex::new(hall));
         let history = Arc::new(Mutex::new(History::new(updates)));
         let talk = hall.clone();
         std::thread::spawn(move || {

@@ -52,11 +52,14 @@ pub struct Hall {
     /// What was told about loudness the last time.
     loud: Vec<(DeviceId, f32)>,
     viewers: usize,
+    /// They come later than the others.
+    late: Option<Seat>,
 }
 
 impl Hall {
-    pub fn new(updates: UnboundedSender<Update>) -> Hall {
-        let seats = GUESTS.iter().map(|(room, who, muted, deaf, shows)| Seat {
+    pub fn new(updates: UnboundedSender<Update>, late: Option<u8>) -> Hall {
+        let guests = GUESTS.iter().filter(|guest| Some(guest.1) != late);
+        let seats = guests.map(|(room, who, muted, deaf, shows)| Seat {
             room: channel(FIRST + room),
             user: user(*who),
             device: device(*who),
@@ -85,6 +88,14 @@ impl Hall {
             since: Instant::now(),
             loud: vec![],
             viewers: 0,
+            late: late.map(|who| Seat {
+                room: channel(FIRST),
+                user: user(who),
+                device: device(who),
+                muted: false,
+                deaf: false,
+                shows: None,
+            }),
         };
         hall.tell(Update::Voice(hall.voice.clone()));
         hall.tell_the_sound();
@@ -203,6 +214,10 @@ impl Hall {
     /// They talk in turns, and sometimes both at once.
     pub fn talk(&mut self) {
         let time = self.since.elapsed().as_secs_f32();
+        if let Some(seat) = self.late.take_if(|_| time > 3.) {
+            self.voice.seats.insert(1, seat);
+            self.tell(Update::Voice(self.voice.clone()));
+        }
         let own = self.own().map(|own| own.room);
         let seats = self.voice.seats.iter();
         let seats = seats.filter(|seat| Some(seat.room) == own && !seat.muted);

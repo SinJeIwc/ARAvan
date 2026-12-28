@@ -647,7 +647,7 @@ impl News {
                 (_, Some(target)) => CoreEvent::MessageChanged(target),
                 ("message.create", _) => CoreEvent::Message(event.id),
                 (kind, _) => {
-                    news.group |= kind.starts_with("channel.") || kind == "profile.update";
+                    news.group |= kind.starts_with("channel.") || kind.starts_with("profile.");
                     continue;
                 }
             };

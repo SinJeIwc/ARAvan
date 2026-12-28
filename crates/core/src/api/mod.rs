@@ -13,8 +13,8 @@ use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId,
-    INVITE_TTL_MS, InviteError, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS, MAX_MENTIONS,
-    OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase, invite_key,
+    INVITE_TTL_MS, InviteError, Look, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS,
+    MAX_MENTIONS, OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase, invite_key,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
@@ -559,6 +559,18 @@ impl Core {
         };
         let profile = self.read(prepare).await?;
         self.write(None, profile).await?;
+        Ok(())
+    }
+
+    /// How friends see us. It stays in the history for ever, so nothing is
+    /// written if it is the same already.
+    pub async fn set_look(&self, look: Look) -> Result<(), CoreError> {
+        let me = self.user();
+        let worn = self.people().await?.into_iter();
+        let worn = worn.filter(|person| person.user == me);
+        if !worn.filter_map(|me| me.look).any(|worn| worn == look) {
+            self.write(None, Body::ProfileLook(look)).await?;
+        }
         Ok(())
     }
 

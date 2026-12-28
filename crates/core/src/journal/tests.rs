@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{
-    Admission, ChannelKind, EventId, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
+    Admission, ChannelKind, EventId, Look, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
     VerifiedEvent,
 };
 use proptest::prelude::*;
@@ -957,6 +957,30 @@ fn update_of_the_program_judges_the_history_again() {
     assert_eq!(status(&journal, &said), Some(Stored::Accepted));
     let judged_by = journal.store().judged_by().unwrap();
     assert_eq!(judged_by, Some(PROTOCOL_VERSION));
+}
+
+/// A program that speaks 3.0 does not know what a look is.
+#[test]
+fn looks_kept_by_an_older_program_are_seen() {
+    let (group, _, mut borya, events) = two_member_group();
+    let look = Look {
+        frame: 3,
+        ..Look::default()
+    };
+    let worn = borya.emit(group, None, Body::ProfileLook(look.clone()), 4_000);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, std::slice::from_ref(&worn));
+    let Journal { mut store, .. } = journal;
+    store.set_statuses(&[(worn.id, Stored::Hidden)]).unwrap();
+    let old = ProtocolVersion { major: 3, minor: 0 };
+    store.set_judged_by(old).unwrap();
+
+    let own = DeviceId([0xEE; 32]);
+    let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+    let people = journal.people().unwrap();
+    let borya = people.iter().find(|person| person.user == borya.user.id());
+    assert_eq!(borya.unwrap().look, Some(look));
 }
 
 fn edit(target: &VerifiedEvent, text: &str) -> Body {

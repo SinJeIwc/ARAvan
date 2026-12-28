@@ -18,6 +18,7 @@ use jiff::ZonedDateTime;
 
 use super::GroupScreen;
 use crate::files;
+use crate::guise::{Finery, Layer};
 use crate::link::Enclosure;
 use crate::look::face::{small, snapshot};
 use crate::look::{Look, dp, gives_way};
@@ -68,14 +69,18 @@ impl Attachment {
 }
 
 /// Lies over the talk while files are being held above it.
-pub fn drop_here(cx: &App) -> impl IntoElement + use<> {
+pub fn drop_here(finery: &Finery, cx: &App) -> impl IntoElement + use<> {
     let accent = cx.theme().primary;
     let sign = v_flex()
         .absolute()
         .inset_0()
         .p(dp(14.))
         .invisible()
+        // Only what may be under the mouse is told about the files, and a
+        // group may.
+        .group("sign")
         .group_drag_over::<ExternalPaths>("chat", |style| style.visible())
+        .child(finery.cover(Layer::Group))
         .child(
             v_flex()
                 .size_full()

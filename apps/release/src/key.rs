@@ -62,7 +62,8 @@ pub fn what_next(file: &Path) -> String {
 }
 
 pub fn read(text: &str) -> Result<SigningKey, String> {
-    let seed = HEX.decode(text.trim().as_bytes()).ok();
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let seed = HEX.decode(text.as_bytes()).ok();
     let seed: Option<[u8; 32]> = seed.and_then(|seed| seed.try_into().ok());
     let seed = seed.ok_or("Это не ключ выпусков: в нём должно быть 64 знака от 0 до f.")?;
     Ok(SigningKey::from_bytes(&seed))
@@ -122,5 +123,12 @@ mod tests {
         assert!(read("").is_err());
         assert!(read(&"0".repeat(63)).is_err());
         assert!(read(&format!("{}\r\n", "a1".repeat(32))).is_ok());
+    }
+
+    /// PowerShell puts a mark of UTF-8 before whatever it hands on, and GitHub
+    /// keeps it.
+    #[test]
+    fn key_survives_powershell() {
+        assert!(read(&format!("\u{feff}{}\r\n", "a1".repeat(32))).is_ok());
     }
 }

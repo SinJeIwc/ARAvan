@@ -18,15 +18,19 @@ fn main() {
     let start = Instant::now();
     let codecs = screens.codecs();
     println!("can watch {codecs:?}, found out in {:?}", start.elapsed());
-    for (look, width, height) in [
-        (Look::Smooth, 1920, 1080),
-        (Look::Smooth, 2560, 1440),
-        (Look::Smooth, 3840, 2160),
-        (Look::Sharp, 2560, 1440),
+    for (look, fps, width, height) in [
+        (Look::Smooth, 60, 1920, 1080),
+        (Look::Smooth, 60, 2560, 1440),
+        (Look::Smooth, 60, 3840, 2160),
+        (Look::Smooth, 120, 1920, 1080),
+        (Look::Smooth, 120, 2560, 1440),
+        (Look::Smooth, 120, 3840, 2160),
+        (Look::Sharp, 60, 2560, 1440),
     ] {
         let plan = Plan {
             look,
             lines: height,
+            fps,
         };
         measure(&screens, plan, width, height);
     }
@@ -104,12 +108,13 @@ fn measure(screens: &Screens, plan: Plan, width: u32, height: u32) {
     took.sort_by(f64::total_cmp);
     let state = painter.state();
     println!(
-        "{width}x{height} {:?}: {}x{} with {:?}{}, opened in {} ms, {count} pictures, \
+        "{width}x{height} {:?}: {}x{} at {} with {:?}{}, opened in {} ms, {count} pictures, \
          {sent} sent, {} seen, {:.0} ms on the way (99 of 100 in {:.0}), {:.1} Mbit/s, \
          colours {:.1} ms",
         plan.look,
         state.width,
         state.height,
+        state.fps,
         state.codec,
         if state.is_hardware {
             " on the card"

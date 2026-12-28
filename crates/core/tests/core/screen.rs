@@ -477,6 +477,7 @@ async fn text_is_shown_with_all_its_letters() {
     let plan = Plan {
         look: Look::Sharp,
         lines: 1080,
+        fps: 60,
     };
     anya.core.show_screen(&board, plan, false).await.unwrap();
     hears_of_screen(borya, anya, old).await;

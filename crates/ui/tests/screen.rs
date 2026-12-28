@@ -2,7 +2,9 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Exhibit, Quality, Shows, Update, Viewer};
+use aravan_ui::link::{
+    Command, Exhibit, Quality, Shows, Sound, SoundChange, TalkKey, Update, Viewer,
+};
 use common::{BORYA, Desk, FIRE, ME, VASYA, device, id, open_rooms, seat, user, voice};
 use gpui_kit::TestAppContext;
 
@@ -46,10 +48,39 @@ fn shown(desk: &mut Desk) -> Option<(Option<usize>, bool, u32, bool)> {
             sharp,
             lines,
             sound,
+            ..
         } => Some((which, sharp, lines, sound)),
         _ => None,
     });
     shown.next_back()
+}
+
+/// How many pictures a second are asked for, and how many are remembered.
+fn fps(desk: &mut Desk) -> (Option<u32>, Option<u32>) {
+    let (mut asked, mut kept) = (None, None);
+    for order in desk.orders() {
+        match order {
+            Command::ShowScreen { fps, .. } => asked = Some(fps),
+            Command::Sound(SoundChange::Fps(fps)) => kept = Some(fps),
+            _ => {}
+        }
+    }
+    (asked, kept)
+}
+
+fn remembered(fps: u32) -> Update {
+    let chosen = Sound {
+        echo: true,
+        noise: true,
+        gain: true,
+        music: false,
+        hold_to_talk: false,
+        microphone: None,
+        speakers: None,
+        fps,
+    };
+    let key = TalkKey::Unset;
+    Update::Sound { chosen, key }
 }
 
 fn ask(desk: &mut Desk) {
@@ -102,6 +133,53 @@ fn quality_is_remembered(cx: &mut TestAppContext) {
     desk.hear(exhibits());
     desk.click("show");
     assert_eq!(shown(&mut desk), Some((Some(0), true, 720, false)));
+}
+
+#[gpui_kit::test]
+fn pictures_come_as_often_as_chosen(cx: &mut TestAppContext) {
+    let mut desk = open_fire(cx);
+    desk.hear(remembered(60));
+    ask(&mut desk);
+    desk.hear(exhibits());
+    desk.click("show");
+    desk.settle();
+    assert_eq!(fps(&mut desk), (Some(60), None), "there is nothing new");
+
+    ask(&mut desk);
+    desk.hear(exhibits());
+    desk.click_label("120 кадров");
+    desk.click("show");
+    desk.settle();
+    assert_eq!(fps(&mut desk), (Some(120), Some(120)));
+    // The program may not have answered yet.
+    ask(&mut desk);
+    desk.hear(exhibits());
+    desk.click("show");
+    desk.settle();
+    assert_eq!(fps(&mut desk), (Some(120), None));
+
+    // Somebody has changed it in the settings.
+    desk.hear(remembered(30));
+    ask(&mut desk);
+    desk.hear(exhibits());
+    desk.click("show");
+    desk.settle();
+    assert_eq!(fps(&mut desk), (Some(30), None));
+}
+
+/// Letters that stay sharp need fewer pictures than any of these.
+#[gpui_kit::test]
+fn sharp_picture_has_nothing_to_choose(cx: &mut TestAppContext) {
+    let mut desk = open_fire(cx);
+    ask(&mut desk);
+    desk.hear(exhibits());
+    assert!(desk.sees_label("120 кадров"));
+    desk.click_label("Чётко");
+    desk.settle();
+    assert!(!desk.sees_label("120 кадров"));
+    desk.click_label("Плавно");
+    desk.settle();
+    assert!(desk.sees_label("120 кадров"));
 }
 
 #[gpui_kit::test]

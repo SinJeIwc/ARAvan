@@ -222,6 +222,7 @@ fn choose_by_key(link: &Link) {
         SoundChange::Gain(false),
         SoundChange::HoldToTalk(true),
         SoundChange::Speakers(Some("Колонки".into())),
+        SoundChange::Fps(120),
     ];
     for change in all {
         order(link, Command::Sound(change));
@@ -237,6 +238,7 @@ fn by_key() -> Sound {
         hold_to_talk: true,
         microphone: None,
         speakers: Some("Колонки".into()),
+        fps: 120,
     }
 }
 

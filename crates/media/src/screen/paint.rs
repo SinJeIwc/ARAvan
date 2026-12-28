@@ -5,12 +5,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use kessel_video::{
-    CodecConfig, ContentHint, EncodeOptions, EncoderConfig, H264Level, H264Profile, Implementation,
-    Rates, VideoEncoder, VideoError,
+    CodecConfig, ContentHint, EncodeOptions, EncoderConfig, H264Level, H264Profile, ImplPreference,
+    Implementation, Rates, VideoEncoder, VideoError,
 };
 
 use super::beat::Beat;
-use super::format::{Format, Formats};
+use super::format::{Format, Formats, USUAL};
 use super::pace::Pace;
 use super::{Codec, Picture, Plan, Rate, ScreenError, Screens, Shot};
 
@@ -22,6 +22,9 @@ const SIZE_STAYS: Duration = Duration::from_secs(3);
 
 const BUSY: Duration = Duration::from_millis(5);
 
+/// A hitch is no reason to show fewer pictures.
+const HITCH: Duration = Duration::from_secs(2);
+
 pub struct Painter {
     encoder: Box<dyn VideoEncoder>,
     codec: Codec,
@@ -29,6 +32,8 @@ pub struct Painter {
     /// The size of the pictures that we get.
     size: (u32, u32),
     formats: Formats,
+    /// The size that the encoder makes.
+    drawn: (u32, u32),
     resized: Instant,
     pace: Pace,
     /// Those that the encoder knows.
@@ -43,6 +48,15 @@ pub struct Painter {
     waiting: Option<Picture>,
     /// The encoder has not taken the last one.
     busy_until: Instant,
+    is_refused: bool,
+    strain: Strain,
+}
+
+/// Whether the encoder keeps up with the screen.
+struct Strain {
+    since: Instant,
+    made: u32,
+    missed: u32,
 }
 
 /// How the picture goes to the viewer now.
@@ -75,37 +89,38 @@ impl Painter {
             if !codecs.contains(&codec) {
                 continue;
             }
-            let plan = match codec {
-                Codec::H264 => plan,
-                Codec::Vp8 => Plan {
-                    lines: plan.lines.min(VP8_LINES),
-                    ..plan
-                },
-            };
-            let formats = Formats::new(plan.look, plan.lines, size.0, size.1);
-            let pace = Pace::new(formats.most(), now);
-            let rates = Rates::new(pace.told().0, formats.chosen().fps);
-            for config in configs(codec, formats.chosen(), pace.told()) {
-                match screens.encoder(config, wake.clone()) {
-                    Ok(encoder) => {
-                        return Ok(Painter {
-                            encoder,
-                            codec,
-                            plan,
-                            size,
-                            formats,
-                            resized: now,
-                            rates,
-                            pace,
-                            start: now,
-                            clock: 0,
-                            last: None,
-                            beat: Beat::new(now),
-                            waiting: None,
-                            busy_until: now,
-                        });
-                    }
-                    Err(e) => result = Err(e),
+            for plan in plans(codec, plan) {
+                let formats = Formats::new(plan, size.0, size.1);
+                let format = formats.chosen();
+                let pace = Pace::new(formats.most(), now);
+                let rates = Rates::new(pace.told().0, format.fps);
+                for config in configs(codec, format, pace.told()) {
+                    let encoder = match screens.encoder(config, wake.clone()) {
+                        Ok(encoder) => encoder,
+                        Err(e) => {
+                            result = Err(e);
+                            continue;
+                        }
+                    };
+                    return Ok(Painter {
+                        encoder,
+                        codec,
+                        plan,
+                        size,
+                        formats,
+                        drawn: (format.width, format.height),
+                        resized: now,
+                        rates,
+                        pace,
+                        start: now,
+                        clock: 0,
+                        last: None,
+                        beat: Beat::new(now),
+                        waiting: None,
+                        busy_until: now,
+                        is_refused: false,
+                        strain: Strain::new(now),
+                    });
                 }
             }
         }
@@ -115,7 +130,15 @@ impl Painter {
     /// The screen looks like this now. A picture that has not been compressed
     /// yet is forgotten.
     pub fn show(&mut self, picture: Picture, now: Instant) -> Result<(), ScreenError> {
-        self.waiting = Some(picture);
+        if self.waiting.replace(picture).is_some() && self.is_refused {
+            self.strain.missed += 1;
+        }
+        let is_too_much = self.strain.is_too_much(now);
+        if is_too_much && self.formats.chosen().fps > USUAL {
+            // For good: to and fro would be worse.
+            self.plan.fps = USUAL;
+            self.fit(now)?;
+        }
         self.work(now)
     }
 
@@ -148,10 +171,7 @@ impl Painter {
         let size = (picture.width(), picture.height());
         if size != self.size {
             self.size = size;
-            self.formats = Formats::new(self.plan.look, self.plan.lines, size.0, size.1);
-            self.pace.set_most(self.formats.most());
-            self.formats.choose(self.pace.rate());
-            self.resize(now)?;
+            self.fit(now)?;
         }
         let time = now.duration_since(self.start).as_micros() as u64;
         self.clock = time.max(self.clock + 1);
@@ -159,11 +179,14 @@ impl Painter {
         let frame = picture.shrunk(width, height).into_frame_at(self.clock);
         match self.encoder.submit(&frame, EncodeOptions::default()) {
             Ok(()) => {
+                self.is_refused = false;
+                self.strain.made += 1;
                 self.last = Some(picture);
                 self.beat.strike(self.formats.chosen().fps, now);
             }
             // It calls us when it is done, but better to be sure.
             Err(VideoError::Busy) => {
+                self.is_refused = true;
                 self.waiting = Some(picture);
                 self.busy_until = now + BUSY;
             }
@@ -227,10 +250,58 @@ impl Painter {
         }
     }
 
+    /// The screen or the plan is another one now.
+    fn fit(&mut self, now: Instant) -> Result<(), ScreenError> {
+        self.formats = Formats::new(self.plan, self.size.0, self.size.1);
+        self.pace.set_most(self.formats.most());
+        self.formats.choose(self.pace.rate());
+        self.resize(now)
+    }
+
     fn resize(&mut self, now: Instant) -> Result<(), ScreenError> {
         let Format { width, height, .. } = self.formats.chosen();
         self.resized = now;
+        if self.drawn == (width, height) {
+            return Ok(());
+        }
+        self.drawn = (width, height);
         Ok(self.encoder.set_size(width, height)?)
+    }
+}
+
+impl Strain {
+    fn new(since: Instant) -> Strain {
+        Strain {
+            since,
+            made: 0,
+            missed: 0,
+        }
+    }
+
+    /// Asks once in a while whether every fifth picture was lost, though the
+    /// screen had more of them than usual.
+    fn is_too_much(&mut self, now: Instant) -> bool {
+        let passed = now.saturating_duration_since(self.since);
+        if passed < HITCH {
+            return false;
+        }
+        let Strain { made, missed, .. } = std::mem::replace(self, Strain::new(now));
+        let all = f64::from(made + missed);
+        all > f64::from(USUAL) * passed.as_secs_f64() && f64::from(missed) > all / 5.0
+    }
+}
+
+/// How to ask the codec, one after another.
+fn plans(codec: Codec, plan: Plan) -> Vec<Plan> {
+    let fps = plan.fps.min(USUAL);
+    match codec {
+        Codec::H264 if plan.fps > fps => vec![plan, Plan { fps, ..plan }],
+        Codec::H264 => vec![plan],
+        Codec::Vp8 => vec![Plan {
+            lines: plan.lines.min(VP8_LINES),
+            fps,
+            ..plan
+        }],
     }
 }
 
@@ -252,6 +323,10 @@ fn configs(codec: Codec, format: Format, rate: Rate) -> Vec<EncoderConfig> {
     let config = |codec| {
         let mut config = EncoderConfig::new(codec, width, height, fps, rate.0);
         config.content = ContentHint::Screen;
+        if fps > USUAL {
+            // The processor would take them too, and be busy with nothing else.
+            config.implementation = ImplPreference::HardwareOnly;
+        }
         config
     };
     codecs.into_iter().map(config).collect()

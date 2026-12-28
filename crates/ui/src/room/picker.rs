@@ -14,15 +14,17 @@ use gpui_kit::{AnyElement, App, Context, FontWeight, Role, WeakEntity, Window, d
 use super::RoomView;
 use crate::board::{Board, Sign, board, body, button, foot, show};
 use crate::controls::{Choice, toggle};
-use crate::link::{Command, Exhibit};
+use crate::link::{Command, Exhibit, SoundChange};
 use crate::look::dp;
 use crate::options::parts::note;
 use crate::words::screen as say;
 
 const LINES: [u32; 4] = [720, 1080, 1440, 2160];
+/// Pictures in a second.
+pub const FPS: [u32; 3] = [30, 60, 120];
 const WIDE: f32 = 520.;
 /// How much the dialog takes without the list, in points.
-const REST: f32 = 560.;
+const REST: f32 = 608.;
 
 /// How the screen is to be shown. Stays the same for the next time.
 #[derive(Clone, Copy, PartialEq)]
@@ -48,15 +50,18 @@ pub struct Picker {
     found: Option<Vec<Exhibit>>,
     chosen: usize,
     manner: Manner,
+    /// Kept by the program, because the settings show it too.
+    fps: u32,
 }
 
 impl Picker {
-    pub fn new(room: WeakEntity<RoomView>, manner: Manner) -> Picker {
+    pub fn new(room: WeakEntity<RoomView>, manner: Manner, fps: u32) -> Picker {
         Picker {
             room,
             found: None,
             chosen: 0,
             manner,
+            fps,
         }
     }
 
@@ -73,15 +78,20 @@ impl Picker {
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = &self.found else { return };
-        let manner = self.manner;
+        let (manner, fps) = (self.manner, self.fps);
         let order = Command::ShowScreen {
             which: (!found.is_empty()).then_some(self.chosen),
             sharp: manner.sharp,
             lines: manner.lines,
+            fps,
             sound: manner.sound,
         };
         let _ = self.room.update(cx, |room, _| {
             room.manner = manner;
+            if room.fps != fps {
+                room.fps = fps;
+                room.send(Command::Sound(SoundChange::Fps(fps)));
+            }
             room.send(order);
         });
         window.close_dialog(cx);
@@ -189,7 +199,7 @@ impl Picker {
             .into_any_element()
     }
 
-    fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 4] {
+    fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let manner = self.manner;
         let this = cx.weak_entity();
         let look = Choice::new(
@@ -214,6 +224,22 @@ impl Picker {
             },
         );
         let this = cx.weak_entity();
+        let fps = Choice::new(
+            "fps",
+            say::FPS,
+            self.fps,
+            FPS,
+            say::fps,
+            move |fps, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.fps = fps;
+                    cx.notify();
+                });
+            },
+        );
+        // Letters stay sharp with fewer pictures than any of these.
+        let fps = (!manner.sharp).then(|| fps.segments(window, cx));
+        let this = cx.weak_entity();
         let sound = move |sound, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.change(|it| it.sound = sound, cx));
         };
@@ -221,19 +247,21 @@ impl Picker {
             true => say::SHARP_ABOUT,
             false => say::SMOOTH_ABOUT,
         };
-        [
+        let mut all = vec![
             look.segments(window, cx),
             note(about, cx),
             lines.segments(window, cx),
-            toggle(
-                "with-sound",
-                say::SOUND,
-                None,
-                manner.sound,
-                Some(sound),
-                cx,
-            ),
-        ]
+        ];
+        all.extend(fps);
+        all.push(toggle(
+            "with-sound",
+            say::SOUND,
+            None,
+            manner.sound,
+            Some(sound),
+            cx,
+        ));
+        all
     }
 }
 
@@ -263,7 +291,7 @@ impl RoomView {
     pub(super) fn choose_a_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send(Command::Screens);
         let this = cx.weak_entity();
-        let picker = cx.new(|_| Picker::new(this.clone(), self.manner));
+        let picker = cx.new(|_| Picker::new(this.clone(), self.manner, self.fps));
         self.picker = Some(picker.clone());
         let gone = move |cx: &mut App| {
             let _ = this.update(cx, |this, _| this.picker = None);

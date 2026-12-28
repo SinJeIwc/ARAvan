@@ -43,6 +43,7 @@ pub struct Show {
 pub struct How {
     pub sharp: bool,
     pub lines: u32,
+    pub fps: u32,
     pub sound: bool,
 }
 
@@ -130,6 +131,7 @@ impl Worker {
                     false => Look::Smooth,
                 },
                 lines: how.lines,
+                fps: how.fps,
             };
             let has_sound = core.show_screen(&show.source, plan, how.sound).await?;
             if how.sound && !has_sound {

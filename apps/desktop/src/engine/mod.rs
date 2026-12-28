@@ -700,11 +700,13 @@ impl Worker {
                 which,
                 sharp,
                 lines,
+                fps,
                 sound,
             } => {
                 let how = How {
                     sharp,
                     lines,
+                    fps,
                     sound,
                 };
                 self.show_screen(core, which, how)?;

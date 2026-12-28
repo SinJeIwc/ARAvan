@@ -12,12 +12,13 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
-use super::parts::{note, title};
+use super::parts::{note, title, title_and};
 use crate::controls::{Choice, toggle};
 use crate::hint::hint;
 use crate::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
 use crate::look::{dp, gives_way};
-use crate::words::{options, sound as say};
+use crate::room::FPS;
+use crate::words::{options, screen, sound as say};
 
 /// Of the bar that shows the voice.
 const TICKS: usize = 48;
@@ -301,6 +302,21 @@ impl SoundPage {
         ]
     }
 
+    fn pictures(&self, fps: u32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let choice = Choice::new(
+            "fps",
+            screen::FPS,
+            fps,
+            FPS,
+            screen::fps,
+            move |fps, _, cx| {
+                let _ = this.update(cx, |this, cx| this.change(SoundChange::Fps(fps), cx));
+            },
+        );
+        choice.segments(window, cx)
+    }
+
     fn content(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(sound) = self.chosen.clone() else {
             return vec![];
@@ -322,6 +338,13 @@ impl SoundPage {
             self.part("noise", say::NOISE, sound.noise, SoundChange::Noise, cx),
             self.part("gain", say::GAIN, sound.gain, SoundChange::Gain, cx),
             self.part("music", say::MUSIC, sound.music, SoundChange::Music, cx),
+            title_and(
+                screen::FPS_TITLE,
+                // There is nothing below, and it would lie over the choice.
+                hint("about-fps", screen::FPS_MORE, screen::FPS_ABOUT, cx)
+                    .anchor(Anchor::BottomCenter),
+            ),
+            self.pictures(sound.fps, window, cx),
         ]);
         all
     }

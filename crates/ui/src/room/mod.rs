@@ -23,6 +23,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use self::guests::Guests;
 use self::meter::Meter;
+pub use self::picker::FPS;
 use self::picker::{Manner, Picker};
 pub use self::stage::{Event as StageEvent, Size, Stage};
 pub use self::tiles::ground;
@@ -88,6 +89,7 @@ pub struct RoomView {
     /// The person chooses what to show.
     picker: Option<Entity<Picker>>,
     manner: Manner,
+    fps: u32,
     viewers: Vec<Viewer>,
     /// Whose screen we watch.
     watched: Option<DeviceId>,
@@ -153,6 +155,7 @@ impl RoomView {
             knob: None,
             picker: None,
             manner: Manner::default(),
+            fps: 60,
             viewers: vec![],
             watched: None,
             stage: None,
@@ -236,6 +239,7 @@ impl RoomView {
         match update {
             Update::Sound { chosen, .. } => {
                 self.chosen = Some(chosen.clone());
+                self.fps = chosen.fps;
                 self.let_go(cx);
             }
             Update::Voice(voice) => self.seat(voice.clone(), cx),

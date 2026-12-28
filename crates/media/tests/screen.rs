@@ -114,6 +114,7 @@ fn pictures_come_as_often_as_planned_and_the_last_one_always() {
     let plan = Plan {
         look: Look::Sharp,
         lines: 1080,
+        fps: 60,
     };
     let shown = show(Board::new(320, 180), plan);
     shown.capture.set_watched(true);
@@ -193,6 +194,9 @@ struct Way {
     now: Instant,
     shots: Vec<Shot>,
     seen: Option<Picture>,
+    /// How often the encoder has called.
+    woken: Arc<AtomicUsize>,
+    heard: usize,
 }
 
 impl Way {
@@ -200,7 +204,12 @@ impl Way {
         let screens = Screens::over(Arc::new(board));
         let now = Instant::now();
         let codecs = screens.codecs();
-        let painter = Painter::new(&screens, &codecs, plan, first, now, || ()).unwrap();
+        let woken = Arc::new(AtomicUsize::new(0));
+        let count = woken.clone();
+        let wake = move || {
+            count.fetch_add(1, SeqCst);
+        };
+        let painter = Painter::new(&screens, &codecs, plan, first, now, wake).unwrap();
         let viewer = Viewer::new(&screens, painter.state().codec, || ()).unwrap();
         Way {
             painter,
@@ -208,6 +217,8 @@ impl Way {
             now,
             shots: vec![],
             seen: None,
+            woken,
+            heard: 0,
         }
     }
 
@@ -304,6 +315,81 @@ fn slow_network_makes_the_picture_smaller() {
     assert!(after.width < before.width, "{after:?}");
     assert_eq!(way.seen.as_ref().map(Picture::width), Some(after.width));
     assert_eq!(number(&way.seen.unwrap()), Some(5));
+}
+
+const FAST: Plan = Plan {
+    look: Look::Smooth,
+    lines: 1440,
+    fps: 120,
+};
+
+impl Way {
+    /// A new picture every time, and a network that does not hold anything up.
+    /// Returns how many have come.
+    fn play(&mut self, seconds: u32) -> usize {
+        let mut come = 0;
+        for n in 0..seconds * 120 {
+            self.now += Duration::from_micros(8_334);
+            self.painter.show(drawn(320, 180, n), self.now).unwrap();
+            self.wait_for_the_encoder();
+            while let Some(shot) = self.painter.next_shot(self.now) {
+                let Seen { count, .. } = self.view(shot.unwrap().0).unwrap();
+                self.painter.seen(count, self.now).unwrap();
+                come += 1;
+            }
+        }
+        come
+    }
+
+    /// If it has taken the picture. The computer may be busy with other tests.
+    fn wait_for_the_encoder(&mut self) {
+        let start = Instant::now();
+        while self.painter.due(self.now).is_none()
+            && self.woken.load(SeqCst) == self.heard
+            && start.elapsed() < Duration::from_millis(200)
+        {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        self.heard = self.woken.load(SeqCst);
+    }
+}
+
+#[test]
+fn twice_as_many_pictures_come_if_asked() {
+    let mut way = Way::new(Board::new(320, 180), FAST, &drawn(320, 180, 0));
+    assert_eq!(way.painter.state().fps, 120);
+    let come = way.play(3);
+    assert!(come > 300, "{come}");
+    assert_eq!(way.painter.state().fps, 120);
+}
+
+/// A game may need the graphics card more. To and fro would be worse than
+/// fewer pictures, so there is no way back until the end of the show.
+#[test]
+fn encoder_that_cannot_keep_up_gets_sixty() {
+    let mut slow = FakeConfig::default();
+    // It takes every second one, for four seconds.
+    slow.encoder_faults = (0..480).map(|n| (n * 2, EncoderFault::Busy)).collect();
+    let mut way = Way::new(Board::with(320, 180, slow), FAST, &drawn(320, 180, 0));
+    way.play(1);
+    assert_eq!(way.painter.state().fps, 120, "that may pass");
+    way.play(2);
+    assert_eq!(way.painter.state().fps, 60);
+    way.play(6);
+    assert_eq!(way.painter.state().fps, 60);
+}
+
+/// The better codec with fewer pictures is still the better one.
+#[test]
+fn card_that_refuses_is_asked_for_sixty() {
+    let board = Board::new(320, 180);
+    board.card_makes_at_most(60);
+    let mut way = Way::new(board, FAST, &drawn(320, 180, 0));
+    let state = way.painter.state();
+    assert_eq!((state.codec, state.fps), (Codec::H264, 60));
+    // Another size does not bring them back.
+    way.show(&drawn(640, 360, 1), Duration::from_millis(20));
+    assert!(way.painter.state().fps <= 60);
 }
 
 #[test]

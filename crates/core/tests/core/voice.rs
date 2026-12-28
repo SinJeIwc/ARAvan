@@ -371,6 +371,7 @@ async fn settings_and_volumes_are_remembered() {
     let settings = VoiceSettings {
         noise: false,
         microphone: Some("Старый микрофон".into()),
+        fps: 120,
         ..VoiceSettings::default()
     };
     borya

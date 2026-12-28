@@ -19,6 +19,7 @@ fn usual() -> Sound {
         hold_to_talk: false,
         microphone: None,
         speakers: None,
+        fps: 60,
     }
 }
 
@@ -373,4 +374,13 @@ fn nobody_is_heard_by_accident(cx: &mut TestAppContext) {
     hold(&mut desk);
     desk.hear(Update::Voice(voice(vec![seat(FIRE, BORYA)])));
     assert_eq!(talks(&mut desk), [true, false], "they have left the room");
+}
+
+#[gpui_kit::test]
+fn pictures_of_the_screen_are_chosen(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    desk.click_label("120 кадров");
+    assert!(changes(&mut desk) == [SoundChange::Fps(120)]);
+    desk.click_label("30 кадров");
+    assert!(changes(&mut desk) == [SoundChange::Fps(30)]);
 }

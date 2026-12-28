@@ -164,6 +164,8 @@ pub enum Command {
         sharp: bool,
         /// No picture is higher than this.
         lines: u32,
+        /// So many in a second, if everything can keep up.
+        fps: u32,
         /// Together with what the computer plays.
         sound: bool,
     },
@@ -591,6 +593,8 @@ pub struct Sound {
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
+    /// So many pictures of the own screen are shown in a second.
+    pub fps: u32,
 }
 
 /// Only what the person has touched: the settings that the window knows may be
@@ -604,6 +608,7 @@ pub enum SoundChange {
     HoldToTalk(bool),
     Microphone(Option<String>),
     Speakers(Option<String>),
+    Fps(u32),
 }
 
 impl Sound {
@@ -616,6 +621,7 @@ impl Sound {
             SoundChange::HoldToTalk(on) => self.hold_to_talk = on,
             SoundChange::Microphone(name) => self.microphone = name,
             SoundChange::Speakers(name) => self.speakers = name,
+            SoundChange::Fps(fps) => self.fps = fps,
         }
     }
 }

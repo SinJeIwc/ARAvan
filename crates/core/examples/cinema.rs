@@ -3,7 +3,8 @@
 //! numbers go to `docs/measurements.md`.
 //!
 //! With a number, everything goes through a relay, and the way to it lets
-//! through no more megabits in a second.
+//! through no more megabits in a second. A second number is that of the
+//! pictures in a second.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -33,6 +34,7 @@ type Failure = Box<dyn std::error::Error>;
 /// A screen on which everything moves, and the codecs of this computer.
 struct Cinema {
     size: (u32, u32),
+    fps: u32,
     codecs: Arc<dyn VideoBackend>,
     drawn: Drawn,
 }
@@ -120,7 +122,7 @@ impl VideoBackend for Cinema {
             is_paused: Arc::default(),
             is_over: Arc::default(),
         };
-        let (width, height) = self.size;
+        let ((width, height), fps) = (self.size, self.fps);
         let (drawn, frames) = (self.drawn.clone(), projector.frames.clone());
         let is_paused = projector.is_paused.clone();
         let is_over = projector.is_over.clone();
@@ -128,7 +130,7 @@ impl VideoBackend for Cinema {
             let film = Film::new(width, height);
             let start = Instant::now();
             for number in 0u32.. {
-                let due = start + Duration::from_secs(1) * number / 60;
+                let due = start + Duration::from_secs(1) * number / fps;
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 if is_over.load(Relaxed) {
                     return;
@@ -287,6 +289,7 @@ async fn watch(anya: &Core, watching: &mut Watching, drawn: &Drawn, width: u32, 
     let Some(Painted {
         width,
         height,
+        fps,
         rate,
         ..
     }) = viewers.first().and_then(|viewer| viewer.picture)
@@ -295,7 +298,7 @@ async fn watch(anya: &Core, watching: &mut Watching, drawn: &Drawn, width: u32, 
         return;
     };
     println!(
-        "{width}x{height}, {:.0} pictures in a second, {} ms on the way (99 of 100 in {}), \
+        "{width}x{height} at {fps}, {:.0} pictures in a second, {} ms on the way (99 of 100 in {}), \
          {:.1} Mbit/s allowed",
         delays.len() as f64 / seconds as f64,
         percentile(&delays, 50),
@@ -311,6 +314,8 @@ async fn main() -> Result<(), Failure> {
         Some(megabits) => Some(slow_relay(megabits).await?),
         None => None,
     };
+    let fps = std::env::args().nth(2).map(|arg| arg.parse::<u32>());
+    let fps = fps.transpose()?.unwrap_or(60);
     let network = || match &relay {
         Some((map, _)) => Network::OnlyRelay(map.clone()),
         None => Network::Local,
@@ -320,6 +325,7 @@ async fn main() -> Result<(), Failure> {
     let drawn = Drawn::default();
     let cinema = Cinema {
         size,
+        fps,
         codecs: system(SystemConfig::default())?,
         drawn: drawn.clone(),
     };
@@ -359,7 +365,11 @@ async fn main() -> Result<(), Failure> {
     report("voice alone", &mouth, &ear);
 
     let source = anya.screens().await?.remove(0);
-    anya.show_screen(&source, Plan::default(), false).await?;
+    let plan = Plan {
+        fps,
+        ..Plan::default()
+    };
+    anya.show_screen(&source, plan, false).await?;
     let device = anya.node().device();
     let start = Instant::now();
     let mut watching = loop {

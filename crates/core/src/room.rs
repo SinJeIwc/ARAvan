@@ -39,6 +39,8 @@ pub struct VoiceSettings {
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
+    /// So many pictures of our screen in a second we want to show.
+    pub fps: u32,
 }
 
 impl Default for VoiceSettings {
@@ -51,6 +53,7 @@ impl Default for VoiceSettings {
             hold_to_talk: false,
             microphone: None,
             speakers: None,
+            fps: 60,
         }
     }
 }
@@ -101,11 +104,15 @@ impl Journal {
             hold_to_talk: is_on("hold_to_talk", usual.hold_to_talk)?,
             microphone: self.voice_setting("microphone")?,
             speakers: self.voice_setting("speakers")?,
+            fps: (self.voice_setting("fps")?)
+                .and_then(|fps| fps.parse().ok())
+                .unwrap_or(usual.fps),
         })
     }
 
     pub fn set_voice_settings(&self, settings: &VoiceSettings) -> Result<(), JournalError> {
         let on = |is_on: bool| Some(if is_on { "1" } else { "0" });
+        let fps = settings.fps.to_string();
         for (key, value) in [
             ("echo", on(settings.echo)),
             ("noise", on(settings.noise)),
@@ -114,6 +121,7 @@ impl Journal {
             ("hold_to_talk", on(settings.hold_to_talk)),
             ("microphone", settings.microphone.as_deref()),
             ("speakers", settings.speakers.as_deref()),
+            ("fps", Some(&fps)),
         ] {
             let db = &self.store().db;
             let written = match value {

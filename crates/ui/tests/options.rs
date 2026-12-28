@@ -120,6 +120,7 @@ fn sound_opens_from_the_voice_room(cx: &mut TestAppContext) {
         hold_to_talk: true,
         microphone: None,
         speakers: None,
+        fps: 60,
     };
     let key = TalkKey::Waiting;
     desk.hear(Update::Sound { chosen, key });

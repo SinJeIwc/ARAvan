@@ -402,6 +402,7 @@ fn sound(settings: VoiceSettings) -> Sound {
         hold_to_talk: settings.hold_to_talk,
         microphone: settings.microphone,
         speakers: settings.speakers,
+        fps: settings.fps,
     }
 }
 
@@ -414,6 +415,7 @@ fn settings(sound: Sound) -> VoiceSettings {
         hold_to_talk: sound.hold_to_talk,
         microphone: sound.microphone,
         speakers: sound.speakers,
+        fps: sound.fps,
     }
 }
 

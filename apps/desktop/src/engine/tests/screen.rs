@@ -47,6 +47,7 @@ impl Hall {
             which,
             sharp: false,
             lines: 1440,
+            fps: 120,
             sound: false,
         };
         order(&self.link, command);
@@ -146,6 +147,7 @@ async fn sound_that_the_system_keeps_is_missed() {
         which: Some(0),
         sharp: true,
         lines: 720,
+        fps: 60,
         sound: true,
     };
     order(&hall.link, command);
@@ -171,7 +173,12 @@ async fn viewers_are_told() {
     hall.board.draw(1);
     watching.picture().await.unwrap();
     // Nobody tells the program about this, it has to look.
-    while hall.viewers().await[0].picture.is_none() {}
+    let picture = loop {
+        if let Some(picture) = hall.viewers().await[0].picture {
+            break picture;
+        }
+    };
+    assert_eq!(picture.fps, 120, "as many as the person has chosen");
     drop(watching);
     while !hall.viewers().await.is_empty() {}
 }

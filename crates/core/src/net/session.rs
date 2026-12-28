@@ -420,7 +420,11 @@ impl Session {
                     }
                     let missing = ours.missing_from(&theirs).into_iter().skip(skipped);
                     let missing: Vec<_> = missing.take(MAX_WANT_RANGES).collect();
-                    if !missing.is_empty() {
+                    if missing.is_empty() {
+                        // While we waited, somebody has sent it unasked.
+                        skipped = 0;
+                        self.hub.caught_up(self.device).await?;
+                    } else {
                         turn = got.ok();
                         turn_ends = Instant::now() + patience * 6;
                         asked = Some(ours);

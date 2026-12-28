@@ -32,7 +32,7 @@ fn good_invite(admin: &mut Member, secret: u8) -> Ticket {
 }
 
 /// Everyone in the group has heard about it.
-fn known_invite(members: &mut [Member], secret: u8) -> Ticket {
+pub fn known_invite(members: &mut [Member], secret: u8) -> Ticket {
     let (admin, others) = members.split_at_mut(1);
     let ticket = good_invite(&mut admin[0], secret);
     for other in others {
@@ -112,7 +112,7 @@ async fn member_admits_while_the_admin_is_offline() {
 }
 
 /// Whom the programs of admins have seen come in, in the order of the history.
-async fn confirmed(node: &Node) -> Vec<EventId> {
+pub async fn confirmed(node: &Node) -> Vec<EventId> {
     let read = |journal: &mut Journal| {
         let mut doors = vec![];
         let look = |event: VerifiedEvent, status| match event.body() {

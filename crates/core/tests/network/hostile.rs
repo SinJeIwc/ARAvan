@@ -1,6 +1,6 @@
 //! Peers that lie, hang up, drip or knock where they should not.
 
-use super::joining::{by_certificate, join};
+use super::joining::{by_certificate, confirmed, join, known_invite};
 use super::*;
 
 async fn say(send: &mut iroh::endpoint::SendStream, message: &SyncMsg) {
@@ -269,6 +269,49 @@ async fn dripping_peer_does_not_keep_us_from_catching_up() {
     anya.dial(vasya.addr()).await.unwrap();
     eventually("the old message", || async {
         history(&anya).await.iter().any(|(id, _)| *id == old.id)
+    })
+    .await;
+}
+
+/// While Anya waits for her turn to ask Borya, he sends what she lacks himself.
+/// She has caught up all the same: a newcomer would wait for that forever.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_left_to_ask_means_caught_up() {
+    let mut members = group_of(3);
+    let ticket = known_invite(&mut members, 5);
+    let group = members[0].journal.group();
+    let vasya = members.pop().unwrap().identity;
+    let mut borya = members.pop().unwrap();
+    let anya = members.pop().unwrap().start().await;
+
+    let silent = raw_connection(&anya, &vasya).await;
+    let (mut send, mut recv) = silent.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    say(&mut send, &have(made_up(1))).await;
+    while !matches!(hear(&mut recv).await.unwrap(), SyncMsg::Want(_)) {}
+
+    let guest = UserId([9; 32]);
+    let pass = ticket.pass(guest, borya.identity.device.id());
+    let via = Admission::Invite(pass);
+    let door = Body::MemberAdd { user: guest, via };
+    let door = borya
+        .journal
+        .write(&borya.identity, None, door, now_ms())
+        .unwrap();
+    let connection = raw_connection(&anya, &borya.identity).await;
+    let (mut send, _recv) = connection.open_bi().await.unwrap();
+    say(&mut send, &hello(group, now_ms())).await;
+    say(&mut send, &have(borya.journal.have().clone())).await;
+    say(&mut send, &SyncMsg::Events(vec![door.raw])).await;
+    eventually("the guest", || async {
+        history(&anya).await.iter().any(|(id, _)| *id == door.id)
+    })
+    .await;
+    assert_eq!(confirmed(&anya).await, []);
+
+    silent.close(0u32.into(), b"");
+    eventually("the word of Anya", || async {
+        confirmed(&anya).await == [door.id]
     })
     .await;
 }

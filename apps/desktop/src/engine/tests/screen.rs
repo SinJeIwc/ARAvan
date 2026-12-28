@@ -223,6 +223,11 @@ async fn film_ends_with_the_show() {
     let mut film = hall.film().await;
     hall.borya.stop_screen().await;
     is_over(&mut film).await;
+    // Or the next show would look like the same one, which is no news.
+    sees(&mut hall.link, |voice| {
+        seat_of(voice, &hall.borya).is_some_and(|seat| seat.shows.is_none())
+    })
+    .await;
     // The person has closed it themselves.
     let mut film = hall.film().await;
     order(&hall.link, Command::Watch(None));

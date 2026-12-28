@@ -6,6 +6,7 @@ use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Hour, Logo, Place, Weather};
+use aravan_ui::words;
 use common::{Desk, open_group};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
@@ -505,5 +506,23 @@ fn clicks_do_not_go_through_the_panel(cx: &mut TestAppContext) {
             .simulate_click(place.center(), Modifiers::default());
         assert!(desk.orders().is_empty());
         assert!(desk.see("search-panel").is_none());
+    }
+}
+
+#[gpui_kit::test]
+fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
+    let mut desk = open_panel(cx);
+    assert!(desk.see("hint").is_none());
+    for away in ["escape", "beside"] {
+        desk.click("about-logo");
+        let more = desk.label("hint").expect("nothing has come up");
+        assert_eq!(more, words::look::LOGO_ABOUT);
+        match away {
+            "escape" => desk.press("escape"),
+            _ => desk.click("channel-name"),
+        }
+        desk.settle();
+        assert!(desk.see("hint").is_none(), "{away}");
+        assert!(desk.see("tune-panel").is_some(), "{away}");
     }
 }

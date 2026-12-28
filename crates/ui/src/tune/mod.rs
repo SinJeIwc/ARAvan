@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -27,6 +28,7 @@ use self::me::Me;
 use crate::faces::Faces;
 use crate::files;
 use crate::guise::Layer;
+use crate::hint::hint;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Set, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Logo, Picture, Place, Vista, Weather, still};
@@ -298,12 +300,11 @@ impl Tune {
             paint.paints(colour, Some(sun), Some(any), window, cx),
             title(say::TALK),
             talk.segments(window, cx),
-            title(say::LOGO),
+            title_and(
+                say::LOGO,
+                hint("about-logo", say::LOGO_MORE, say::LOGO_ABOUT, cx),
+            ),
             logo.samples(logos, window, cx),
-            div()
-                .pt(dp(10.))
-                .child(note(say::LOGO_ABOUT, cx))
-                .into_any_element(),
             title(say::THEME),
             note(say::THEME_ABOUT, cx),
             self.share(cx),
@@ -539,6 +540,17 @@ pub fn title(words: &'static str) -> AnyElement {
         .pb(dp(9.))
         .font_weight(FontWeight::SEMIBOLD)
         .child(words)
+        .into_any_element()
+}
+
+/// A title with a sign beside it.
+pub fn title_and(words: &'static str, hint: Popover) -> AnyElement {
+    h_flex()
+        .gap(dp(4.))
+        .items_end()
+        .child(title(words))
+        // The sign is taller than the words.
+        .child(div().pb(dp(8.)).child(hint))
         .into_any_element()
 }
 

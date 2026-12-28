@@ -486,3 +486,23 @@ async fn volume_of_a_friend_is_kept() {
     });
     assert_eq!(volumes.await.get(&friend), Some(&0.25));
 }
+
+/// Whoever has muted themselves is muted everywhere, and the first screen has
+/// no room to listen to.
+#[tokio::test(flavor = "multi_thread")]
+async fn muted_person_is_muted_in_the_next_group_too() {
+    let home = Home::new();
+    let (_program, mut link, borya, _) = two_friends(&home).await;
+    let place = room(&mut link, &borya).await;
+    let (muted, deaf) = (true, false);
+    order(&link, Command::Hush { muted, deaf });
+    order(&link, Command::Enter(place));
+    sees(&mut link, |voice| voice.own().is_some()).await;
+    order(&link, Command::StartOver);
+    order(&link, Command::GoBack);
+    group(&mut link).await;
+    order(&link, Command::Enter(place));
+    let told = sees(&mut link, |voice| voice.own().is_some()).await;
+    assert!(told.muted && told.own().unwrap().muted);
+    eventually("Borya sees it", async || is_there(&borya, true).await).await;
+}

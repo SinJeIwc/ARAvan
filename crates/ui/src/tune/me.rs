@@ -20,6 +20,7 @@ use crate::faces::Faces;
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
 use crate::look::{self, Ground, dp};
 use crate::motion::{Moments, Motion};
+use crate::naming;
 use crate::scene::{Vista, round_corners};
 use crate::words::me as say;
 
@@ -41,6 +42,7 @@ const PAIRS: [[u32; 2]; 8] = [
 pub struct Me {
     faces: Entity<Faces>,
     colours: [Entity<ColorPickerState>; 2],
+    name: Entity<InputState>,
     status: Entity<InputState>,
     /// That of the panel around it.
     scroll: ScrollHandle,
@@ -69,6 +71,22 @@ impl Me {
             watching.push(cx.subscribe(&state, changed));
             state
         });
+        let name = cx.new(|cx| {
+            let field = InputState::new(window, cx).placeholder(say::OWN_NAME);
+            field.validate(naming::fits)
+        });
+        watching.push(
+            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
+                if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
+                    this.rename(cx);
+                }
+                if let InputEvent::Blur = event {
+                    this.follow(window, cx);
+                }
+            }),
+        );
+        // The panel may be closed while the name is being written.
+        watching.push(cx.on_release(|this, cx| this.rename(cx)));
         let status = cx.new(|cx| InputState::new(window, cx).placeholder(say::STATUS_EXAMPLE));
         watching.push(
             cx.subscribe_in(&status, window, |this, _, event, window, cx| {
@@ -84,6 +102,7 @@ impl Me {
         let mut me = Me {
             faces,
             colours,
+            name,
             status,
             scroll,
             glides: Moments::default(),
@@ -102,12 +121,23 @@ impl Me {
                 state.update(cx, |state, cx| state.set_value(paint(colour), window, cx));
             }
         }
-        let status = &self.status;
-        // Whoever is writing knows better.
-        let writes = status.focus_handle(cx).is_focused(window);
-        if !writes && status.read(cx).value() != look.status {
-            status.update(cx, |field, cx| field.set_value(look.status, window, cx));
+        let name = self.faces.read(cx).me().map(|(_, name)| name);
+        let fields = [(&self.name, name.unwrap_or_default())];
+        for (field, known) in fields
+            .into_iter()
+            .chain([(&self.status, look.status.into())])
+        {
+            // Whoever is writing knows better.
+            let writes = field.focus_handle(cx).is_focused(window);
+            if !writes && field.read(cx).value() != known {
+                field.update(cx, |field, cx| field.set_value(known, window, cx));
+            }
         }
+    }
+
+    fn rename(&self, cx: &mut App) {
+        let name = self.name.read(cx).value();
+        self.faces.update(cx, |faces, cx| faces.rename(&name, cx));
     }
 
     fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -321,11 +351,12 @@ impl Render for Me {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glide(window, cx);
         let look = self.faces.read(cx).worn();
-        let status = Input::new(&self.status)
-            .id("status-field")
-            .aria_label(say::STATUS)
-            .large()
-            .h(dp(42.));
+        let field = |state, id: &'static str, label: &'static str| {
+            let field = Input::new(state).id(id).aria_label(label);
+            field.large().h(dp(42.))
+        };
+        let own_name = field(&self.name, "own-name", say::OWN_NAME);
+        let status = field(&self.status, "status-field", say::STATUS);
         let about = match lively(cx) {
             true => say::ENTRANCE_ABOUT,
             false => say::ENTRANCE_CALM,
@@ -337,6 +368,8 @@ impl Render for Me {
             title(say::FRAME),
             self.frames(&look, window, cx),
             title(say::NAME),
+            own_name.into_any_element(),
+            div().h(dp(10.)).into_any_element(),
         ];
         settings.extend(self.name(&look, window, cx));
         settings.extend([

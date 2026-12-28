@@ -23,6 +23,9 @@ directories = "6"
 gpui-kit = "=1.1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tracing = "0.1"
+# What the program has been doing, for whoever repairs it.
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # Without the default features the tray on Linux does not need GTK.
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 

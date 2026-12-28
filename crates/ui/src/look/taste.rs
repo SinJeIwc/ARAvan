@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::motion::Motion;
-use crate::scene::{Hour, Place, Weather};
+use crate::scene::{Hour, Logo, Place, Weather};
 
 /// Below that, text cannot be read over a bright sky. In percent.
 pub const GLASS: RangeInclusive<u8> = 70..=100;
@@ -42,6 +42,7 @@ pub struct Taste {
     pub text: u8,
     pub talk: Talk,
     pub motion: Motion,
+    pub logo: Logo,
 }
 
 /// What the messages lie on.
@@ -78,6 +79,7 @@ impl Default for Taste {
             text: 15,
             talk: Talk::default(),
             motion: Motion::default(),
+            logo: Logo::default(),
         }
     }
 }
@@ -174,6 +176,11 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Taste)) {
     }
 }
 
+/// The same as [`on_change`], for the program itself.
+pub fn watch(cx: &mut App, act: impl FnMut(&mut App) + 'static) -> gpui_kit::Subscription {
+    cx.observe_global::<Chosen>(act)
+}
+
 /// Calls back whenever something is chosen.
 pub fn on_change<T: 'static>(
     cx: &mut gpui_kit::Context<T>,
@@ -223,6 +230,7 @@ mod tests {
             text: 17,
             talk: Talk::Bubbles,
             motion: Motion::Calm,
+            logo: Logo::Loaf,
         }
     }
 
@@ -266,6 +274,14 @@ mod tests {
             let taste = Taste::from_json(&file);
             assert_eq!((taste.accent, taste.text), (None, 13), "{colour}");
         }
+    }
+
+    #[test]
+    fn old_look_wears_the_first_logo() {
+        let old = Taste::from_json(r#"{"sheet": "light", "radius": 3}"#);
+        assert_eq!((old.logo, old.radius), (Logo::Face, 3));
+        let odd = Taste::from_json(r#"{"logo": "dragon", "radius": 3}"#);
+        assert_eq!((odd.logo, odd.radius), (Logo::Face, 3));
     }
 
     #[test]

@@ -7,6 +7,7 @@
 //! with `--long` the first channel has a long history. With `--come 7` the
 //! friend with that number enters the first room three seconds later.
 
+mod household;
 mod voice;
 
 use std::collections::HashMap;
@@ -16,10 +17,11 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
 use aravan_ui::link::{
-    Channel, Command, Delivery, Enclosure, File, Group, Link, Message, Part, Person, Reaction,
-    Reply, Shape, Unread, Update,
+    Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite, Link,
+    Message, Part, Path, Person, Reaction, Reply, Shape, Standing, Unread, Update,
 };
-use aravan_ui::scene::Picture;
+use aravan_ui::look::{Sheet, Taste};
+use aravan_ui::scene::{Hour, Picture, Place, Weather};
 use aravan_ui::{AppWindow, look, window_options};
 use gpui_kit::{AppContext as _, TaskExt as _, WindowOptions};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
@@ -357,6 +359,8 @@ fn talk(n: usize) -> Vec<Message> {
 }
 
 fn group() -> Group {
+    // Nobody but the first one may decide about her.
+    let am_admin = !std::env::args().any(|arg| arg == "--member");
     Group {
         name: "Наши".into(),
         me: user(ME),
@@ -373,13 +377,16 @@ fn group() -> Group {
             .map(|(n, (name, online))| Person {
                 id: user(n),
                 name: name.into(),
-                admin: n == ME,
+                admin: n == 1 || n == ME && am_admin,
+                is_under_us: am_admin && n != 1 && n != ME,
                 suspended: false,
                 online,
                 avatar: None,
                 look: LOOKS[usize::from(n) - 1].map(dressed),
             })
             .collect(),
+        gone: household::gone(),
+        standing: household::standing(),
     }
 }
 
@@ -411,6 +418,32 @@ struct History {
     /// Files on their way: how much has come and how much there is.
     coming: HashMap<BlobHash, (u64, u64)>,
     unread: HashMap<ChannelId, Unread>,
+    invites: Vec<Invite>,
+    decisions: Vec<Decision>,
+}
+
+fn own_sets() -> Vec<look::Set> {
+    let rainy = Taste {
+        place: Some(Place::Forest),
+        hour: Some(Hour::Morning),
+        weather: Some(Weather::Rain),
+        accent: Some(0x5fd38d),
+        glass: 88,
+        ..Taste::default()
+    };
+    let bright = Taste {
+        place: Some(Place::Steppe),
+        hour: Some(Hour::Day),
+        sheet: Sheet::Light,
+        accent: Some(0xa97bff),
+        radius: 0,
+        ..Taste::default()
+    };
+    let set = |name: &str, taste| look::Set {
+        name: name.into(),
+        taste,
+    };
+    vec![set("Лес под дождём", rainy), set("Степь", bright)]
 }
 
 impl History {
@@ -421,6 +454,8 @@ impl History {
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
             coming: HashMap::new(),
+            invites: household::invites(),
+            decisions: household::decisions(),
             unread: HashMap::from([(
                 channel(1),
                 Unread {
@@ -445,6 +480,7 @@ impl History {
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
         history.tell(Update::Unread(history.unread.clone()));
+        history.tell(Update::Sets(own_sets()));
         history
     }
 
@@ -625,7 +661,7 @@ impl History {
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
-            _ => {}
+            other => self.manage(other),
         }
     }
 
@@ -720,7 +756,10 @@ fn main() {
     let (commands, mut orders) = unbounded_channel();
     let (updates, news) = unbounded_channel();
     if std::env::args().any(|arg| arg == "--first") {
-        let _ = updates.send(Update::Outside { trouble: None });
+        let _ = updates.send(Update::Outside {
+            trouble: None,
+            has_group: false,
+        });
     } else {
         if std::env::args().any(|arg| arg == "--words") {
             let _ = updates.send(Update::Words(WORDS.into()));

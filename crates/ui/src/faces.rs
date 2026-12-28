@@ -22,6 +22,7 @@ const MADE_UP_MIND: Duration = Duration::from_secs(2);
 pub enum Event {
     /// To be told to the friends.
     Look(Look),
+    Name(String),
 }
 
 #[derive(Default)]
@@ -58,6 +59,15 @@ impl Faces {
         };
         let known = self.looks.get(me).cloned();
         known.unwrap_or_else(|| Guise::new(*me, None).look())
+    }
+
+    /// It is not tried on: every name stays in the history for ever.
+    pub fn rename(&self, name: &str, cx: &mut Context<Self>) {
+        let name = name.trim();
+        let known = self.me.as_ref().map(|(_, name)| name.as_ref());
+        if !name.is_empty() && known.is_some_and(|known| known != name) {
+            cx.emit(Event::Name(name.into()));
+        }
     }
 
     pub fn try_on(&mut self, change: impl FnOnce(&mut Look), cx: &mut Context<Self>) {

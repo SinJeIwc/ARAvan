@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
 use aravan_ui::link::{
-    Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Unread, Update, Voice,
+    Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Standing, Unread, Update,
+    Voice,
 };
 use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
@@ -269,6 +270,7 @@ pub fn person(n: u8, name: &str) -> Person {
         online: true,
         avatar: None,
         look: None,
+        is_under_us: false,
     }
 }
 
@@ -284,6 +286,8 @@ pub fn group() -> Group {
         channels: vec![channel(1, "общий"), channel(2, "игры")],
         rooms: vec![],
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
+        standing: Standing::Member,
+        gone: vec![],
     }
 }
 

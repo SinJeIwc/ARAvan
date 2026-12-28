@@ -231,6 +231,7 @@ impl Session {
         if !self.hub.may_stay(self.device, self.guest).await? {
             return Err(SessionEnd::NotWelcome);
         }
+        tracing::debug!(device = ?self.device, "session has begun");
         if let Some(agreed) = self.agreed.take() {
             let _ = agreed.send(Ok(()));
         }

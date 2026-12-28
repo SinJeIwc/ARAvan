@@ -33,6 +33,8 @@ const EARLY: usize = 8;
 struct Can {
     id: EventId,
     text: String,
+    /// And put a reaction.
+    reply: bool,
     edit: bool,
     delete: bool,
 }
@@ -116,7 +118,14 @@ impl GroupScreen {
     }
 
     fn feed(&self, cx: &mut Context<Self>) -> AnyElement {
-        if self.feed.loaded && self.feed.messages().is_empty() {
+        let empty = match self.current() {
+            None => Some((say::NO_CHANNELS, say::NO_CHANNELS_ABOUT)),
+            Some(_) if self.feed.loaded && self.feed.messages().is_empty() => {
+                Some((say::EMPTY, say::EMPTY_ABOUT))
+            }
+            Some(_) => None,
+        };
+        if let Some((title, about)) = empty {
             return v_flex()
                 .id("empty")
                 .test_support()
@@ -128,13 +137,9 @@ impl GroupScreen {
                     div()
                         .text_size(dp(18.))
                         .font_weight(FontWeight(650.))
-                        .child(say::EMPTY),
+                        .child(title),
                 )
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(say::EMPTY_ABOUT),
-                )
+                .child(div().text_color(cx.theme().muted_foreground).child(about))
                 .into_any_element();
         }
         let screen = cx.weak_entity();
@@ -566,11 +571,14 @@ impl GroupScreen {
 
     fn can(&self, message: &Message) -> Option<Can> {
         let mine = message.author == self.group.me;
-        message.text.clone().map(|text| Can {
+        let text = message.text.clone()?;
+        let writes = self.may_write();
+        (writes || !text.is_empty()).then(|| Can {
             id: message.id,
             text,
-            edit: mine,
-            delete: mine || self.am_admin(),
+            reply: writes,
+            edit: writes && mine,
+            delete: writes && (mine || self.am_admin()),
         })
     }
 
@@ -604,17 +612,17 @@ impl GroupScreen {
                     .group_hover(group, |actions| actions.visible())
             })
             .child(self.faces.read(cx).finery().cover(Layer::Group))
-            .child(self.smile(choosing, cx))
-            .child(
-                Button::new(id("reply", &message.0))
+            .when(can.reply, |actions| {
+                let reply = Button::new(id("reply", &message.0))
                     .active(gives_way)
                     .ghost()
                     .icon(IconName::Reply)
                     .tooltip(say::REPLY)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.reply(message, window, cx);
-                    })),
-            )
+                    }));
+                actions.child(self.smile(choosing, cx)).child(reply)
+            })
             .child(
                 Button::new(id("more", &message.0))
                     .active(gives_way)
@@ -655,7 +663,8 @@ fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> Popu
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         });
-    menu.item(item(say::REPLY, IconName::Reply, GroupScreen::reply))
+    let reply = item(say::REPLY, IconName::Reply, GroupScreen::reply);
+    menu.when(can.reply, |menu| menu.item(reply))
         .when(!can.text.is_empty(), |menu| menu.item(copy))
         .when(can.edit, |menu| {
             menu.item(item(say::EDIT, IconName::Pencil, GroupScreen::edit))

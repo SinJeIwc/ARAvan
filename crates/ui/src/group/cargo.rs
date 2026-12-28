@@ -423,7 +423,7 @@ mod tests {
 
     use super::*;
     use crate::faces::Faces;
-    use crate::link::{Channel, Group, Message, Part, Update};
+    use crate::link::{Channel, Group, Message, Part, Standing, Update};
     use crate::motion::Motion;
     use crate::room;
     use crate::scene::{Hour, Landscape, Place};
@@ -466,6 +466,8 @@ mod tests {
                 channels: vec![channel],
                 rooms: vec![],
                 people: vec![],
+                gone: vec![],
+                standing: Standing::Member,
             };
             let faces = cx.new(|_| Faces::default());
             let sound = cx.new(|cx| room::SoundPanel::new(commands.clone(), cx));

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::apply_system_reduce_motion;
-use gpui_kit::component::{ActiveTheme as _, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, Entity, Focusable as _, Rems, SharedString, StyleRefinement,
@@ -97,8 +97,11 @@ impl AppWindow {
             landscape.pace(taste.motion, cx);
         });
         let faces = cx.new(|_| Faces::default());
-        cx.subscribe(&faces, |this, _, faces::Event::Look(look), _| {
-            let _ = this.commands.send(Command::Wear(look.clone()));
+        cx.subscribe(&faces, |this, _, event, _| {
+            let _ = this.commands.send(match event {
+                faces::Event::Look(look) => Command::Wear(look.clone()),
+                faces::Event::Name(name) => Command::SetName(name.clone()),
+            });
         })
         .detach();
         let room = {
@@ -163,17 +166,23 @@ impl AppWindow {
 
     fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
-            Update::Outside { trouble } => {
-                self.stop_watching(window, cx);
+            Update::Outside { trouble, has_group } => {
+                self.leave_the_group(window, cx);
                 let welcome = self.welcome(window, cx);
-                welcome.update(cx, |welcome, cx| welcome.stop(trouble, cx));
+                welcome.update(cx, |welcome, cx| welcome.stop(trouble, has_group, cx));
             }
             Update::Busy => {
+                self.leave_the_group(window, cx);
                 let welcome = self.welcome(window, cx);
                 welcome.update(cx, |welcome, cx| welcome.wait(cx));
             }
-            Update::Broken(why) => self.screen = Screen::Broken(why.into()),
+            Update::Broken(why) => {
+                self.landscape
+                    .update(cx, |landscape, cx| landscape.empty(cx));
+                self.screen = Screen::Broken(why.into());
+            }
             Update::Picture(file) => self.hang(file, window, cx),
+            Update::Sets(sets) => look::keep_sets(sets, cx),
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             Update::Film(film) => self.watch(film, window, cx),
@@ -220,7 +229,8 @@ impl AppWindow {
 
     /// Where the voice room is, next to the messages.
     fn side(&self, window: &Window, cx: &App) -> Side {
-        match self.room.read(cx).shown() {
+        let has_group = matches!(self.screen, Screen::Group(_)) && self.paper.is_none();
+        match self.room.read(cx).shown().filter(|_| has_group) {
             None => Side::None,
             Some(_) if room::is_beside(window) => Side::Right,
             Some(_) => Side::Top,
@@ -371,6 +381,16 @@ impl AppWindow {
         }));
     }
 
+    fn leave_the_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_watching(window, cx);
+        self.landscape
+            .update(cx, |landscape, cx| landscape.empty(cx));
+        // Somebody may have been typing the 24 words into one of them.
+        if let Screen::Group(_) = self.screen {
+            window.close_all_dialogs(cx);
+        }
+    }
+
     fn welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Welcome> {
         if let Screen::Welcome(welcome) = &self.screen {
             return welcome.clone();
@@ -515,12 +535,13 @@ impl Render for AppWindow {
 #[cfg(test)]
 mod tests {
     use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+    use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
     use tokio::sync::watch;
 
     use super::*;
-    use crate::link::{Channel, Message, Part, Person, Room, Seat, Shows, Voice};
+    use crate::link::{Channel, Message, Part, Person, Room, Seat, Shows, Standing, Voice};
     use crate::motion::Motion;
     use crate::scene::Weather;
 
@@ -585,6 +606,7 @@ mod tests {
             id: UserId([n; 32]),
             name: format!("{n}"),
             admin: false,
+            is_under_us: false,
             suspended: false,
             online,
             avatar: None,
@@ -599,6 +621,8 @@ mod tests {
             channels: (1..=channels).map(channel).collect(),
             rooms: vec![],
             people,
+            gone: vec![],
+            standing: Standing::Member,
         }
     }
 
@@ -856,6 +880,57 @@ mod tests {
         assert!(painted <= 2, "{painted}: nothing moves");
         assert_eq!(names(cx), [""; 0]);
         assert_eq!(frames(cx, Layer::Group), [Frame::Fire, Frame::Petals]);
+    }
+
+    /// Nothing of the group is left there: no camels, no shade under the list of
+    /// channels, no frames of those who are in a room.
+    #[gpui_kit::test]
+    fn first_screen_is_empty_after_a_group(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let mut root = None;
+        let window = cx.open_window(size(px(1200.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| AppWindow::new(link, window, cx));
+            root = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let root = root.unwrap();
+        let fire = ChannelId(EventId([9; 32]));
+        let mut group = group(1, vec![person(1, true), person(2, true)]);
+        group.rooms = vec![Room {
+            id: fire,
+            name: "Костёр".into(),
+        }];
+        let left = |cx: &mut TestAppContext| {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+            let has_room = window.update(cx, |_, window, cx| {
+                root.read(cx).side(window, cx) != Side::None
+            });
+            root.read_with(cx, |root, cx| {
+                let landscape = root.landscape.read(cx);
+                let camels = landscape.caravan().camels.len();
+                (has_room.unwrap(), landscape.has_road(), camels)
+            })
+        };
+        updates.send(Update::Group(group.clone())).unwrap();
+        cx.run_until_parked();
+        root.update(cx, |root, cx| {
+            root.room.update(cx, |room, cx| room.open(fire, cx));
+        });
+        assert_eq!(left(cx), (true, true, 2));
+        let outside = Update::Outside {
+            trouble: None,
+            has_group: true,
+        };
+        updates.send(outside).unwrap();
+        assert_eq!(left(cx), (false, false, 0));
+        updates.send(Update::Group(group)).unwrap();
+        assert_eq!(left(cx), (true, true, 2));
     }
 
     /// The frames are painted over the window, so whatever lies on the faces

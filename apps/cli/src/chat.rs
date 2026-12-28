@@ -45,6 +45,7 @@ const HELP: &str = "\
            а если украли у друга, админ наберёт /stolen Боря
   /people  кто в группе
   /peers   кто сейчас на связи и как
+  /network как этот компьютер видно из интернета
   /quit    выйти";
 
 const ENTER_WORDS: &str = "Введи свои 24 слова в одну строку. Если передумал, просто нажми Enter.";
@@ -254,6 +255,17 @@ impl Chat<'_> {
                     println!("  {name}: {way}{}", rtt.unwrap_or_default());
                 }
                 self.show_quality().await?;
+            }
+            "/network" => {
+                println!("Смотрю, это займёт несколько секунд…");
+                let network = aravan_words::network(&self.core.surroundings().await);
+                println!("{}. {}", network.verdict, network.about);
+                if network.fits_a_node {
+                    println!("Этот компьютер подойдёт и для узла группы.");
+                }
+                for (what, value) in network.details {
+                    println!("  {what}: {value}");
+                }
             }
             command if command.starts_with("/cancel ") => {
                 let which = command.trim_start_matches("/cancel ").trim();

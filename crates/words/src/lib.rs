@@ -2,6 +2,8 @@
 //! same, so there is nothing here about commands or buttons.
 #![forbid(unsafe_code)]
 
+mod network;
+
 use std::io::ErrorKind;
 
 use aravan_core::files::Danger;
@@ -17,6 +19,8 @@ use aravan_protocol::{
     Body, BodyError, Closings, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
 };
 
+pub use network::{Network, network};
+
 pub fn explain(error: &CoreError) -> String {
     match error {
         CoreError::AlreadyRunning => "ARAvan здесь уже запущен.".into(),
@@ -31,6 +35,7 @@ pub fn explain(error: &CoreError) -> String {
         }
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
+        CoreError::NoName => "Имя не может быть пустым.".into(),
         CoreError::TooManyFiles => {
             format!("В одном сообщении может быть не больше {MAX_ATTACHMENTS} файлов.")
         }
@@ -200,6 +205,9 @@ fn node(error: &NodeError) -> String {
         NodeError::Journal(JournalError::LastAdmin) => {
             "Ты последний админ. Сначала назначь ещё одного.".into()
         }
+        NodeError::Journal(JournalError::Body(BodyError::Limit("name"))) => {
+            "Слишком длинное название. Сократи его.".into()
+        }
         NodeError::Journal(JournalError::Body(BodyError::Limit(_)) | JournalError::TooLarge) => {
             "Слишком длинно. Раздели на несколько сообщений.".into()
         }
@@ -238,7 +246,9 @@ pub fn clock(ahead_ms: i64) -> String {
 pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
     Some(match event {
         CoreEvent::NotWelcome(_) => {
-            "Похоже, тебя больше нет в группе: друзья не принимают соединение.".into()
+            "Друзья, которые сейчас в сети, не узнают этот компьютер. Либо они ещё не слышали о \
+             тебе, либо тебя убрали из группы."
+                .into()
         }
         CoreEvent::Incompatible { version, .. } if version.major < PROTOCOL_VERSION.major => {
             format!("{name}: старая версия ARAvan, там нужно обновиться.")
@@ -313,7 +323,7 @@ mod tests {
     use aravan_core::net::{JoinError, NodeError};
     use aravan_core::store::StoreError;
     use aravan_core::view::Decision;
-    use aravan_protocol::{Body, DeviceId, EventId, JoinRefusal, Reject, UserId};
+    use aravan_protocol::{Body, BodyError, DeviceId, EventId, JoinRefusal, Reject, UserId};
 
     use super::{clock, decision, explain, size};
 
@@ -343,6 +353,16 @@ mod tests {
         let invites = vec![(id, None)];
         let cancelled = say(Body::InviteClose { invites }, &[]);
         assert_eq!(cancelled, "отмена приглашения");
+    }
+
+    #[test]
+    fn long_name_is_not_a_long_message() {
+        let too_long = |what| {
+            let error = JournalError::Body(BodyError::Limit(what));
+            explain(&CoreError::Node(NodeError::Journal(error)))
+        };
+        assert_eq!(too_long("name"), "Слишком длинное название. Сократи его.");
+        assert!(too_long("text").contains("на несколько сообщений"));
     }
 
     #[test]

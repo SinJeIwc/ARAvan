@@ -4,6 +4,8 @@
 mod booth;
 mod cinema;
 mod files;
+mod household;
+mod links;
 mod pages;
 mod porter;
 
@@ -15,7 +17,7 @@ use std::thread::JoinHandle;
 use aravan_core::unread::names;
 use aravan_core::view::{self, Message as Said};
 use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, ChannelKind, EventId, Role, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, UserId};
 use aravan_ui::link::{
     Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Room,
     Unread, Update,
@@ -33,6 +35,7 @@ use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
 use crate::autostart::Autostart;
+use crate::diary::{self, Diary};
 use crate::fingers::Fingers;
 use crate::taste::Keeper;
 
@@ -90,6 +93,7 @@ impl Engine {
         autostart: Autostart,
         fingers: Arc<dyn Fingers>,
         downloads: PathBuf,
+        diary: Diary,
         reports: Reports,
     ) -> std::io::Result<Engine> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -101,16 +105,22 @@ impl Engine {
             taste: Keeper::new(&config.data_dir),
             booth: Booth::new(&config.data_dir, fingers),
             cinema: Cinema::default(),
-            porter: Porter::new(&config.data_dir, downloads, reports.errands),
+            porter: Porter::new(&config.data_dir, downloads, diary, reports.errands),
+            checks: JoinSet::new(),
+            owed: match diary::has_crashed(&config.data_dir) {
+                true => vec![words::household::HAS_CRASHED.into()],
+                false => vec![],
+            },
             config,
             autostart,
             notices: reports.notices,
             air: reports.air,
-            owed: vec![],
             window: None,
             state: State::Outside(None),
             events: None,
             entering: JoinSet::new(),
+            has_group: false,
+            refused_by: HashSet::new(),
             seen: None,
             show: None,
             words_wait: false,
@@ -176,12 +186,18 @@ struct Worker {
     notices: UnboundedSender<Notice>,
     air: watch::Sender<Air>,
     porter: Porter,
+    /// Of the network.
+    checks: JoinSet<()>,
     /// Troubles that happened without a window.
     owed: Vec<String>,
     window: Option<Window>,
     state: State,
     events: Option<broadcast::Receiver<CoreEvent>>,
     entering: JoinSet<Result<Core, CoreError>>,
+    /// The person has gone to the first screen, and their group is still here.
+    has_group: bool,
+    /// Friends who do not talk to this computer.
+    refused_by: HashSet<DeviceId>,
     /// The channel that is before the eyes of the person.
     seen: Option<ChannelId>,
     /// The channel to open as soon as there is a window.
@@ -258,6 +274,7 @@ impl Worker {
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
                     self.window = Some(window);
+                    self.tell(Update::Sets(self.taste.sets()));
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
                     }
@@ -287,7 +304,10 @@ impl Worker {
                 Next::Entered(result) => {
                     match *result {
                         Ok(core) => self.enter(core).await,
-                        Err(e) => self.state = State::Outside(Some(explain(&e))),
+                        Err(e) => {
+                            self.state = State::Outside(Some(explain(&e)));
+                            self.look_for_a_group().await;
+                        }
                     }
                     self.tell_everything().await;
                 }
@@ -319,12 +339,16 @@ impl Worker {
         self.unread = unread(&core).await.unwrap_or_default();
         // The history is ours, so there is no other program that needs it.
         self.porter.clean();
+        self.has_group = false;
+        self.refused_by.clear();
+        self.booth.hush(&core);
         self.state = State::Inside(Arc::new(core));
     }
 
     async fn leave(&mut self) {
         self.events = None;
         self.porter.finish().await;
+        self.checks.shutdown().await;
         self.booth.finish().await;
         self.cinema.finish().await;
         self.air.send_replace(Air::default());
@@ -368,6 +392,7 @@ impl Worker {
             }
             State::Outside(trouble) => self.tell(Update::Outside {
                 trouble: trouble.clone(),
+                has_group: self.has_group,
             }),
             State::Entering => self.tell(Update::Busy),
             State::Broken(why) => self.tell(Update::Broken(why.clone())),
@@ -438,6 +463,7 @@ impl Worker {
         let online: Vec<UserId> = core.peers().await?.iter().map(|peer| peer.user).collect();
         let mut people = vec![];
         self.people = core.people().await?;
+        let juniors = core.juniors().await?;
         for person in self.people.clone() {
             let avatar = match person.avatar {
                 Some(hash) => self.avatar(core, hash).await?,
@@ -447,6 +473,7 @@ impl Worker {
                 id: person.user,
                 name: person.name,
                 admin: person.role == Role::Admin,
+                is_under_us: juniors.contains(&person.user),
                 suspended: person.suspended,
                 online: person.user == core.user() || online.contains(&person.user),
                 avatar,
@@ -471,6 +498,8 @@ impl Worker {
             channels,
             rooms,
             people,
+            gone: household::gone(core).await?,
+            standing: self.standing(core).await?,
         })
     }
 
@@ -496,6 +525,12 @@ impl Worker {
                 return self.tell_autostart();
             }
             Command::Taste(taste) => return self.taste.put(taste),
+            Command::Sets(sets) => {
+                if self.taste.write_sets(&sets).is_err() {
+                    self.tell(Update::Trouble(words::look::NOT_KEPT.into()));
+                }
+                return;
+            }
             Command::Picture(picture) => {
                 if self.taste.hang(&picture).is_err() {
                     self.tell(Update::Trouble(words::look::PICTURE_NOT_KEPT.into()));
@@ -533,7 +568,7 @@ impl Worker {
                 return Err(CoreError::AlreadyInGroup);
             }
             // Work outside of a group too, so they have been done already.
-            Command::Autostart(_) | Command::Taste(_) | Command::Picture(_) => {}
+            Command::Autostart(_) | Command::Taste(_) | Command::Sets(_) | Command::Picture(_) => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {
@@ -606,11 +641,20 @@ impl Worker {
                 core.add_channel(&name, ChannelKind::Voice).await?;
                 self.tell_group().await;
             }
+            Command::RenameChannel { channel, name } => core.rename_channel(channel, &name).await?,
+            Command::DeleteChannel(channel) => core.delete_channel(channel).await?,
+            Command::SetName(name) => core.set_name(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
             Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
             Command::Sound(sound) => self.change_sound(core, sound),
             Command::AskDevices => self.look_for_devices(core),
+            Command::AskPaths => self.tell_paths(&core).await?,
+            Command::CheckNetwork => self.check_network(core),
+            Command::SaveDiary => {
+                let data = self.config.data_dir.clone();
+                self.porter.save_diary(core, data, self.asker());
+            }
             Command::ChooseKey(wants) => self.choose_the_key(&core, wants).await?,
             Command::Talk(is_held) => self.hold_the_button(&core, is_held),
             Command::Volume { friend, volume } => core.set_volume(friend, volume).await?,
@@ -633,6 +677,28 @@ impl Worker {
             Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Wear(look) => core.set_look(look).await?,
+            Command::SetAdmin { user, admin } => {
+                let role = if admin { Role::Admin } else { Role::Member };
+                core.set_role(user, role).await?;
+            }
+            Command::Suspend { user, suspended } => core.suspend(user, suspended).await?,
+            Command::Remove(user) => core.remove(user).await?,
+            Command::AskInvites => self.tell_invites(&core).await?,
+            Command::CancelInvite(invite) => {
+                core.cancel_invite(invite).await?;
+                self.tell_invites(&core).await?;
+            }
+            Command::AskDecisions(by) => self.tell_decisions(&core, by).await?,
+            Command::Disown { by, decision } => {
+                household::disown(&core, by, decision, None).await?;
+            }
+            Command::Swear { deed, words } => self.swear(&core, deed, &words).await,
+            Command::StartOver => {
+                drop(core);
+                self.start_over().await;
+            }
+            // Nobody has left.
+            Command::GoBack => {}
             Command::Ask(question) => {
                 let answer = match question {
                     Question::Invite => core.invite().await?,
@@ -656,14 +722,28 @@ impl Worker {
             return;
         }
         let config = copy(&self.config);
+        // The person has decided to go on without the group that is here.
+        let instead = self.has_group;
         match command {
             Command::Create { group, name } => {
-                let create = async move { Core::create(config, &group, &name).await };
-                self.entering.spawn(create);
+                self.entering.spawn(async move {
+                    match instead {
+                        true => Core::create_instead(config, &group, &name).await,
+                        false => Core::create(config, &group, &name).await,
+                    }
+                });
             }
             Command::Join { link, name } => {
-                let join = async move { Core::join(config, &link, &name).await };
-                self.entering.spawn(join);
+                self.entering.spawn(async move {
+                    match instead {
+                        true => Core::join_instead(config, &link, &name).await,
+                        false => Core::join(config, &link, &name).await,
+                    }
+                });
+            }
+            Command::GoBack => {
+                let open = async move { Core::open(config).await?.ok_or(CoreError::Unknown) };
+                self.entering.spawn(open);
             }
             Command::Recover { phrase, link } => {
                 let recover = async move { Core::recover(config, &phrase, &link).await };
@@ -692,7 +772,15 @@ impl Worker {
                 Ok(CoreEvent::Message(id)) => remember(&mut said, id, true),
                 Ok(CoreEvent::MessageChanged(id)) => remember(&mut said, id, false),
                 Ok(CoreEvent::GroupChanged) => everything = true,
-                Ok(CoreEvent::PeerConnected(_) | CoreEvent::PeerDisconnected(_)) => people = true,
+                Ok(CoreEvent::PeerConnected(friend)) => {
+                    self.refused_by.remove(&friend);
+                    people = true;
+                }
+                Ok(CoreEvent::PeerDisconnected(_)) => people = true,
+                Ok(CoreEvent::NotWelcome(friend)) => {
+                    self.refused_by.insert(friend);
+                    people = true;
+                }
                 Ok(CoreEvent::Presence) => presence = true,
                 Ok(CoreEvent::Viewers) => viewers = true,
                 Ok(CoreEvent::File(file)) => {

@@ -1,7 +1,9 @@
 //! The group: channels and friends on the left, messages on the right.
 
+mod barred;
 mod calling;
 mod cargo;
+mod channels;
 mod composer;
 mod dialogs;
 mod enclose;
@@ -47,7 +49,8 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Channel, Command, Group, Person, Unread, Update, Voice};
+use crate::household::{self, Household};
+use crate::link::{Channel, Command, Group, Person, Question, Unread, Update, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::room::{self, SoundPanel};
@@ -68,6 +71,7 @@ pub enum Panel {
     Tune,
     Sound,
     Search,
+    Household,
 }
 
 pub enum Event {
@@ -129,6 +133,7 @@ pub struct GroupScreen {
     sound: Entity<SoundPanel>,
     /// Remembers what was found last.
     search: Option<Entity<Search>>,
+    household: Entity<Household>,
     panel: Option<Panel>,
     /// The picture that friends will see next to the name.
     preparing: Option<Task<()>>,
@@ -157,6 +162,10 @@ impl GroupScreen {
                 .with_uniform_item_height(px(44.))
         });
         let composer = Composer::new(window, cx);
+        let household = {
+            let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
+            cx.new(|cx| Household::new(group, commands, faces, cx))
+        };
         let watching = vec![
             cx.observe_window_activation(window, |this, window, cx| this.look(window, cx)),
             cx.observe_in(&rows, window, |this, _, window, cx| {
@@ -173,6 +182,14 @@ impl GroupScreen {
             cx.subscribe_in(&sound, window, |this, _, event, window, cx| match event {
                 room::SoundEvent::Close => this.close_panel(window, cx),
             }),
+            cx.subscribe_in(
+                &household,
+                window,
+                |this, _, event, window, cx| match event {
+                    household::Event::Close => this.close_panel(window, cx),
+                    household::Event::Invite => this.show_secret(Question::Invite, window, cx),
+                },
+            ),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {
                     cx.notify();
@@ -206,6 +223,7 @@ impl GroupScreen {
             tune: None,
             sound,
             search: None,
+            household,
             panel: None,
             preparing: None,
             autostart: None,
@@ -240,6 +258,11 @@ impl GroupScreen {
     }
 
     fn write(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_write() {
+            // The field is not there, and the shortcuts have to work.
+            window.focus(&self.focus, cx);
+            return;
+        }
         let field = self.composer.field();
         field.update(cx, |field, cx| field.focus(window, cx));
     }
@@ -296,6 +319,11 @@ impl GroupScreen {
                 self.sound.read(cx).begin();
                 window.focus(&self.sound.focus_handle(cx), cx);
             }
+            Panel::Household => {
+                self.household
+                    .update(cx, |household, cx| household.begin(cx));
+                window.focus(&self.household.focus_handle(cx), cx);
+            }
             Panel::Tune => {
                 let tune = match self.tune.clone() {
                     Some(tune) => tune,
@@ -325,6 +353,7 @@ impl GroupScreen {
         cx.subscribe_in(&tune, window, |this, _, event, window, cx| match event {
             tune::Event::Close => this.close_panel(window, cx),
             tune::Event::Picture(picture) => this.send(Command::Picture(picture.clone())),
+            tune::Event::Sets(sets) => this.send(Command::Sets(sets.clone())),
         })
         .detach();
         self.tune = Some(tune.clone());
@@ -338,9 +367,20 @@ impl GroupScreen {
         }
     }
 
-    fn leave_panel(&mut self, cx: &App) {
-        if self.panel.take() == Some(Panel::Sound) {
-            self.sound.read(cx).stop_asking();
+    /// Who this friend is and what may be done about them.
+    fn show_friend(&mut self, friend: UserId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel != Some(Panel::Household) {
+            self.open_panel(Panel::Household, window, cx);
+        }
+        self.household
+            .update(cx, |household, cx| household.look_at(Some(friend), cx));
+    }
+
+    fn leave_panel(&mut self, cx: &mut Context<Self>) {
+        match self.panel.take() {
+            Some(Panel::Sound) => self.sound.read(cx).stop_asking(),
+            Some(Panel::Household) => self.household.update(cx, |household, cx| household.end(cx)),
+            _ => {}
         }
     }
 
@@ -359,14 +399,11 @@ impl GroupScreen {
     }
 
     fn person(&self, id: UserId) -> Option<&Person> {
-        self.group.people.iter().find(|person| person.id == id)
+        self.group.person(id)
     }
 
     fn name_of(&self, id: UserId) -> SharedString {
-        let person = self.person(id);
-        person.map_or(words::group::UNKNOWN.into(), |person| {
-            person.name.clone().into()
-        })
+        self.group.name_of(id)
     }
 
     fn am_admin(&self) -> bool {
@@ -402,12 +439,16 @@ impl GroupScreen {
     // ---------- news ----------
 
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
+        self.household
+            .update(cx, |household, cx| household.show_group(group.clone(), cx));
+        let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
+        if wrote != self.may_write() && self.panel.is_none() && !self.around.covered {
+            self.write(window, cx);
+        }
         self.gather_the_caravan(cx);
-        if self.current().is_none()
-            && let Some(first) = self.group.channels.first().map(|channel| channel.id)
-        {
-            self.open(first, window, cx);
+        if self.current().is_none() {
+            self.go_beside(at.map_or(0, |(_, at)| at), window, cx);
         }
         // The names in the feed may have changed.
         self.rows.update(cx, |rows, cx| rows.remeasure(cx));
@@ -429,6 +470,8 @@ impl GroupScreen {
         {
             self.refresh_found(*channel, message, cx);
         }
+        self.household
+            .update(cx, |household, cx| household.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
             Update::Stale => self.reload(cx),
@@ -634,7 +677,7 @@ impl GroupScreen {
     pub fn finery(&self) -> Vec<Layer> {
         match (&self.viewer, self.panel) {
             (Some(_), _) => vec![],
-            (None, Some(Panel::Tune)) => vec![Layer::Group, Layer::Panel],
+            (None, Some(Panel::Tune | Panel::Household)) => vec![Layer::Group, Layer::Panel],
             (None, _) => vec![Layer::Group],
         }
     }
@@ -665,19 +708,22 @@ impl Render for GroupScreen {
             .group("chat")
             .relative()
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
-                if let Some(channel) = this.channel {
+                if let Some(channel) = this.channel.filter(|_| this.may_write()) {
                     this.attach_files(channel, files.paths().to_vec(), window, cx);
                 }
             }))
             .child(self.header(cx))
             .child(self.messages(cx))
             .child(self.aside(cx))
-            .child(self.composer(cx))
-            .child(enclose::drop_here(self.faces.read(cx).finery(), cx));
+            .child(self.below(cx))
+            .when(self.may_write(), |chat| {
+                chat.child(enclose::drop_here(self.faces.read(cx).finery(), cx))
+            });
         let panel = self.panel.and_then(|panel| match panel {
             Panel::Tune => self.tune.clone().map(AnyView::from),
             Panel::Sound => Some(AnyView::from(self.sound.clone())),
             Panel::Search => self.search.clone().map(AnyView::from),
+            Panel::Household => Some(AnyView::from(self.household.clone())),
         });
         let panel = panel.map(|content| {
             let panel = div()
@@ -729,7 +775,9 @@ impl Render for GroupScreen {
             .relative()
             // Otherwise every click beside the field would take the cursor out
             // of it.
-            .when(self.around.covered, |all| all.track_focus(&self.focus))
+            .when(self.around.covered || !self.may_write(), |all| {
+                all.track_focus(&self.focus)
+            })
             .on_action(
                 cx.listener(|this, _: &Escape, window, cx| match this.panel {
                     Some(_) => this.close_panel(window, cx),
@@ -750,7 +798,7 @@ impl Render for GroupScreen {
 }
 
 /// A stable name for an element that shows something with a hash.
-fn id(kind: &'static str, hash: &[u8; 32]) -> ElementId {
+pub fn id(kind: &'static str, hash: &[u8; 32]) -> ElementId {
     let mut start = [0; 8];
     start.copy_from_slice(&hash[..8]);
     (kind, u64::from_be_bytes(start)).into()

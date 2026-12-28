@@ -56,7 +56,7 @@ pub fn run(start: Start) {
         cx.set_app_identity("ARAvan.Desktop", "ARAvan");
         look::init(cx);
         look::change(cx, |taste| *taste = start.taste);
-        let (tray, wishes) = Tray::new().ok().unzip();
+        let (tray, wishes) = Tray::new(look::taste(cx).logo).ok().unzip();
         // Without the icon nobody would know that the program is still here.
         cx.set_quit_mode(match tray {
             Some(_) => QuitMode::Explicit,
@@ -92,6 +92,13 @@ pub fn run(start: Start) {
             }
             open(cx);
         });
+        look::watch(cx, |cx| {
+            let logo = look::taste(cx).logo;
+            if let Some(tray) = &mut cx.global_mut::<Program>().tray {
+                tray.wear(logo);
+            }
+        })
+        .detach();
         if let Some(wishes) = wishes {
             follow(wishes, cx);
         }

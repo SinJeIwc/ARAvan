@@ -713,6 +713,11 @@ impl Timeline {
         }
     }
 
+    /// Whether what this person decides about the other one would count now.
+    pub fn may_decide_about(&self, admin: &UserId, user: &UserId) -> bool {
+        self.rank_over(admin, user).is_some() && self.require_senior(admin, user).is_ok()
+    }
+
     /// Fails if `user` has been an admin for longer than the author. Otherwise
     /// two admins could remove each other, and a wrong time would decide who
     /// was first.

@@ -1,0 +1,427 @@
+//! What an admin does with the group.
+
+use aravan_ui::link::{Decision, Deed, Invite, Standing};
+
+use super::*;
+
+/// Borya has the group, Anya is an admin after him, and there are others.
+async fn admin_and<const N: usize>(
+    home: &Home,
+    names: [&str; N],
+) -> (Program, Link, Core, [Core; N]) {
+    let (program, mut link, borya, _) = two_friends(home).await;
+    let people = borya.people().await.unwrap();
+    let anya = people
+        .iter()
+        .find(|person| person.name == "Аня")
+        .unwrap()
+        .user;
+    borya.set_role(anya, Role::Admin).await.unwrap();
+    let mut others = vec![];
+    for name in names {
+        let home = Home::new();
+        let invite = borya.invite().await.unwrap();
+        let other = Core::join(home.config(&[&borya]), &invite, name);
+        others.push(other.await.unwrap());
+        std::mem::forget(home);
+    }
+    let is_ready = |group: &Group| {
+        let me = group.people.iter().find(|person| person.id == group.me);
+        // The names come a little later than the people.
+        let known = names
+            .iter()
+            .all(|name| group.people.iter().any(|person| person.name == *name));
+        me.is_some_and(|me| me.admin) && known
+    };
+    until(&mut link, is_ready).await;
+    let others = others.try_into().ok().unwrap();
+    (program, link, borya, others)
+}
+
+async fn until(link: &mut Link, is_it: impl Fn(&Group) -> bool) -> Group {
+    hear(link, |update| match update {
+        Update::Group(group) if is_it(&group) => Some(group),
+        _ => None,
+    })
+    .await
+}
+
+fn find(group: &Group, user: UserId) -> Option<&Person> {
+    group.people.iter().find(|person| person.id == user)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_manages_the_group() {
+    let home = Home::new();
+    let (_program, mut link, borya, [vasya]) = admin_and(&home, ["Вася"]).await;
+    let (borya, vasya) = (borya.user(), vasya.user());
+    order(
+        &link,
+        Command::SetAdmin {
+            user: vasya,
+            admin: true,
+        },
+    );
+    let now = until(&mut link, |group| {
+        find(group, vasya).is_some_and(|v| v.admin)
+    })
+    .await;
+    assert_eq!(now.standing, Standing::Member);
+    assert!(find(&now, vasya).unwrap().is_under_us);
+    assert!(!find(&now, borya).unwrap().is_under_us, "he was the first");
+
+    order(
+        &link,
+        Command::Suspend {
+            user: vasya,
+            suspended: true,
+        },
+    );
+    until(&mut link, |group| {
+        find(group, vasya).is_some_and(|v| v.suspended && !v.admin)
+    })
+    .await;
+    order(
+        &link,
+        Command::Suspend {
+            user: vasya,
+            suspended: false,
+        },
+    );
+    until(&mut link, |group| {
+        find(group, vasya).is_some_and(|v| !v.suspended)
+    })
+    .await;
+
+    order(&link, Command::Remove(borya));
+    let refused = hear(&mut link, |update| match update {
+        Update::Failed { text, .. } => Some(text),
+        _ => None,
+    });
+    assert!(refused.await.contains("раньше тебя"));
+    order(&link, Command::Remove(vasya));
+    let now = until(&mut link, |group| find(group, vasya).is_none()).await;
+    assert_eq!(now.gone, [(vasya, "Вася".to_string())]);
+}
+
+async fn invites(link: &mut Link) -> Vec<Invite> {
+    hear(link, |update| match update {
+        Update::Invites(invites) => Some(invites),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn open_invites_are_told() {
+    let home = Home::new();
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    let me = group(&mut link).await.me;
+    order(&link, Command::Ask(Question::Invite));
+    order(&link, Command::AskInvites);
+    let open = invites(&mut link).await;
+    let [invite] = &open[..] else {
+        panic!("there must be one");
+    };
+    const DAY: u64 = 24 * 3_600_000;
+    assert_eq!(invite.by, me);
+    assert!((6 * DAY..=7 * DAY).contains(&invite.left_ms));
+    order(&link, Command::CancelInvite(invite.id));
+    assert!(invites(&mut link).await.is_empty());
+}
+
+async fn decisions(link: &mut Link, of: UserId) -> Vec<Decision> {
+    order(link, Command::AskDecisions(of));
+    hear(link, |update| match update {
+        Update::Decisions { by, decisions } if by == of => Some(decisions),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn decision_is_undone() {
+    let home = Home::new();
+    let (_program, mut link, _borya, [vasya, galya]) = admin_and(&home, ["Вася", "Галя"]).await;
+    let (thief, galya) = (vasya.user(), galya.user());
+    order(
+        &link,
+        Command::SetAdmin {
+            user: thief,
+            admin: true,
+        },
+    );
+    until(&mut link, |group| {
+        find(group, thief).is_some_and(|v| v.admin)
+    })
+    .await;
+    let is_admin = async || {
+        let people = vasya.people().await.unwrap();
+        people
+            .iter()
+            .any(|p| p.user == thief && p.role == Role::Admin)
+    };
+    while !is_admin().await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    vasya.remove(galya).await.unwrap();
+    until(&mut link, |group| {
+        group.gone.iter().any(|(user, _)| *user == galya)
+    })
+    .await;
+    let made = decisions(&mut link, thief).await;
+    let removed = made
+        .iter()
+        .find(|decision| decision.what == "удаление: Галя");
+    let decision = removed.expect("it is not told").id;
+    order(
+        &link,
+        Command::Disown {
+            by: thief,
+            decision,
+        },
+    );
+    until(&mut link, |group| find(group, galya).is_some()).await;
+    let left = decisions(&mut link, thief).await;
+    assert!(left.iter().all(|other| other.id != decision));
+}
+
+// ---------- what a person decides about themselves ----------
+
+async fn swear(link: &mut Link, deed: Deed, words: &str) -> Option<String> {
+    let words = words.into();
+    order(link, Command::Swear { deed, words });
+    hear(link, |update| match update {
+        Update::Sworn { trouble } => Some(trouble),
+        _ => None,
+    })
+    .await
+}
+
+async fn outside(link: &mut Link) -> (Option<String>, bool) {
+    hear(link, |update| match update {
+        Update::Outside { trouble, has_group } => Some((trouble, has_group)),
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn last_admin_stays() {
+    let home = Home::new();
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    let phrase = words(&mut link).await.unwrap();
+    let before = group(&mut link).await;
+    for deed in [Deed::Leave, Deed::StepDown] {
+        let trouble = swear(&mut link, deed, &phrase).await;
+        assert!(trouble.unwrap().contains("админ"));
+        let trouble = swear(&mut link, deed, "не те слова").await;
+        assert!(trouble.unwrap().contains("слов"));
+    }
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert!(group(&mut link).await == before);
+}
+
+/// Anya has joined Borya, and these are her 24 words.
+async fn newcomer(home: &Home) -> (Program, Link, Core, String, UserId) {
+    let at_borya = Home::new();
+    let borya = Core::create(at_borya.config(&[]), "Наши", "Боря").await;
+    std::mem::forget(at_borya);
+    let borya = borya.unwrap();
+    let program = start(home, &[&borya]);
+    let mut link = program.engine.attach();
+    let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
+    order(&link, Command::Join { link: invite, name });
+    let phrase = words(&mut link).await.unwrap();
+    let me = group(&mut link).await.me;
+    (program, link, borya, phrase, me)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leaves_and_friends_hear() {
+    let home = Home::new();
+    let (_program, mut link, borya, phrase, me) = newcomer(&home).await;
+    assert_eq!(swear(&mut link, Deed::Leave, &phrase).await, None);
+    until(&mut link, |group| group.standing == Standing::Out).await;
+    let is_there = async || {
+        let people = borya.people().await.unwrap();
+        people.iter().any(|person| person.user == me)
+    };
+    while is_there().await {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    order(&link, Command::StartOver);
+    assert_eq!(
+        outside(&mut link).await,
+        (None, false),
+        "nothing to go back to"
+    );
+    create(&link);
+    let new = group(&mut link).await;
+    assert!(new.me != me && new.standing == Standing::Member);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cut_off_computer_comes_back_with_words() {
+    let home = Home::new();
+    let (_program, mut link, borya, phrase, me) = newcomer(&home).await;
+    assert_eq!(
+        swear(&mut link, Deed::CutOffThisComputer, &phrase).await,
+        None
+    );
+    until(&mut link, |group| group.standing == Standing::CutOff).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let link_to_us = borya.device_link().await.unwrap();
+    order(
+        &link,
+        Command::Recover {
+            phrase,
+            link: link_to_us,
+        },
+    );
+    let back = until(&mut link, |group| group.standing == Standing::Member).await;
+    assert_eq!(back.me, me);
+}
+
+/// Anya was removed while her program was closed. Otherwise she might have
+/// heard of it before the connection broke, and then she would be `Out`.
+async fn unwelcome(home: &Home) -> (Program, Link, Core, UserId) {
+    let (program, link, borya, _) = two_friends(home).await;
+    let me = borya.people().await.unwrap();
+    let me = me.iter().find(|p| p.user != borya.user()).unwrap().user;
+    drop(link);
+    program.engine.stop();
+    borya.remove(me).await.unwrap();
+    let program = start(home, &[&borya]);
+    let mut link = program.engine.attach();
+    until(&mut link, |group| group.standing == Standing::Unwelcome).await;
+    (program, link, borya, me)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unwelcome_can_come_in_again() {
+    let home = Home::new();
+    let (_program, mut link, borya, me) = unwelcome(&home).await;
+    order(&link, Command::StartOver);
+    assert_eq!(outside(&mut link).await, (None, true));
+
+    // One can think again.
+    order(&link, Command::GoBack);
+    assert_eq!(group(&mut link).await.me, me);
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let (bad, name) = ("aravan://join/???".into(), "Аня".into());
+    order(&link, Command::Join { link: bad, name });
+    let (trouble, has_group) = outside(&mut link).await;
+    assert!(trouble.unwrap().contains("Ссылка") && has_group);
+
+    let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
+    order(&link, Command::Join { link: invite, name });
+    let back = until(&mut link, |group| group.standing == Standing::Member).await;
+    assert!(back.me == me && back.people.len() == 2);
+}
+
+/// Files that are being sent hold the group for up to a minute.
+#[tokio::test(flavor = "multi_thread")]
+async fn window_leaves_the_group_at_once() {
+    let home = Home::new();
+    let (_program, mut link, ..) = two_friends(&home).await;
+    order(&link, Command::StartOver);
+    let is_first = hear(&mut link, |update| match update {
+        Update::Busy => Some(true),
+        Update::Outside { .. } => Some(false),
+        _ => None,
+    });
+    assert!(is_first.await, "it waited for the end");
+    outside(&mut link).await;
+}
+
+/// The way to another group may take a while, and the program may be closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_is_still_there_if_the_way_out_was_cut_short() {
+    let home = Home::new();
+    let (program, mut link, _borya, me) = unwelcome(&home).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    let nobody = vec![aravan_protocol::DeviceKey::from_seed([8; 32]).id()];
+    let (group_id, invite) = (aravan_protocol::GroupId([1; 32]), EventId([2; 32]));
+    let ticket = aravan_protocol::Ticket::new(group_id, invite, [5; 32], nobody).unwrap();
+    let (dead, name) = (ticket.to_link(), "Аня".into());
+    order(&link, Command::Join { link: dead, name });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    drop(link);
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert_eq!(group(&mut link).await.me, me);
+}
+
+/// They are still a member in their own history.
+#[tokio::test(flavor = "multi_thread")]
+async fn unwelcome_can_found_a_group() {
+    let home = Home::new();
+    let (_program, mut link, _borya, me) = unwelcome(&home).await;
+    order(&link, Command::StartOver);
+    outside(&mut link).await;
+    create(&link);
+    let new = group(&mut link).await;
+    assert!(new.me != me && new.people.len() == 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn names_are_changed() {
+    let home = Home::new();
+    let (_program, mut link, borya, []) = admin_and(&home, []).await;
+    order(&link, Command::AddChannel("игры".into()));
+    order(&link, Command::AddRoom("Костёр".into()));
+    let find = |group: &Group, name: &str| {
+        let channels = group.channels.iter().map(|it| (it.id, it.name.clone()));
+        let rooms = group.rooms.iter().map(|it| (it.id, it.name.clone()));
+        let mut all = channels.chain(rooms);
+        all.find(|(_, known)| known == name).map(|(id, _)| id)
+    };
+    let group = until(&mut link, |group| find(group, "Костёр").is_some()).await;
+    let (games, fire) = (
+        find(&group, "игры").unwrap(),
+        find(&group, "Костёр").unwrap(),
+    );
+    let name = String::from("Шахматы");
+    order(
+        &link,
+        Command::RenameChannel {
+            channel: games,
+            name,
+        },
+    );
+    until(&mut link, |group| find(group, "Шахматы") == Some(games)).await;
+    order(&link, Command::DeleteChannel(fire));
+    order(&link, Command::DeleteChannel(games));
+    until(&mut link, |group| {
+        find(group, "Шахматы").is_none() && find(group, "Костёр").is_none()
+    })
+    .await;
+
+    order(&link, Command::SetName("Анна".into()));
+    until(&mut link, |group| {
+        group.people.iter().any(|person| person.name == "Анна")
+    })
+    .await;
+    let me = group.me;
+    let heard = async {
+        loop {
+            let people = borya.people().await.unwrap();
+            if people.iter().any(|p| p.user == me && p.name == "Анна") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(20), heard)
+        .await
+        .expect("Borya knows");
+}

@@ -442,6 +442,8 @@ dependencies = [
  "kessel-video",
  "tempfile",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
  "tray-icon",
  "winsafe",
 ]

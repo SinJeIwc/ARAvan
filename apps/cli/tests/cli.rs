@@ -130,6 +130,8 @@ fn two_profiles_chat() {
     borya.enter("/people");
     borya.wait_for("Аня, админ");
     borya.asks_until("/peers", "Аня: напрямую");
+    borya.enter("/network");
+    borya.wait_for("Проверить не вышло");
     borya.enter("/invite");
     borya.wait_for("только админ");
     borya.enter("/find ТЕБ");

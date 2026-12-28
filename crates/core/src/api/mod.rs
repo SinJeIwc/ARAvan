@@ -3,6 +3,7 @@
 mod files;
 mod screen;
 mod voice;
+mod way;
 
 use std::collections::HashMap;
 use std::fs::{File, TryLockError};
@@ -12,23 +13,25 @@ use std::sync::Arc;
 use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId,
+    Attachment, BlobHash, Body, BodyError, ChannelId, ChannelKind, DeviceId, DeviceLink, EventId,
     INVITE_TTL_MS, InviteError, Look, MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_INVITE_PEERS,
-    MAX_MENTIONS, OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase, invite_key,
+    MAX_MENTIONS, MAX_NAME_BYTES, OrderKey, Role, Seen, Ticket, UserId, UserKey, has_phrase,
+    invite_key,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+use self::way::{FILES, HISTORY, Way, group_here, has_history, set_aside, settle};
 use crate::CoreEvent;
 use crate::identity::{Founding, Identity, IdentityError, KeyStore, Keys, random};
 use crate::journal::{Journal, JournalError};
-use crate::net::{How, JoinError, NetConfig, Node, NodeError, Stopped, keep_connected};
+use crate::net::{
+    How, JoinError, NetConfig, Node, NodeError, Stopped, Surroundings, keep_connected,
+};
 use crate::store::{Store, StoreError};
 use crate::unread::{Unread, mentioned};
-use crate::view::{Channel, Decision, Message, OpenInvite, Person};
+use crate::view::{Channel, Decision, Message, OpenInvite, Person, clean_line};
 
-const HISTORY: &str = "history.db";
-const FILES: &str = "files";
 const LOCK: &str = "lock";
 
 pub struct Config {
@@ -61,6 +64,8 @@ pub enum CoreError {
     Unknown,
     #[error("the picture is over the size limit")]
     PictureTooLarge,
+    #[error("there is nothing in the name")]
+    NoName,
     #[error("a message can have at most {MAX_ATTACHMENTS} files")]
     TooManyFiles,
     #[error("`{0}` cannot be sent: {1}")]
@@ -103,6 +108,17 @@ impl From<Stopped> for CoreError {
     }
 }
 
+/// What we are in the group, as far as this computer knows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Standing {
+    Member,
+    /// Nobody listens to us until an admin takes it back.
+    Suspended,
+    /// This computer is, not the person: they can come back with their words.
+    CutOff,
+    Out,
+}
+
 /// Another device we are talking to.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Peer {
@@ -123,11 +139,19 @@ pub struct Core {
     _lock: File,
 }
 
+/// What happens to a group in which the person still seems to be.
+#[derive(Clone, Copy, PartialEq)]
+enum Here {
+    Stays,
+    GivenUp,
+}
+
 impl Core {
     /// Continues where the last run has stopped. `None` if this profile is not
     /// in a group yet.
     pub async fn open(config: Config) -> Result<Option<Core>, CoreError> {
         let lock = lock(&config.data_dir)?;
+        settle(&config).await?;
         let Some(Keys { identity, .. }) = Keys::load(&*config.keys)? else {
             return match has_history(&config.data_dir)? {
                 true => Err(CoreError::KeysLost),
@@ -142,28 +166,95 @@ impl Core {
         Ok(Some(Core::run(node, identity, config.keys, lock)))
     }
 
+    /// Whether [`Core::open`] has something to open.
+    pub async fn has_group(config: &Config) -> Result<bool, CoreError> {
+        let _lock = lock(&config.data_dir)?;
+        settle(config).await?;
+        Ok(match Keys::load(&*config.keys)? {
+            Some(keys) => joined(config, &keys.identity)?.is_some(),
+            None => false,
+        })
+    }
+
     /// Founds a group.
     pub async fn create(config: Config, group: &str, name: &str) -> Result<Core, CoreError> {
+        Core::found(config, group, name, Here::Stays).await
+    }
+
+    /// The same, although there is a group here in which the person still seems
+    /// to be: whoever was removed does not hear of it. Its history gets another
+    /// name. If it does not work, that group is still here.
+    pub async fn create_instead(
+        config: Config,
+        group: &str,
+        name: &str,
+    ) -> Result<Core, CoreError> {
+        Core::found(config, group, name, Here::GivenUp).await
+    }
+
+    async fn found(config: Config, group: &str, name: &str, here: Here) -> Result<Core, CoreError> {
+        fits(group)?;
+        fits(name)?;
         let lock = lock(&config.data_dir)?;
-        leftover_keys(&config, |_| false)?;
-        set_aside(&config.data_dir).await?;
-        let store = Store::open(&config.data_dir.join(HISTORY))?;
+        settle(&config).await?;
+        if here == Here::Stays {
+            leftover_keys(&config, |_| false)?;
+        }
+        let folder = &config.data_dir;
+        // An old version may still need the keys that are here.
+        has_history(folder)?;
         let now_ms = (config.net.now_ms)();
         let founding = Founding::new(now_ms)?;
-        founding.keys.save(&*config.keys)?;
-        let mut journal = Journal::create(store, &founding, group)?;
-        let identity = founding.keys.identity;
-        let name = name.into();
-        let profile = Body::ProfileUpdate { name, avatar: None };
-        journal.write(&identity, None, profile, now_ms)?;
-        let node = start(&config, journal, &identity).await?;
-        Ok(Core::run(node, identity, config.keys, lock))
+        let identity = &founding.keys.identity;
+        let way = Way::begin(&config, &founding.keys, true)?;
+        let begin = async {
+            way.clear(folder).await?;
+            let store = Store::open(&folder.join(HISTORY))?;
+            let mut journal = Journal::create(store, &founding, group)?;
+            let name = name.into();
+            let profile = Body::ProfileUpdate { name, avatar: None };
+            journal.write(identity, None, profile, now_ms)?;
+            Ok(start(&config, journal, identity).await?)
+        };
+        match begin.await {
+            Ok(node) => {
+                Way::end(&config, &founding.keys);
+                Ok(Core::run(node, founding.keys.identity, config.keys, lock))
+            }
+            Err(e) => {
+                // Nobody can find it any more, or it would seem to be there.
+                if group_here(folder)? == Some(identity.group()) {
+                    set_aside(folder).await?;
+                }
+                if !way.back(&config).await? {
+                    config.keys.delete()?;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Joins a group with an invite link. When it returns, the history is here.
     pub async fn join(config: Config, link: &str, name: &str) -> Result<Core, CoreError> {
+        Core::come_in(config, link, name, Here::Stays).await
+    }
+
+    /// The same, although there is a group here in which the person still seems
+    /// to be. If it does not work, that group is still here.
+    pub async fn join_instead(config: Config, link: &str, name: &str) -> Result<Core, CoreError> {
+        Core::come_in(config, link, name, Here::GivenUp).await
+    }
+
+    async fn come_in(
+        config: Config,
+        link: &str,
+        name: &str,
+        here: Here,
+    ) -> Result<Core, CoreError> {
         let ticket = Ticket::from_link(link)?;
+        fits(name)?;
         let lock = lock(&config.data_dir)?;
+        settle(&config).await?;
         let link = DeviceLink {
             group: ticket.group,
             peers: ticket.peers.clone(),
@@ -176,18 +267,23 @@ impl Core {
         has_history(&config.data_dir)?;
         // If the last attempt has failed, the invite may be used already, and
         // only the same person can come in with it again.
-        let left = leftover_keys(&config, same_group)?;
-        let identity = match left.filter(|keys| same_group(&keys.identity)) {
-            Some(keys) => keys.identity,
-            None => {
-                let keys = Keys::of_newcomer(link.group)?;
-                keys.save(&*config.keys)?;
-                keys.identity
-            }
+        let left = leftover_keys(&config, |keys| here == Here::GivenUp || same_group(keys))?;
+        let keys = match left.filter(|keys| same_group(&keys.identity)) {
+            Some(keys) => keys,
+            None => Keys::of_newcomer(link.group)?,
         };
+        let way = Way::begin(&config, &keys, here == Here::GivenUp)?;
         let how = How::Invite(ticket);
-        let node = Core::enter(&config, &identity, link, how, Some(name)).await?;
-        Ok(Core::run(node, identity, config.keys, lock))
+        match Core::enter(&config, &way, &keys.identity, link, how, Some(name)).await {
+            Ok(node) => {
+                Way::end(&config, &keys);
+                Ok(Core::run(node, keys.identity, config.keys, lock))
+            }
+            Err(e) => {
+                way.back(&config).await?;
+                Err(e)
+            }
+        }
     }
 
     /// Restores a member on a new computer. The old one is revoked. If it was
@@ -195,8 +291,8 @@ impl Core {
     pub async fn recover(config: Config, phrase: &str, link: &str) -> Result<Core, CoreError> {
         let link = DeviceLink::from_link(link)?;
         let lock = lock(&config.data_dir)?;
+        settle(&config).await?;
         let user = UserKey::from_phrase(phrase).map_err(|_| IdentityError::BadPhrase)?;
-        let old = config.keys.load()?;
         let same_person =
             |identity: &Identity| (identity.group(), identity.user()) == (link.group, user.id());
         match leftover_keys(&config, same_person) {
@@ -204,14 +300,16 @@ impl Core {
             Err(e) => return Err(e),
         }
         let keys = Keys::of_member(&user, link.group)?;
-        keys.save(&*config.keys)?;
-        let (identity, how) = (keys.identity, How::Recovery(user));
-        match Core::enter(&config, &identity, link, how, None).await {
-            Ok(node) => Ok(Core::run(node, identity, config.keys, lock)),
+        let way = Way::begin(&config, &keys, true)?;
+        let how = How::Recovery(user);
+        match Core::enter(&config, &way, &keys.identity, link, how, None).await {
+            Ok(node) => {
+                Way::end(&config, &keys);
+                Ok(Core::run(node, keys.identity, config.keys, lock))
+            }
             Err(e) => {
-                match old {
-                    Some(old) => config.keys.save(&old)?,
-                    None => config.keys.delete()?,
+                if !way.back(&config).await? {
+                    config.keys.delete()?;
                 }
                 Err(e)
             }
@@ -220,29 +318,22 @@ impl Core {
 
     async fn enter(
         config: &Config,
+        way: &Way,
         identity: &Identity,
         link: DeviceLink,
         how: How,
         name: Option<&str>,
     ) -> Result<Node, CoreError> {
         let folder = &config.data_dir;
-        let path = folder.join(HISTORY);
         // Someone who comes back to a group goes on with what they have.
-        let same_group = path.exists() && Store::open(&path)?.group()? == Some(link.group);
-        let old = match same_group {
-            true => None,
-            false => set_aside(folder).await?,
-        };
-        let device = identity.device.id();
-        let journal = Journal::empty(Store::open(&path)?, link.group, device)?;
+        if group_here(folder)? != Some(link.group) {
+            way.clear(folder).await?;
+        }
+        let store = Store::open(&folder.join(HISTORY))?;
+        let journal = Journal::empty(store, link.group, identity.device.id())?;
         let node = start(config, journal, identity).await?;
         if let Err(e) = node.join(&link.peers, how, name).await {
             node.stop().await;
-            if let Some(old) = old {
-                set_aside(folder).await?;
-                rename(&old.history, &path)?;
-                move_folder(&old.files, &folder.join(FILES)).await?;
-            }
             return Err(e.into());
         }
         // We are in, so an error here must not look as if we were not.
@@ -408,6 +499,12 @@ impl Core {
         Ok(peers)
     }
 
+    /// Whether friends can reach this computer. Asks the relays, so it takes a
+    /// few seconds.
+    pub async fn surroundings(&self) -> Surroundings {
+        self.node.surroundings().await
+    }
+
     // ---------- links ----------
 
     /// A link for one new person. Whoever has it can come in, so it should be
@@ -562,6 +659,20 @@ impl Core {
         Ok(())
     }
 
+    /// What friends call us from now on. The picture stays.
+    pub async fn set_name(&self, name: &str) -> Result<(), CoreError> {
+        let (name, me) = (named(name)?, self.user());
+        let known = self.people().await?.into_iter();
+        let mut known = known.filter(|person| person.user == me);
+        let Some(me) = known.find(|me| me.name != name) else {
+            return Ok(());
+        };
+        let avatar = me.avatar;
+        self.write(None, Body::ProfileUpdate { name, avatar })
+            .await?;
+        Ok(())
+    }
+
     /// How friends see us. It stays in the history for ever, so nothing is
     /// written if it is the same already.
     pub async fn set_look(&self, look: Look) -> Result<(), CoreError> {
@@ -578,6 +689,13 @@ impl Core {
         let name = name.into();
         let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
         Ok(ChannelId(created))
+    }
+
+    pub async fn rename_channel(&self, channel: ChannelId, name: &str) -> Result<(), CoreError> {
+        let name = named(name)?;
+        self.write(Some(channel), Body::ChannelRename { name })
+            .await?;
+        Ok(())
     }
 
     /// With everything that was said there.
@@ -608,6 +726,32 @@ impl Core {
             true => Ok(owner),
             false => Err(CoreError::PhraseNeeded),
         }
+    }
+
+    pub async fn standing(&self) -> Result<Standing, CoreError> {
+        let (me, device) = (self.user(), self.node.device());
+        let find = move |journal: &mut Journal| {
+            let timeline = journal.timeline();
+            Ok(match timeline.members().get(&me) {
+                None => Standing::Out,
+                Some(_) if timeline.last_valid_seq(&me, &device).is_some() => Standing::CutOff,
+                Some(member) if member.suspended => Standing::Suspended,
+                Some(_) => Standing::Member,
+            })
+        };
+        self.read(find).await
+    }
+
+    /// The members about whom we may decide.
+    pub async fn juniors(&self) -> Result<Vec<UserId>, CoreError> {
+        let me = self.user();
+        let find = move |journal: &mut Journal| {
+            let timeline = journal.timeline();
+            let everyone = timeline.members().keys().copied();
+            let juniors = everyone.filter(|user| timeline.may_decide_about(&me, user));
+            Ok(juniors.collect())
+        };
+        self.read(find).await
     }
 
     /// An admin decides about those who became admins later, and about everyone
@@ -771,6 +915,22 @@ fn harmless(text: &str) -> Result<String, CoreError> {
     }
 }
 
+fn named(name: &str) -> Result<String, CoreError> {
+    let name = clean_line(name);
+    match name.is_empty() {
+        true => Err(CoreError::NoName),
+        false => Ok(name),
+    }
+}
+
+/// Better now than when the old group is gone.
+fn fits(name: &str) -> Result<(), CoreError> {
+    match name.len() <= MAX_NAME_BYTES {
+        true => Ok(()),
+        false => Err(JournalError::from(BodyError::Limit("name")).into()),
+    }
+}
+
 /// The keys of a group that we have left or did not get into. If we are in it,
 /// that is an error, unless these keys may be replaced.
 fn leftover_keys(
@@ -801,77 +961,4 @@ fn joined(config: &Config, identity: &Identity) -> Result<Option<Journal>, CoreE
         let timeline = journal.timeline();
         timeline.members().contains_key(&user) && timeline.has_device(&user, &device)
     }))
-}
-
-fn has_history(folder: &Path) -> Result<bool, CoreError> {
-    let path = folder.join(HISTORY);
-    Ok(path.exists() && !Store::open(&path)?.is_empty()?)
-}
-
-/// Makes room for another history. The old one is never deleted, it gets
-/// another name: it may be the only copy. Its files go with it. Returns where
-/// it is now, or `None` if there was nothing in it.
-async fn set_aside(folder: &Path) -> Result<Option<Old>, CoreError> {
-    let path = folder.join(HISTORY);
-    if !path.exists() {
-        return Ok(None);
-    }
-    if !has_history(folder)? {
-        for suffix in SIDE_FILES {
-            match std::fs::remove_file(with_suffix(&path, suffix)) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        return Ok(None);
-    }
-    let free = (1..).map(|n| Old {
-        history: folder.join(format!("history-old-{n}.db")),
-        files: folder.join(format!("files-old-{n}")),
-    });
-    let mut free = free.filter(|old| !old.history.exists() && !old.files.exists());
-    let old = free.next().expect("numbers do not end");
-    // If this fails, everything is still in its place.
-    move_folder(&folder.join(FILES), &old.files).await?;
-    rename(&path, &old.history)?;
-    Ok(Some(old))
-}
-
-/// Where an old history is.
-struct Old {
-    history: PathBuf,
-    files: PathBuf,
-}
-
-/// Windows does not move a folder while someone is reading a file in it, an
-/// antivirus for example.
-async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
-    let mut tries = 0;
-    loop {
-        match std::fs::rename(from, to) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(_) if tries < 20 => tries += 1,
-            moved => return moved,
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-}
-
-/// SQLite keeps the newest changes in files next to the database.
-const SIDE_FILES: [&str; 3] = ["", "-wal", "-shm"];
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    name.into()
-}
-
-fn rename(from: &Path, to: &Path) -> Result<(), CoreError> {
-    for suffix in SIDE_FILES {
-        match std::fs::rename(with_suffix(from, suffix), with_suffix(to, suffix)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-            _ => {}
-        }
-    }
-    Ok(())
 }

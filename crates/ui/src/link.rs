@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, UserId};
-use gpui_kit::RenderImage;
+use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 
-use crate::look::Taste;
+use crate::look::{Set, Taste};
+use crate::words::group::UNKNOWN;
 
 /// The window's end. When the window is gone, the program goes on without it.
 pub struct Link {
@@ -108,6 +109,15 @@ pub enum Command {
     },
     AddChannel(String),
     AddRoom(String),
+    /// A room as well.
+    RenameChannel {
+        channel: ChannelId,
+        name: String,
+    },
+    /// With everything that was said there. Only an admin may.
+    DeleteChannel(ChannelId),
+    /// How the friends call us from now on.
+    SetName(String),
     /// Sit down in this voice room, and leave the one before it.
     Enter(ChannelId),
     Leave,
@@ -121,6 +131,13 @@ pub enum Command {
     Sound(SoundChange),
     /// Answered with [`Update::Devices`].
     AskDevices,
+    /// Answered with [`Update::Paths`].
+    AskPaths,
+    /// Answered with [`Update::Network`] in a few seconds.
+    CheckNetwork,
+    /// Puts what the program has been doing into the downloads and shows it
+    /// there.
+    SaveDiary,
     /// The next key that is pressed becomes the key to talk; `false` keeps the
     /// one before.
     ChooseKey(bool),
@@ -153,6 +170,37 @@ pub enum Command {
     Avatar(Option<Vec<u8>>),
     /// What friends see besides the picture.
     Wear(Look),
+    SetAdmin {
+        user: UserId,
+        admin: bool,
+    },
+    Suspend {
+        user: UserId,
+        suspended: bool,
+    },
+    Remove(UserId),
+    /// Answered with [`Update::Invites`].
+    AskInvites,
+    CancelInvite(EventId),
+    /// What this person has decided about the others. Answered with
+    /// [`Update::Decisions`].
+    AskDecisions(UserId),
+    /// It was not them. Everything from this decision on is undone.
+    Disown {
+        by: UserId,
+        decision: EventId,
+    },
+    /// Something that a thief at this computer must not be able to do.
+    /// Answered with [`Update::Sworn`].
+    Swear {
+        deed: Deed,
+        /// The 24 words of the person.
+        words: String,
+    },
+    /// To the first screen. Nothing that is here gets lost.
+    StartOver,
+    /// Back to the group that is still here.
+    GoBack,
     /// Answered with [`Update::Secret`].
     Ask(Question),
     /// The person has seen the 24 words. If they are written down, they have to
@@ -167,6 +215,8 @@ pub enum Command {
     /// [`crate::scene::Picture::prepare`], and answered with
     /// [`Update::Picture`].
     Picture(Vec<u8>),
+    /// Keep these looks of the person's own instead of those that were there.
+    Sets(Vec<Set>),
 }
 
 /// What to send with a message.
@@ -201,6 +251,8 @@ pub enum Update {
     /// Not in a group yet, perhaps because something went wrong.
     Outside {
         trouble: Option<String>,
+        /// There is a group here to go back to.
+        has_group: bool,
     },
     /// Looking for friends to get in.
     Busy,
@@ -272,6 +324,20 @@ pub enum Update {
         text: String,
     },
     Secret(Question, String),
+    /// Those that somebody can still come in with.
+    Invites(Vec<Invite>),
+    /// From old to new.
+    Decisions {
+        by: UserId,
+        decisions: Vec<Decision>,
+    },
+    /// Of everyone who is online.
+    Paths(Vec<Path>),
+    Network(Check),
+    /// Without a trouble, it is done.
+    Sworn {
+        trouble: Option<String>,
+    },
     /// The 24 words, which are not written down yet.
     Words(String),
     /// Something a person should know about, but can go on.
@@ -282,6 +348,8 @@ pub enum Update {
     Show(ChannelId),
     /// The person's own picture to be behind the window.
     Picture(Arc<[u8]>),
+    /// The looks that they have made.
+    Sets(Vec<Set>),
 }
 
 /// Which messages of a channel these are.
@@ -312,6 +380,83 @@ pub struct Group {
     pub channels: Vec<Channel>,
     pub rooms: Vec<Room>,
     pub people: Vec<Person>,
+    /// Those who were here once, and their names.
+    pub gone: Vec<(UserId, String)>,
+    pub standing: Standing,
+}
+
+impl Group {
+    pub fn person(&self, id: UserId) -> Option<&Person> {
+        self.people.iter().find(|person| person.id == id)
+    }
+
+    /// Also of those who are not here any more.
+    pub fn name_of(&self, id: UserId) -> SharedString {
+        let here = self.person(id).map(|person| &person.name);
+        let gone = self.gone.iter().find(|(gone, _)| *gone == id);
+        let name = here.or(gone.map(|(_, name)| name));
+        name.map_or(UNKNOWN.into(), |name| name.clone().into())
+    }
+}
+
+/// What this computer is in the group.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Standing {
+    Member,
+    /// Hears everything, and nobody hears it.
+    Suspended,
+    /// The person is in the group, and this computer is not.
+    CutOff,
+    Out,
+    /// Friends do not talk to this computer. Most likely the person was
+    /// removed: nobody tells them.
+    Unwelcome,
+}
+
+/// What a person decides about themselves.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Deed {
+    StepDown,
+    Leave,
+    CutOffThisComputer,
+    /// It was made in their name on another computer.
+    Disown(EventId),
+}
+
+/// Somebody can come in with it.
+#[derive(Clone, PartialEq)]
+pub struct Invite {
+    pub id: EventId,
+    pub by: UserId,
+    pub left_ms: u64,
+}
+
+/// How one of the friends who are online is connected with us.
+#[derive(Clone, PartialEq)]
+pub struct Path {
+    pub user: UserId,
+    /// Without a relay in between.
+    pub direct: bool,
+    pub rtt_ms: Option<u32>,
+}
+
+/// What this computer looks like from the internet.
+#[derive(Clone, PartialEq)]
+pub struct Check {
+    pub verdict: String,
+    pub about: String,
+    /// It could keep the history of the group for everybody.
+    pub fits_a_node: bool,
+    /// What it is and how much, for those who understand.
+    pub details: Vec<(String, String)>,
+}
+
+/// Of an admin about somebody else, such as a removal.
+#[derive(Clone, PartialEq)]
+pub struct Decision {
+    pub id: EventId,
+    pub ago_ms: u64,
+    pub what: String,
 }
 
 #[derive(Clone, PartialEq)]
@@ -465,6 +610,8 @@ pub struct Person {
     pub id: UserId,
     pub name: String,
     pub admin: bool,
+    /// The person at this computer may decide about them.
+    pub is_under_us: bool,
     pub suspended: bool,
     pub online: bool,
     pub avatar: Option<Avatar>,

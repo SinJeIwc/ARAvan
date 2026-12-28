@@ -678,7 +678,7 @@ fn silence(seat: &Seat) -> Option<impl IntoElement + use<>> {
 
 /// The floor on which the friend stands: its far edge is round, and its
 /// corners are those of the tile.
-fn ground(colour: Hsla, round: Pixels) -> impl IntoElement {
+pub fn ground(colour: Hsla, round: Pixels) -> impl IntoElement {
     let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
         let (size, start) = (bounds.size, bounds.origin);
         let round = round.min(size.height / 3.).min(size.width / 2.);

@@ -13,13 +13,13 @@ use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 use aravan_core::identity::{IdentityError, KeyStore, Keys, MemoryKeyStore};
 use aravan_core::journal::{Journal, JournalError};
-use aravan_core::net::{JoinError, NetConfig, Network, NodeError};
+use aravan_core::net::{JoinError, NetConfig, Network, NodeError, Reach};
 use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
 use aravan_core::view::{Decision, Message};
-use aravan_core::{Config, Core, CoreError, CoreEvent};
+use aravan_core::{Config, Core, CoreError, CoreEvent, Standing};
 use aravan_protocol::{
     Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
     EventId, GroupId, Hlc, JoinRefusal, Look, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES,
@@ -701,6 +701,168 @@ async fn removed_person_comes_back_on_the_same_computer() {
     assert_eq!(anya.invites().await.unwrap().len(), 1);
 }
 
+/// In their own history they are still a member: nobody has told them.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_can_go_to_another_group() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    borya.stop().await;
+    let vasya = Core::create(at_vasya.config(&[]), "Другие", "Вася");
+    let vasya = vasya.await.unwrap();
+    let link = vasya.invite().await.unwrap();
+    let refused = Core::join(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::AlreadyInGroup)));
+
+    // Nobody is there to let him in, so he still has the group that he had.
+    let nobody = Core::join_instead(at_borya.config(&[]), "aravan://?", "Боря").await;
+    assert!(nobody.is_err());
+    let cancelled = Ticket::from_link(&link).unwrap().invite;
+    vasya.cancel_invite(cancelled).await.unwrap();
+    let refused = Core::join_instead(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::Join(_))));
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    borya.stop().await;
+
+    let link = vasya.invite().await.unwrap();
+    let borya = Core::join_instead(at_borya.config(&[&vasya]), &link, "Боря").await;
+    assert_eq!(borya.unwrap().group_name().await.unwrap(), "Другие");
+    assert!(at_borya.dir.path().join("history-old-1.db").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_can_found_a_group() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let config = || at_borya.config(&[]);
+    assert!(!Core::has_group(&config()).await.unwrap());
+    let anya = at_anya.create().await;
+    at_borya.join(&anya, "Боря").await.stop().await;
+    let refused = Core::create(config(), "Другие", "Боря").await;
+    assert!(matches!(refused, Err(CoreError::AlreadyInGroup)));
+    let borya = Core::create_instead(config(), "Другие", "Боря").await;
+    assert_eq!(borya.unwrap().group_name().await.unwrap(), "Другие");
+}
+
+/// A program that ends in the middle of `work`.
+async fn dies_during<F: Future>(work: impl FnOnce() -> F + Send + 'static) {
+    let life = move || {
+        let program = tokio::runtime::Runtime::new().unwrap();
+        let work = async { tokio::time::timeout(Duration::from_millis(700), work()).await };
+        assert!(program.block_on(work).is_err(), "it has come to an end");
+    };
+    tokio::task::spawn_blocking(life).await.unwrap();
+}
+
+/// Borya has a group with a message and a file in it.
+async fn borya_in_a_group(at_borya: &Home) -> UserId {
+    let at_anya = Home::new();
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    say(&borya, "привет").await;
+    let user = borya.user();
+    borya.stop().await;
+    let files = at_borya.dir.path().join("files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(files.join("mark"), "here").unwrap();
+    user
+}
+
+async fn still_has_it(at_borya: &Home, user: UserId) {
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Друзья");
+    assert_eq!(borya.user(), user);
+    assert_eq!(texts(&borya).await, ["привет"]);
+    assert!(borya.phrase().unwrap().is_some());
+    borya.stop().await;
+    let mark = std::fs::read(at_borya.dir.path().join("files/mark"));
+    assert_eq!(mark.unwrap(), b"here");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn way_to_another_group_may_be_cut_short() {
+    let at_borya = Home::new();
+    let user = borya_in_a_group(&at_borya).await;
+    for _ in 0..2 {
+        let config = at_borya.config(&[]);
+        dies_during(async || Core::join_instead(config, &dead_link(), "Боря").await).await;
+        still_has_it(&at_borya, user).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn impossible_group_does_not_cost_the_old_one() {
+    let at_borya = Home::new();
+    let user = borya_in_a_group(&at_borya).await;
+    let long = "ы".repeat(65);
+    for (group, name) in [(&*long, "Боря"), ("Другие", &*long)] {
+        let refused = Core::create_instead(at_borya.config(&[]), group, name).await;
+        assert!(refused.is_err());
+        still_has_it(&at_borya, user).await;
+        // The same with a computer that has no group at all.
+        let new = Home::new();
+        let refused = Core::create(new.config(&[]), group, name).await;
+        assert!(refused.is_err());
+        assert!(Core::open(new.config(&[])).await.unwrap().is_none());
+        new.create().await;
+    }
+}
+
+/// The system may refuse to keep the keys at any moment.
+struct Moody {
+    keys: Arc<MemoryKeyStore>,
+    /// So many times it still does.
+    patience: AtomicU64,
+}
+
+impl KeyStore for Moody {
+    fn load(&self) -> Result<Option<Vec<u8>>, IdentityError> {
+        self.keys.load()
+    }
+
+    fn save(&self, record: &[u8]) -> Result<(), IdentityError> {
+        if self.patience.load(SeqCst) == 0 {
+            return Err(IdentityError::Unavailable("not now".into()));
+        }
+        self.patience.fetch_sub(1, SeqCst);
+        self.keys.save(record)
+    }
+
+    fn delete(&self) -> Result<(), IdentityError> {
+        self.keys.delete()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_has_come_in_stays_in() {
+    let (at_vasya, at_borya) = (Home::new(), Home::new());
+    borya_in_a_group(&at_borya).await;
+    let vasya = Core::create(at_vasya.config(&[]), "Другие", "Вася");
+    let vasya = vasya.await.unwrap();
+    let link = vasya.invite().await.unwrap();
+    let moody = |patience| Config {
+        keys: Arc::new(Moody {
+            keys: at_borya.keys.clone(),
+            patience: AtomicU64::new(patience),
+        }),
+        ..at_borya.config(&[&vasya])
+    };
+    // Not even the first step is possible.
+    let refused = Core::join_instead(moody(0), &link, "Боря").await;
+    assert!(matches!(refused, Err(CoreError::Identity(_))));
+    assert_eq!(vasya.people().await.unwrap().len(), 1);
+    // The last step fails, but the friends know the new device already.
+    let borya = Core::join_instead(moody(1), &link, "Боря").await.unwrap();
+    let (user, words) = (borya.user(), phrase(&borya));
+    borya.stop().await;
+    assert!(Core::has_group(&at_borya.config(&[])).await.unwrap());
+    let borya = at_borya.open(&[&vasya]).await;
+    assert_eq!(borya.group_name().await.unwrap(), "Другие");
+    assert_eq!((borya.user(), phrase(&borya)), (user, words));
+}
+
 /// That puts an end to what may still come from them.
 #[tokio::test(flavor = "multi_thread")]
 async fn someone_who_has_left_can_be_removed() {
@@ -733,6 +895,31 @@ async fn removed_person_is_told() {
     tokio::time::timeout(Duration::from_secs(10), told)
         .await
         .expect("not told");
+}
+
+/// Most of the time nobody is there when a program starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn removed_person_is_told_after_a_silence() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let (user, anyas) = (borya.user(), anya.node().device());
+    borya.stop().await;
+    anya.remove(user).await.unwrap();
+    let mut config = at_borya.config(&[]);
+    config.net.patience = Duration::from_millis(100);
+    let borya = Core::open(config).await.unwrap().unwrap();
+    let mut events = borya.subscribe();
+    // A few dials end in silence.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    borya.node().add_addr(anya.node().addr());
+    let told = async { while events.recv().await.unwrap() != CoreEvent::NotWelcome(anyas) {} };
+    let told = tokio::time::timeout(Duration::from_secs(10), told).await;
+    assert!(told.is_ok(), "not told");
+    // Once is enough.
+    let again = async { while events.recv().await.unwrap() != CoreEvent::NotWelcome(anyas) {} };
+    let again = tokio::time::timeout(Duration::from_secs(1), again).await;
+    assert!(again.is_err(), "told twice");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -770,6 +957,65 @@ async fn admin_actions_work() {
     eventually("the role", || async { borya.invite().await.is_ok() }).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn standing_is_known() {
+    let (at_anya, at_borya, at_vasya) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let vasya = at_vasya.join(&anya, "Вася").await;
+    let standing = async |core: &Core| core.standing().await.unwrap();
+    assert_eq!(standing(&borya).await, Standing::Member);
+    eventually("both friends", || async {
+        anya.juniors().await.unwrap() == sorted([borya.user(), vasya.user()])
+    })
+    .await;
+    assert!(borya.juniors().await.unwrap().is_empty());
+
+    anya.suspend(borya.user(), true).await.unwrap();
+    eventually("the suspension", || async {
+        standing(&borya).await == Standing::Suspended
+    })
+    .await;
+    anya.suspend(borya.user(), false).await.unwrap();
+    eventually("the end of it", || async {
+        standing(&borya).await == Standing::Member
+    })
+    .await;
+
+    borya.leave(&phrase(&borya)).await.unwrap();
+    assert_eq!(standing(&borya).await, Standing::Out);
+    let device = vasya.node().device();
+    vasya.revoke(device, Some(&phrase(&vasya))).await.unwrap();
+    assert_eq!(standing(&vasya).await, Standing::CutOff);
+}
+
+fn sorted<const N: usize>(mut people: [UserId; N]) -> [UserId; N] {
+    people.sort();
+    people
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn anybody_renames_a_channel() {
+    let at_borya = Home::new();
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    let games = anya.add_channel("ирги", ChannelKind::Text).await.unwrap();
+    let names = async |core: &Core| {
+        let channels = core.channels().await.unwrap().into_iter();
+        channels.map(|channel| channel.name).collect::<Vec<_>>()
+    };
+    eventually("the channel", || async { names(&borya).await.len() == 2 }).await;
+    borya.rename_channel(games, " игры ").await.unwrap();
+    eventually("the name", || async {
+        names(&anya).await == ["общий", "игры"]
+    })
+    .await;
+    let nameless = anya.rename_channel(games, " ").await;
+    assert!(matches!(nameless, Err(CoreError::NoName)));
+    let refused = borya.delete_channel(games).await;
+    assert!(matches!(refused, Err(e) if is(&e, Reject::NotAdmin)));
+}
+
 /// No direct way between the two, like behind the worst home routers.
 #[tokio::test(flavor = "multi_thread")]
 async fn peers_meet_through_a_relay_only() {
@@ -796,6 +1042,40 @@ async fn peers_meet_through_a_relay_only() {
     })
     .await;
     assert!(!anya.peers().await.unwrap()[0].direct);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_without_a_network_ends() {
+    let nobody: RelayUrl = "https://127.0.0.1:1".parse().unwrap();
+    let networks = [
+        Network::OnlyRelay(RelayMap::from(nobody)),
+        // There is nobody to ask, so there is nothing to wait for.
+        Network::Local,
+    ];
+    for (network, patience) in networks.into_iter().zip([1, 60]) {
+        let home = Home::new();
+        let mut config = home.config(&[]);
+        config.net.network = network;
+        config.net.patience = Duration::from_secs(patience);
+        let anya = Core::create(config, "Друзья", "Аня").await.unwrap();
+        let before = std::time::Instant::now();
+        let around = anya.surroundings().await;
+        assert!(before.elapsed() < Duration::from_secs(3));
+        assert_eq!((around.reach, around.address), (Reach::Unknown, None));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relay_alone_is_not_the_whole_internet() {
+    let (map, _, _server) = iroh::test_utils::run_relay_server().await.unwrap();
+    let home = Home::new();
+    let mut config = home.config(&[]);
+    config.net.network = Network::OnlyRelay(map);
+    config.net.patience = Duration::from_secs(5);
+    let anya = Core::create(config, "Друзья", "Аня").await.unwrap();
+    let around = anya.surroundings().await;
+    assert_eq!(around.reach, Reach::Blocked);
+    assert!(around.relay_ms.is_some());
 }
 
 /// A relay that starts at this address again after it was stopped.
@@ -1343,6 +1623,24 @@ async fn look_reaches_friends_and_is_written_once() {
         ..look
     };
     assert!(borya.set_look(long).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_name_keeps_the_picture() {
+    let at_borya = Home::new();
+    let anya = Home::new().create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    borya.set_avatar(Some(b"face".to_vec())).await.unwrap();
+    borya.set_name(" Борис ").await.unwrap();
+    eventually("the name and the picture", || async {
+        avatar(&anya, "Борис").await == Some(b"face".to_vec())
+    })
+    .await;
+
+    let mut own = borya.subscribe();
+    borya.set_name("Борис").await.unwrap();
+    assert!(own.try_recv().is_err(), "nothing has changed");
+    assert!(matches!(borya.set_name("  ").await, Err(CoreError::NoName)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -7,7 +7,7 @@ use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
 use aravan_protocol::{Look, OrderKey};
 use aravan_ui::link::File;
-use aravan_ui::look::{Sheet, Taste};
+use aravan_ui::look::{Set, Sheet, Taste};
 use tokio::time::timeout;
 
 use crate::fingers::Fingers;
@@ -19,6 +19,8 @@ use super::*;
 #[allow(dead_code, reason = "we need only a part of it")]
 mod board;
 mod files;
+mod household;
+mod links;
 mod screen;
 mod talk;
 mod voice;
@@ -30,6 +32,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
 struct Home {
     dir: tempfile::TempDir,
     keys: Arc<MemoryKeyStore>,
+    diary: Diary,
 }
 
 impl Home {
@@ -37,6 +40,7 @@ impl Home {
         Home {
             dir: tempfile::tempdir().unwrap(),
             keys: Arc::default(),
+            diary: Diary::default(),
         }
     }
 
@@ -110,7 +114,8 @@ fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
         air,
     };
     let (autostart, downloads) = (Autostart::none(), home.downloads());
-    let engine = Engine::start(config, autostart, hand, downloads, reports).unwrap();
+    let diary = home.diary.clone();
+    let engine = Engine::start(config, autostart, hand, downloads, diary, reports).unwrap();
     Program {
         engine,
         notices,
@@ -245,7 +250,7 @@ async fn new_window_is_told_there_is_no_group() {
     let program = start(&home, &[]);
     let mut link = program.engine.attach();
     let trouble = hear(&mut link, |update| match update {
-        Update::Outside { trouble } => Some(trouble),
+        Update::Outside { trouble, .. } => Some(trouble),
         _ => None,
     });
     assert_eq!(trouble.await, None);
@@ -285,6 +290,23 @@ async fn taste_is_written_while_the_program_works() {
     };
     timeout(PATIENCE, written).await.unwrap();
     program.engine.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn own_sets_survive_a_restart() {
+    let home = Home::new();
+    let sets = |update| match update {
+        Update::Sets(sets) => Some(sets),
+        _ => None,
+    };
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    assert_eq!(hear(&mut link, sets).await, []);
+    let evening = Set::named("Вечер", Taste::default()).unwrap();
+    order(&link, Command::Sets(vec![evening.clone()]));
+    program.engine.stop();
+    let mut link = start(&home, &[]).engine.attach();
+    assert_eq!(hear(&mut link, sets).await, [evening]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -516,7 +538,7 @@ async fn failures_are_explained() {
     let (bad, name) = ("aravan://join/???".into(), "Аня".into());
     order(&link, Command::Join { link: bad, name });
     let trouble = hear(&mut link, |update| match update {
-        Update::Outside { trouble } => trouble,
+        Update::Outside { trouble, .. } => trouble,
         _ => None,
     });
     assert!(trouble.await.contains("Ссылка"));

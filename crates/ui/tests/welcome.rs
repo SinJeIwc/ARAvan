@@ -9,7 +9,10 @@ use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
 
 fn outside(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open(cx);
-    desk.hear(Update::Outside { trouble: None });
+    desk.hear(Update::Outside {
+        trouble: None,
+        has_group: false,
+    });
     desk
 }
 
@@ -84,6 +87,7 @@ fn error_is_shown_and_the_text_stays(cx: &mut TestAppContext) {
     desk.hear(Update::Busy);
     desk.hear(Update::Outside {
         trouble: Some("Никто не отвечает".into()),
+        has_group: false,
     });
     assert_eq!(desk.label("trouble").unwrap(), "Никто не отвечает");
     assert_eq!(desk.see("link").unwrap().value(), Some("aravan://join/abc"));
@@ -195,4 +199,23 @@ fn badge_is_read_as_a_name(cx: &mut TestAppContext) {
     assert_eq!(desk.label("badge").unwrap(), "ARAvan");
     desk.hear(Update::Group(group()));
     assert_eq!(desk.label("badge").unwrap(), "ARAvan");
+}
+
+/// The core takes 128 bytes, and it is better to know that at once.
+#[gpui_kit::test]
+fn name_cannot_become_too_long(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    let long = "ы".repeat(64);
+    desk.click("create");
+    desk.write(&long);
+    desk.write("ы");
+    desk.press("tab");
+    desk.write(&long);
+    desk.write("ы");
+    desk.click("go");
+    let orders = desk.orders();
+    let Some(Command::Create { group, name }) = orders.last() else {
+        panic!("not a group");
+    };
+    assert!(*group == long && *name == long);
 }

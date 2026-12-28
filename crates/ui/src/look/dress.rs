@@ -229,9 +229,32 @@ pub fn tile(own: Hsla) -> (Hsla, Hsla) {
     (wall, floor)
 }
 
+/// What a window in some other taste would be made of.
+pub struct Swatch {
+    pub paper: Hsla,
+    pub ink: Hsla,
+    pub accent: Hsla,
+}
+
+pub fn swatch(taste: &Taste, behind: &dyn Backdrop, cx: &App) -> Swatch {
+    let light = is_light_in(taste, cx);
+    let own = taste.accent.map(|accent| rgb(accent).into());
+    let accent = own.unwrap_or_else(|| behind.accents()[usize::from(light)]);
+    let cloth = Cloth::new(light, f32::from(taste.glass) / 100., accent, behind);
+    Swatch {
+        paper: cloth.paper.opacity(cloth.dense),
+        ink: cloth.ink,
+        accent: cloth.accent,
+    }
+}
+
 fn is_light(cx: &App) -> bool {
+    is_light_in(taste(cx), cx)
+}
+
+fn is_light_in(taste: &Taste, cx: &App) -> bool {
     use WindowAppearance::{Light, VibrantLight};
-    match taste(cx).sheet {
+    match taste.sheet {
         Sheet::Dark => false,
         Sheet::Light => true,
         Sheet::System => matches!(cx.global::<Wardrobe>().system, Light | VibrantLight),

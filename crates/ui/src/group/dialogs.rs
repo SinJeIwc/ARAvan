@@ -3,17 +3,17 @@
 use std::path::PathBuf;
 
 use aravan_protocol::EventId;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariant;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Window, div, px};
+use gpui_kit::{App, Context, Window, div, px};
 
 use super::GroupScreen;
 use crate::files;
 use crate::link::{Command, Question};
+use crate::look::dp;
 use crate::look::face::prepare;
-use crate::look::{dp, gives_way};
+use crate::naming::Naming;
 use crate::secret::Secret;
 use crate::words::group as say;
 
@@ -51,75 +51,27 @@ impl GroupScreen {
     }
 
     pub fn ask_channel_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let words = (say::NEW_CHANNEL, say::CHANNEL_NAME, "create-channel");
-        self.ask_name(words, Command::AddChannel, window, cx);
+        let ask = Naming {
+            title: say::NEW_CHANNEL,
+            label: say::CHANNEL_NAME,
+            button: ("create-channel", say::CREATE),
+            name: String::new(),
+        };
+        self.ask_name(ask, Command::AddChannel, window, cx);
     }
 
     pub fn ask_name(
         &mut self,
-        (title, label, button): (&'static str, &'static str, &'static str),
-        command: fn(String) -> Command,
+        ask: Naming,
+        command: impl Fn(String) -> Command + Clone + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder(label));
-        let create = {
-            let (commands, name) = (self.commands.clone(), name.clone());
-            move |window: &mut Window, cx: &mut gpui_kit::App| {
-                let name = name.read(cx).value().trim().to_string();
-                if !name.is_empty() {
-                    let _ = commands.send(command(name));
-                    window.close_dialog(cx);
-                }
-            }
+        let commands = self.commands.clone();
+        let then = move |name, _: &mut Window, _: &mut App| {
+            let _ = commands.send(command(name));
         };
-        let entered = create.clone();
-        window
-            .subscribe(&name, cx, move |_, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    entered(window, cx);
-                }
-            })
-            .detach();
-        name.update(cx, |name, cx| name.focus(window, cx));
-        window.open_dialog(cx, move |dialog, _, _| {
-            let create = create.clone();
-            dialog.title(title).w(px(400.)).p(dp(24.)).child(
-                v_flex()
-                    .pt(dp(4.))
-                    .gap(dp(16.))
-                    .child(
-                        Input::new(&name)
-                            .id("name-field")
-                            .aria_label(label)
-                            .large()
-                            .h(dp(44.)),
-                    )
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap(dp(8.))
-                            .child(
-                                Button::new("cancel")
-                                    .active(gives_way)
-                                    .ghost()
-                                    .h(dp(40.))
-                                    .px(dp(16.))
-                                    .label(say::CANCEL)
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                Button::new(button)
-                                    .active(gives_way)
-                                    .primary()
-                                    .h(dp(40.))
-                                    .px(dp(16.))
-                                    .label(say::CREATE)
-                                    .on_click(move |_, window, cx| create(window, cx)),
-                            ),
-                    ),
-            )
-        });
+        ask.ask(then, window, cx);
     }
 
     pub fn ask_to_delete(&mut self, id: EventId, window: &mut Window, cx: &mut Context<Self>) {

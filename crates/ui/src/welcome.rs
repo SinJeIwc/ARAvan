@@ -15,6 +15,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::link::Command;
 use crate::look::face::{drawn, face};
 use crate::look::{self, Look, dp, gives_way};
+use crate::naming;
 use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
@@ -35,6 +36,9 @@ pub struct Welcome {
     phrase: Entity<TextareaState>,
     autostart: bool,
     waiting: bool,
+    /// There is a group on this computer, although the person has left its
+    /// screen.
+    has_group: bool,
     trouble: Option<SharedString>,
     _typing: Vec<Subscription>,
 }
@@ -47,8 +51,11 @@ impl Welcome {
         cx: &mut Context<Self>,
     ) -> Welcome {
         let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
-        let group = field(say::GROUP_EXAMPLE);
-        let name = field(say::NAME_EXAMPLE);
+        let (group, name) = (field(say::GROUP_EXAMPLE), field(say::NAME_EXAMPLE));
+        for field in [&group, &name] {
+            field.update(cx, |field, cx| field.set_validator(naming::fits, cx));
+        }
+        let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
         let link = field("aravan://…");
         let phrase = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -70,6 +77,7 @@ impl Welcome {
             phrase,
             autostart: true,
             waiting: false,
+            has_group: false,
             trouble: None,
             _typing: typing,
         }
@@ -81,8 +89,8 @@ impl Welcome {
         cx.notify();
     }
 
-    pub fn stop(&mut self, trouble: Option<String>, cx: &mut Context<Self>) {
-        self.waiting = false;
+    pub fn stop(&mut self, trouble: Option<String>, has_group: bool, cx: &mut Context<Self>) {
+        (self.waiting, self.has_group) = (false, has_group);
         self.trouble = trouble.map(Into::into);
         cx.notify();
     }
@@ -165,9 +173,22 @@ impl Welcome {
                 .border_3()
                 .border_color(cx.theme().background)
         }));
+        let back = self.has_group.then(|| {
+            Button::new("go-back")
+                .active(gives_way)
+                .ghost()
+                .icon(IconName::ArrowLeft)
+                .label(say::GO_BACK)
+                .loading(self.waiting)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let _ = this.commands.send(Command::GoBack);
+                    this.wait(cx);
+                }))
+        });
         v_flex()
             .items_start()
             .gap(dp(24.))
+            .children(back.map(|back| div().ml(dp(-12.)).mb(dp(-6.)).child(back)))
             .child(friends)
             .child(title(say::HELLO, say::ABOUT, cx))
             .child(
@@ -242,6 +263,16 @@ impl Welcome {
             .disabled(waiting)
             .on_click(cx.listener(|this, _, window, cx| this.choose(None, window, cx)));
         let ready = self.command(cx).is_some();
+        let gives_up = (self.has_group && way != Way::Recover).then(|| {
+            div()
+                .id("gives-up")
+                .test_support()
+                .aria_label(say::GIVES_UP)
+                .text_size(dp(14.))
+                .line_height(dp(21.))
+                .text_color(cx.theme().muted_foreground)
+                .child(say::GIVES_UP)
+        });
         v_flex()
             .items_start()
             .gap(dp(22.))
@@ -255,6 +286,7 @@ impl Welcome {
             )
             .child(fields)
             .child(autostart)
+            .children(gives_up)
             .child(
                 submit(
                     "go",

@@ -152,7 +152,7 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:19px;height:19px;b
 .cover .fs{display:flex;padding-left:7px;margin-left:auto}.cover .row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .wall{flex:1;overflow:hidden auto;padding:4px 26px 90px;scrollbar-width:thin;scrollbar-color:var(--hh) transparent}
 .wall h3{font-size:1.13em;font-weight:700;margin:22px 0 10px;display:flex;align-items:center;gap:4px}.wall h3 small{font-weight:450;color:var(--fa);font-size:.87em;margin-left:7px}
-.grid{display:flex;flex-wrap:wrap;gap:6px}.grid button{position:relative;height:clamp(104px,15vw,176px);flex:var(--w) 1 calc(var(--w)*clamp(96px,13.5vw,158px));border-radius:11px;overflow:hidden;background:var(--hi)}
+.grid{display:flex;flex-wrap:wrap;gap:6px}.grid::after{content:"";flex:100000 0 0}.grid button{position:relative;height:clamp(104px,15vw,230px);flex:var(--w) 1 calc(var(--w)*clamp(96px,13.5vw,207px));border-radius:11px;overflow:hidden;background:var(--hi)}
 .grid img{width:100%;height:100%;object-fit:cover;transition:transform .5s}.grid button:hover img{transform:scale(1.045)}
 .grid .by{position:absolute;left:8px;bottom:8px;opacity:0;transition:opacity .2s}.grid button:hover .by{opacity:1}
 .grid .only{position:absolute;right:8px;top:8px;border-radius:13px;background:rgba(18,12,30,.84);color:#ffd48a;font-size:13px;font-weight:600;height:26px;line-height:26px;padding:0 10px}

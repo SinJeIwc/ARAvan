@@ -268,11 +268,14 @@ impl AppWindow {
         if finery.plays().is_playing(cx) {
             window.request_animation_frame();
         }
-        let mut layers = match &self.screen {
-            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(cx),
-            _ => vec![],
+        let (mut layers, is_viewing) = match &self.screen {
+            Screen::Group(group) if self.paper.is_none() => {
+                let group = group.read(cx);
+                (group.finery(cx), group.is_viewing())
+            }
+            _ => (vec![], false),
         };
-        if self.side(window, cx) != Side::None {
+        if self.side(window, cx) != Side::None && !is_viewing {
             layers.push(Layer::Room);
         }
         let landscape = self.landscape.read(cx);
@@ -495,10 +498,14 @@ impl Render for AppWindow {
                 // The landscape moves all the time, and the messages behind
                 // which it does need not be drawn anew.
                 let stage = self.large_stage(group.read(cx), window);
+                let is_viewing = group.read(cx).is_viewing();
                 let group = group.clone().cached(whole.clone());
                 let room = self.room_beside(window, cx);
-                let both = div().relative().size_full();
-                let both = both.children(stage).child(group).children(room);
+                let both = div().relative().size_full().children(stage);
+                let both = match is_viewing {
+                    true => both.children(room).child(group),
+                    false => both.child(group).children(room),
+                };
                 (Some(name), both.into_any_element())
             }
             (None, Screen::Broken(why)) => {

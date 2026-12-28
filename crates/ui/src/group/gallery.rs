@@ -1,19 +1,27 @@
-//! Pictures among the messages. Friends have sent them, so each may be anything
-//! at all, and there may be thousands.
+//! Pictures among the messages. Those of one message share a frame and come
+//! together. Friends have sent them, so each may be anything at all, and there
+//! may be thousands.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use aravan_protocol::BlobHash;
+use aravan_protocol::{BlobHash, EventId};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
+use gpui_kit::component::{ActiveTheme as _, Icon};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, ObjectFit, RenderImage, Task, Window, div, img};
+use gpui_kit::{
+    AnyElement, Bounds, ClickEvent, Context, Corners, ObjectFit, Pixels, RenderImage, SharedString,
+    Task, Window, div, img, point, px, relative, size,
+};
 
+use super::cargo::{Going, Load, share};
+use super::mosaic::mosaic;
 use super::{GroupScreen, id};
 use crate::link::{Command, Delivery, File, Shape};
 use crate::look::face::in_chat;
-use crate::look::{self, Look, Talk, dp};
+use crate::look::{self, Look, Talk, dp, gives_way};
 use crate::words::files as say;
 
 /// Of what has been read. A screen of pictures takes about ten.
@@ -24,6 +32,10 @@ const SHAPES: [f32; 2] = [1. / 3., 4.];
 /// In points.
 const HIGHEST: f32 = 320.;
 const SMALLEST: f32 = 80.;
+/// There have to be a few words over it.
+const NARROWEST: f32 = 150.;
+/// Of several pictures together.
+const TALLEST: f32 = 560.;
 
 #[derive(Default)]
 pub struct Gallery {
@@ -107,7 +119,53 @@ pub fn fit((width, height): (u32, u32), widest: f32) -> (f32, f32) {
     let (width, height) = (height * shape, height);
     let grown = (SMALLEST / width.min(height)).max(1.);
     let grown = grown.min(widest / width).min(HIGHEST / height);
-    (width * grown, height * grown)
+    ((width * grown).max(NARROWEST), height * grown)
+}
+
+fn cornered<T: Styled>(what: T, corners: &Corners<Pixels>) -> T {
+    what.rounded_tl(corners.top_left)
+        .rounded_tr(corners.top_right)
+        .rounded_bl(corners.bottom_left)
+        .rounded_br(corners.bottom_right)
+}
+
+/// What stands for the file in the chat. A small picture has no smaller one,
+/// and a film has none at all.
+fn small_of(file: &File) -> Option<BlobHash> {
+    let shape = file.picture.filter(|shape| !shape.plays)?;
+    Some(shape.preview.unwrap_or(file.hash))
+}
+
+/// The picture that the sender has told nothing about.
+fn guess(shape: Shape) -> (u32, u32) {
+    shape
+        .pixels
+        .unwrap_or(if shape.plays { (16, 9) } else { (1, 1) })
+}
+
+/// How far the pictures of a message have come. Those that nobody has asked
+/// for are not on their way.
+struct Course {
+    absent: Vec<BlobHash>,
+    /// Of the absent ones.
+    photos: usize,
+    films: usize,
+    size: u64,
+    /// Of the others.
+    come: u64,
+    all: u64,
+    waits: bool,
+    comes: bool,
+}
+
+impl Course {
+    fn going(&self) -> Going {
+        match (self.comes, self.waits) {
+            (true, _) => Going::Comes(share(self.come, self.all)),
+            (_, true) => Going::Stands(share(self.come, self.all)),
+            _ => Going::There,
+        }
+    }
 }
 
 impl GroupScreen {
@@ -146,83 +204,320 @@ impl GroupScreen {
     }
 
     pub fn image_of(&self, file: &File) -> Option<Arc<RenderImage>> {
-        let picture = self.gallery.pictures.get(&file.picture?.preview)?;
-        match &picture.shown {
+        match &self.gallery.pictures.get(&small_of(file)?)?.shown {
             Shown::Ready(image) => Some(image.clone()),
             _ => None,
         }
     }
 
-    /// `None` if it has turned out to be something else.
-    pub fn picture(
-        &mut self,
-        file: &File,
-        shape: Shape,
+    /// Whether it belongs among the pictures, as far as anybody knows by now.
+    pub fn is_picture(&self, file: &File) -> bool {
+        let known = small_of(file).and_then(|small| self.gallery.pictures.get(&small));
+        let is_unfit = known.is_some_and(|picture| matches!(picture.shown, Shown::Unfit));
+        file.picture.is_some() && file.danger.is_none() && !file.blocked && !is_unfit
+    }
+
+    fn course(&self, files: &[File]) -> Course {
+        let mut course = Course {
+            absent: vec![],
+            photos: 0,
+            films: 0,
+            size: 0,
+            come: 0,
+            all: 0,
+            waits: false,
+            comes: false,
+        };
+        for file in files {
+            let come = match self.delivery(file) {
+                Delivery::Absent => {
+                    let plays = file.picture.is_some_and(|shape| shape.plays);
+                    *(if plays {
+                        &mut course.films
+                    } else {
+                        &mut course.photos
+                    }) += 1;
+                    course.size = course.size.saturating_add(file.size);
+                    course.absent.push(file.hash);
+                    continue;
+                }
+                Delivery::Waiting => {
+                    course.waits = true;
+                    0
+                }
+                Delivery::Coming(come) => {
+                    course.comes = true;
+                    come.min(file.size)
+                }
+                Delivery::Here => file.size,
+            };
+            course.come = course.come.saturating_add(come);
+            course.all = course.all.saturating_add(file.size);
+        }
+        course
+    }
+
+    /// Pictures and films of one message in one frame.
+    pub fn pack(&mut self, message: EventId, files: &[File], cx: &mut Context<Self>) -> AnyElement {
+        let widest = match look::taste(cx).talk {
+            Talk::Dense => 280.,
+            _ => 460.,
+        };
+        let shapes = files.iter().filter_map(|file| file.picture);
+        let (width, places, height) = match shapes.clone().next() {
+            Some(shape) if files.len() == 1 => {
+                let (width, height) = fit(guess(shape), widest);
+                let whole = Bounds::new(point(0., 0.), size(width, height));
+                (width, vec![whole], height)
+            }
+            _ => {
+                let sizes: Vec<_> = shapes.map(|shape| shape.pixels).collect();
+                let (places, height) = mosaic(&sizes, widest, TALLEST);
+                (widest, places, height)
+            }
+        };
+        let course = self.course(files);
+        let hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
+        let way = self.travel(Load::Pack(message), &hashes, course.going(), cx);
+        let has_plate = course.going() != Going::There || !course.absent.is_empty();
+        let tiles: Vec<_> = files
+            .iter()
+            .zip(places)
+            .enumerate()
+            .map(|(at, (file, place))| {
+                let (from, to) = (place.origin, place.bottom_right());
+                let (left, top) = (from.x <= 0., from.y <= 0.);
+                let (right, bottom) = (to.x >= width - 1., to.y >= height - 1.);
+                let corners = Corners {
+                    top_left: top && left,
+                    top_right: top && right,
+                    bottom_left: bottom && left,
+                    bottom_right: bottom && right,
+                };
+                let middle = place.center();
+                let aside = [middle.x - width / 2., middle.y - height / 2.];
+                let is_covered = has_plate && aside[0].abs() < 125. && aside[1].abs() < 38.;
+                // The same file may be there twice.
+                div()
+                    .id(("enclosure", at))
+                    .absolute()
+                    .left(relative(from.x / width))
+                    .top(dp(from.y))
+                    .w(relative(place.size.width / width))
+                    .h(dp(place.size.height))
+                    .child(self.tile(message, file, corners, !is_covered, cx))
+            })
+            .collect();
+        let way = way.map(|way| {
+            div()
+                .id(id("pack-road", &message.0))
+                .test_support()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .child(way.trail(false, cx))
+        });
+        div()
+            .relative()
+            .w(dp(width))
+            .max_w_full()
+            .h(dp(height))
+            .children(tiles)
+            .children(way)
+            .children(self.pack_plate(message, course, cx))
+            .into_any_element()
+    }
+
+    /// What can be done with the pack, or how far it has come.
+    fn pack_plate(
+        &self,
+        message: EventId,
+        course: Course,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (shown, ask) = self.gallery.show(shape.preview);
-        if ask {
-            self.send(Command::See(shape.preview));
-        }
-        let widest = match look::taste(cx).talk {
-            Talk::Dense => 240.,
-            _ => 400.,
-        };
-        let (width, height) = fit(shape.pixels, widest);
-        let round = cx.theme().radius;
-        let inside = match shown {
-            Shown::Unfit => return None,
-            Shown::Ready(image) => img(image)
-                .size_full()
-                .rounded(round)
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-            Shown::Wait => {
-                let waits = self.delivery(file) == Delivery::Waiting;
+        let (back, air) = (look::plate(), look::air(cx));
+        let id = id("pack", &message.0);
+        let plate = match course.going() {
+            Going::There if course.absent.is_empty() => return None,
+            Going::There => {
+                let what = say::pack(course.photos, course.films);
+                let paint = ButtonCustomVariant::new(cx)
+                    .color(back)
+                    .foreground(air.text)
+                    .hover_foreground(air.text)
+                    .hover(back.opacity(0.92))
+                    .active(back.opacity(1.));
+                Button::new(id)
+                    .active(gives_way)
+                    .custom(paint)
+                    .bg(back)
+                    .h(dp(42.))
+                    .px(dp(17.))
+                    .rounded_full()
+                    .icon(IconName::Download)
+                    .label(format!("{what}, {}", say::size(course.size)))
+                    .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if click.click_count() < 2 {
+                            this.load_pack(message);
+                        }
+                    }))
+                    .into_any_element()
+            }
+            going => {
+                let words: SharedString = match going {
+                    Going::Comes(_) => say::come(course.come, course.all).into(),
+                    _ => say::WAITS.into(),
+                };
                 div()
-                    .id(id("waits", &file.hash.0))
+                    .id(id)
                     .test_support()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(dp(10.))
+                    .aria_label(words.clone())
+                    .max_w_full()
+                    .px(dp(15.))
+                    .py(dp(8.))
+                    .rounded(dp(21.))
+                    .bg(back)
+                    .text_color(air.text)
+                    .text_size(dp(14.))
+                    .line_height(dp(20.))
                     .text_center()
-                    .text_size(dp(13.))
-                    .text_color(cx.theme().faint())
-                    .children(waits.then_some(say::WAITS))
+                    .child(words)
                     .into_any_element()
             }
         };
-        let moves = file.name.to_lowercase().ends_with(".gif").then(|| {
+        let middle = div()
+            .absolute()
+            .inset_0()
+            .p(dp(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            // Above the camel.
+            .when(
+                matches!(course.going(), Going::Comes(_) | Going::Stands(_)),
+                |it| it.pb(dp(40.)),
+            )
+            .child(plate);
+        Some(middle.into_any_element())
+    }
+
+    fn load_pack(&self, message: EventId) {
+        let Some(message) = self.feed.get(message) else {
+            return;
+        };
+        let files = message.files.iter().filter(|file| self.is_picture(file));
+        let files: Vec<_> = files.cloned().collect();
+        for file in self.course(&files).absent {
+            self.send(Command::Fetch(file));
+        }
+    }
+
+    fn tile(
+        &mut self,
+        message: EventId,
+        file: &File,
+        corners: Corners<bool>,
+        has_sign: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let shown = small_of(file).and_then(|small| {
+            let (shown, ask) = self.gallery.show(small);
+            if ask {
+                self.send(Command::See(small));
+            }
+            match shown {
+                Shown::Ready(image) => Some(image),
+                _ => None,
+            }
+        });
+        let round = cx.theme().radius;
+        let corners = corners.map(|is_outer| if *is_outer { round } else { px(2.) });
+        let is_here = self.delivery(file) == Delivery::Here;
+        let plays = file.picture.is_some_and(|shape| shape.plays);
+        let badge = |words: &'static str| {
             div()
                 .absolute()
                 .left(dp(8.))
                 .bottom(dp(8.))
                 .px(dp(7.))
-                .rounded(round)
-                .bg(cx.theme().popover)
+                .rounded(dp(5.))
+                .bg(look::plate())
+                .text_color(look::air(cx).text)
                 .text_size(dp(12.))
                 .line_height(dp(20.))
-                .child("GIF")
-        });
-        let viewed = file.clone();
-        let picture = div()
-            .id(id("picture", &file.hash.0))
+                .child(words)
+        };
+        let is_gif = shown.is_some() && file.name.to_lowercase().ends_with(".gif");
+        let moves = is_gif.then(|| badge("GIF"));
+        let inside = match shown {
+            Some(image) => {
+                let image = img(image).size_full().object_fit(ObjectFit::Cover);
+                cornered(image, &corners).into_any_element()
+            }
+            None => {
+                let icon = match plays {
+                    true if is_here => IconName::Play,
+                    true => IconName::Film,
+                    false => IconName::Image,
+                };
+                let icon = Icon::from(icon).size(dp(26.));
+                let icon = match plays && is_here {
+                    true => div()
+                        .size(dp(52.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(look::plate())
+                        .child(icon.text_color(look::air(cx).text))
+                        .into_any_element(),
+                    false => icon.text_color(cx.theme().faint()).into_any_element(),
+                };
+                div()
+                    .id(id("empty", &file.hash.0))
+                    .test_support()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .children(has_sign.then_some(icon))
+                    .into_any_element()
+            }
+        };
+        let hash = file.hash;
+        cornered(div(), &corners)
+            .id(id("picture", &hash.0))
             .test_support()
-            .aria_label(say::picture(&file.name))
+            .aria_label(say::picture(&file.name, plays))
             .relative()
-            .flex_shrink_1()
-            .w(dp(width))
-            .max_w_full()
-            .h(dp(height))
-            .rounded(round)
+            .size_full()
             .bg(cx.theme().muted)
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.view(&viewed, window, cx)))
+            .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
+                // The second click of a double one falls here too.
+                if click.click_count() < 2 {
+                    this.press(message, hash, window, cx);
+                }
+            }))
             .child(inside)
-            .children(moves);
-        Some(picture.into_any_element())
+            .children(moves)
+            .into_any_element()
+    }
+
+    /// The first press brings all of them, the next one opens this one.
+    fn press(
+        &mut self,
+        message: EventId,
+        file: BlobHash,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.cargo.delivery(file) {
+            Delivery::Absent => self.load_pack(message),
+            _ => self.view(message, file, window, cx),
+        }
     }
 
     pub fn forget_pictures(&mut self, window: &mut Window) {
@@ -240,7 +535,7 @@ mod tests {
     #[test]
     fn strange_sizes_keep_the_shape() {
         let max = u32::MAX;
-        for widest in [240., 400.] {
+        for widest in [280., 460.] {
             for pixels in [
                 (0, 0),
                 (1, max),
@@ -257,7 +552,7 @@ mod tests {
                     "{pixels:?}: {width} {height}"
                 );
                 assert!(
-                    (50. ..=widest + 0.1).contains(&width),
+                    (NARROWEST..=widest + 0.1).contains(&width),
                     "{pixels:?}: {width}"
                 );
                 assert!(
@@ -269,6 +564,7 @@ mod tests {
         assert_eq!(fit((3000, 2000), 400.), (400., 400. / 1.5));
         assert_eq!(fit((200, 100), 400.), (200., 100.));
         assert_eq!(fit((1000, 2000), 400.), (160., 320.));
+        assert_eq!(fit((90, 90), 400.), (NARROWEST, 90.));
     }
 
     #[test]

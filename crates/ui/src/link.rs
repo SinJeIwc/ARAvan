@@ -710,7 +710,7 @@ pub struct File {
     /// Safe to save it with.
     pub name: String,
     pub size: u64,
-    /// Only for what can be shown in the chat.
+    /// Only for pictures and films, whether they are here or not.
     pub picture: Option<Shape>,
     /// Why it has to be opened with care.
     pub danger: Option<&'static str>,
@@ -718,13 +718,15 @@ pub struct File {
     pub blocked: bool,
 }
 
-/// A picture that is not here yet.
-#[derive(Clone, Copy, PartialEq)]
+/// What is known about a picture before it is here. All of it by the word of
+/// the sender.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shape {
-    /// The smaller one, which comes by itself.
-    pub preview: BlobHash,
-    /// By the word of the sender.
-    pub pixels: (u32, u32),
+    /// The smaller one that comes together with it.
+    pub preview: Option<BlobHash>,
+    pub pixels: Option<(u32, u32)>,
+    /// It is a film.
+    pub plays: bool,
 }
 
 /// Where a file is right now.

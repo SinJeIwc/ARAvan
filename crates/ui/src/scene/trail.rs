@@ -26,6 +26,9 @@ pub struct Trail {
     /// How high it is over the ground.
     pub hop: f32,
     pub rug: Hsla,
+    /// Without it the land lies over a picture.
+    pub sky: bool,
+    /// Its upper corners, or the lower ones of the land if there is no sky.
     pub round: Pixels,
 }
 
@@ -45,18 +48,32 @@ impl Trail {
         let width = easel.width * HEIGHT;
         let ground = |x: f32| HEIGHT - 13. - 7. * noise(1, f64::from(x) / 70. + 3.) as f32;
         let hill = blend(scene.colour(ROAD), rgb(0x140a28), 0.45);
+        let round = match self.sky {
+            true => 0.,
+            false => easel.pixels(f32::from(self.round)) * HEIGHT,
+        };
+        let floor = |x: f32| {
+            let into = (round - x.min(width - x)).clamp(0., round);
+            let bottom = HEIGHT - round + (round * round - into * into).sqrt();
+            bottom.max(ground(x))
+        };
         let at = self.at(width);
         // From edge to edge, although the camel cannot come that close to them.
         let behind = width * self.share();
         for (end, colour) in [(width, hill), (behind, blend(hill, rgb(0xfff0d2), 0.12))] {
             easel.shape(colour, |pen| {
-                pen.start(0., 1.);
+                pen.start(0., floor(0.) / HEIGHT);
                 let steps = (end / 4.).ceil().max(1.) as usize;
                 for step in 0..=steps {
                     let x = end * step as f32 / steps as f32;
                     pen.line(x / HEIGHT, ground(x) / HEIGHT);
                 }
-                pen.line(end / HEIGHT, 1.);
+                const STEPS: usize = 8;
+                let corner = (0..=STEPS).map(|step| round * step as f32 / STEPS as f32);
+                let right = corner.clone().map(|x| width - x).filter(|x| *x < end);
+                for x in std::iter::once(end).chain(right).chain(corner.rev()) {
+                    pen.line(x.min(end) / HEIGHT, floor(x.min(end)) / HEIGHT);
+                }
             });
         }
         let pose = Pose {
@@ -89,8 +106,7 @@ impl RenderOnce for Trail {
             .flex_none()
             .w_full()
             .h(dp(HEIGHT))
-            .rounded_t(self.round)
-            .bg(sky)
+            .when(self.sky, |strip| strip.rounded_t(self.round).bg(sky))
             .child(
                 canvas(
                     |_, _, _| (),
@@ -119,7 +135,12 @@ mod tests {
             for place in Place::ALL {
                 for hour in Hour::ALL {
                     for done in [-1., 0., 1., 2., f32::NAN, f32::INFINITY] {
-                        trails.push(trail(place, hour, done));
+                        for sky in [true, false] {
+                            trails.push(Trail {
+                                sky,
+                                ..trail(place, hour, done)
+                            });
+                        }
                     }
                 }
             }
@@ -135,6 +156,7 @@ mod tests {
             step: 1e9,
             hop: 9.,
             rug: white(),
+            sky: true,
             round: px(10.),
         }
     }

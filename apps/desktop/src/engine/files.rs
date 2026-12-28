@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use aravan_core::files::{Attached, Automatic, Choice, FileState, MAX_AUTOMATIC};
+use aravan_core::files::{Attached, Automatic, Choice, FileState};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
@@ -161,12 +161,11 @@ pub(super) fn named(hash: BlobHash, name: String) -> Attached {
 /// What a notice says about a message.
 pub(super) fn in_words(message: &Said) -> String {
     let text = message.text.clone().unwrap_or_default();
-    match &message.files[..] {
-        files if files.is_empty() || !text.trim().is_empty() => text,
-        [file] if told(file.clone()).picture.is_some() => words::files::PICTURE.into(),
-        [file] => words::files::named(&file.name),
-        files => words::files::several(files.len()),
+    if message.files.is_empty() || !text.trim().is_empty() {
+        return text;
     }
+    let files: Vec<_> = message.files.iter().cloned().map(told).collect();
+    words::files::gist(&files)
 }
 
 fn delivery(core: &Core, file: BlobHash) -> Delivery {
@@ -179,15 +178,15 @@ fn delivery(core: &Core, file: BlobHash) -> Delivery {
 }
 
 pub(super) fn told(file: Attached) -> File {
-    let is_picture = PICTURES.contains(&&*file.mime) && file.danger.is_none() && !file.blocked;
-    // What does not come by itself would be an empty frame for ever.
-    let comes = file.size <= MAX_AUTOMATIC;
-    let preview = file.preview.or(comes.then_some(file.hash));
+    let plays = file.mime.starts_with("video/");
+    let is_seen = plays || PICTURES.contains(&&*file.mime);
+    let is_fit = is_seen && file.danger.is_none() && !file.blocked;
     File {
-        picture: preview
-            .zip(file.pixels)
-            .filter(|_| is_picture)
-            .map(|(preview, pixels)| Shape { preview, pixels }),
+        picture: is_fit.then_some(Shape {
+            preview: file.preview,
+            pixels: file.pixels,
+            plays,
+        }),
         hash: file.hash,
         name: file.name,
         size: file.size,

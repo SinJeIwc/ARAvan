@@ -11,6 +11,7 @@ mod feed;
 mod gallery;
 mod messages;
 mod moments;
+mod mosaic;
 mod news;
 mod reactions;
 mod search;
@@ -520,6 +521,11 @@ impl GroupScreen {
 impl EventEmitter<Event> for GroupScreen {}
 
 impl GroupScreen {
+    /// Whether a picture is over the whole window.
+    pub fn is_viewing(&self) -> bool {
+        self.viewer.is_some()
+    }
+
     /// Where faces are seen now. The large picture lies over all of them.
     pub fn finery(&self, cx: &App) -> Vec<Layer> {
         match (&self.viewer, self.is_tuned(cx)) {

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use aravan_core::files::{Attached, Danger};
-use aravan_ui::link::{Delivery, Enclosure, Then};
+use aravan_ui::link::{Delivery, Enclosure, Shape, Then};
 
 use super::*;
 
@@ -158,18 +158,20 @@ async fn picture_is_told_when_it_is_here() {
         .iter()
         .map(|file| file.picture.unwrap())
         .collect();
-    assert_eq!((shapes[0].preview, shapes[0].pixels), (hash, (20, 20)));
-    assert_eq!(shapes[1].pixels, (400, 400));
-    assert_ne!(shapes[1].preview, message.files[1].hash);
+    assert_eq!(shapes[0].preview, None, "it is small enough itself");
+    assert_eq!(shapes[0].pixels, Some((20, 20)));
+    assert_eq!(shapes[1].pixels, Some((400, 400)));
+    let preview = shapes[1].preview.unwrap();
+    assert_ne!(preview, message.files[1].hash);
     let (picture, bytes) = hear(&mut link, seen).await;
     assert!(picture == hash && *bytes.unwrap() == *small);
-    order(&link, Command::See(shapes[1].preview));
+    order(&link, Command::See(preview));
     let (picture, bytes) = hear(&mut link, seen).await;
-    assert!(picture == shapes[1].preview && bytes.unwrap().len() <= 100 * 1024);
+    assert!(picture == preview && bytes.unwrap().len() <= 100 * 1024);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_what_can_be_seen_is_a_picture() {
+async fn only_what_can_be_seen_or_played_is_a_picture() {
     let attached = Attached {
         hash: BlobHash([1; 32]),
         name: "дача.png".into(),
@@ -183,24 +185,42 @@ async fn only_what_can_be_seen_is_a_picture() {
     let picture = |change: &dyn Fn(&mut Attached)| {
         let mut attached = attached.clone();
         change(&mut attached);
-        super::super::files::told(attached)
-            .picture
-            .map(|picture| picture.preview)
+        super::super::files::told(attached).picture
     };
-    let (own, small) = (BlobHash([1; 32]), BlobHash([2; 32]));
-    assert_eq!(picture(&|_| ()), Some(own));
-    assert_eq!(picture(&|file| file.preview = Some(small)), Some(small));
+    let plain = Shape {
+        preview: None,
+        pixels: Some((4, 3)),
+        plays: false,
+    };
+    let preview = Some(BlobHash([2; 32]));
+    assert_eq!(picture(&|_| ()), Some(plain));
+    assert_eq!(
+        picture(&|file| file.preview = preview),
+        Some(Shape { preview, ..plain })
+    );
+    assert_eq!(
+        picture(&|file| file.pixels = None),
+        Some(Shape {
+            pixels: None,
+            ..plain
+        }),
+        "the sender could not tell"
+    );
+    assert_eq!(
+        picture(&|file| file.size = 260 << 20),
+        Some(plain),
+        "it waits for a press as any other"
+    );
+    assert_eq!(
+        picture(&|file| file.mime = "video/mp4".into()),
+        Some(Shape {
+            plays: true,
+            ..plain
+        })
+    );
     assert_eq!(picture(&|file| file.mime = "image/svg+xml".into()), None);
-    assert_eq!(picture(&|file| file.pixels = None), None);
     assert_eq!(picture(&|file| file.danger = Some(Danger::Program)), None);
     assert_eq!(picture(&|file| file.blocked = true), None);
-    assert_eq!(
-        picture(&|file| file.size = 26 << 20),
-        None,
-        "does not come by itself"
-    );
-    let large = |file: &mut Attached| (file.size, file.preview) = (26 << 20, Some(small));
-    assert_eq!(picture(&large), Some(small));
 }
 
 fn enclose(link: &Link, draft: u64, channel: ChannelId, files: Vec<Enclosure>) {

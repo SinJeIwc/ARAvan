@@ -12,7 +12,7 @@ mod household;
 mod news;
 mod voice;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -154,11 +154,75 @@ const PARCELS: [Parcel; 3] = [
 /// the day in it.
 type Photo = (usize, usize, &'static str, (u32, u32), f32);
 
-const PHOTOS: [Photo; 3] = [
+const PHOTOS: [Photo; 6] = [
     (0, 4, "за_окном.jpg", (3000, 2000), 0.),
     (4, 2, "юрты_утром.jpg", (3000, 2000), 0.35),
-    (4, 2, "юрты_вечером.jpg", (1500, 2000), 0.8),
+    (4, 2, "юрты_вечером.jpg", (3000, 2000), 0.8),
+    (4, 2, "дорога.jpg", (1500, 2000), 0.1),
+    (4, 2, "перевал.jpg", (3000, 2000), 0.55),
+    (4, 2, "костёр.jpg", (2000, 2000), 1.),
 ];
+
+/// So many photos are in each of the messages that `--packs` shows.
+const PACKS: [usize; 5] = [1, 2, 3, 5, 10];
+
+struct Shot {
+    name: String,
+    pixels: (u32, u32),
+    hour: f32,
+}
+
+fn shots(count: usize) -> impl Iterator<Item = Shot> {
+    let sides = [(3000, 2000), (1500, 2000), (3000, 2000), (2000, 2000)];
+    (0..count).map(move |n| Shot {
+        name: format!("{count}_{n}.jpg"),
+        pixels: sides[n % sides.len()],
+        hour: n as f32 / 9.,
+    })
+}
+
+fn packs() -> Vec<Message> {
+    let packs = PACKS.into_iter().enumerate();
+    packs
+        .map(|(n, count)| {
+            let author = user(if n == 2 { ME } else { n as u8 + 1 });
+            let ms = now() - (50 - n as u64) * 60_000;
+            let shots = shots(count).map(|shot| pictured(&shot.name, shot.pixels));
+            let mut files: Vec<_> = shots.collect();
+            if count == 5 {
+                let picture = Some(Shape {
+                    preview: None,
+                    pixels: None,
+                    plays: true,
+                });
+                files[4] = File {
+                    picture,
+                    ..file("спуск.mp4", 86 << 20, None)
+                };
+            }
+            Message {
+                files,
+                ..message(EventId([200 + n as u8; 32]), author, ms, String::new())
+            }
+        })
+        .collect()
+}
+
+fn small(name: &str) -> BlobHash {
+    BlobHash::of(format!("small {name}").as_bytes())
+}
+
+fn pictured(name: &str, pixels: (u32, u32)) -> File {
+    let picture = Some(Shape {
+        preview: Some(small(name)),
+        pixels: Some(pixels),
+        plays: false,
+    });
+    File {
+        picture,
+        ..file(name, 3 << 20, None)
+    }
+}
 
 fn files_of(talk: usize, message: usize) -> Vec<File> {
     let parcels = PARCELS.into_iter();
@@ -168,14 +232,7 @@ fn files_of(talk: usize, message: usize) -> Vec<File> {
     let photos = PHOTOS.into_iter();
     let photos = photos
         .filter(|(to, at, ..)| (*to, *at) == (talk, message))
-        .map(|(_, _, name, pixels, _)| {
-            let preview = BlobHash::of(format!("small {name}").as_bytes());
-            let picture = Some(Shape { preview, pixels });
-            File {
-                picture,
-                ..file(name, 3 << 20, None)
-            }
-        });
+        .map(|(_, _, name, pixels, _)| pictured(name, pixels));
     parcels.chain(photos).collect()
 }
 
@@ -419,6 +476,10 @@ struct History {
     last: (usize, u8),
     /// Files on their way: how much has come and how much there is.
     coming: HashMap<BlobHash, (u64, u64)>,
+    /// Files and their small pictures.
+    here: HashSet<BlobHash>,
+    /// Pictures the window waits for.
+    awaited: HashSet<BlobHash>,
     unread: HashMap<ChannelId, Unread>,
     invites: Vec<Invite>,
     decisions: Vec<Decision>,
@@ -457,6 +518,8 @@ impl History {
             talks: (0..TALKS.len()).map(talk).collect(),
             last: (0, 0),
             coming: HashMap::new(),
+            here: HashSet::new(),
+            awaited: HashSet::new(),
             invites: household::invites(),
             decisions: household::decisions(),
             space: Space {
@@ -475,6 +538,9 @@ impl History {
         if std::env::args().any(|arg| arg == "--long") {
             history.talks[0].splice(..0, long_talk());
         }
+        if std::env::args().any(|arg| arg == "--packs") {
+            history.talks[0] = packs();
+        }
         let files: Vec<_> = history.files().cloned().collect();
         for file in files {
             let state = match &*file.name {
@@ -482,9 +548,15 @@ impl History {
                     history.coming.insert(file.hash, (0, file.size));
                     Delivery::Coming(0)
                 }
-                _ if file.danger.is_some() => Delivery::Absent,
+                "за_окном.jpg" | "1_0.jpg" => Delivery::Here,
+                name if name.starts_with("2_") => Delivery::Here,
+                _ if file.danger.is_some() || file.picture.is_some() => Delivery::Absent,
                 _ => Delivery::Here,
             };
+            if state == Delivery::Here {
+                history.arrives(file.hash);
+                history.arrives(small(&file.name));
+            }
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
         history.tell(Update::Unread(history.unread.clone()));
@@ -500,6 +572,8 @@ impl History {
     /// Everything that is on its way comes a little closer.
     fn carry(&mut self) {
         let mut news = vec![];
+        let named = self.files().map(|file| (file.hash, small(&file.name)));
+        let named: HashMap<_, _> = named.collect();
         self.coming.retain(|file, (come, size)| {
             *come += *size / 40 + 1;
             let is_here = *come >= *size;
@@ -510,9 +584,48 @@ impl History {
             news.push((*file, state));
             !is_here
         });
+        for (file, state) in &news {
+            // The small picture comes long before the file.
+            self.arrives(named[file]);
+            if *state == Delivery::Here {
+                self.arrives(*file);
+            }
+        }
         if !news.is_empty() {
             self.tell(Update::Files(news));
         }
+    }
+
+    fn arrives(&mut self, file: BlobHash) {
+        self.here.insert(file);
+        if self.awaited.remove(&file) {
+            self.see(file);
+        }
+    }
+
+    fn see(&mut self, hash: BlobHash) {
+        if !self.here.contains(&hash) {
+            self.awaited.insert(hash);
+            return;
+        }
+        let updates = self.updates.clone();
+        std::thread::spawn(move || {
+            let known = PHOTOS.into_iter().map(|(_, _, name, pixels, hour)| Shot {
+                name: name.into(),
+                pixels,
+                hour,
+            });
+            let mut known = known.chain(PACKS.into_iter().flat_map(shots));
+            let bytes = known.find_map(|shot| {
+                let is_small = hash == small(&shot.name);
+                let high = if is_small { 600 } else { 1500 };
+                let size = (high * shot.pixels.0 / shot.pixels.1, high);
+                let is_this = is_small || hash == BlobHash::of(shot.name.as_bytes());
+                is_this.then(|| photo(shot.hour, size))
+            });
+            let picture = hash;
+            let _ = updates.send(Update::Seen { picture, bytes });
+        });
     }
 
     /// These messages of the channel.
@@ -618,22 +731,7 @@ impl History {
                     self.tell(Update::Files(vec![(hash, Delivery::Coming(0))]));
                 }
             }
-            Command::See(hash) => {
-                let updates = self.updates.clone();
-                std::thread::spawn(move || {
-                    let asked = PHOTOS.iter().find_map(|(_, _, name, pixels, hour)| {
-                        let small = hash == BlobHash::of(format!("small {name}").as_bytes());
-                        let size = if small { 600 } else { 1500 };
-                        let size = (size * pixels.0 / pixels.1, size);
-                        let is_this = small || hash == BlobHash::of(name.as_bytes());
-                        is_this.then(|| photo(*hour, size))
-                    });
-                    let _ = updates.send(Update::Seen {
-                        picture: hash,
-                        bytes: asked,
-                    });
-                });
-            }
+            Command::See(hash) => self.see(hash),
             Command::Edit { draft, id, text } => {
                 self.tell(Update::Sent { draft });
                 self.change(id, |message| {

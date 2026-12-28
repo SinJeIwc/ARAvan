@@ -294,9 +294,13 @@ pub mod search {
 }
 
 pub mod files {
-    pub const PICTURE: &str = "Картинка";
+    use crate::link::File;
 
-    pub const FETCH: &str = "Скачать";
+    pub const FETCH: &str = "Загрузить";
+    pub const KEEP: &str = "Сохранить на компьютер";
+    pub const PLAY: &str = "Открыть в плеере";
+    pub const BACK: &str = "Назад";
+    pub const NEXT: &str = "Дальше";
     pub const OPEN: &str = "Открыть";
     pub const SHOW: &str = "Показать в папке";
     pub const SAVE: &str = "Сохранить в…";
@@ -377,8 +381,37 @@ pub mod files {
         at.strftime("Снимок %Y-%m-%d %H.%M.%S.png").to_string()
     }
 
-    pub fn picture(name: &str) -> String {
-        format!("{PICTURE} «{name}»")
+    pub fn picture(name: &str, plays: bool) -> String {
+        match plays {
+            true => format!("Видео «{name}»"),
+            false => format!("Картинка «{name}»"),
+        }
+    }
+
+    pub fn place(at: usize, all: usize) -> String {
+        format!("{} из {all}", at + 1)
+    }
+
+    pub fn pack(photos: usize, films: usize) -> String {
+        match (photos, films) {
+            (1, 0) => "Фото".into(),
+            (0, 1) => "Видео".into(),
+            (photos, 0) => format!("{photos} фото"),
+            (0, films) => format!("{films} видео"),
+            (photos, films) => format!("{photos} фото и {films} видео"),
+        }
+    }
+
+    /// What is in a message without words.
+    pub fn gist(files: &[File]) -> String {
+        let shapes = files.iter().filter_map(|file| file.picture);
+        let films = shapes.clone().filter(|shape| shape.plays).count();
+        let seen = shapes.count();
+        match files {
+            files if seen == files.len() => pack(seen - films, films),
+            [file] => named(&file.name),
+            files => several(files.len()),
+        }
     }
 
     pub fn several(count: usize) -> String {

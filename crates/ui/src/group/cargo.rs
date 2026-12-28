@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use aravan_protocol::BlobHash;
+use aravan_protocol::{BlobHash, EventId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -26,10 +26,19 @@ use crate::words::files as say;
 pub struct Cargo {
     deliveries: HashMap<BlobHash, Delivery>,
     /// Those that are before the eyes and on their way.
-    roads: HashMap<BlobHash, Road>,
+    roads: HashMap<Load, Road>,
+}
+
+/// What one camel carries.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Load {
+    File(BlobHash),
+    /// All pictures of this message.
+    Pack(EventId),
 }
 
 struct Road {
+    files: Vec<BlobHash>,
     /// How much of the way the person has seen it go.
     done: f32,
     /// In the time of the landscape.
@@ -39,6 +48,11 @@ struct Road {
 }
 
 impl Cargo {
+    pub fn delivery(&self, file: BlobHash) -> Delivery {
+        let delivery = self.deliveries.get(&file);
+        delivery.copied().unwrap_or(Delivery::Waiting)
+    }
+
     /// Whoever is not drawn in this frame is forgotten in the next one.
     pub fn begin_frame(&mut self) {
         self.roads.retain(|_, road| std::mem::take(&mut road.drawn));
@@ -47,10 +61,35 @@ impl Cargo {
 
 /// How a camel looks at this moment.
 #[derive(Default)]
-struct Way {
+pub struct Way {
     done: f32,
     step: f32,
     hop: f32,
+}
+
+impl Way {
+    pub fn trail(self, sky: bool, cx: &App) -> Trail {
+        let (place, hour) = look::outside(cx);
+        Trail {
+            place,
+            hour,
+            done: self.done,
+            step: self.step,
+            hop: self.hop,
+            rug: look::air(cx).accent,
+            sky,
+            round: cx.theme().radius,
+        }
+    }
+}
+
+/// Where a load is right now.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Going {
+    /// Nobody brings it yet. Such a part of it is here.
+    Stands(f32),
+    Comes(f32),
+    There,
 }
 
 /// Steps in a second, in radians.
@@ -58,7 +97,7 @@ const PACE: f64 = 9.;
 /// Seconds for what is left of the way when the file is here already.
 const LAST_STEPS: f32 = 0.35;
 
-fn share(come: u64, size: u64) -> f32 {
+pub fn share(come: u64, size: u64) -> f32 {
     match size {
         0 => 0.,
         size => (come as f64 / size as f64).min(1.) as f32,
@@ -80,32 +119,67 @@ fn hop(seconds: f32) -> f32 {
 
 impl GroupScreen {
     pub fn delivery(&self, file: &File) -> Delivery {
-        let delivery = self.cargo.deliveries.get(&file.hash);
-        delivery.copied().unwrap_or(Delivery::Waiting)
+        self.cargo.delivery(file.hash)
     }
 
     /// What has become of the files.
     pub fn deliver(&mut self, files: Vec<(BlobHash, Delivery)>, cx: &App) {
-        for (file, delivery) in files {
-            let is_seen = self.cargo.roads.get(&file).is_some_and(|road| road.drawn);
-            if delivery == Delivery::Here && is_seen {
-                self.moments.begin(Moment::Carried(file), cx);
+        let come = files.iter().filter(|(_, now)| *now == Delivery::Here);
+        let come: Vec<_> = come.map(|(file, _)| *file).collect();
+        self.cargo.deliveries.extend(files);
+        let deliveries = &self.cargo.deliveries;
+        let is_done = |file| {
+            let delivery = deliveries.get(file);
+            matches!(delivery, Some(Delivery::Here | Delivery::Absent))
+        };
+        for (load, road) in &self.cargo.roads {
+            let is_last = road.files.iter().any(|file| come.contains(file));
+            if road.drawn && is_last && road.files.iter().all(is_done) {
+                self.moments.begin(Moment::Carried(*load), cx);
             }
-            self.cargo.deliveries.insert(file, delivery);
         }
     }
 
     fn way(&mut self, file: &File, cx: &App) -> Way {
+        let going = match self.delivery(file) {
+            Delivery::Absent | Delivery::Waiting => Going::Stands(0.),
+            Delivery::Coming(come) => Going::Comes(share(come, file.size)),
+            Delivery::Here => Going::There,
+        };
+        let way = self.travel(Load::File(file.hash), &[file.hash], going, cx);
+        way.unwrap_or(Way {
+            done: 1.,
+            ..Way::default()
+        })
+    }
+
+    /// `None` when there is nothing to carry any more.
+    pub fn travel(
+        &mut self,
+        load: Load,
+        files: &[BlobHash],
+        going: Going,
+        cx: &App,
+    ) -> Option<Way> {
         let landscape = self.landscape.read(cx);
         let (time, moves) = (landscape.time(), landscape.is_moving());
         let pace = f64::from(landscape.motion(cx).pace());
-        let coming = match self.delivery(file) {
-            Delivery::Absent | Delivery::Waiting => return Way::default(),
-            Delivery::Coming(come) => Some(share(come, file.size)),
-            Delivery::Here => None,
+        let coming = match going {
+            Going::Stands(done) => {
+                if let Some(road) = self.cargo.roads.get_mut(&load) {
+                    (road.done, road.at, road.drawn) = (done, time, true);
+                }
+                return Some(Way {
+                    done,
+                    ..Way::default()
+                });
+            }
+            Going::Comes(there) => Some(there),
+            Going::There => None,
         };
         if let Some(there) = coming {
-            let road = self.cargo.roads.entry(file.hash).or_insert(Road {
+            let road = self.cargo.roads.entry(load).or_insert(Road {
+                files: files.to_vec(),
                 done: there,
                 at: time,
                 drawn: true,
@@ -116,29 +190,24 @@ impl GroupScreen {
             road.done = if moves { there + behind } else { there };
             (road.at, road.drawn) = (time, true);
             self.lively |= moves;
-            return Way {
+            return Some(Way {
                 done: road.done,
                 step: match moves {
                     true => (time * PACE * pace).rem_euclid(f64::from(TAU)) as f32,
                     false => 0.,
                 },
                 hop: 0.,
-            };
+            });
         }
-        let seconds = self.moments.since(&Moment::Carried(file.hash), cx);
-        let (Some(seconds), Some(road)) = (seconds, self.cargo.roads.get_mut(&file.hash)) else {
-            return Way {
-                done: 1.,
-                ..Way::default()
-            };
-        };
+        let seconds = self.moments.since(&Moment::Carried(load), cx)?;
+        let road = self.cargo.roads.get_mut(&load)?;
         road.drawn = true;
         let left = (1. - seconds / LAST_STEPS).max(0.);
-        Way {
+        Some(Way {
             done: 1. - (1. - road.done) * left * left,
             step: if left > 0. { 20. * seconds } else { 0. },
             hop: hop(seconds - LAST_STEPS),
-        }
+        })
     }
 
     pub fn card(
@@ -162,18 +231,7 @@ impl GroupScreen {
         let label = [Some(file.name.clone()), size.clone(), about.map(Into::into)];
         let label: Vec<_> = label.into_iter().flatten().collect();
         let round = cx.theme().radius;
-        let trail = (!file.blocked).then(|| {
-            let ((place, hour), way) = (look::outside(cx), self.way(file, cx));
-            Trail {
-                place,
-                hour,
-                done: way.done,
-                step: way.step,
-                hop: way.hop,
-                rug: look::air(cx).accent,
-                round,
-            }
-        });
+        let trail = (!file.blocked).then(|| self.way(file, cx).trail(true, cx));
         let name = div()
             .id(id("file-name", &file.hash.0))
             .test_support()
@@ -410,7 +468,7 @@ fn menu_of(
 mod tests {
     use std::time::Duration;
 
-    use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+    use aravan_protocol::{ChannelId, Hlc, UserId};
     use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,

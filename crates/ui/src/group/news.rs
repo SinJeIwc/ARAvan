@@ -87,6 +87,7 @@ impl GroupScreen {
                     _ => {}
                 }
                 self.apply(change, cx);
+                self.look_again(id, window, cx);
             }
             Update::Files(files) => self.deliver(files, cx),
             Update::Seen { picture, bytes } => {

@@ -1,6 +1,6 @@
 //! How friends are connected and what the program writes about itself.
 
-use aravan_ui::link::Path;
+use aravan_ui::link::{Path, Space};
 
 use super::*;
 use crate::diary::Diary;
@@ -40,6 +40,26 @@ async fn network_is_checked() {
         _ => None,
     });
     assert_eq!(check.await.verdict, "Проверить не вышло");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn place_for_files_is_told_and_changed() {
+    let home = Home::new();
+    let (_program, mut link, ..) = two_friends(&home).await;
+    let space = async |link: &mut Link, command| {
+        order(link, command);
+        let space = hear(link, |update| match update {
+            Update::Space(Space { taken, limit }) => Some((taken, limit)),
+            _ => None,
+        });
+        space.await
+    };
+    let told = space(&mut link, Command::AskSpace).await;
+    assert_eq!(told, (0, 10 << 30));
+    let told = space(&mut link, Command::GiveSpace(5 << 30)).await;
+    assert_eq!(told, (0, 5 << 30));
+    let told = space(&mut link, Command::AskSpace).await;
+    assert_eq!(told, (0, 5 << 30), "it is remembered");
 }
 
 /// People send it to each other.

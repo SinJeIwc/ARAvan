@@ -270,6 +270,14 @@ async fn old_files_make_room_for_new_ones() {
     })
     .await;
     assert_eq!(states(&anya), [Here; 4], "she has sent them");
+    assert_eq!((borya.files_size(), anya.files_size()), (2_000, 4_000));
+
+    borya.set_file_limit(1_500).await.unwrap();
+    eventually("less place, less files", || async {
+        borya.files_size() == 1_000
+    })
+    .await;
+    assert_eq!(states(&borya), [Absent, Absent, Absent, Here]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

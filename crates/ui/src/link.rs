@@ -135,6 +135,11 @@ pub enum Command {
     AskPaths,
     /// Answered with [`Update::Network`] in a few seconds.
     CheckNetwork,
+    /// Answered with [`Update::Space`].
+    AskSpace,
+    /// So many bytes are for files from now on. Answered with
+    /// [`Update::Space`].
+    GiveSpace(u64),
     /// Puts what the program has been doing into the downloads and shows it
     /// there.
     SaveDiary,
@@ -363,6 +368,7 @@ pub enum Update {
     /// Of everyone who is online.
     Paths(Vec<Path>),
     Network(Check),
+    Space(Space),
     /// Without a trouble, it is done.
     Sworn {
         trouble: Option<String>,
@@ -481,6 +487,14 @@ pub struct Check {
     pub fits_a_node: bool,
     /// What it is and how much, for those who understand.
     pub details: Vec<(String, String)>,
+}
+
+/// What files take on this computer, in bytes.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Space {
+    pub taken: u64,
+    /// More than that is taken only by what the person has asked for.
+    pub limit: u64,
 }
 
 /// Of an admin about somebody else, such as a removal.

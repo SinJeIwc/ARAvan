@@ -23,7 +23,7 @@ use self::links::Checked;
 use self::oath::Oath;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Command, Decision, Group, Invite, Path, Question, Update};
+use crate::link::{Command, Decision, Group, Invite, Path, Question, Space, Update};
 use crate::look::{dp, gives_way};
 use crate::tune::controls::Choice;
 use crate::words::household as say;
@@ -63,6 +63,8 @@ pub struct Household {
     paths: Option<Vec<Path>>,
     asking: Option<Task<()>>,
     checked: Checked,
+    /// `None` until the program has told.
+    space: Option<Space>,
     scroll: ScrollHandle,
     focus: FocusHandle,
     _watching: Subscription,
@@ -98,6 +100,7 @@ impl Household {
             paths: None,
             asking: None,
             checked: Checked::Never,
+            space: None,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
             _watching: watching,
@@ -184,6 +187,7 @@ impl Household {
             },
             Update::Paths(paths) => self.paths = Some(paths.clone()),
             Update::Network(check) => self.checked = Checked::Done(check.clone()),
+            Update::Space(space) => self.space = Some(*space),
             // There is one more now.
             Update::Secret(Question::Invite, _) if self.is_open => self.ask(),
             _ => return,
@@ -249,7 +253,7 @@ impl Render for Household {
         let (tab, content) = match self.tab {
             Tab::People => ("people", self.people(window, cx)),
             Tab::Safety => ("safety", self.safety(cx)),
-            Tab::Links => ("links", self.links(cx)),
+            Tab::Links => ("links", self.links(window, cx)),
         };
         let theme = cx.theme();
         v_flex()

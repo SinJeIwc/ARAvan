@@ -144,6 +144,12 @@ impl History {
                 });
                 self.tell(Update::Paths(paths.collect()));
             }
+            Command::AskSpace => self.tell(Update::Space(self.space)),
+            Command::GiveSpace(limit) => {
+                self.space.limit = limit;
+                self.space.taken = self.space.taken.min(limit);
+                self.tell(Update::Space(self.space));
+            }
             Command::CheckNetwork => self.tell(Update::Network(Check {
                 verdict: "Обычный домашний интернет".into(),
                 about: "Напрямую получится почти со всеми. Если роутер строгий и у друга, вас \

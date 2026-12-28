@@ -177,6 +177,11 @@ impl Shelf {
         self.state.lock().unwrap().here.keys().copied().collect()
     }
 
+    /// How many bytes all of them take.
+    pub fn all(&self) -> u64 {
+        self.state.lock().unwrap().here.values().sum()
+    }
+
     /// `None` if the file is not here, or not whole.
     pub fn size(&self, file: &BlobHash) -> Option<u64> {
         self.state.lock().unwrap().here.get(file).copied()

@@ -147,6 +147,12 @@ impl Core {
         Ok(())
     }
 
+    /// How many bytes files take here now. What has come only in part is not
+    /// counted.
+    pub fn files_size(&self) -> u64 {
+        self.node.files().shelf.all()
+    }
+
     /// How many bytes files may take here.
     pub async fn file_limit(&self) -> Result<u64, CoreError> {
         self.read(|journal| journal.file_limit()).await

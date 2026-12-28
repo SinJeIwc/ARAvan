@@ -5,6 +5,7 @@
 mod changes;
 mod key;
 mod licences;
+mod page;
 mod parcel;
 mod project;
 
@@ -35,8 +36,8 @@ enum Task {
     Version,
     /// Всё ли готово к выпуску с таким тегом
     Check { tag: String },
-    /// Что нового в этой версии
-    News { version: Version },
+    /// Текст для страницы выпуска: что скачать из этой папки и что нового
+    Page { folder: PathBuf, version: Version },
     /// Подписать то, что лежит в папке. Ключ берётся из ARAVAN_RELEASE_KEY
     Seal { folder: PathBuf, version: Version },
     /// Собрать лицензии всего, из чего сделана программа
@@ -75,7 +76,10 @@ fn run(task: Task) -> Result<(), String> {
             changes::check(&tag, &project::version()?, &changes()?, &keys)?;
             println!("Всё готово к выпуску {tag}");
         }
-        Task::News { version } => println!("{}", changes::news(&changes()?, &version)?),
+        Task::Page { folder, version } => {
+            let news = changes::news(&changes()?, &version)?;
+            println!("{}", page::page(&folder, &news)?);
+        }
         Task::Seal { folder, version } => {
             let key = std::env::var(KEY).map_err(|_| format!("В {KEY} нет ключа"))?;
             let news = changes::news(&changes()?, &version)?;

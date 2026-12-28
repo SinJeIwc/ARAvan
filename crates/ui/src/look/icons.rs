@@ -34,6 +34,7 @@ icon_assets!(
         Laptop,
         LogOut,
         Maximize,
+        MessagesSquare,
         Mic,
         MicOff,
         Minimize,

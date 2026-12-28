@@ -2,22 +2,27 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, Role, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, FontWeight, Role, WeakEntity, Window, div};
 
 use super::RoomView;
+use crate::board::{Board, Sign, board, body, button, foot, show};
 use crate::controls::{Choice, toggle};
 use crate::link::{Command, Exhibit};
-use crate::look::{dp, gives_way};
+use crate::look::dp;
 use crate::options::parts::note;
 use crate::words::screen as say;
 
 const LINES: [u32; 4] = [720, 1080, 1440, 2160];
+const WIDE: f32 = 520.;
+/// How much the dialog takes without the list, in points.
+const REST: f32 = 560.;
 
 /// How the screen is to be shown. Stays the same for the next time.
 #[derive(Clone, Copy, PartialEq)]
@@ -83,8 +88,7 @@ impl Picker {
     }
 
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // The rest of the dialog has to fit in as well.
-        let free = window.viewport_size().height / (window.rem_size() / 15.) - 440.;
+        let free = window.viewport_size().height / (window.rem_size() / 15.) - REST;
         let place = v_flex().id("exhibits").w_full();
         let place = place.h(dp(free.clamp(110., 268.)));
         let Some(found) = &self.found else {
@@ -210,7 +214,7 @@ impl Picker {
             },
         );
         let this = cx.weak_entity();
-        let sound = move |sound, _: &mut Window, cx: &mut gpui_kit::App| {
+        let sound = move |sound, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.change(|it| it.sound = sound, cx));
         };
         let about = match manner.sharp {
@@ -233,26 +237,25 @@ impl Picker {
     }
 }
 
-impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Board for Picker {
+    fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let list = self.list(window, cx);
         let settings = self.settings(window, cx);
-        v_flex()
-            .pt(dp(4.))
-            .gap(dp(10.))
-            .child(list)
-            .children(settings)
-            .child(
-                Button::new("show")
-                    .active(gives_way)
-                    .primary()
-                    .disabled(self.found.is_none())
-                    .icon(IconName::ScreenShare)
-                    .label(say::SHOW_IT)
-                    .h(dp(46.))
-                    .w_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.show(window, cx))),
-            )
+        let sign = Sign {
+            icon: IconName::ScreenShare,
+            name: Some(say::SHOW.into()),
+            bad: false,
+        };
+        let show = button("show")
+            .primary()
+            .flex_1()
+            .disabled(self.found.is_none())
+            .icon(IconName::ScreenShare)
+            .label(say::SHOW_IT)
+            .on_click(cx.listener(|this, _, window, cx| this.show(window, cx)));
+        board(dialog, WIDE, sign, window, cx)
+            .child(body().gap(dp(10.)).child(list).children(settings))
+            .footer(foot().child(show))
     }
 }
 
@@ -262,16 +265,9 @@ impl RoomView {
         let this = cx.weak_entity();
         let picker = cx.new(|_| Picker::new(this.clone(), self.manner));
         self.picker = Some(picker.clone());
-        window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(say::SHOW)
-                .w(px(520.))
-                .p(dp(24.))
-                .on_close(move |_, _, cx| {
-                    let _ = this.update(cx, |this, _| this.picker = None);
-                })
-                .child(picker.clone())
-        });
+        let gone = move |cx: &mut App| {
+            let _ = this.update(cx, |this, _| this.picker = None);
+        };
+        show(picker, gone, window, cx);
     }
 }

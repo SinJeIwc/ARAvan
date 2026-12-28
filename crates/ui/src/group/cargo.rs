@@ -7,20 +7,20 @@ use std::f32::consts::TAU;
 use aravan_protocol::BlobHash;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, ClickEvent, Context, FontWeight, SharedString, WeakEntity, Window, div};
 
 use super::moments::Moment;
 use super::{GroupScreen, id};
+use crate::board::Ask;
 use crate::files;
 use crate::link::{Command, Delivery, File, Then};
 use crate::look::{self, Look, dp, gives_way};
 use crate::scene::Trail;
 use crate::words::files as say;
-use crate::words::group::CANCEL;
 
 #[derive(Default)]
 pub struct Cargo {
@@ -338,39 +338,35 @@ impl GroupScreen {
     }
 
     fn ask_to_open(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask {
+            icon: IconName::ShieldAlert,
+            title: say::OPEN_ASK.into(),
+            about: say::careful(file.danger.unwrap_or_default()).into(),
+            yes: say::OPEN_ANYWAY,
+            no: None,
+            bad: true,
+        };
         let (screen, file) = (cx.weak_entity(), file.clone());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (screen, file) = (screen.clone(), file.clone());
-            dialog
-                .confirm()
-                .title(say::OPEN_ASK)
-                .description(say::careful(file.danger.unwrap_or_default()))
-                .ok_text(say::OPEN_ANYWAY)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(CANCEL)
-                .on_ok(move |_, _, cx| {
-                    let _ = screen.update(cx, |screen, _| screen.save(&file, Then::Open));
-                    true
-                })
-        });
+        let then = move |_: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |screen, _| screen.save(&file, Then::Open));
+        };
+        ask.ask(then, window, cx);
     }
 
     fn ask_to_block(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask {
+            icon: IconName::Ban,
+            title: say::BLOCK_ASK.into(),
+            about: say::BLOCK_ABOUT.into(),
+            yes: say::DO_BLOCK,
+            no: None,
+            bad: true,
+        };
         let (commands, file) = (self.commands.clone(), file.hash);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let commands = commands.clone();
-            dialog
-                .confirm()
-                .title(say::BLOCK_ASK)
-                .description(say::BLOCK_ABOUT)
-                .ok_text(say::DO_BLOCK)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(CANCEL)
-                .on_ok(move |_, _, _| {
-                    let _ = commands.send(Command::Block(file));
-                    true
-                })
-        });
+        let then = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::Block(file));
+        };
+        ask.ask(then, window, cx);
     }
 }
 

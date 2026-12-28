@@ -3,13 +3,15 @@
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Entity, FontWeight, SharedString, Window, div, px};
+use gpui_kit::{App, Entity, FontWeight, SharedString, Window, div};
 
 use super::Options;
+use crate::board::{Sign, board, button, foot, question};
 use crate::look::{dp, gives_way, shade};
 use crate::words::options as say;
 
@@ -23,6 +25,8 @@ pub struct Unsaved {
 pub const ROOM: f32 = 84.;
 
 type Then = Rc<dyn Fn(&mut Window, &mut App)>;
+
+const WIDE: f32 = 460.;
 
 /// `up` is where it is on its way from below, up to 1.
 pub fn bar(unsaved: Unsaved, up: f32, cx: &mut Context<Options>) -> impl IntoElement + use<> {
@@ -108,8 +112,7 @@ pub fn ask(
         return;
     }
     let (words, fits) = (unsaved.words, unsaved.fits);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let button = |id| Button::new(id).active(gives_way).h(dp(40.)).px(dp(16.));
+    window.open_dialog(cx, move |dialog, window, cx| {
         let leave = |act: fn(&Options, &mut App)| {
             let (options, then) = (options.clone(), then.clone());
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -118,39 +121,25 @@ pub fn ask(
                 then(window, cx);
             }
         };
-        dialog.title(say::LEAVE_ASK).w(px(460.)).p(dp(24.)).child(
-            v_flex()
-                .gap(dp(20.))
-                .child(
-                    div()
-                        .line_height(dp(22.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(words.clone()),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .justify_end()
-                        .gap(dp(8.))
-                        .child(
-                            button("stay")
-                                .ghost()
-                                .label(say::STAY)
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            button("leave-unsaved")
-                                .label(say::LEAVE_UNSAVED)
-                                .on_click(leave(|options, cx| options.page().forget(cx))),
-                        )
-                        .child(
-                            button("save-and-leave")
-                                .primary()
-                                .label(say::SAVE)
-                                .disabled(!fits)
-                                .on_click(leave(|options, cx| options.page().save(cx))),
-                        ),
-                ),
-        )
+        let sign = Sign {
+            icon: IconName::Pencil,
+            name: None,
+            bad: false,
+        };
+        let forget = button("leave-unsaved")
+            .label(say::LEAVE_UNSAVED)
+            .on_click(leave(|options, cx| options.page().forget(cx)));
+        let save = button("save-and-leave")
+            .primary()
+            .label(say::SAVE)
+            .disabled(!fits)
+            .on_click(leave(|options, cx| options.page().save(cx)));
+        let stay = button("stay")
+            .ghost()
+            .label(say::STAY)
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        board(dialog, WIDE, sign, window, cx)
+            .child(question(say::LEAVE_ASK, words.clone(), cx))
+            .footer(foot().child(stay).child(forget).child(save))
     });
 }

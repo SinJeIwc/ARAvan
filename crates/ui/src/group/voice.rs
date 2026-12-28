@@ -19,7 +19,6 @@ use super::{Event, GroupScreen, id};
 use crate::link::{Command, Room};
 use crate::look::face::face;
 use crate::look::{self, dp, gives_way};
-use crate::naming::Naming;
 use crate::words::{self, room as say};
 
 /// How far a face goes over the one before it.
@@ -48,7 +47,7 @@ impl GroupScreen {
         let air = look::air(cx);
         let rooms = self.group.rooms.iter();
         let rooms: Vec<_> = rooms.map(|room| self.room_row(room, cx)).collect();
-        let ask = cx.listener(|this, _, window, cx| this.ask_room_name(window, cx));
+        let ask = cx.listener(|this, _, window, cx| this.make_a_place(true, window, cx));
         let new = Button::new("new-room")
             .active(gives_way)
             .custom(air.button(cx))
@@ -159,16 +158,6 @@ impl GroupScreen {
         let ears = [say::DEAFEN, say::UNDEAFEN];
         let ears = button("ears", IconName::Headphones, deaf, ears, (muted, !deaf));
         h_flex().flex_none().child(microphone).child(ears)
-    }
-
-    fn ask_room_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ask = Naming {
-            title: say::NEW,
-            label: say::NAME,
-            button: ("create-room", words::group::CREATE),
-            name: String::new(),
-        };
-        self.ask_name(ask, Command::AddRoom, window, cx);
     }
 }
 

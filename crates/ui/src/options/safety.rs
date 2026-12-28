@@ -8,9 +8,10 @@ use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FontWeight, SharedString, Window, div, px};
 use tokio::sync::mpsc::UnboundedSender;
 
-use super::oath::{Cancelled, Oath, wording};
+use super::oath::Oath;
 use super::page::Page;
 use super::parts::{self, Act, acts, title, title_and};
+use crate::board::show;
 use crate::hint::hint;
 use crate::link::{Command, Decision, Deed, Group, Standing, Update};
 use crate::look::dp;
@@ -150,22 +151,11 @@ impl SafetyPage {
     fn ask_for_words(&mut self, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
         let commands = self.commands.clone();
         let oath = cx.new(|cx| Oath::new(deed, commands, window, cx));
-        cx.subscribe_in(&oath, window, |this, _, _: &Cancelled, window, cx| {
-            this.end_the_oath(window, cx);
-        })
-        .detach();
-        let (this, asked) = (cx.weak_entity(), oath.clone());
-        let dialog = window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(wording(deed)[0])
-                .w(px(480.))
-                .p(dp(24.))
-                .on_close(move |_, _, cx| {
-                    let _ = this.update(cx, |this, _| this.oath = None);
-                })
-                .child(asked.clone())
-        });
+        let this = cx.weak_entity();
+        let gone = move |cx: &mut App| {
+            let _ = this.update(cx, |this, _| this.oath = None);
+        };
+        let dialog = show(oath.clone(), gone, window, cx);
         self.oath = Some((dialog, oath));
     }
 

@@ -5,18 +5,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Hsla, Pixels, Window, canvas, white};
+use gpui_kit::{App, Entity, Hsla, Pixels, Window, canvas, white};
 
 use super::easel::Easel;
 use super::picture::SMALL_WIDTH;
 use super::veil::{Veil, Words, deep};
-use super::{Backdrop, Hour, LAYERS, Picture, Place, Scene, paint};
+use super::{Backdrop, Hour, LAYERS, Landscape, Picture, Place, Scene, paint, view};
 use crate::look::contrast::{contrast, over};
 
 /// How well the name of a place must be read, the way WCAG counts it.
 const NAME: f32 = 4.5;
 /// How high the name with its margins is, in pixels.
 const NAME_HEIGHT: f32 = 30.;
+/// The same for the letters at the bottom.
+const LETTERS: f32 = 50.;
 
 /// It stands still: there may be a dozen of them.
 #[derive(IntoElement)]
@@ -24,12 +26,15 @@ pub struct Vista {
     view: View,
     named: bool,
     written: Option<Rc<Cell<Pixels>>>,
+    lettered: bool,
     sun: bool,
 }
 
 enum View {
     Scene(Scene),
     Picture(Arc<Picture>),
+    /// The very same that is outside the window, and it moves together with it.
+    Outside(Entity<Landscape>),
 }
 
 impl Vista {
@@ -41,11 +46,16 @@ impl Vista {
         Vista::of(View::Picture(picture))
     }
 
+    pub fn outside(cx: &App) -> Option<Vista> {
+        view::outside(cx).map(|landscape| Vista::of(View::Outside(landscape)))
+    }
+
     fn of(view: View) -> Vista {
         Vista {
             view,
             named: false,
             written: None,
+            lettered: false,
             sun: true,
         }
     }
@@ -64,6 +74,12 @@ impl Vista {
         self
     }
 
+    /// White letters will be written at the bottom.
+    pub fn lettered(mut self) -> Vista {
+        self.lettered = true;
+        self
+    }
+
     /// For a strip of several: there is only one sun.
     pub fn sunless(mut self) -> Vista {
         self.sun = false;
@@ -75,7 +91,7 @@ impl RenderOnce for Vista {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |bounds, (), window, cx| {
                 let Some(mut easel) = Easel::new(bounds, window) else {
                     return;
                 };
@@ -83,7 +99,12 @@ impl RenderOnce for Vista {
                     let wide = end.get() - bounds.left();
                     Words::until(easel.pixels(wide.into()))
                 });
+                let below = || Words::below(1. - easel.pixels(LETTERS), easel.width);
+                let words = words.or_else(|| self.lettered.then(below));
                 match &self.view {
+                    View::Outside(landscape) => {
+                        landscape.read(cx).paint_in_small(words, &mut easel);
+                    }
                     View::Scene(scene) => {
                         let veil = Veil::over(scene, words);
                         paint::sky(scene, 0., &mut easel);

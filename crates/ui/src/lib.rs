@@ -2,6 +2,7 @@
 //! disk, and talks to the rest of the program through [`link`].
 #![forbid(unsafe_code)]
 
+mod board;
 mod controls;
 mod faces;
 mod files;
@@ -11,7 +12,6 @@ mod hint;
 pub mod link;
 pub mod look;
 pub mod motion;
-mod naming;
 mod news;
 mod options;
 mod paper;

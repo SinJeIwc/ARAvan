@@ -4,19 +4,18 @@
 use aravan_protocol::{EventId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
-};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px, radians,
-    transparent_black,
+    AnyElement, App, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px,
+    radians, transparent_black,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
 use super::parts::{self, Act, note, title, two_lines};
+use crate::board::Ask;
 use crate::faces::Faces;
 use crate::group;
 use crate::guise::Layer;
@@ -369,21 +368,19 @@ impl FriendsPage {
     }
 
     fn ask_to_remove(&self, who: UserId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let (commands, title) = (self.commands.clone(), say::remove(name));
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let commands = commands.clone();
-            dialog
-                .confirm()
-                .title(title.clone())
-                .description(say::REMOVE_DETAILS)
-                .ok_text(say::DO_REMOVE)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(words::group::CANCEL)
-                .on_ok(move |_, _, _| {
-                    let _ = commands.send(Command::Remove(who));
-                    true
-                })
-        });
+        let ask = Ask {
+            icon: IconName::UserMinus,
+            title: say::remove(name).into(),
+            about: say::REMOVE_DETAILS.into(),
+            yes: say::DO_REMOVE,
+            no: None,
+            bad: true,
+        };
+        let commands = self.commands.clone();
+        let then = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::Remove(who));
+        };
+        ask.ask(then, window, cx);
     }
 
     // ---------- what was decided in their name ----------
@@ -417,21 +414,19 @@ impl FriendsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let ask = Ask {
+            icon: IconName::Undo2,
+            title: say::DISOWN_ASK.into(),
+            about: say::DISOWN_ABOUT.into(),
+            yes: say::DO_DISOWN,
+            no: None,
+            bad: true,
+        };
         let commands = self.commands.clone();
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let commands = commands.clone();
-            dialog
-                .confirm()
-                .title(say::DISOWN_ASK)
-                .description(say::DISOWN_ABOUT)
-                .ok_text(say::DO_DISOWN)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(words::group::CANCEL)
-                .on_ok(move |_, _, _| {
-                    let _ = commands.send(Command::Disown { by, decision });
-                    true
-                })
-        });
+        let then = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::Disown { by, decision });
+        };
+        ask.ask(then, window, cx);
     }
 
     // ---------- who can still come in ----------

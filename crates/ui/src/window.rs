@@ -21,7 +21,7 @@ use crate::news::{self, Version};
 use crate::options::Tab;
 use crate::paper::{Done, Paper};
 use crate::room::{self, RoomView, Size, Stage, StageEvent};
-use crate::scene::{Badge, Hour, Landscape, Picture, Place};
+use crate::scene::{Badge, Hour, Landscape, Picture, Place, look_out};
 use crate::welcome::Welcome;
 use crate::words;
 
@@ -95,6 +95,7 @@ impl AppWindow {
         })
         .detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
+        look_out(&landscape, cx);
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);

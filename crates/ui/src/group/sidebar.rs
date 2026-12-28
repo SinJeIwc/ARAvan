@@ -146,7 +146,7 @@ impl GroupScreen {
         let new_channel = Button::new("new-channel")
             .active(gives_way)
             .custom(air.button(cx))
-            .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.make_a_place(false, window, cx)));
         let new_channel = wide(new_channel, IconName::Plus, say::NEW_CHANNEL);
         let invite = self.am_admin().then(|| {
             Button::new("invite")

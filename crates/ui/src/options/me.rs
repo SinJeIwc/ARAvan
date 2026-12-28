@@ -32,7 +32,7 @@ use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::{Moments, Motion};
 use crate::scene::{Vista, round_corners};
 use crate::words::{me as say, options};
-use crate::{files, naming};
+use crate::{board, files};
 
 /// How long it takes to go back to the card.
 const GLIDE: Duration = Duration::from_millis(300);
@@ -118,7 +118,7 @@ impl MePage {
         });
         let name = cx.new(|cx| {
             let field = InputState::new(window, cx).placeholder(say::OWN_NAME);
-            field.validate(naming::fits)
+            field.validate(board::fits)
         });
         watching.push(cx.subscribe(&name, |this, _, event, cx| {
             if let InputEvent::Change = event {

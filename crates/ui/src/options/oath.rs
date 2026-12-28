@@ -1,18 +1,22 @@
 //! Asks for the 24 words before something that only their owner may do. The
 //! words are forgotten together with the view.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Entity, EventEmitter, SharedString, Subscription, Window, div};
+use gpui_kit::{Context, Entity, SharedString, Subscription, Window, div};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::board::{Board, Sign, about, board, body, button, cancel, foot};
 use crate::link::{Command, Deed};
-use crate::look::{dp, gives_way};
-use crate::words::group::CANCEL;
+use crate::look::dp;
 use crate::words::household as say;
+
+const WIDE: f32 = 480.;
 
 pub struct Oath {
     commands: UnboundedSender<Command>,
@@ -23,12 +27,8 @@ pub struct Oath {
     _typing: Subscription,
 }
 
-pub struct Cancelled;
-
-impl EventEmitter<Cancelled> for Oath {}
-
 /// The question, what follows from it and the button.
-pub fn wording(deed: Deed) -> [&'static str; 3] {
+fn wording(deed: Deed) -> [&'static str; 3] {
     match deed {
         Deed::StepDown => [say::STEP_DOWN, say::STEP_DOWN_DETAILS, say::DO_STEP_DOWN],
         Deed::Leave => [say::LEAVE, say::LEAVE_DETAILS, say::DO_LEAVE],
@@ -84,52 +84,47 @@ impl Oath {
     }
 }
 
-impl Render for Oath {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let [_, about, go] = wording(self.deed);
+impl Board for Oath {
+    fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
+        let [name, details, go] = wording(self.deed);
+        let icon = match self.deed {
+            Deed::StepDown => IconName::Crown,
+            Deed::Leave => IconName::LogOut,
+            Deed::CutOffThisComputer => IconName::Unplug,
+            Deed::Disown(_) => IconName::Undo2,
+        };
+        let sign = Sign {
+            icon,
+            name: Some(name.into()),
+            bad: true,
+        };
         let trouble = self.trouble.clone().map(|trouble| {
             div()
                 .id("oath-trouble")
                 .test_support()
                 .aria_label(trouble.clone())
+                .line_height(dp(22.))
                 .text_color(cx.theme().danger)
                 .child(trouble)
         });
         let is_empty = self.words.read(cx).value().trim().is_empty();
-        let buttons = h_flex()
-            .justify_end()
-            .gap(dp(8.))
+        let swear = button("swear")
+            .danger()
+            .label(go)
+            .loading(self.waiting)
+            .disabled(is_empty)
+            .on_click(cx.listener(|this, _, _, cx| this.swear(cx)));
+        let words = Textarea::new(&self.words)
+            .aria_label(say::WORDS)
+            .disabled(self.waiting)
+            .large();
+        board(dialog, WIDE, sign, window, cx)
             .child(
-                Button::new("cancel")
-                    .active(gives_way)
-                    .ghost()
-                    .h(dp(40.))
-                    .px(dp(16.))
-                    .label(CANCEL)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Cancelled))),
+                body()
+                    .child(about(details, cx))
+                    .child(words)
+                    .children(trouble),
             )
-            .child(
-                Button::new("swear")
-                    .active(gives_way)
-                    .danger()
-                    .h(dp(40.))
-                    .px(dp(16.))
-                    .label(go)
-                    .loading(self.waiting)
-                    .disabled(is_empty)
-                    .on_click(cx.listener(|this, _, _, cx| this.swear(cx))),
-            );
-        v_flex()
-            .gap(dp(16.))
-            .line_height(dp(22.))
-            .child(div().text_color(cx.theme().muted_foreground).child(about))
-            .child(
-                Textarea::new(&self.words)
-                    .aria_label(say::WORDS)
-                    .disabled(self.waiting)
-                    .large(),
-            )
-            .children(trouble)
-            .child(buttons)
+            .footer(foot().child(cancel()).child(swear))
     }
 }

@@ -67,23 +67,20 @@ pub mod group {
     pub const CREATE: &str = "Создать";
     pub const SAVE: &str = "Сохранить";
     pub const CANCEL: &str = "Отмена";
-    pub const RENAME: &str = "Переименовать";
-    pub const RENAME_CHANNEL: &str = "Переименовать канал";
-    pub const RENAME_ROOM: &str = "Переименовать комнату";
+    pub const CLOSE: &str = "Закрыть";
+    pub const CHANGE: &str = "Изменить";
+    pub const SURE: &str = "Точно удалить?";
+    pub const KIND: &str = "Что это будет";
+    pub const TALK: &str = "Переписка";
+    pub const VOICE: &str = "Голос";
+    pub const CHANNEL_EXAMPLE: &str = "Например, «Кино»";
+    pub const ROOM_EXAMPLE: &str = "Например, «Костёр»";
     pub const DELETE_CHANNEL_ABOUT: &str =
         "Вместе с ним у всех пропадёт и переписка. Вернуть её не получится.";
     pub const DELETE_ROOM_ABOUT: &str = "Те, кто сейчас в ней говорит, сразу из неё выйдут.";
     pub const NO_CHANNELS: &str = "Каналов не осталось";
     pub const NO_CHANNELS_ABOUT: &str = "Создай новый в списке слева, и можно писать дальше.";
     pub const INVITE: &str = "Позвать друга";
-
-    pub fn delete_channel(name: &str) -> String {
-        format!("Удалить канал «{name}»?")
-    }
-
-    pub fn delete_room(name: &str) -> String {
-        format!("Удалить комнату «{name}»?")
-    }
 
     pub const ONLINE: &str = "в сети";
     pub const OFFLINE: &str = "не в сети";
@@ -431,6 +428,7 @@ pub mod look {
     pub const BY_THE_SEA: &str = "У моря";
     pub const KEEP_SET: &str = "Сохранить этот вид";
     pub const SET_NAME: &str = "Как его назвать";
+    pub const SET_EXAMPLE: &str = "Например, «Вечер»";
     pub const SAVE_SET: &str = "Сохранить";
     pub const TOO_MANY_SETS: &str =
         "Двадцать видов уже есть. Удали какой-нибудь, и появится место для нового.";

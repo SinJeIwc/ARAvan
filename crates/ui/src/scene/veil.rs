@@ -154,6 +154,17 @@ impl Words {
         }
     }
 
+    /// They are only under this height.
+    pub fn below(top: f32, width: f32) -> Words {
+        Words {
+            bar: -1.,
+            column: width,
+            road: [-1., top],
+            fade: 0.,
+            hall: None,
+        }
+    }
+
     fn beside(&self, y: f32) -> f32 {
         let [top, bottom] = self.road;
         let inside = (y - top).min(bottom - y);
@@ -246,6 +257,26 @@ pub(super) mod tests {
                 for y in (0..=20).map(|y| y as f32 / 100.) {
                     let on = over(veil.at(1.3, y), behind(&scene, 1.3, y));
                     assert!(contrast(white(), on) >= 7., "{place:?} {hour:?} {y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_at_the_bottom_are_read_and_the_sky_is_lit() {
+        const TOP: f32 = 0.65;
+        let places = Place::ALL.into_iter();
+        for (place, hour) in places.flat_map(|place| Hour::ALL.map(|hour| (place, hour))) {
+            let scene = Scene::new(place, hour);
+            let veil = Veil::over(&scene, Some(Words::below(TOP, 4.)));
+            for (x, y) in (0..=10).flat_map(|x| (0..=20).map(move |y| (x, y))) {
+                let (x, y) = (4. * x as f32 / 10.01, y as f32 / 20.);
+                let on = over(veil.at(x, y), behind(&scene, x, y));
+                if y >= TOP {
+                    let read = contrast(white(), on);
+                    assert!(read >= 7., "{place:?} {hour:?} {x} {y}: {read}");
+                } else if y < TOP - 0.1 {
+                    assert_eq!(veil.at(x, y).a, 0.);
                 }
             }
         }

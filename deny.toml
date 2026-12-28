@@ -25,8 +25,6 @@ allow = [
     "MPL-2.0",
     "NCSA", # libFuzzer, used only for fuzzing
 ]
-# The project's own license is not chosen yet.
-private = { ignore = true }
 
 [bans]
 multiple-versions = "warn"

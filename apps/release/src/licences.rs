@@ -39,9 +39,14 @@ pub fn gather(platform: &str) -> Result<String, String> {
             texts.entry(text).or_default().push(name.clone());
         }
     }
+    let ours = packages
+        .values()
+        .find(|package| package["name"] == PROGRAM)
+        .and_then(|package| package["license"].as_str())
+        .ok_or("В apps/desktop/Cargo.toml не сказано, на каких условиях отдаётся ARAvan.")?;
     let mut all = format!(
-        "ARAvan сделан из множества чужих программ. Вот они и условия, на которых их \
-         отдали всем.\n\n{list}"
+        "ARAvan можно брать на условиях {ours}. Он сделан из множества чужих программ. \
+         Вот они и условия, на которых их отдали всем.\n\n{list}"
     );
     for (text, names) in texts {
         let line = "-".repeat(72);
@@ -108,6 +113,7 @@ mod tests {
     #[test]
     fn everybody_is_named() {
         let text = gather("x86_64-pc-windows-msvc").unwrap();
+        assert!(text.starts_with("ARAvan можно брать на условиях MIT OR Apache-2.0"));
         for name in ["gpui ", "iroh ", "ropus ", "rusqlite ", "kessel-video "] {
             let there = text.lines().any(|line| line.starts_with(name));
             assert!(there, "{name}");

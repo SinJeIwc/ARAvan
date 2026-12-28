@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use aravan_protocol::{BlobHash, EventId};
+use aravan_protocol::{BlobHash, EventId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -17,6 +17,7 @@ use super::moments::Moment;
 use super::{GroupScreen, id};
 use crate::board::Ask;
 use crate::files;
+use crate::hint::alarm;
 use crate::link::{Command, Delivery, File, Then};
 use crate::look::{self, Look, dp, gives_way};
 use crate::scene::Trail;
@@ -210,25 +211,40 @@ impl GroupScreen {
         })
     }
 
+    /// Why nothing comes yet. As far as we know only the author has it.
+    pub fn waits_for(&self, author: UserId) -> SharedString {
+        match self.person(author) {
+            Some(friend) if !friend.online => say::comes_with(&friend.name).into(),
+            _ => say::WAITS.into(),
+        }
+    }
+
     pub fn card(
         &mut self,
         file: &File,
+        author: UserId,
         mine: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let delivery = self.delivery(file);
         let is_here = delivery == Delivery::Here && !file.blocked;
+        let disguise = file.danger.filter(|_| file.pretends && !file.blocked);
         let size = match delivery {
             Delivery::Coming(come) => say::come(come, file.size),
             _ => say::size(file.size),
         };
-        let about = match delivery {
-            _ if file.blocked => Some(say::BLOCKED),
-            Delivery::Waiting => Some(say::WAITS),
+        let about: Option<SharedString> = match (delivery, disguise) {
+            _ if file.blocked => Some(say::BLOCKED.into()),
+            (Delivery::Waiting, _) => Some(self.waits_for(author)),
+            (_, Some(danger)) => Some(say::disguised(danger).into()),
             _ => None,
         };
         let size = (!file.blocked).then_some(size);
-        let label = [Some(file.name.clone()), size.clone(), about.map(Into::into)];
+        let label = [
+            Some(file.name.clone()),
+            size.clone(),
+            about.as_ref().map(ToString::to_string),
+        ];
         let label: Vec<_> = label.into_iter().flatten().collect();
         let round = cx.theme().radius;
         let trail = (!file.blocked).then(|| self.way(file, cx).trail(true, cx));
@@ -247,14 +263,27 @@ impl GroupScreen {
                 .text_color(cx.theme().faint())
                 .child(size)
         });
-        let fetch = (delivery == Delivery::Absent && !file.blocked).then(|| {
-            let hash = file.hash;
-            Button::new(id("file-fetch", &hash.0))
+        let is_absent = delivery == Delivery::Absent && !file.blocked;
+        let fetch = is_absent.then(|| {
+            let taken = file.clone();
+            Button::new(id("file-fetch", &file.hash.0))
                 .active(gives_way)
                 .h(dp(26.))
                 .px(dp(12.))
                 .label(say::FETCH)
-                .on_click(cx.listener(move |this, _, _, _| this.send(Command::Fetch(hash))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // The card is behind it.
+                    cx.stop_propagation();
+                    this.send(Command::Take(taken.clone()));
+                }))
+        });
+        let alarm = disguise.map(|_| {
+            let id = id("disguise", &file.hash.0);
+            let why = match author == self.group.me {
+                true => say::DISGUISE_OWN,
+                false => say::DISGUISE_HERE,
+            };
+            alarm(id, say::DISGUISE, why, cx)
         });
         let more = is_here.then(|| self.file_menu(file, cx));
         let line = h_flex()
@@ -267,6 +296,7 @@ impl GroupScreen {
             .line_height(dp(24.))
             .child(name)
             .children(size)
+            .children(alarm)
             .children(fetch)
             .children(more);
         let about = about.map(|about| {
@@ -275,13 +305,16 @@ impl GroupScreen {
                 .pb(dp(10.))
                 .mt(dp(-8.))
                 .text_size(dp(13.))
-                .text_color(cx.theme().faint())
+                .text_color(match disguise {
+                    Some(_) => cx.theme().muted_foreground,
+                    None => cx.theme().faint(),
+                })
                 .child(about)
         });
-        let warning = file.danger.filter(|_| !file.blocked);
+        let warning = file.danger.filter(|_| !file.blocked && !file.pretends);
         let warning = warning.map(|danger| self.warning(file, danger, is_here, cx));
-        let opens = is_here && file.danger.is_none();
-        let opened = file.clone();
+        let does = (is_here || is_absent) && file.danger.is_none();
+        let pressed = file.clone();
         v_flex()
             .id(id("file", &file.hash.0))
             .test_support()
@@ -293,12 +326,14 @@ impl GroupScreen {
                 true => look::mine(cx),
                 false => cx.theme().muted,
             })
-            .when(opens, |card| {
+            .when(does, |card| {
                 card.cursor_pointer().on_click(cx.listener(
                     move |this, click: &ClickEvent, _, _| {
                         // Many are used to clicking twice.
-                        if click.click_count() < 2 {
-                            this.save(&opened, Then::Open);
+                        match click.click_count() < 2 {
+                            true if is_here => this.save(&pressed, Then::Open),
+                            true => this.send(Command::Take(pressed.clone())),
+                            false => {}
                         }
                     },
                 ))
@@ -451,12 +486,9 @@ fn menu_of(
     let check = item(say::CHECK, IconName::ShieldCheck, |screen, file, _, _| {
         screen.send(Command::Check(file.hash));
     });
-    menu.item(show)
-        .item(item(
-            say::SAVE,
-            IconName::FolderDown,
-            GroupScreen::save_somewhere,
-        ))
+    let save = item(say::SAVE, IconName::FolderDown, GroupScreen::save_somewhere);
+    // Nothing helps to start what pretends to be something else.
+    menu.when(!file.pretends, |menu| menu.item(show).item(save))
         .item(check)
         .when(is_admin, |menu| {
             menu.separator()
@@ -468,7 +500,7 @@ fn menu_of(
 mod tests {
     use std::time::Duration;
 
-    use aravan_protocol::{ChannelId, Hlc, UserId};
+    use aravan_protocol::{ChannelId, Hlc};
     use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
@@ -556,6 +588,7 @@ mod tests {
             size: 1000,
             picture: None,
             danger: None,
+            pretends: false,
             blocked: false,
         };
         Message {

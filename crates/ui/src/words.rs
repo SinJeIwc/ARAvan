@@ -331,6 +331,24 @@ pub mod files {
         format!("Осторожно, {danger}. Открывай, только если точно знаешь, от кого это и зачем.")
     }
 
+    /// The same about a file with an ordinary name.
+    pub fn disguised(danger: &str) -> String {
+        format!("на самом деле {danger}")
+    }
+
+    pub const DISGUISE: &str = "Это не то, чем названо";
+    pub const DISGUISE_HERE: &str = "Файл назван как обычный, а внутри другое. Открыть его отсюда \
+                                     нельзя. Спроси друга, посылал ли он это: так обычно \
+                                     выглядит вирус, который рассылает себя сам.";
+    pub const DISGUISE_OWN: &str = "Файл назван как обычный, а внутри другое. Если это назвал не \
+                                    ты, похоже на вирус, и компьютер стоит проверить. У друзей \
+                                    такой файл не откроется.";
+
+    /// Whoever has sent it is not online.
+    pub fn comes_with(friend: &str) -> String {
+        format!("загрузится, когда {friend} будет в сети")
+    }
+
     pub fn saved(folder: &str) -> String {
         format!("Файл теперь в папке «{folder}».")
     }

@@ -5,7 +5,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, EventId};
+use aravan_protocol::{BlobHash, EventId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
@@ -258,7 +258,12 @@ impl GroupScreen {
     }
 
     /// Pictures and films of one message in one frame.
-    pub fn pack(&mut self, message: EventId, files: &[File], cx: &mut Context<Self>) -> AnyElement {
+    pub fn pack(
+        &mut self,
+        (message, author): (EventId, UserId),
+        files: &[File],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let widest = match look::taste(cx).talk {
             Talk::Dense => 280.,
             _ => 460.,
@@ -325,14 +330,14 @@ impl GroupScreen {
             .h(dp(height))
             .children(tiles)
             .children(way)
-            .children(self.pack_plate(message, course, cx))
+            .children(self.pack_plate((message, author), course, cx))
             .into_any_element()
     }
 
     /// What can be done with the pack, or how far it has come.
     fn pack_plate(
         &self,
-        message: EventId,
+        (message, author): (EventId, UserId),
         course: Course,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -368,7 +373,7 @@ impl GroupScreen {
             going => {
                 let words: SharedString = match going {
                     Going::Comes(_) => say::come(course.come, course.all).into(),
-                    _ => say::WAITS.into(),
+                    _ => self.waits_for(author),
                 };
                 div()
                     .id(id)

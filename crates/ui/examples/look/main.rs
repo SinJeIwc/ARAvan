@@ -208,6 +208,35 @@ fn packs() -> Vec<Message> {
         .collect()
 }
 
+/// A paper nobody has pressed, one that cannot come, and a program that is
+/// called a picture. They come after [`packs`].
+fn papers() -> Vec<Message> {
+    let cat = File {
+        pretends: true,
+        ..file("котик.jpg", 1_258_291, Some("это программа"))
+    };
+    let papers = [
+        (3, file("смета.xlsx", 84 << 10, None)),
+        (8, file("маршрут.gpx", 2 << 20, None)),
+        (4, cat),
+    ];
+    let papers = papers.into_iter().enumerate();
+    papers
+        .map(|(n, (author, file))| {
+            let ms = now() - (40 - n as u64) * 60_000;
+            Message {
+                files: vec![file],
+                ..message(
+                    EventId([220 + n as u8; 32]),
+                    user(author),
+                    ms,
+                    String::new(),
+                )
+            }
+        })
+        .collect()
+}
+
 fn small(name: &str) -> BlobHash {
     BlobHash::of(format!("small {name}").as_bytes())
 }
@@ -327,6 +356,7 @@ fn file(name: &str, size: u64, danger: Option<&'static str>) -> File {
         size,
         picture: None,
         danger,
+        pretends: false,
         blocked: false,
     }
 }
@@ -540,6 +570,7 @@ impl History {
         }
         if std::env::args().any(|arg| arg == "--packs") {
             history.talks[0] = packs();
+            history.talks[0].extend(papers());
         }
         let files: Vec<_> = history.files().cloned().collect();
         for file in files {
@@ -548,7 +579,9 @@ impl History {
                     history.coming.insert(file.hash, (0, file.size));
                     Delivery::Coming(0)
                 }
-                "за_окном.jpg" | "1_0.jpg" => Delivery::Here,
+                "смета.xlsx" => Delivery::Absent,
+                "маршрут.gpx" => Delivery::Waiting,
+                "за_окном.jpg" | "1_0.jpg" | "котик.jpg" => Delivery::Here,
                 name if name.starts_with("2_") => Delivery::Here,
                 _ if file.danger.is_some() || file.picture.is_some() => Delivery::Absent,
                 _ => Delivery::Here,
@@ -724,12 +757,18 @@ impl History {
                 self.tell(Update::Files(here.collect()));
                 self.say(user(ME), text, reply_to, files);
             }
-            Command::Fetch(hash) => {
+            Command::Fetch(hash) | Command::Take(File { hash, .. }) => {
                 let size = self.files().find(|file| file.hash == hash);
                 if let Some(size) = size.map(|file| file.size) {
                     self.coming.insert(hash, (0, size));
                     self.tell(Update::Files(vec![(hash, Delivery::Coming(0))]));
                 }
+            }
+            Command::LookInside(path) if path.ends_with("котик.jpg") => {
+                self.tell(Update::Disguised {
+                    path,
+                    danger: "это программа",
+                });
             }
             Command::See(hash) => self.see(hash),
             Command::Edit { draft, id, text } => {

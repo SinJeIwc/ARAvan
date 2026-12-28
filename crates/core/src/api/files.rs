@@ -99,6 +99,11 @@ impl Core {
         Ok(())
     }
 
+    /// What was found in a file when it came, whatever its name says.
+    pub async fn danger_inside(&self, file: BlobHash) -> Result<Option<Danger>, CoreError> {
+        self.read(move |journal| journal.danger_inside(&file)).await
+    }
+
     /// Where to see what antiviruses think of this file. The link has only its
     /// hash, the file itself goes nowhere.
     pub async fn virustotal_link(&self, file: BlobHash) -> Result<String, CoreError> {

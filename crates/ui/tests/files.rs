@@ -18,6 +18,7 @@ fn file(name: &str, size: u64) -> File {
         size,
         picture: None,
         danger: None,
+        pretends: false,
         blocked: false,
     }
 }
@@ -188,10 +189,93 @@ fn large_file_waits_for_a_click(cx: &mut TestAppContext) {
     assert_eq!(desk.label(card(&film)).unwrap(), "фильм.mkv, 3 ГБ");
     assert!(desk.see(button("file-more", &film)).is_none());
     desk.click(button("file-fetch", &film));
-    let orders = desk.orders();
-    assert!(matches!(orders[..], [Command::Fetch(hash)] if hash == film.hash));
+    assert!(takes(&mut desk, &film));
     tell(&mut desk, &film, Delivery::Coming(0));
     assert!(desk.see(button("file-fetch", &film)).is_none());
+}
+
+/// Whether the only order is to load this file and to put it into the
+/// downloads.
+fn takes(desk: &mut Desk, file: &File) -> bool {
+    matches!(&desk.orders()[..], [Command::Take(taken)] if taken.hash == file.hash)
+}
+
+#[gpui_kit::test]
+fn one_press_on_a_card_is_enough(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let map = file("карта.pdf", 100);
+    show(&mut desk, &map, Delivery::Absent);
+    desk.click(card(&map));
+    assert!(takes(&mut desk, &map));
+
+    let game = File {
+        danger: Some("это программа"),
+        ..file("игра.exe", 100)
+    };
+    show(&mut desk, &game, Delivery::Absent);
+    desk.click(card(&game));
+    assert!(desk.orders().is_empty(), "there is a button for that");
+    desk.click(button("file-fetch", &game));
+    assert!(takes(&mut desk, &game));
+}
+
+#[gpui_kit::test]
+fn absent_author_is_named(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let map = file("карта.pdf", 412 * MB);
+    show(&mut desk, &map, Delivery::Waiting);
+    let mut group = group();
+    group.people[usize::from(BORYA) - 1].online = false;
+    desk.hear(Update::Group(group));
+    assert_eq!(
+        desk.label(card(&map)).unwrap(),
+        "карта.pdf, 412 МБ, загрузится, когда Боря будет в сети"
+    );
+    let (message, _) = five();
+    show_all(&mut desk, &message, Delivery::Waiting);
+    assert_eq!(
+        desk.label(pack(&message)).unwrap(),
+        "загрузится, когда Боря будет в сети"
+    );
+}
+
+/// Only now, when it is here, it is known what is inside.
+#[gpui_kit::test]
+fn false_picture_is_not_shown(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (cat, _) = picture("котик.jpg", (300, 200));
+    let mut message = show(&mut desk, &cat, Delivery::Here);
+    assert!(desk.see(frame(&cat)).is_some());
+    let cat = File {
+        picture: None,
+        danger: Some("это программа"),
+        pretends: true,
+        ..cat
+    };
+    message.files = vec![cat.clone()];
+    desk.message(message);
+    assert!(desk.see(frame(&cat)).is_none());
+    assert_eq!(
+        desk.label(card(&cat)).unwrap(),
+        "котик.jpg, 3 МБ, на самом деле это программа"
+    );
+    for kind in ["file-open", "file-show", "danger"] {
+        assert!(desk.see(button(kind, &cat)).is_none(), "{kind}");
+    }
+    desk.orders();
+    desk.click(card(&cat));
+    assert!(desk.orders().is_empty());
+
+    desk.click(button("disguise", &cat));
+    desk.settle();
+    let why = desk.label("hint").expect("nothing is explained");
+    assert!(why.contains("вирус"), "{why}");
+    desk.press("escape");
+    desk.click(button("file-more", &cat));
+    assert!(desk.sees_label("Проверить на VirusTotal"));
+    for deed in ["Показать в папке", "Сохранить в…"] {
+        assert!(!desk.sees_label(deed), "{deed}");
+    }
 }
 
 #[gpui_kit::test]

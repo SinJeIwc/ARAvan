@@ -80,6 +80,12 @@ pub enum Command {
     },
     /// Get this file from friends, however large or strange it is.
     Fetch(BlobHash),
+    /// Loads it and puts a copy into the downloads. Answered with
+    /// [`Update::Saved`], unless the file turns out to be dangerous and the
+    /// person has not been told so.
+    Take(File),
+    /// Is this what it is called? Answered with [`Update::Disguised`] if not.
+    LookInside(PathBuf),
     /// Answered with [`Update::Seen`] as soon as the picture is here.
     See(BlobHash),
     /// Makes a copy with a name, in the downloads if there is no folder.
@@ -351,6 +357,11 @@ pub enum Update {
     /// The name of the folder where the copy is now.
     Saved {
         folder: String,
+    },
+    /// This file on the own disk is something else than its name says.
+    Disguised {
+        path: PathBuf,
+        danger: &'static str,
     },
     Sent {
         draft: u64,
@@ -714,6 +725,8 @@ pub struct File {
     pub picture: Option<Shape>,
     /// Why it has to be opened with care.
     pub danger: Option<&'static str>,
+    /// Its name hides the danger.
+    pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
 }

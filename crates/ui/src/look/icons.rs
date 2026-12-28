@@ -63,6 +63,7 @@ icon_assets!(
         SlidersHorizontal,
         Sparkles,
         Trash,
+        TriangleAlert,
         Undo2,
         Unplug,
         UserMinus,

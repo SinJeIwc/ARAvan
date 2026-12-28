@@ -96,6 +96,12 @@ impl GroupScreen {
                 }
                 self.seen(picture, bytes, cx);
             }
+            Update::Disguised { path, danger } => {
+                for file in self.composer.all_files().flatten() {
+                    file.unmask(&path, danger);
+                }
+                cx.notify();
+            }
             Update::Saved { folder } => {
                 let saved = Notification::success(words::files::saved(&folder));
                 window.push_notification(saved, cx);

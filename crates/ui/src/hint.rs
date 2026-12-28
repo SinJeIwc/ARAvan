@@ -7,12 +7,23 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Icon, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Anchor, App, FontWeight, div};
+use gpui_kit::{Anchor, App, ElementId, FontWeight, SharedString, div};
 
 use crate::look::{dp, gives_way};
 
 pub fn hint(id: &'static str, title: &'static str, text: &'static str, cx: &App) -> Popover {
-    let quiet = cx.theme().muted_foreground;
+    let icon = Icon::from(IconName::Info).text_color(cx.theme().muted_foreground);
+    sign(id.into(), icon, title, text)
+}
+
+/// Beside something that is not as it should be.
+pub fn alarm(id: ElementId, title: &'static str, text: &'static str, cx: &App) -> Popover {
+    let icon = Icon::from(IconName::TriangleAlert).text_color(cx.theme().danger);
+    sign(id, icon, title, text)
+}
+
+fn sign(id: ElementId, icon: Icon, title: &'static str, text: &'static str) -> Popover {
+    let bubble = (SharedString::from(id.to_string()), 0usize);
     let sign = Button::new(id)
         .active(gives_way)
         .ghost()
@@ -20,8 +31,8 @@ pub fn hint(id: &'static str, title: &'static str, text: &'static str, cx: &App)
         .size(dp(24.))
         .p_0()
         .rounded_full()
-        .child(Icon::from(IconName::Info).size(dp(16.)).text_color(quiet));
-    Popover::new((id, 0usize))
+        .child(icon.size(dp(16.)));
+    Popover::new(bubble)
         .anchor(Anchor::TopCenter)
         .arrow(true)
         .trigger(sign)

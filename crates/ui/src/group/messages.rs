@@ -226,7 +226,7 @@ impl GroupScreen {
                 )
                 .children((!silent).then(|| self.text(&message, mine, cx)))
         });
-        let files = self.files(message.id, &message.files, mine, cx);
+        let files = self.files(&message, mine, cx);
         let reactions = self.reactions(&message, mine, cx);
         let body = match talk {
             Talk::Roomy => v_flex()
@@ -368,22 +368,16 @@ impl GroupScreen {
     }
 
     /// In bubbles a card is a bubble of its own.
-    fn files(
-        &mut self,
-        message: EventId,
-        files: &[File],
-        mine: bool,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
-        if files.is_empty() {
+    fn files(&mut self, message: &Message, mine: bool, cx: &mut Context<Self>) -> Option<Div> {
+        if message.files.is_empty() {
             return None;
         }
-        let files = files.iter().cloned();
+        let files = message.files.iter().cloned();
         let (pictures, others): (Vec<_>, Vec<_>) = files.partition(|file| self.is_picture(file));
         let pictures = (!pictures.is_empty()).then(|| {
             h_flex()
                 .when(mine, |line| line.justify_end())
-                .child(self.pack(message, &pictures, cx))
+                .child(self.pack((message.id, message.author), &pictures, cx))
         });
         let cards: Vec<_> = others
             .iter()
@@ -394,7 +388,7 @@ impl GroupScreen {
                     .id(("card", at))
                     .w_full()
                     .when(mine, |line| line.justify_end())
-                    .child(self.card(file, mine, cx))
+                    .child(self.card(file, message.author, mine, cx))
             })
             .collect();
         let files = v_flex()

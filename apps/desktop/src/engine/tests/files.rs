@@ -122,7 +122,7 @@ async fn disguised_program_is_named_when_it_comes() {
     let (message, _) = delivered(&mut link).await;
     let file = &message.files[0];
     assert_eq!(file.danger, Some("это программа"));
-    assert!(file.picture.is_none());
+    assert!(file.picture.is_none() && file.pretends);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -180,6 +180,7 @@ async fn only_what_can_be_seen_or_played_is_a_picture() {
         preview: None,
         pixels: Some((4, 3)),
         danger: None,
+        pretends: false,
         blocked: false,
     };
     let picture = |change: &dyn Fn(&mut Attached)| {
@@ -396,6 +397,94 @@ async fn file_is_saved_once() {
     });
     assert_eq!(saved.await, "музыка");
     assert!(folder.join("песня.mp3").exists());
+}
+
+async fn saved(link: &mut Link) -> String {
+    let saved = hear(link, |update| match update {
+        Update::Saved { folder } => Some(folder),
+        _ => None,
+    });
+    saved.await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_goes_straight_to_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    order(&link, Command::Take(file.clone()));
+    saved(&mut link).await;
+    let song = home.downloads().join("песня.mp3");
+    assert_eq!(std::fs::read(&song).unwrap(), b"la la la");
+    // It is here already.
+    std::fs::remove_file(&song).unwrap();
+    order(&link, Command::Take(file));
+    saved(&mut link).await;
+    assert!(song.exists());
+}
+
+/// The person has pressed on a paper, not on a program.
+#[tokio::test(flavor = "multi_thread")]
+async fn disguised_file_stays_out_of_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let files = vec![
+        write(&table, "отчёт.pdf", b"MZ\x90\0"),
+        write(&table, "игра.exe", b"MZ\x90\0 and more"),
+    ];
+    borya.send_files(channel, "", None, files).await.unwrap();
+    let sent = message(&mut link).await;
+    assert!(sent.files.iter().all(|file| !file.pretends));
+    for file in &sent.files {
+        order(&link, Command::Take(file.clone()));
+    }
+    // The game was called dangerous before the press.
+    let (mut is_saved, mut is_named) = (false, false);
+    hear(&mut link, |update| {
+        match update {
+            Update::Saved { .. } => is_saved = true,
+            Update::Message { message, .. } if message.files[0].pretends => {
+                assert_eq!(message.files[0].danger, Some("это программа"));
+                is_named = true;
+            }
+            _ => {}
+        }
+        (is_saved && is_named).then_some(())
+    })
+    .await;
+    order(
+        &link,
+        Command::LookInside(table.dir.path().join("отчёт.pdf")),
+    );
+    hear(&mut link, |update| {
+        assert!(!matches!(update, Update::Saved { .. }));
+        matches!(update, Update::Disguised { .. }).then_some(())
+    })
+    .await;
+    let game = home.downloads().join("игра.exe");
+    assert_eq!(everything_in(&home.downloads()), [game]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sender_is_told_about_a_false_picture() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, _) = alone(&home).await;
+    let real = write(&table, "дача.png", &png(20));
+    let fake = write(&table, "котик.jpg", b"MZ\x90\0");
+    let nowhere = table.dir.path().join("нет такого.jpg");
+    for path in [real, nowhere, fake.clone()] {
+        order(&link, Command::LookInside(path));
+    }
+    let told = hear(&mut link, |update| match update {
+        Update::Disguised { path, danger } => Some((path, danger)),
+        _ => None,
+    });
+    assert_eq!(told.await, (fake, "это программа"));
 }
 
 /// `a.bat` is asked about before it is opened, and `notes.txt` is not.

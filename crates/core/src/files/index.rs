@@ -7,7 +7,7 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::plan::{Candidate, Choice, Need, plan};
 use super::preview::MAX_PREVIEW_BYTES;
-use super::{Attached, Danger, clean_name, danger_of_name};
+use super::{Attached, Danger, clean_name, danger_of_name, pretends};
 use crate::journal::{Journal, JournalError};
 use crate::store::{RARE, Store, StoreError, Stored, clamp};
 use crate::view::clean_line;
@@ -276,6 +276,10 @@ impl Journal {
         })?)
     }
 
+    pub(crate) fn danger_inside(&self, hash: &BlobHash) -> Result<Option<Danger>, JournalError> {
+        Ok(self.store().note(hash)?.danger)
+    }
+
     /// The files of a message the way they are shown.
     pub(crate) fn attached(&self, files: Vec<Attachment>) -> Result<Vec<Attached>, JournalError> {
         if files.is_empty() {
@@ -284,11 +288,12 @@ impl Journal {
         let blocked = self.blocked_files()?;
         let mut attached = vec![];
         for file in files {
-            let inside = self.store().note(&file.hash)?.danger;
+            let inside = self.danger_inside(&file.hash)?;
             let name = clean_name(&file.name);
             attached.push(Attached {
                 hash: file.hash,
                 danger: danger_of_name(&name).or(inside),
+                pretends: pretends(&name, inside),
                 name,
                 size: file.size,
                 mime: clean_line(&file.mime),
@@ -665,7 +670,9 @@ mod tests {
         let inside = Some(Danger::Archive);
         let hash = files[0].hash;
         chat.journal.file_came(&hash, inside, chat.now).unwrap();
-        assert_eq!(shown(&chat)[0].danger, Some(Danger::Archive));
+        let files = shown(&chat);
+        assert_eq!(files[0].danger, Some(Danger::Archive));
+        assert!(files[0].pretends && !files[1].pretends);
         chat.emit(false, Some(general), Body::MessageDelete { target });
         assert_eq!(shown(&chat), []);
     }

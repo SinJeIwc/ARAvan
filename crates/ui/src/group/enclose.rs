@@ -11,15 +11,17 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, ClipboardEntry, ClipboardItem, Context, DispatchPhase, Div, ExternalPaths, FontWeight,
-    MouseMoveEvent, ObjectFit, PlatformInput, RenderImage, SharedString, Window, canvas, div, img,
+    Anchor, App, ClipboardEntry, ClipboardItem, Context, DispatchPhase, Div, ExternalPaths,
+    FontWeight, MouseMoveEvent, ObjectFit, PlatformInput, RenderImage, SharedString, Window,
+    canvas, div, img,
 };
 use jiff::ZonedDateTime;
 
 use super::GroupScreen;
 use crate::files;
 use crate::guise::{Finery, Layer};
-use crate::link::Enclosure;
+use crate::hint::alarm;
+use crate::link::{Command, Enclosure};
 use crate::look::face::{small, snapshot};
 use crate::look::{Look, dp, gives_way};
 use crate::words::files as say;
@@ -30,6 +32,8 @@ pub struct Attachment {
     name: SharedString,
     /// For those pictures that are not too large to look into.
     picture: Option<Arc<RenderImage>>,
+    /// What it is, if it is not what the name says.
+    disguise: Option<&'static str>,
 }
 
 #[derive(Clone)]
@@ -46,6 +50,13 @@ impl Attachment {
             name: name.to_string_lossy().into_owned().into(),
             what: What::Ready(Enclosure::File(path)),
             picture: None,
+            disguise: None,
+        }
+    }
+
+    pub fn unmask(&mut self, path: &Path, danger: &'static str) {
+        if self.path() == Some(path) {
+            self.disguise = Some(danger);
         }
     }
 
@@ -195,6 +206,8 @@ impl GroupScreen {
         let room = MAX_ATTACHMENTS.saturating_sub(files.len());
         let too_many = new.len() > room;
         new.truncate(room);
+        let paths = new.iter().filter_map(Attachment::path);
+        let paths: Vec<_> = paths.map(Path::to_path_buf).collect();
         files.append(&mut new);
         if too_many {
             window.push_notification(Notification::warning(say::TOO_MANY), cx);
@@ -202,6 +215,9 @@ impl GroupScreen {
         if is_open {
             let field = self.composer.field().clone();
             field.update(cx, |field, cx| field.focus(window, cx));
+        }
+        for path in paths {
+            self.send(Command::LookInside(path));
         }
         cx.notify();
     }
@@ -239,6 +255,7 @@ impl GroupScreen {
             what: What::Coming(number),
             name: say::snapshot(&ZonedDateTime::now()).into(),
             picture: None,
+            disguise: None,
         };
         // It may be sent before it is ready.
         self.attach(channel, vec![coming], window, cx);
@@ -320,12 +337,28 @@ impl GroupScreen {
                     .text_color(cx.theme().muted_foreground)
                     .into_any_element(),
             };
+            let disguise = file.disguise.map(say::disguised);
+            let label = match &disguise {
+                Some(disguise) => format!("{}, {disguise}", file.name),
+                None => file.name.to_string(),
+            };
+            let alarm = disguise.is_some().then(|| {
+                let id = ("disguised", at).into();
+                alarm(id, say::DISGUISE, say::DISGUISE_OWN, cx).anchor(Anchor::BottomCenter)
+            });
+            let disguise = disguise.map(|disguise| {
+                div()
+                    .truncate()
+                    .text_size(dp(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(disguise)
+            });
             h_flex()
                 .id(("attached", at))
                 .test_support()
-                .aria_label(file.name.clone())
+                .aria_label(label)
                 .flex_none()
-                .max_w(dp(230.))
+                .max_w(dp(if alarm.is_some() { 330. } else { 230. }))
                 .gap(dp(9.))
                 .p(dp(5.))
                 .rounded(cx.theme().radius)
@@ -344,11 +377,16 @@ impl GroupScreen {
                 .child(
                     div()
                         .min_w_0()
-                        .truncate()
                         .text_size(dp(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(file.name.clone()),
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(file.name.clone()),
+                        )
+                        .children(disguise),
                 )
+                .children(alarm)
                 .child(
                     Button::new(("detach", at))
                         .active(gives_way)

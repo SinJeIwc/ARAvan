@@ -1,12 +1,13 @@
 //! What the window knows about files: where each of them is, and the pictures.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use aravan_core::files::{Attached, Automatic, Choice, FileState};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
-use aravan_ui::link::{self, Delivery, File, Shape, Space, Update};
+use aravan_ui::link::{self, Delivery, File, Shape, Space, Then, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
@@ -25,6 +26,12 @@ pub struct Cargo {
 struct Known {
     messages: Vec<EventId>,
     told: Delivery,
+}
+
+/// Has to end in the downloads, even if the window is closed meanwhile.
+pub struct Taken {
+    file: File,
+    is_expected: bool,
 }
 
 impl Worker {
@@ -142,6 +149,45 @@ impl Worker {
     pub(super) async fn fetch(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
         core.choose_file(file, Choice::Asked).await
     }
+
+    pub(super) async fn take(&mut self, core: &Arc<Core>, file: File) -> Result<(), CoreError> {
+        core.choose_file(file.hash, Choice::Asked).await?;
+        let is_known =
+            |taken: &Taken| (taken.file.hash, &taken.file.name) == (file.hash, &file.name);
+        if !self.taken.iter().any(is_known) {
+            self.taken.push(Taken {
+                file,
+                is_expected: false,
+            });
+        }
+        self.put_away(core).await
+    }
+
+    /// Whatever has come of the taken files goes into the downloads.
+    pub(super) async fn put_away(&mut self, core: &Arc<Core>) -> Result<(), CoreError> {
+        for mut taken in std::mem::take(&mut self.taken) {
+            let hash = taken.file.hash;
+            match core.file(hash) {
+                FileState::Here => {
+                    let is_as_told =
+                        taken.file.danger.is_some() || core.danger_inside(hash).await?.is_none();
+                    if is_as_told {
+                        let file = named(hash, taken.file.name);
+                        let asker = self.asker();
+                        self.porter
+                            .save(core.clone(), file, None, Then::Stay, asker);
+                    }
+                }
+                // It was blocked, or its message is gone.
+                FileState::Absent if taken.is_expected => {}
+                state => {
+                    taken.is_expected |= state != FileState::Absent;
+                    self.taken.push(taken);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Enough to save it.
@@ -154,6 +200,7 @@ pub(super) fn named(hash: BlobHash, name: String) -> Attached {
         preview: None,
         pixels: None,
         danger: None,
+        pretends: false,
         blocked: false,
     }
 }
@@ -191,6 +238,7 @@ pub(super) fn told(file: Attached) -> File {
         name: file.name,
         size: file.size,
         danger: file.danger.map(danger),
+        pretends: file.pretends,
         blocked: file.blocked,
     }
 }

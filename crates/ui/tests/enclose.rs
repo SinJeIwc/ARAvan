@@ -120,6 +120,38 @@ fn attached_file_can_be_taken_back(cx: &mut TestAppContext) {
     assert_eq!((&*text, names(&files).len()), ("держи", 2));
 }
 
+/// Whoever sends it may not know what has got onto their computer.
+#[gpui_kit::test]
+fn false_picture_is_told_to_the_sender(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    choose(&mut desk, &["C:/фото/котик.jpg", "C:/фото/дача.jpg"]);
+    let orders = desk.orders().into_iter();
+    let looked: Vec<_> = orders
+        .filter_map(|order| match order {
+            Command::LookInside(path) => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        looked,
+        ["C:/фото/котик.jpg", "C:/фото/дача.jpg"].map(PathBuf::from)
+    );
+    desk.hear(Update::Disguised {
+        path: looked[0].clone(),
+        danger: "это программа",
+    });
+    assert_eq!(
+        desk.label(nth("attached", 0)).unwrap(),
+        "котик.jpg, на самом деле это программа"
+    );
+    assert_eq!(desk.label(nth("attached", 1)).unwrap(), "дача.jpg");
+    assert!(desk.see(nth("disguised", 1)).is_none());
+    desk.click(nth("disguised", 0));
+    desk.settle();
+    let why = desk.label("hint").expect("nothing is explained");
+    assert!(why.contains("вирус"), "{why}");
+}
+
 #[gpui_kit::test]
 fn files_wait_with_their_channel(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
@@ -275,6 +307,7 @@ fn eleventh_file_is_refused(cx: &mut TestAppContext) {
         text: "Не вышло".into(),
     });
     assert_eq!(waiting(&mut desk).len(), 11, "nothing is lost");
+    desk.orders();
     desk.press("enter");
     assert!(desk.orders().is_empty());
     desk.click(nth("detach", 0));

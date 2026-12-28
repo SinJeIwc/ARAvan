@@ -97,6 +97,11 @@ impl GroupScreen {
             .active(gives_way)
             .custom(look::air(cx).button(cx))
             .on_click(cx.listener(|this, _, window, cx| this.close_options(window, cx)));
+        let screen = cx.weak_entity();
+        let turn = move |tab, window: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |this, cx| this.open_options(tab, window, cx));
+        };
+        let list = Options::list(&self.options, turn, window, cx);
         v_flex()
             .id("tabs")
             .test_support()
@@ -111,7 +116,7 @@ impl GroupScreen {
                 }
             })
             .child(wide(back, IconName::ChevronLeft, words::options::BACK))
-            .child(Options::list(&self.options, window, cx))
+            .child(list)
             .into_any_element()
     }
 
@@ -342,12 +347,14 @@ impl GroupScreen {
     /// dropped here becomes the new picture.
     fn myself(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.group.me;
-        let name = self.name_of(me);
-        let guise = self.faces.read(cx).guise(me);
-        let place = (Layer::Group, Ground::Air);
         let faces = self.faces.read(cx);
+        let name = faces
+            .me()
+            .map_or_else(|| self.name_of(me), |(_, name)| name);
+        let guise = faces.guise(me);
+        let place = (Layer::Group, Ground::Air);
         let nick = faces.nick((me, name.clone()), place, 1., cx);
-        let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
+
         let screen = cx.weak_entity();
         let label: SharedString = format!("{}: {name}", say::ME).into();
         let air = look::air(cx);
@@ -399,21 +406,9 @@ impl GroupScreen {
                         })
                 };
                 let show_me = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                    this.open_options(Some(Tab::Me), window, cx);
+                    this.open_options(Tab::Me, window, cx);
                 };
                 menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, show_me))
-                    .item(item(
-                        say::CHOOSE_PICTURE,
-                        IconName::ImagePlus,
-                        Self::choose_picture,
-                    ))
-                    .when(has_picture, |menu| {
-                        menu.item(item(
-                            say::REMOVE_PICTURE,
-                            IconName::ImageOff,
-                            Self::remove_picture,
-                        ))
-                    })
                     .separator()
                     .item(item(
                         say::DEVICE,
@@ -431,7 +426,7 @@ impl GroupScreen {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(air.accent.opacity(0.25)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 if let Some(file) = files.paths().first() {
-                    this.set_picture(file.clone(), window, cx);
+                    this.try_picture(file.clone(), window, cx);
                 }
             }))
             .child(div().flex_1().min_w_0().child(button))

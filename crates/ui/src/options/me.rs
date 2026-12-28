@@ -1,29 +1,38 @@
 //! The tab where a person chooses how friends see them. To add a frame or an
 //! entrance, look into [`crate::guise`]: they appear here by themselves.
 
+use std::cell::Cell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{Look, MAX_STATUS_SIGNS};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, Focusable as _, FontWeight, Pixels, ScrollHandle,
-    SharedString, Subscription, Window, div, linear_color_stop, linear_gradient, point, px,
+    Anchor, AnyElement, App, Context, Entity, FontWeight, Pixels, RenderImage, ScrollHandle,
+    SharedString, Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient,
+    point, px,
 };
 
 use super::page::Page;
 use super::parts::{note, title};
+use super::unsaved::Unsaved;
 use crate::controls::{Choice, toggle};
-use crate::faces::Faces;
+use crate::faces::{Draft, Faces, Portrait};
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
-use crate::look::{self, Ground, dp};
+use crate::look::face::{Unfit, prepare, read};
+use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::{Moments, Motion};
-use crate::naming;
 use crate::scene::{Vista, round_corners};
 use crate::words::{me as say, options};
+use crate::{files, naming};
 
 /// How long it takes to go back to the card.
 const GLIDE: Duration = Duration::from_millis(300);
@@ -45,6 +54,8 @@ pub struct MePage {
     colours: [Entity<ColorPickerState>; 2],
     name: Entity<InputState>,
     status: Entity<InputState>,
+    /// The photo that has just been chosen.
+    preparing: Option<Task<()>>,
     /// That of the sheet around it.
     scroll: ScrollHandle,
     glides: Moments<()>,
@@ -57,10 +68,32 @@ impl Page for MePage {
         options::ME_LEAD.into()
     }
 
-    /// The name may still be being written.
-    fn end(&mut self, cx: &mut Context<Self>) {
-        self.rename(cx);
+    fn unsaved(&self, cx: &App) -> Option<Unsaved> {
+        let faces = self.faces.read(cx);
+        let what = faces.unsaved();
+        let fits = !faces.is_nameless();
+        let words = match fits {
+            true => options::unsaved(&what).into(),
+            false => say::NAMELESS.into(),
+        };
+        (!what.is_empty()).then_some(Unsaved { words, fits })
     }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        self.faces.update(cx, |faces, cx| faces.save(cx));
+    }
+
+    fn forget(&mut self, cx: &mut Context<Self>) {
+        self.preparing = None;
+        self.faces.update(cx, |faces, cx| faces.forget(cx));
+    }
+}
+
+/// As it is shown here, and as it is sent.
+fn portrait(file: &[u8]) -> Result<(Arc<RenderImage>, Vec<u8>), Unfit> {
+    let bytes = prepare(file)?;
+    let picture = read(&bytes).ok_or(Unfit::NotAPicture)?;
+    Ok((picture, bytes))
 }
 
 impl MePage {
@@ -87,16 +120,12 @@ impl MePage {
             let field = InputState::new(window, cx).placeholder(say::OWN_NAME);
             field.validate(naming::fits)
         });
-        watching.push(
-            cx.subscribe_in(&name, window, |this, _, event, window, cx| {
-                if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
-                    this.rename(cx);
-                }
-                if let InputEvent::Blur = event {
-                    this.follow(window, cx);
-                }
-            }),
-        );
+        watching.push(cx.subscribe(&name, |this, _, event, cx| {
+            if let InputEvent::Change = event {
+                let name = this.name.read(cx).value();
+                this.change(cx, |draft| draft.name = name.into());
+            }
+        }));
         let status = cx.new(|cx| InputState::new(window, cx).placeholder(say::STATUS_EXAMPLE));
         watching.push(
             cx.subscribe_in(&status, window, |this, _, event, window, cx| {
@@ -114,6 +143,7 @@ impl MePage {
             colours,
             name,
             status,
+            preparing: None,
             scroll,
             glides: Moments::default(),
             from: px(0.),
@@ -123,31 +153,33 @@ impl MePage {
         me
     }
 
-    /// The look may be changed on another computer, too.
+    /// It may be changed on another computer, and what was tried may be taken
+    /// back.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let look = self.faces.read(cx).worn();
+        let Draft { name, look, .. } = self.faces.read(cx).wanted();
         for (state, colour) in self.colours.iter().zip(look.colours) {
             if state.read(cx).value().map(bytes) != Some(colour) {
                 state.update(cx, |state, cx| state.set_value(paint(colour), window, cx));
             }
         }
-        let name = self.faces.read(cx).me().map(|(_, name)| name);
-        let fields = [(&self.name, name.unwrap_or_default())];
-        for (field, known) in fields
-            .into_iter()
-            .chain([(&self.status, look.status.into())])
-        {
-            // Whoever is writing knows better.
-            let writes = field.focus_handle(cx).is_focused(window);
-            if !writes && field.read(cx).value() != known {
-                field.update(cx, |field, cx| field.set_value(known, window, cx));
+        for (field, wanted) in [(&self.name, name), (&self.status, look.status)] {
+            if field.read(cx).value().as_ref() != wanted {
+                field.update(cx, |field, cx| field.set_value(wanted, window, cx));
             }
         }
     }
 
-    fn rename(&self, cx: &mut App) {
-        let name = self.name.read(cx).value();
-        self.faces.update(cx, |faces, cx| faces.rename(&name, cx));
+    pub fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let prepared = files::picture(file, portrait, window, cx, |this, picture, cx| {
+            this.preparing = None;
+            if let Some((picture, bytes)) = picture {
+                let picture = Portrait::New(picture, bytes);
+                this.change(cx, |draft| draft.picture = Some(picture));
+            }
+            cx.notify();
+        });
+        self.preparing = Some(prepared);
+        cx.notify();
     }
 
     fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -161,8 +193,12 @@ impl MePage {
         self.try_on(cx, |look| look.status = status);
     }
 
-    fn try_on(&self, cx: &mut App, change: impl FnOnce(&mut Look)) {
+    fn change(&self, cx: &mut App, change: impl FnOnce(&mut Draft)) {
         self.faces.update(cx, |faces, cx| faces.try_on(change, cx));
+    }
+
+    fn try_on(&self, cx: &mut App, change: impl FnOnce(&mut Look)) {
+        self.change(cx, |draft| change(&mut draft.look));
     }
 
     /// Something to be done with a choice.
@@ -192,9 +228,8 @@ impl MePage {
             }
         }
         let faces = self.faces.read(cx);
-        if let Some((me, _)) = faces.me() {
-            let guise = faces.guise(me);
-            faces.finery().plays().rehearse(&guise, late, cx);
+        if let Some(trial) = faces.trial() {
+            faces.finery().plays().rehearse(&trial.guise, late, cx);
         }
         cx.notify();
     }
@@ -224,40 +259,68 @@ impl MePage {
             }
         };
         let faces = self.faces.read(cx);
-        let who = faces.me().map(|(me, name)| {
-            let status = faces.guise(me).status;
-            let place = (Layer::Panel, Ground::Sheet);
-            v_flex()
+        let end = Rc::<Cell<Pixels>>::default();
+        let who = faces.trial().map(|trial| {
+            let place = (Layer::Panel, Ground::Air);
+            let (name, status) = (trial.name.trim().to_string(), trial.guise.status.clone());
+            let nick = faces
+                .finery()
+                .nick(name.clone().into(), &trial.guise, place, 1., cx);
+            let air = look::air(cx);
+            let end = end.clone();
+            let ends = canvas(
+                move |bounds, _, _| end.set(bounds.right()),
+                |_, (), _, _| (),
+            );
+            let words = v_flex()
                 .relative()
-                .mt(dp(-34.))
-                .px(dp(18.))
-                .pb(dp(16.))
-                .child(faces.dressed(me, 72., Layer::Panel, 1.))
+                .min_w_0()
+                .gap(dp(2.))
+                .child(ends.absolute().inset_0())
                 .child(
                     div()
-                        .pt(dp(20.))
+                        .id("card-name")
+                        .test_support()
+                        .aria_label(name)
                         .truncate()
-                        .text_size(dp(22.))
-                        .line_height(dp(28.))
+                        .text_size(dp(26.))
+                        .line_height(dp(34.))
                         .font_weight(FontWeight::BOLD)
-                        .child(faces.nick((me, name), place, 1., cx)),
+                        .child(nick),
                 )
                 .child(
                     div()
-                        .h(dp(20.))
+                        .id("card-status")
+                        .test_support()
+                        .aria_label(status.clone())
+                        .h(dp(22.))
                         .truncate()
-                        .line_height(dp(20.))
-                        .text_color(theme.muted_foreground)
+                        .line_height(dp(22.))
+                        .text_color(air.text)
                         .child(status),
-                )
+                );
+            h_flex()
+                .relative()
+                .size_full()
+                .px(dp(34.))
+                .gap(dp(28.))
+                .child(faces.tried(&trial, 92., Layer::Panel))
+                .child(words)
         });
         let arena = faces.finery().arena(Layer::Panel, Arena::Card, round);
         div()
             .id("card")
             .test_support()
             .relative()
+            .h(dp(154.))
             .bg(theme.muted)
-            .child(div().h(dp(104.)).w_full().overflow_hidden().child(view))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(view.written(end)),
+            )
             .children(who)
             .child(
                 div()
@@ -286,7 +349,37 @@ impl MePage {
         choice.samples(samples, window, cx)
     }
 
-    fn name(&self, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn picture(&self, cx: &mut Context<Self>) -> AnyElement {
+        let choose = Button::new("choose-picture")
+            .active(gives_way)
+            .h(dp(42.))
+            .px(dp(16.))
+            .icon(IconName::ImagePlus)
+            .label(say::CHOOSE_PICTURE)
+            .loading(self.preparing.is_some())
+            .on_click(
+                cx.listener(|_, _, window, cx| files::choose(window, cx, Self::take_picture)),
+            );
+        let has_picture = self.faces.read(cx).trial_has_picture();
+        let give_up = has_picture.then(|| {
+            Button::new("no-picture")
+                .active(gives_way)
+                .h(dp(42.))
+                .px(dp(16.))
+                .label(say::DRAWN_PICTURE)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.change(cx, |draft| draft.picture = Some(Portrait::Drawn));
+                }))
+        });
+        h_flex()
+            .flex_wrap()
+            .gap(dp(10.))
+            .child(choose)
+            .children(give_up)
+            .into_any_element()
+    }
+
+    fn colours(&self, look: &Look, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let pairs = PAIRS.map(|pair| pair.map(|colour| gpui_kit::rgb(colour).into()));
         let chosen = pairs
             .iter()
@@ -360,29 +453,35 @@ fn lively(cx: &App) -> bool {
 impl Render for MePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glide(window, cx);
-        let look = self.faces.read(cx).worn();
+        let look = self.faces.read(cx).wanted().look;
         let field = |state, id: &'static str, label: &'static str| {
             let field = Input::new(state).id(id).aria_label(label);
-            field.large().h(dp(42.))
+            div()
+                .flex_1()
+                .min_w(dp(220.))
+                .child(field.large().h(dp(42.)))
         };
-        let own_name = field(&self.name, "own-name", say::OWN_NAME);
-        let status = field(&self.status, "status-field", say::STATUS);
+        let words = h_flex()
+            .flex_wrap()
+            .gap(dp(12.))
+            .child(field(&self.name, "own-name", say::OWN_NAME))
+            .child(field(&self.status, "status-field", say::STATUS));
         let about = match lively(cx) {
             true => say::ENTRANCE_ABOUT,
             false => say::ENTRANCE_CALM,
         };
         let mut settings = vec![
             div().pt(dp(22.)).child(self.card(cx)).into_any_element(),
+            title(say::NAME_AND_STATUS),
+            words.into_any_element(),
+            title(say::PICTURE),
+            self.picture(cx),
+            title(say::TWO_COLOURS),
+        ];
+        settings.extend(self.colours(&look, window, cx));
+        settings.extend([
             title(say::FRAME),
             self.frames(&look, window, cx),
-            title(say::NAME),
-            own_name.into_any_element(),
-            div().h(dp(10.)).into_any_element(),
-        ];
-        settings.extend(self.name(&look, window, cx));
-        settings.extend([
-            title(say::STATUS),
-            status.into_any_element(),
             title(say::ENTRANCE),
             div()
                 .id("about-entrance")

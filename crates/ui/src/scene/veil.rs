@@ -18,6 +18,8 @@ pub(super) struct Words {
     pub column: f32,
     /// Nothing is written in the column from here to there.
     pub road: [f32; 2],
+    /// How soon the light comes back to the right of the column.
+    pub fade: f32,
     /// There is a name to the right of this and above that. The edge of the
     /// sheet hides that of the veil here too.
     pub hall: Option<[f32; 2]>,
@@ -30,6 +32,9 @@ const LEAST: f32 = 7.4;
 /// How soon the light comes back below the bar and at the road.
 const EDGE: f32 = 0.1;
 const STEPS: usize = 6;
+/// How high the rows are where the light comes back from left to right, in
+/// pixels.
+const THIN: f32 = 3.;
 
 pub(super) struct Veil {
     dense: [Hsla; HEIGHTS.len()],
@@ -73,15 +78,29 @@ impl Veil {
             return 0.;
         };
         let bar = 1. - (y - words.bar) / EDGE;
-        let column = if x < words.column {
-            words.beside(y)
-        } else {
-            0.
+        let column = match x - words.column {
+            beside if beside < 0. => words.beside(y),
+            beside if beside < words.fade => words.beside(y) * (1. - beside / words.fade),
+            _ => 0.,
         };
         let hall = words.hall.filter(|[left, _]| x >= *left);
         let hall = hall.map_or(0., |[_, bottom]| 1. - (y - bottom) / EDGE);
         let written = bar.max(column).max(hall).clamp(0., 1.);
         written * written * (3. - 2. * written)
+    }
+
+    fn fade(&self, [from, to]: [f32; 2], easel: &mut Easel) {
+        let rows = (1. / easel.pixels(THIN)).ceil().max(1.);
+        for row in 0..rows as usize {
+            let down = [row, row + 1].map(|row| row as f32 / rows);
+            let middle = (down[0] + down[1]) / 2.;
+            for step in 0..STEPS {
+                let x = |step| from + (to - from) * step as f32 / STEPS as f32;
+                let across = [x(step), x(step + 1)];
+                let [left, right] = across.map(|x| self.at(x, middle));
+                easel.strip(across, down, left, right);
+            }
+        }
     }
 
     fn full(&self, y: f32) -> Hsla {
@@ -106,12 +125,13 @@ impl Veil {
         heights.retain(|height| (0. ..=1.).contains(height));
         heights.sort_by(f32::total_cmp);
         let hall = words.hall.map_or(easel.width, |[left, _]| left);
-        let hall = hall.clamp(words.column, easel.width.max(words.column));
-        let columns = [
-            [0., words.column],
-            [words.column, hall],
-            [hall, easel.width],
-        ];
+        let dark = words.column.min(easel.width);
+        let lit = (words.column + words.fade).clamp(dark, easel.width);
+        let hall = hall.clamp(lit, easel.width);
+        if dark < lit {
+            self.fade([dark, lit], easel);
+        }
+        let columns = [[0., dark], [lit, hall], [hall, easel.width]];
         for across in columns.into_iter().filter(|[from, to]| from < to) {
             for height in heights.windows(2) {
                 let [from, to] = [height[0], height[1]];
@@ -123,6 +143,17 @@ impl Veil {
 }
 
 impl Words {
+    /// They are only to the left of it.
+    pub fn until(column: f32) -> Words {
+        Words {
+            bar: -1.,
+            column,
+            road: [1., 1.],
+            fade: 0.9,
+            hall: None,
+        }
+    }
+
     fn beside(&self, y: f32) -> f32 {
         let [top, bottom] = self.road;
         let inside = (y - top).min(bottom - y);
@@ -183,6 +214,7 @@ pub(super) mod tests {
         bar: 0.06,
         column: 0.32,
         road: [0.68, 0.9],
+        fade: 0.,
         hall: Some([1.2, 0.2]),
     });
 
@@ -215,6 +247,25 @@ pub(super) mod tests {
                     let on = over(veil.at(1.3, y), behind(&scene, 1.3, y));
                     assert!(contrast(white(), on) >= 7., "{place:?} {hour:?} {y}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn words_on_a_card_are_read_and_the_rest_is_lit() {
+        const END: f32 = 2.;
+        for (place, hour) in Place::ALL
+            .into_iter()
+            .flat_map(|place| Hour::ALL.map(|hour| (place, hour)))
+        {
+            let scene = Scene::new(place, hour);
+            let veil = Veil::over(&scene, Some(Words::until(END)));
+            for (x, y) in (0..=10).flat_map(|x| (0..=20).map(move |y| (x, y))) {
+                let (x, y) = (END * x as f32 / 10.01, y as f32 / 20.);
+                let on = over(veil.at(x, y), behind(&scene, x, y));
+                let read = contrast(white(), on);
+                assert!(read >= 7., "{place:?} {hour:?} {x} {y}: {read}");
+                assert_eq!(veil.at(END + 1., y).a, 0.);
             }
         }
     }

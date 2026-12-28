@@ -129,8 +129,6 @@ pub mod group {
     pub const STOP_REPLYING: &str = "Не отвечать";
 
     pub const ME: &str = "Ты";
-    pub const CHOOSE_PICTURE: &str = "Поставить аву…";
-    pub const REMOVE_PICTURE: &str = "Убрать аву";
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
@@ -755,6 +753,16 @@ pub mod options {
     pub const TITLE: &str = "Настройки";
     pub const BACK: &str = "Назад к друзьям";
 
+    pub const SAVE: &str = "Сохранить";
+    pub const TAKE_BACK: &str = "Отменить";
+    pub const LEAVE_ASK: &str = "Сохранить перед уходом?";
+    pub const LEAVE_UNSAVED: &str = "Не сохранять";
+    pub const STAY: &str = "Остаться";
+
+    pub fn unsaved(what: &[&str]) -> String {
+        format!("Не сохранено: {}", what.join(", "))
+    }
+
     pub const YOU: &str = "Ты";
     pub const PROGRAM: &str = "Программа";
     pub const GROUP: &str = "Группа";
@@ -772,7 +780,7 @@ pub mod options {
         }
     }
 
-    pub const ME_LEAD: &str = "Таким тебя видят друзья.";
+    pub const ME_LEAD: &str = "Таким тебя видят друзья. Пробуй спокойно: им ничего не уйдёт, пока не нажмёшь «Сохранить».";
     pub const SAFETY_LEAD: &str = "Что делать в плохой день и что можно решить о себе.";
     pub const LOOK_LEAD: &str = "Меняется сразу и только у тебя.";
     pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
@@ -796,7 +804,12 @@ pub mod me {
 
     pub const HOW_SEEN: &str = "Как меня видят";
     pub const FRAME: &str = "Рамка";
-    pub const NAME: &str = "Имя";
+    pub const NAME_AND_STATUS: &str = "Имя и статус";
+    pub const NAMELESS: &str = "Без имени друзья тебя не узнают";
+    pub const PICTURE: &str = "Фотография";
+    pub const CHOOSE_PICTURE: &str = "Выбрать";
+    pub const DRAWN_PICTURE: &str = "Вернуть рисунок";
+    pub const TWO_COLOURS: &str = "Цвета имени и рамки";
     pub const OWN_NAME: &str = "Как тебя зовут";
     pub const PAIR: &str = "Готовые пары цветов";
     pub const PAIRS: [&str; 8] = [
@@ -809,7 +822,7 @@ pub mod me {
         "Сирень",
         "Персик",
     ];
-    pub const COLOURS: &str = "Два цвета имени и рамки";
+    pub const COLOURS: &str = "Свои цвета";
     pub const FIRST_COLOUR: &str = "Первый цвет";
     pub const SECOND_COLOUR: &str = "Второй цвет";
     pub const SHINES: &str = "Имя переливается";
@@ -819,6 +832,14 @@ pub mod me {
     pub const ENTRANCE_ABOUT: &str = "Нажми, и увидишь его на карточке выше.";
     pub const ENTRANCE_CALM: &str =
         "Движение в окне убавлено, поэтому здесь ничего не сыграет. Друзья всё увидят.";
+
+    pub const ITS_NAME: &str = "имя";
+    pub const ITS_PICTURE: &str = "фотография";
+    pub const ITS_FRAME: &str = "рамка";
+    pub const ITS_COLOURS: &str = "цвета";
+    pub const ITS_SHINE: &str = "переливание";
+    pub const ITS_STATUS: &str = "статус";
+    pub const ITS_ENTRANCE: &str = "появление";
 
     pub fn frame(frame: Frame) -> &'static str {
         match frame {

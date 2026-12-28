@@ -76,12 +76,12 @@ fn ask<V: 'static>(
 
 /// Makes of a photo what is needed, or tells why it cannot. It takes a second or
 /// two, and whoever drops the task does not need the picture any more.
-pub fn picture<V: 'static>(
+pub fn picture<V: 'static, T: Send + 'static>(
     file: PathBuf,
-    prepare: fn(&[u8]) -> Result<Vec<u8>, Unfit>,
+    prepare: fn(&[u8]) -> Result<T, Unfit>,
     window: &Window,
     cx: &mut Context<V>,
-    then: impl FnOnce(&mut V, Option<Vec<u8>>, &mut Context<V>) + 'static,
+    then: impl FnOnce(&mut V, Option<T>, &mut Context<V>) + 'static,
 ) -> Task<()> {
     let prepared = cx
         .background_executor()
@@ -89,9 +89,9 @@ pub fn picture<V: 'static>(
     cx.spawn_in(window, async move |view, cx| {
         let prepared = prepared.await;
         let _ = view.update_in(cx, |view, window, cx| {
-            if let Err(why) = prepared {
+            let prepared = prepared.map_err(|why| {
                 window.push_notification(Notification::error(why), cx);
-            }
+            });
             then(view, prepared.ok(), cx);
         });
     })

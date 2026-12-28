@@ -88,13 +88,10 @@ impl AppWindow {
         look::overlook(place, hour, cx);
         // The person may have changed it since the last window.
         apply_system_reduce_motion(cx);
-        cx.on_release(|this, cx| {
+        cx.on_release(|_, cx| {
             // It takes as much memory as all the rest, and the program may
             // stay for days without a window.
             drop(look::hang(None, cx));
-            if let Some(look) = this.faces.update(cx, |faces, _| faces.unsent()) {
-                let _ = this.commands.send(Command::Wear(look));
-            }
         })
         .detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
@@ -107,6 +104,7 @@ impl AppWindow {
             let _ = this.commands.send(match event {
                 faces::Event::Look(look) => Command::Wear(look.clone()),
                 faces::Event::Name(name) => Command::SetName(name.clone()),
+                faces::Event::Picture(picture) => Command::Avatar(picture.clone()),
             });
         })
         .detach();
@@ -893,14 +891,20 @@ mod tests {
         };
         assert_eq!(names(cx), ["2"]);
 
-        // What the person tries on is on them everywhere, and at once.
+        // What the person tries on is only on the card in the settings until
+        // they save it, and then it is on them everywhere at once.
         root.update(cx, |root, cx| {
             root.faces.update(cx, |faces, cx| {
-                faces.try_on(|look| look.frame = Frame::Petals.number(), cx);
+                faces.try_on(|draft| draft.look.frame = Frame::Petals.number(), cx);
             });
         });
         cx.run_until_parked();
         let own = |frames: Vec<Frame>| frames.contains(&Frame::Petals);
+        assert!(!own(frames(cx, Layer::Group)) && !own(frames(cx, Layer::Room)));
+        root.update(cx, |root, cx| {
+            root.faces.update(cx, |faces, cx| faces.save(cx));
+        });
+        cx.run_until_parked();
         assert!(own(frames(cx, Layer::Group)) && own(frames(cx, Layer::Room)));
 
         cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));

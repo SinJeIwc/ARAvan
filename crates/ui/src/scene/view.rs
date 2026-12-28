@@ -183,6 +183,7 @@ impl Landscape {
             bar: heights(BAR.to_pixels(rem)),
             column: heights(road.right() + GAP.to_pixels(rem)),
             road: [road.top(), road.bottom()].map(heights),
+            fade: 0.,
             hall: self.hall.map(|hall| {
                 let left = hall.left() - GAP.to_pixels(rem);
                 [left, hall.bottom()].map(heights)

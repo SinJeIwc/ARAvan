@@ -22,6 +22,7 @@ mod voice;
 mod way;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use aravan_protocol::{ChannelId, UserId};
 use gpui_kit::base::TestSupportExt as _;
@@ -32,8 +33,8 @@ use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    KeyDownEvent, ListAlignment, Rems, SharedString, StyleRefinement, Subscription, Task, Window,
-    div, px,
+    KeyDownEvent, ListAlignment, Rems, SharedString, StyleRefinement, Subscription, Window, div,
+    px,
 };
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -125,8 +126,6 @@ pub struct GroupScreen {
     search: Option<Entity<Search>>,
     /// The panel is there.
     searches: bool,
-    /// The picture that friends will see next to the name.
-    preparing: Option<Task<()>>,
     focus: FocusHandle,
     _watching: Vec<Subscription>,
     #[cfg(test)]
@@ -205,7 +204,6 @@ impl GroupScreen {
             options,
             search: None,
             searches: false,
-            preparing: None,
             focus: cx.focus_handle(),
             _watching: watching,
             #[cfg(test)]
@@ -288,10 +286,10 @@ impl GroupScreen {
     }
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_viewer(window, cx);
         if self.is_tuned(cx) {
-            self.close_options(window, cx);
+            return self.leave_options(Self::open_search, window, cx);
         }
+        self.close_viewer(window, cx);
         if !self.searches {
             self.moments.begin(Moment::PanelOpened, cx);
         }
@@ -336,13 +334,24 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) {
         let shown = self.options.read(cx).shown();
-        match shown.is_some() && (tab.is_none() || tab == shown) {
-            true => self.close_options(window, cx),
-            false => self.open_options(tab, window, cx),
+        match (shown, tab) {
+            (None, None) => self.show_options(None, window, cx),
+            (Some(shown), Some(tab)) if shown != tab => self.open_options(tab, window, cx),
+            (None, Some(tab)) => self.open_options(tab, window, cx),
+            (Some(_), _) => self.close_options(window, cx),
         }
     }
 
-    fn open_options(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_options(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.options.read(cx).shown() != Some(tab) {
+            let open = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.show_options(Some(tab), window, cx);
+            };
+            Options::leave(&self.options.clone(), self, open, window, cx);
+        }
+    }
+
+    fn show_options(&mut self, tab: Option<Tab>, window: &mut Window, cx: &mut Context<Self>) {
         self.close_viewer(window, cx);
         self.searches = false;
         self.options
@@ -355,17 +364,39 @@ impl GroupScreen {
     }
 
     fn close_options(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.options.update(cx, |options, cx| options.close(cx));
-        self.go_back(window, cx);
-        self.look(window, cx);
-        cx.notify();
+        self.leave_options(|_, _, _| (), window, cx);
+    }
+
+    /// Closes them, and then does what the person wanted, unless they stay to
+    /// save something.
+    fn leave_options(
+        &mut self,
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let close = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            this.options.update(cx, |options, cx| options.close(cx));
+            this.go_back(window, cx);
+            this.look(window, cx);
+            cx.notify();
+            then(this, window, cx);
+        };
+        Options::leave(&self.options.clone(), self, close, window, cx);
     }
 
     /// Who this friend is and what may be done about them.
     fn show_friend(&mut self, friend: UserId, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_options(Some(Tab::Friends), window, cx);
+        self.open_options(Tab::Friends, window, cx);
         self.options
             .update(cx, |options, cx| options.show_friend(friend, cx));
+    }
+
+    /// A file that was dropped on the person's own name.
+    fn try_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_options(Tab::Me, window, cx);
+        self.options
+            .update(cx, |options, cx| options.try_picture(file, window, cx));
     }
 
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -424,7 +455,10 @@ impl GroupScreen {
     /// The person wants to see it.
     fn visit(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_tuned(cx) {
-            self.close_options(window, cx);
+            let visit = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                this.visit(channel, window, cx);
+            };
+            return self.leave_options(visit, window, cx);
         }
         self.open(channel, window, cx);
         cx.emit(Event::Talk);

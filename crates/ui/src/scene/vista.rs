@@ -1,5 +1,7 @@
 //! Small landscapes on the buttons that choose between them.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::prelude::*;
@@ -7,7 +9,7 @@ use gpui_kit::{App, Hsla, Pixels, Window, canvas, white};
 
 use super::easel::Easel;
 use super::picture::SMALL_WIDTH;
-use super::veil::{Veil, deep};
+use super::veil::{Veil, Words, deep};
 use super::{Backdrop, Hour, LAYERS, Picture, Place, Scene, paint};
 use crate::look::contrast::{contrast, over};
 
@@ -21,6 +23,7 @@ const NAME_HEIGHT: f32 = 30.;
 pub struct Vista {
     view: View,
     named: bool,
+    written: Option<Rc<Cell<Pixels>>>,
     sun: bool,
 }
 
@@ -42,6 +45,7 @@ impl Vista {
         Vista {
             view,
             named: false,
+            written: None,
             sun: true,
         }
     }
@@ -49,6 +53,14 @@ impl Vista {
     /// White letters will be written at the top.
     pub fn named(mut self) -> Vista {
         self.named = true;
+        self
+    }
+
+    /// White letters will be written from its left edge to there. Whoever puts
+    /// them on it knows where they end only when everything has its place, but
+    /// that is before anything is painted.
+    pub fn written(mut self, end: Rc<Cell<Pixels>>) -> Vista {
+        self.written = Some(end);
         self
     }
 
@@ -67,8 +79,13 @@ impl RenderOnce for Vista {
                 let Some(mut easel) = Easel::new(bounds, window) else {
                     return;
                 };
+                let words = self.written.map(|end| {
+                    let wide = end.get() - bounds.left();
+                    Words::until(easel.pixels(wide.into()))
+                });
                 match &self.view {
                     View::Scene(scene) => {
+                        let veil = Veil::over(scene, words);
                         paint::sky(scene, 0., &mut easel);
                         if self.named {
                             paint_the_shade(scene, &mut easel);
@@ -79,13 +96,14 @@ impl RenderOnce for Vista {
                                 // Not under the name.
                                 sun.x = 0.86;
                             }
-                            let veil = Veil::over(scene, None);
                             paint::sun(&sun, scene, &veil, &mut easel);
                         }
                         paint::land(scene, 0..LAYERS, 0., &mut easel);
+                        veil.paint(&mut easel);
                     }
                     View::Picture(picture) => {
                         easel.picture(&picture.small, SMALL_WIDTH);
+                        Veil::over(&picture.seen(easel.width), words).paint(&mut easel);
                         if self.named {
                             paint_the_shade(&picture.seen(easel.width), &mut easel);
                         }

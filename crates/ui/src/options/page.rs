@@ -1,8 +1,14 @@
 //! What is behind a tab of the settings.
+//!
+//! Most of them change at once, because only the person sees that. What the
+//! friends will see waits until it is saved: such a page tells about it in
+//! [`Page::unsaved`], and the settings show the bar with the buttons and ask
+//! whoever leaves.
 
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyView, App, Context, Entity, SharedString, Window};
 
+use super::unsaved::Unsaved;
 use crate::link::{Group, Update};
 
 pub trait Page: Render {
@@ -22,6 +28,15 @@ pub trait Page: Render {
     fn keeps_keys(&self) -> bool {
         false
     }
+
+    /// What the friends do not know yet.
+    fn unsaved(&self, _: &App) -> Option<Unsaved> {
+        None
+    }
+
+    fn save(&mut self, _: &mut Context<Self>) {}
+
+    fn forget(&mut self, _: &mut Context<Self>) {}
 }
 
 /// Any [`Page`], whichever it is.
@@ -33,6 +48,9 @@ pub trait Leaf {
     fn hear(&self, update: &Update, window: &mut Window, cx: &mut App);
     fn regroup(&self, group: &Group, cx: &mut App);
     fn keeps_keys(&self, cx: &App) -> bool;
+    fn unsaved(&self, cx: &App) -> Option<Unsaved>;
+    fn save(&self, cx: &mut App);
+    fn forget(&self, cx: &mut App);
 }
 
 impl<P: Page> Leaf for Entity<P> {
@@ -62,5 +80,17 @@ impl<P: Page> Leaf for Entity<P> {
 
     fn keeps_keys(&self, cx: &App) -> bool {
         self.read(cx).keeps_keys()
+    }
+
+    fn unsaved(&self, cx: &App) -> Option<Unsaved> {
+        self.read(cx).unsaved(cx)
+    }
+
+    fn save(&self, cx: &mut App) {
+        self.update(cx, |page, cx| page.save(cx));
+    }
+
+    fn forget(&self, cx: &mut App) {
+        self.update(cx, |page, cx| page.forget(cx));
     }
 }

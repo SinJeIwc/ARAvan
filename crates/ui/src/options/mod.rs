@@ -1,6 +1,6 @@
 //! The settings, all in one place. The tabs stand where the channels were, and
 //! what is behind them lies where the messages were. A new tab needs a name in
-//! [`Tab`] and a [`Page`].
+//! [`Tab`] and a [`Page`](page::Page).
 
 mod about;
 mod friends;
@@ -12,7 +12,11 @@ pub mod parts;
 mod safety;
 mod sound;
 mod space;
+mod unsaved;
 mod ways;
+
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use aravan_protocol::UserId;
 use gpui_kit::assets::IconName;
@@ -34,6 +38,7 @@ use self::page::Leaf;
 use self::safety::SafetyPage;
 use self::sound::SoundPage;
 use self::space::SpacePage;
+use self::unsaved::{ROOM, Unsaved};
 use self::ways::WaysPage;
 use crate::controls::Choice;
 use crate::faces::Faces;
@@ -117,14 +122,24 @@ pub enum Event {
     Invite,
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum Moment {
+    Turned,
+    /// The bar that saves is there.
+    Changed,
+}
+
 pub struct Options {
     pages: Vec<(Tab, Box<dyn Leaf>)>,
+    me: Entity<MePage>,
     friends: Entity<FriendsPage>,
     faces: Entity<Faces>,
     is_open: bool,
     /// The same one is there next time.
     tab: Tab,
-    turns: Moments<()>,
+    moments: Moments<Moment>,
+    /// Whether there was something to save when it was drawn.
+    is_changed: bool,
     /// Where the tab is from the one before it: 1 is below, and -1 is above.
     side: f32,
     scroll: ScrollHandle,
@@ -176,11 +191,13 @@ impl Options {
         ];
         Options {
             pages: pages.into(),
+            me,
             friends,
             faces,
             is_open: false,
             tab: Tab::Me,
-            turns: Moments::default(),
+            moments: Moments::default(),
+            is_changed: false,
             side: 0.,
             scroll,
             _watching: watching,
@@ -212,12 +229,41 @@ impl Options {
             true => -1.,
             false => 1.,
         };
-        self.turns = Moments::default();
-        self.turns.begin((), cx);
+        self.moments.begin(Moment::Turned, cx);
         (self.is_open, self.tab) = (true, tab);
         self.scroll.set_offset(Point::default());
         self.page().begin(window, cx);
         cx.notify();
+    }
+
+    /// What would be lost, if the person has changed something here.
+    pub fn unsaved(&self, cx: &App) -> Option<Unsaved> {
+        self.page().unsaved(cx).filter(|_| self.is_open)
+    }
+
+    /// Does it right now, or when the person has decided what to do with what
+    /// is not saved. They may as well stay.
+    pub fn leave<V: 'static>(
+        options: &Entity<Options>,
+        view: &mut V,
+        then: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let Some(unsaved) = options.read(cx).unsaved(cx) else {
+            return then(view, window, cx);
+        };
+        let view = cx.weak_entity();
+        let then = move |window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| then(view, window, cx));
+        };
+        unsaved::ask(unsaved, options.clone(), Rc::new(then), window, cx);
+    }
+
+    /// The person will look like that if they save it.
+    pub fn try_picture(&self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.me
+            .update(cx, |me, cx| me.take_picture(file, window, cx));
     }
 
     /// More about this one, on the tab of the friends.
@@ -252,19 +298,15 @@ impl Options {
         }
     }
 
-    /// The tabs one under another, for the landscape.
-    pub fn list(options: &Entity<Options>, window: &mut Window, cx: &mut App) -> AnyElement {
-        let this = options.downgrade();
-        let tabs = Choice::new(
-            "tab",
-            say::TITLE,
-            options.read(cx).tab,
-            Tab::ALL,
-            say::tab,
-            move |tab, window, cx| {
-                let _ = this.update(cx, |options, cx| options.show(Some(tab), window, cx));
-            },
-        );
+    /// The tabs one under another, for the landscape. `turn` opens one of them.
+    pub fn list(
+        options: &Entity<Options>,
+        turn: impl Fn(Tab, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let chosen = options.read(cx).tab;
+        let tabs = Choice::new("tab", say::TITLE, chosen, Tab::ALL, say::tab, turn);
         let rows = Tab::ALL.map(|tab| (tab.icon(), tab.above(cx)));
         tabs.list(rows, window, cx)
     }
@@ -300,9 +342,18 @@ fn margin(window: &Window) -> Rems {
 impl Render for Options {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.faces.read(cx).finery().begin(Layer::Panel, true);
-        self.turns.go_on(window, cx);
-        let turned = self.turns.since(&(), cx);
-        let aside = turned.map_or(0., |seconds| 1. - sprung(TURN, seconds));
+        let unsaved = self.unsaved(cx);
+        if unsaved.is_some() && !self.is_changed {
+            self.moments.begin(Moment::Changed, cx);
+        }
+        self.is_changed = unsaved.is_some();
+        self.moments.go_on(window, cx);
+        let since = |what| self.moments.since(&what, cx);
+        let way = |seconds: Option<f32>| seconds.map_or(1., |seconds| sprung(TURN, seconds));
+        let aside = 1. - way(since(Moment::Turned));
+        let up = way(since(Moment::Changed));
+        let bar = unsaved.map(|unsaved| unsaved::bar(unsaved, up, cx));
+        let room = if bar.is_some() { ROOM } else { 0. };
         let content = v_flex()
             .relative()
             .top(dp(26. * self.side * aside))
@@ -332,9 +383,10 @@ impl Render for Options {
                     .track_scroll(&self.scroll)
                     .px(margin(window))
                     .pt(dp(26.))
-                    .pb(dp(36.))
+                    .pb(dp(36. + room))
                     .child(content),
             )
             .vertical_scrollbar(&self.scroll)
+            .children(bar)
     }
 }

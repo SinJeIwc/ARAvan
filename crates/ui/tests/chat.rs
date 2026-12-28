@@ -5,7 +5,7 @@ mod common;
 use std::collections::HashMap;
 
 use aravan_protocol::{EventId, Look};
-use aravan_ui::link::{Avatar, Command, Group, Message, Part, Question, Update};
+use aravan_ui::link::{Command, Message, Part, Question, Update};
 use aravan_ui::look::{self, Talk};
 use common::{
     BORYA, Desk, ME, channel_id, group, id, many, notices, open, open_group, person, row, said,
@@ -485,58 +485,6 @@ fn invite_is_shown_only_to_the_admin(cx: &mut TestAppContext) {
     desk.click("copy");
     let copied = desk.cx.read_from_clipboard().unwrap();
     assert_eq!(copied.text().unwrap(), link);
-}
-
-#[gpui_kit::test]
-fn chosen_picture_becomes_the_avatar(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    let folder = tempfile::tempdir().unwrap();
-    let photo = folder.path().join("я.png");
-    image::RgbaImage::from_pixel(400, 300, image::Rgba([200, 10, 10, 255]))
-        .save(&photo)
-        .unwrap();
-    let choose = |desk: &mut Desk, file: std::path::PathBuf| {
-        desk.click("myself");
-        desk.click_label("Поставить аву…");
-        desk.cx.simulate_path_prompt_response(|_| Some(vec![file]));
-        desk.orders()
-    };
-    let orders = choose(&mut desk, photo);
-    let [Command::Avatar(Some(picture))] = &orders[..] else {
-        panic!("not a picture");
-    };
-    let picture = image::load_from_memory(picture).unwrap();
-    assert_eq!((picture.width(), picture.height()), (256, 256));
-
-    let film = folder.path().join("film.png");
-    std::fs::write(&film, b"not a picture").unwrap();
-    assert!(choose(&mut desk, film).is_empty());
-    let shown = desk.at(|window, cx| {
-        use gpui_kit::component::WindowExt as _;
-        window.notifications(cx).len()
-    });
-    assert_eq!(shown, 1, "it is explained");
-}
-
-#[gpui_kit::test]
-fn avatar_can_be_taken_away(cx: &mut TestAppContext) {
-    let mut desk = open_group(cx);
-    desk.click("myself");
-    assert!(!desk.sees_label("Убрать аву"));
-    desk.press("escape");
-    let mut with_avatar: Group = group();
-    // A friend may send anything instead of a picture.
-    for person in &mut with_avatar.people {
-        person.avatar = Some(Avatar {
-            hash: aravan_protocol::BlobHash([9; 32]),
-            data: (*b"garbage").into(),
-        });
-    }
-    desk.hear(Update::Group(with_avatar));
-    desk.orders();
-    desk.click("myself");
-    desk.click_label("Убрать аву");
-    assert!(matches!(desk.orders()[..], [Command::Avatar(None)]));
 }
 
 #[gpui_kit::test]

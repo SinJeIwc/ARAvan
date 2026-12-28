@@ -432,15 +432,19 @@ dependencies = [
  "aravan-media",
  "aravan-protocol",
  "aravan-ui",
+ "aravan-updates",
  "aravan-words",
  "auto-launch",
  "clap",
  "directories",
+ "ed25519-dalek",
  "embed-resource",
  "gpui-kit",
  "image",
  "kessel-video",
+ "semver",
  "tempfile",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -476,6 +480,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aravan-release"
+version = "0.1.0"
+dependencies = [
+ "aravan-updates",
+ "clap",
+ "data-encoding",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "semver",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "aravan-ui"
 version = "0.1.0"
 dependencies = [
@@ -488,6 +506,26 @@ dependencies = [
  "smallvec",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "aravan-updates"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "ed25519-dalek",
+ "flate2",
+ "reqwest 0.13.5",
+ "rustls",
+ "rustls-platform-verifier",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

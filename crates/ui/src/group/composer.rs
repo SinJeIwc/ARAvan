@@ -138,6 +138,15 @@ impl Composer {
         waiting.map(|(draft, _)| *draft)
     }
 
+    /// Whether anything would be lost with the window.
+    fn has_unsent(&self, cx: &App) -> bool {
+        let is_empty = |draft: &Draft| draft.text.trim().is_empty() && draft.files.is_empty();
+        !self.sending.is_empty()
+            || !self.files.is_empty()
+            || !self.text(cx).trim().is_empty()
+            || !self.drafts.values().all(is_empty)
+    }
+
     /// Never the same twice.
     pub fn number(&mut self) -> u64 {
         self.next += 1;
@@ -238,6 +247,10 @@ impl GroupScreen {
     }
 
     /// While a picture is still being prepared, this does nothing.
+    pub fn has_unsent(&self, cx: &App) -> bool {
+        self.composer.has_unsent(cx)
+    }
+
     pub fn send_when_ready(&self, draft: u64) {
         let Some((channel, kept)) = self.composer.sending.get(&draft) else {
             return;

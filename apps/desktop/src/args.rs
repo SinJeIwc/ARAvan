@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,6 +9,8 @@ use aravan_core::{Config, local};
 use clap::Parser;
 
 use crate::autostart::Autostart;
+
+const AFTER_UPDATE: &str = "--after-update";
 
 #[derive(Parser)]
 #[command(name = "aravan", about = "ARAvan", version)]
@@ -27,6 +30,26 @@ pub struct Args {
     /// Не открывать окно, остаться возле часов
     #[arg(long)]
     pub background: bool,
+    /// Попросить программу закончить работу, в каком бы профиле она ни была
+    #[arg(long)]
+    pub leave: bool,
+    /// Прошлая версия вот-вот закончит работу
+    #[arg(long, hide = true)]
+    pub after_update: bool,
+}
+
+/// What to start the next version with. The person is here if they have asked
+/// for it.
+pub fn next_start(is_asked_for: bool) -> Vec<OsString> {
+    next(std::env::args_os().skip(1), is_asked_for)
+}
+
+fn next(args: impl Iterator<Item = OsString>, is_asked_for: bool) -> Vec<OsString> {
+    let mut args: Vec<_> = args
+        .filter(|arg| arg != AFTER_UPDATE && !(is_asked_for && arg == "--background"))
+        .collect();
+    args.push(AFTER_UPDATE.into());
+    args
 }
 
 impl Args {
@@ -36,6 +59,18 @@ impl Args {
             Some(_) => Autostart::none(),
             None => Autostart::of(&self.profile),
         }
+    }
+
+    /// The folders of all people on this computer, or the only one that was
+    /// named.
+    pub fn homes(&self) -> Vec<PathBuf> {
+        if let Some(dir) = &self.data_dir {
+            return vec![dir.clone()];
+        }
+        let folders = everybody().and_then(|all| std::fs::read_dir(all).ok());
+        let folders = folders.into_iter().flatten().flatten();
+        let folders = folders.map(|folder| folder.path());
+        folders.filter(|path| path.is_dir()).collect()
     }
 
     /// Where files go when a person opens or saves them.
@@ -48,10 +83,8 @@ impl Args {
     pub fn config(self) -> Result<Config, String> {
         let data_dir = match self.data_dir {
             Some(dir) => dir,
-            None => directories::BaseDirs::new()
+            None => everybody()
                 .ok_or("Не удалось найти папку для данных. Укажи её сам: --data-dir ПАПКА")?
-                .data_local_dir()
-                .join("ARAvan")
                 .join(&self.profile),
         };
         let keys: Arc<dyn KeyStore> = match self.local {
@@ -85,5 +118,39 @@ impl Args {
                 ..NetConfig::default()
             },
         })
+    }
+}
+
+/// Has a folder for every profile.
+fn everybody() -> Option<PathBuf> {
+    let dirs = directories::BaseDirs::new()?;
+    Some(dirs.data_local_dir().join("ARAvan"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn next_version_is_started_like_this_one() {
+        let after = |args: &[&str], is_asked_for| {
+            let args = args.iter().map(OsString::from);
+            let next = next(args, is_asked_for).into_iter();
+            next.map(|arg| arg.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let by_itself = ["--background", "--profile", "main"];
+        assert_eq!(
+            after(&by_itself, false),
+            ["--background", "--profile", "main", "--after-update"]
+        );
+        // The person sits before the window and waits for it to come back.
+        assert_eq!(
+            after(&by_itself, true),
+            ["--profile", "main", "--after-update"]
+        );
+        assert_eq!(after(&["--after-update"], false), ["--after-update"]);
+        // What we add can be read back.
+        assert!(Args::parse_from(["aravan", AFTER_UPDATE]).after_update);
     }
 }

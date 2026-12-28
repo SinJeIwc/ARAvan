@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/protocol", "crates/core", "crates/media", "crates/words", "crates/ui", "apps/cli", "apps/desktop"]
+members = ["crates/protocol", "crates/core", "crates/media", "crates/words", "crates/ui", "crates/updates", "apps/cli", "apps/desktop", "apps/release"]
 # Somebody else's code, we only build it.
 exclude = ["vendor"]
 
@@ -10,3 +10,6 @@ edition = "2024"
 # Signatures are slow without optimization, and the tests check thousands.
 [profile.dev.package."*"]
 opt-level = 3
+
+[profile.release]
+strip = true

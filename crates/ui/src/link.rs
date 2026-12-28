@@ -217,6 +217,35 @@ pub enum Command {
     Picture(Vec<u8>),
     /// Keep these looks of the person's own instead of those that were there.
     Sets(Vec<Set>),
+    /// Get the new version. It is put on with the next start of the program.
+    FetchNews,
+    /// Put the new version on right now.
+    Restart,
+    /// The page where a person can take the new version by hand.
+    ReleasePage,
+}
+
+/// A version that is newer than this one.
+#[derive(Clone, PartialEq, Eq)]
+pub struct News {
+    pub version: String,
+    /// What is new, for people.
+    pub about: String,
+    pub step: Step,
+}
+
+/// How far the new version has come.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// The program must not change itself here.
+    ByHand,
+    Offered,
+    /// So many percent are here.
+    Coming(u8),
+    /// Waits for a restart.
+    Ready,
+    /// Is taking the place of this one.
+    Changing,
 }
 
 /// What to send with a message.
@@ -350,6 +379,9 @@ pub enum Update {
     Picture(Arc<[u8]>),
     /// The looks that they have made.
     Sets(Vec<Set>),
+    /// Of this program.
+    Version(String),
+    News(News),
 }
 
 /// Which messages of a channel these are.

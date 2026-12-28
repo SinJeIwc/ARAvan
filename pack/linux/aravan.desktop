@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=ARAvan
+Comment=Чат, голос и экран для своих, без серверов
+Comment[en]=Chat, voice and screen for friends, without servers
+Exec=aravan
+Icon=aravan
+Terminal=false
+Categories=Network;InstantMessaging;
+StartupWMClass=aravan

@@ -13,8 +13,9 @@ use super::{Household, Tab, id};
 use crate::guise::Layer;
 use crate::link::{Check, Command, Path};
 use crate::look::{Ground, Look as _, dp};
+use crate::news::Version;
 use crate::tune::{note, title};
-use crate::words::household as say;
+use crate::words::{household as say, news as say_news};
 
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -95,6 +96,18 @@ impl Household {
             note(say::BROKEN_ABOUT, cx),
             wide(save),
         ]);
+        all.extend(cx.try_global::<Version>().map(|Version(version)| {
+            let version = say_news::this_is(version);
+            div()
+                .id("version")
+                .test_support()
+                .aria_label(version.clone())
+                .pt(dp(16.))
+                .text_size(dp(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child(version)
+                .into_any_element()
+        }));
         all
     }
 

@@ -11,6 +11,7 @@ pub mod link;
 pub mod look;
 pub mod motion;
 mod naming;
+mod news;
 mod paper;
 mod room;
 pub mod scene;

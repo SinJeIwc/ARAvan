@@ -15,8 +15,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use crate::faces::{self, Faces};
 use crate::group::{self, Around, GroupScreen, Panel, Side};
 use crate::guise::Layer;
-use crate::link::{Command, Film, Group, Link, Update};
+use crate::link::{Command, Film, Group, Link, News, Update};
 use crate::look::{self, BAR, GAP, dp};
+use crate::news::{self, Version};
 use crate::paper::{Done, Paper};
 use crate::room::{self, RoomView, Size, Stage, StageEvent};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place};
@@ -30,6 +31,8 @@ pub fn window_options(cx: &App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(760.)), cx)),
         window_min_size: Some(size(px(720.), px(480.))),
+        // By this name Linux finds the icon, see pack/linux/aravan.desktop.
+        app_id: Some("aravan".into()),
         ..TitleBar::window_options()
     }
 }
@@ -49,6 +52,8 @@ pub struct AppWindow {
     /// The screen of a friend.
     stage: Option<(Entity<Stage>, Subscription)>,
     badge: Entity<Badge>,
+    /// There is a newer version of the program.
+    news: Option<News>,
     /// Which channel from the top was open when the caravan last set off.
     stop: usize,
     /// Opens the person's own picture.
@@ -116,6 +121,7 @@ impl AppWindow {
             paper: None,
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
+            news: None,
             stop: 0,
             unpacking: None,
             _listening: Self::listen(link.updates, window, cx),
@@ -183,6 +189,11 @@ impl AppWindow {
             }
             Update::Picture(file) => self.hang(file, window, cx),
             Update::Sets(sets) => look::keep_sets(sets, cx),
+            Update::News(news) => {
+                self.news = Some(news);
+                cx.notify();
+            }
+            Update::Version(version) => cx.set_global(Version(version.into())),
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             Update::Film(film) => self.watch(film, window, cx),
@@ -502,6 +513,20 @@ impl Render for AppWindow {
         // Left to itself, the bar adds a gradient of its own.
         let clear = cx.theme().title_bar;
         let air = look::air(cx);
+        let news = self.news.as_ref().map(|news| {
+            let (room, group) = (
+                self.room.clone(),
+                match &self.screen {
+                    Screen::Group(group) => Some(group.clone()),
+                    _ => None,
+                },
+            );
+            let cost = move |cx: &App| news::Cost {
+                call: room.read(cx).own().is_some(),
+                words: group.as_ref().is_some_and(|it| it.read(cx).has_unsent(cx)),
+            };
+            news::sign(news, cost, &self.commands, cx)
+        });
         let bar = TitleBar::new()
             .bg(clear)
             .h(BAR)
@@ -514,7 +539,8 @@ impl Render for AppWindow {
                     // The first screen has a large one.
                     .children((!first).then(|| self.badge.clone()))
                     .children(name.map(|name| div().truncate().text_color(air.muted).child(name))),
-            );
+            )
+            .children(news);
         v_flex()
             .relative()
             .size_full()

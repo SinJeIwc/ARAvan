@@ -5,9 +5,11 @@
 //! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window, and
 //! with `--long` the first channel has a long history. With `--come 7` the
-//! friend with that number enters the first room three seconds later.
+//! friend with that number enters the first room three seconds later. With
+//! `--news` there is a new version, see `news.rs`.
 
 mod household;
+mod news;
 mod voice;
 
 use std::collections::HashMap;
@@ -754,7 +756,11 @@ fn enclosed(enclosure: Enclosure) -> File {
 
 fn main() {
     let (commands, mut orders) = unbounded_channel();
-    let (updates, news) = unbounded_channel();
+    let (updates, told) = unbounded_channel();
+    let _ = updates.send(Update::Version("0.1.0".into()));
+    if let Some(news) = news::first(after("--news")) {
+        let _ = updates.send(news);
+    }
     if std::env::args().any(|arg| arg == "--first") {
         let _ = updates.send(Update::Outside {
             trouble: None,
@@ -775,7 +781,7 @@ fn main() {
         let late = after("--come").and_then(|who| who.parse().ok());
         let hall = voice::Hall::new(updates.clone(), late);
         let hall = Arc::new(Mutex::new(hall));
-        let history = Arc::new(Mutex::new(History::new(updates)));
+        let history = Arc::new(Mutex::new(History::new(updates.clone())));
         let talk = hall.clone();
         std::thread::spawn(move || {
             loop {
@@ -803,6 +809,7 @@ fn main() {
                 | Command::ShowScreen { .. }
                 | Command::StopScreen
                 | Command::Watch(_) => hall.lock().unwrap().obey(order),
+                Command::FetchNews => news::fetch(updates.clone()),
                 order => history.lock().unwrap().obey(order),
             }
             if let Some(history) = sent {
@@ -817,7 +824,7 @@ fn main() {
     });
     let link = Link {
         commands,
-        updates: news,
+        updates: told,
     };
     let app = gpui_kit::application().with_assets(look::Icons);
     app.run(move |cx| {

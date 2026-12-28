@@ -971,3 +971,37 @@ mod tests {
         assert_eq!(household::ago(DAY), "1 день назад");
     }
 }
+
+pub mod news {
+    pub const FETCH: &str = "Скачать";
+    pub const NOT_NOW: &str = "Потом";
+    pub const RESTART: &str = "Перезапустить и обновить";
+    pub const OPEN_THE_PAGE: &str = "Открыть страницу";
+    pub const CLOSE: &str = "Закрыть";
+    pub const BY_HAND: &str =
+        "Здесь программа не может обновить себя сама. Возьми новую версию на её странице.";
+    pub const CHANGING: &str = "Обновляю…";
+    pub const IN_A_CALL: &str = "Ты сейчас в разговоре, он прервётся на несколько секунд.";
+    pub const UNSENT: &str = "Есть сообщение, которое ещё не отправлено, оно пропадёт.";
+    pub const LATER: &str = "Можно и потом: новая версия встанет сама при следующем запуске.";
+    pub const TEAR_THE_CALL: &str = "Прервать разговор?";
+    pub const RESTART_NOW: &str = "Перезапустить сейчас?";
+    pub const NOT_FETCHED: &str = "Новая версия не скачалась. Проверь интернет и попробуй ещё раз.";
+    pub const NOT_THAT: &str = "Пришло что-то не то, и программа это выбросила. Попробуй позже.";
+    pub const NOT_KEPT: &str =
+        "Новая версия скачалась, но не сохранилась. Проверь, осталось ли место на диске.";
+    pub const NOT_PUT_ON: &str =
+        "Не вышло заменить программу новой. Возьми новую версию на её странице.";
+
+    pub fn is_out(version: &str) -> String {
+        format!("Вышла версия {version}")
+    }
+
+    pub fn is_coming(percent: u8) -> String {
+        format!("Скачиваю: {percent} %")
+    }
+
+    pub fn this_is(version: &str) -> String {
+        format!("ARAvan {version}")
+    }
+}

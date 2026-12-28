@@ -8,6 +8,7 @@ mod household;
 mod links;
 mod pages;
 mod porter;
+mod renewal;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -34,6 +35,8 @@ use self::cinema::{Cinema, How, News as Showing};
 use self::files::Cargo;
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
+pub use self::renewal::Source;
+use self::renewal::{Renewal, Word};
 use crate::autostart::Autostart;
 use crate::diary::{self, Diary};
 use crate::fingers::Fingers;
@@ -94,6 +97,7 @@ impl Engine {
         fingers: Arc<dyn Fingers>,
         downloads: PathBuf,
         diary: Diary,
+        versions: Option<Source>,
         reports: Reports,
     ) -> std::io::Result<Engine> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -101,7 +105,13 @@ impl Engine {
             .enable_all()
             .build()?;
         let (requests, inbox) = mpsc::unbounded_channel();
+        // Its clock belongs to the runtime.
+        let renewal = {
+            let _inside = runtime.enter();
+            Renewal::new(versions)
+        };
         let worker = Worker {
+            renewal,
             taste: Keeper::new(&config.data_dir),
             booth: Booth::new(&config.data_dir, fingers),
             cinema: Cinema::default(),
@@ -213,6 +223,7 @@ struct Worker {
     cargo: Cargo,
     booth: Booth,
     cinema: Cinema,
+    renewal: Renewal,
 }
 
 enum Next {
@@ -226,6 +237,7 @@ enum Next {
     Taste,
     Rumour(Rumour),
     Showing(Showing),
+    Version(Word),
 }
 
 impl Worker {
@@ -263,6 +275,7 @@ impl Worker {
                 Some(trouble) = self.porter.done() => Next::Carried(trouble),
                 rumour = self.booth.rumour() => Next::Rumour(rumour),
                 news = self.cinema.news() => Next::Showing(news),
+                word = self.renewal.word() => Next::Version(word),
                 event = events => Next::Event(event),
             };
             match next {
@@ -274,6 +287,8 @@ impl Worker {
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
                     self.window = Some(window);
+                    self.tell(Update::Version(env!("CARGO_PKG_VERSION").into()));
+                    self.tell_news();
                     self.tell(Update::Sets(self.taste.sets()));
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
@@ -296,6 +311,7 @@ impl Worker {
                 Next::Event(event) => self.react(event).await,
                 Next::Rumour(rumour) => self.hear_rumour(rumour).await,
                 Next::Showing(news) => self.hear_from_the_cinema(news).await,
+                Next::Version(word) => self.hear_about_versions(word),
                 Next::Taste => self.keep_the_taste(),
                 Next::Carried(trouble) => {
                     self.owed.extend(trouble);
@@ -316,6 +332,7 @@ impl Worker {
         self.finish_commands().await;
         self.keep_the_taste();
         self.entering.shutdown().await;
+        self.renewal.finish().await;
         self.leave().await;
     }
 
@@ -537,6 +554,9 @@ impl Worker {
                 }
                 return self.tell(Update::Picture(picture.into()));
             }
+            Command::FetchNews => return self.fetch_the_version(),
+            Command::Restart => return self.put_on_the_version(),
+            Command::ReleasePage => return self.show_the_release(),
             _ => {}
         }
         let draft = match &command {
@@ -568,7 +588,13 @@ impl Worker {
                 return Err(CoreError::AlreadyInGroup);
             }
             // Work outside of a group too, so they have been done already.
-            Command::Autostart(_) | Command::Taste(_) | Command::Sets(_) | Command::Picture(_) => {}
+            Command::Autostart(_)
+            | Command::Taste(_)
+            | Command::Sets(_)
+            | Command::Picture(_)
+            | Command::FetchNews
+            | Command::Restart
+            | Command::ReleasePage => {}
             Command::Look(channel) => {
                 self.seen = channel;
                 if let Some(channel) = channel {

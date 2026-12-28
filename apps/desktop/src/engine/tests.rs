@@ -23,6 +23,7 @@ mod household;
 mod links;
 mod screen;
 mod talk;
+mod versions;
 mod voice;
 
 /// Only for what never comes: a busy computer with a slow disk may need many
@@ -103,7 +104,15 @@ fn start(home: &Home, known: &[&Core]) -> Program {
     start_with(home.config(known), home, Arc::new(Hand::default()))
 }
 
+fn start_from(home: &Home, versions: Option<Source>) -> Program {
+    launch(home.config(&[]), home, Arc::default(), versions)
+}
+
 fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
+    launch(config, home, hand, None)
+}
+
+fn launch(config: Config, home: &Home, hand: Arc<Hand>, versions: Option<Source>) -> Program {
     let (notice, notices) = mpsc::unbounded_channel();
     let (errand, errands) = mpsc::unbounded_channel();
     let air = watch::Sender::default();
@@ -115,7 +124,8 @@ fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
     };
     let (autostart, downloads) = (Autostart::none(), home.downloads());
     let diary = home.diary.clone();
-    let engine = Engine::start(config, autostart, hand, downloads, diary, reports).unwrap();
+    let engine = Engine::start(config, autostart, hand, downloads, diary, versions, reports);
+    let engine = engine.unwrap();
     Program {
         engine,
         notices,

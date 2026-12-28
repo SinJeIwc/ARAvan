@@ -7,6 +7,9 @@ use serde_json::Value;
 
 use crate::project::{self, PROGRAM};
 
+const OURS: &str = include_str!("../../../LICENSE");
+const CODE: &str = "https://github.com/SinJeIwc/ARAvan";
+
 const NAMES: [&str; 6] = [
     "license",
     "licence",
@@ -21,6 +24,7 @@ pub fn gather(platform: &str) -> Result<String, String> {
     let packages: HashMap<&str, &Value> = project::packages(&metadata)
         .filter_map(|package| Some((package["id"].as_str()?, package)))
         .collect();
+    let line = "-".repeat(72);
     let mut list = String::new();
     // Many of them have the very same text.
     let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -39,12 +43,19 @@ pub fn gather(platform: &str) -> Result<String, String> {
             texts.entry(text).or_default().push(name.clone());
         }
     }
+    let ours = packages
+        .values()
+        .find(|package| package["name"] == PROGRAM)
+        .and_then(|package| package["license"].as_str())
+        .ok_or("В apps/desktop/Cargo.toml не сказано, на каких условиях отдаётся ARAvan.")?;
+    // The GPL wants its text and the way to the code to go with the program.
     let mut all = format!(
-        "ARAvan сделан из множества чужих программ. Вот они и условия, на которых их \
-         отдали всем.\n\n{list}"
+        "ARAvan можно брать на условиях {ours}. Код лежит на {CODE}, а сами условия \
+         здесь.\n\n{}\n\n{line}\n\nARAvan сделан из множества чужих программ. Вот они и \
+         условия, на которых их отдали всем.\n\n{list}",
+        OURS.trim_end()
     );
     for (text, names) in texts {
-        let line = "-".repeat(72);
         all += &format!(
             "\n{line}\n{}\n{line}\n\n{}\n",
             names.join(", "),
@@ -108,6 +119,10 @@ mod tests {
     #[test]
     fn everybody_is_named() {
         let text = gather("x86_64-pc-windows-msvc").unwrap();
+        assert!(text.starts_with("ARAvan можно брать на условиях GPL-3.0-or-later"));
+        let (ours, _) = text.split_once("чужих программ").unwrap();
+        assert!(ours.contains("GNU GENERAL PUBLIC LICENSE"));
+        assert!(ours.contains("https://github.com/SinJeIwc/ARAvan"));
         for name in ["gpui ", "iroh ", "ropus ", "rusqlite ", "kessel-video "] {
             let there = text.lines().any(|line| line.starts_with(name));
             assert!(there, "{name}");

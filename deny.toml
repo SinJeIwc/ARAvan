@@ -25,7 +25,8 @@ allow = [
     "MPL-2.0",
     "NCSA", # libFuzzer, used only for fuzzing
 ]
-# The project's own license is not chosen yet.
+# Ours is the GPL, and everything above gets along with it. Whatever else is
+# under the GPL should be looked at first.
 private = { ignore = true }
 
 [bans]

@@ -2,3 +2,4 @@
 # version of the program. `just release-key` makes a pair and writes its open
 # half here, one key per line. As long as there is none, the program does not
 # look for new versions.
+52cde9c69e3f58abf9567f283f6d3fff54f985c286375e76fefa7cfbf295b4f5

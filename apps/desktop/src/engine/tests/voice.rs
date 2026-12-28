@@ -206,7 +206,8 @@ async fn talk_by_key(home: &Home, hand: &Arc<Hand>) -> (Program, Link, Core, Use
     let (program, mut link, borya, _) = friends_with(home, gear).await;
     let room = room(&mut link, &borya).await;
     let me = borya.people().await.unwrap();
-    let me = me.iter().find(|person| person.name == "Аня").unwrap().user;
+    let me = me.iter().find(|person| person.user != borya.user());
+    let me = me.unwrap().user;
     choose_by_key(&link);
     order(&link, Command::Enter(room));
     borya.join_room(room).await.unwrap();

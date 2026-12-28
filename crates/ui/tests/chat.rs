@@ -408,8 +408,8 @@ fn follow<'a>(cx: &'a mut TestAppContext, link: &str) -> Desk<'a> {
     let message = said(BORYA, 0, link);
     desk.page(1, vec![message.clone()], true);
     let text = desk.at(|window, _| window.find(row(&message)).bounds());
-    // Past the picture and the name.
-    let place = text.origin + point(px(90.), text.size.height - px(14.));
+    // Past the picture and the name, inside the bubble.
+    let place = text.origin + point(px(110.), text.size.height - px(22.));
     gpui_kit::VisualTestContext::from_window(desk.window, desk.cx)
         .simulate_click(place, gpui_kit::Modifiers::default());
     desk.settle();

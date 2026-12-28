@@ -232,7 +232,7 @@ impl Tune {
             "talk",
             say::TALK,
             taste.talk,
-            [Talk::Roomy, Talk::Dense, Talk::Bubbles],
+            [Talk::Bubbles, Talk::Roomy, Talk::Dense],
             say::talk,
             set(|taste, talk| taste.talk = talk),
         );

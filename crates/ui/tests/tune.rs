@@ -86,7 +86,7 @@ fn every_setting_changes_the_window_at_once(cx: &mut TestAppContext) {
         ),
         (
             "talk",
-            [Talk::Roomy, Talk::Dense, Talk::Bubbles]
+            [Talk::Bubbles, Talk::Roomy, Talk::Dense]
                 .map(debug)
                 .to_vec(),
             |taste| debug(taste.talk),

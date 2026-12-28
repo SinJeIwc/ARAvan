@@ -9,6 +9,7 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, Window, div, px};
 
 use super::GroupScreen;
+use super::text::{is_disguised, site};
 use crate::files;
 use crate::link::{Command, Question};
 use crate::look::dp;
@@ -16,6 +17,29 @@ use crate::look::face::prepare;
 use crate::naming::Naming;
 use crate::secret::Secret;
 use crate::words::group as say;
+
+/// Opens a link, but first asks about one that is not what it seems.
+pub fn follow(link: &str, window: &mut Window, cx: &mut App) {
+    let site = site(link);
+    if !is_disguised(site) {
+        return cx.open_url(link);
+    }
+    let (link, about) = (link.to_string(), say::disguised(site));
+    window.open_alert_dialog(cx, move |dialog, _, _| {
+        let link = link.clone();
+        dialog
+            .confirm()
+            .title(say::FOLLOW_ASK)
+            .description(about.clone())
+            .ok_text(say::FOLLOW_ANYWAY)
+            .ok_variant(ButtonVariant::Danger)
+            .cancel_text(say::CANCEL)
+            .on_ok(move |_, _, cx| {
+                cx.open_url(&link);
+                true
+            })
+    });
+}
 
 impl GroupScreen {
     pub fn show_secret(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {

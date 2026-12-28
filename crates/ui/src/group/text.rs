@@ -37,6 +37,41 @@ pub fn free<'a>(
     })
 }
 
+/// Russian and Greek letters that look like Latin ones.
+const DOUBLES: &str = "асԁеһіјӏорԛѕԝхуѵАВЕЅІЈКМНОРСТУХԚԜαικνορυΑΒΕΖΗΙΚΜΝΟΡΤΥΧ";
+
+/// The site that a link leads to, the way it is written.
+pub fn site(link: &str) -> &str {
+    let address = link.split_once("://").map_or("", |(_, address)| address);
+    let end = address.find(['/', '\\', '?', '#']);
+    let site = &address[..end.unwrap_or(address.len())];
+    let site = site.rsplit_once('@').map_or(site, |(_, site)| site);
+    match site.find(']') {
+        Some(end) => &site[..=end],
+        None => site.split(':').next().unwrap_or(site),
+    }
+}
+
+/// Whether the site may only look like another one: `gооgle.com` with Russian
+/// letters in the middle, or `аррӏе.com` with nothing but Russian ones.
+pub fn is_disguised(site: &str) -> bool {
+    // A browser takes all of these for a dot.
+    let parts = site.split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']);
+    let parts: Vec<_> = parts.filter(|part| !part.is_empty()).collect();
+    let is_latin_place = parts.last().is_some_and(|last| last.is_ascii());
+    parts.iter().any(|part| {
+        let letters = || part.chars().filter(|c| c.is_alphabetic());
+        let has_foreign = letters().any(|c| !is_latin(c));
+        let has_latin = letters().any(is_latin);
+        let is_double = is_latin_place && letters().all(|c| DOUBLES.contains(c));
+        has_foreign && (has_latin || is_double)
+    })
+}
+
+fn is_latin(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}')
+}
+
 fn next_link(text: &str, from: usize) -> Option<usize> {
     let rest = text.get(from..)?;
     let found = ["https://", "http://"].map(|scheme| rest.find(scheme));
@@ -126,6 +161,59 @@ mod tests {
             "",
         ] {
             assert!(found(text).is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn site_is_where_the_browser_goes() {
+        for (link, expected) in [
+            ("https://ya.ru", "ya.ru"),
+            ("https://ya.ru:8080/a@b.c", "ya.ru"),
+            ("https://ya.ru?a=/@b.c", "ya.ru"),
+            ("https://ya.ru#@b.c", "ya.ru"),
+            // For a browser this is one more slash.
+            (r"https://ya.ru\@b.c", "ya.ru"),
+            ("https://ya.ru@b.c/", "b.c"),
+            ("https://ya.ru:80@b.c:90", "b.c"),
+            ("http://[::1]:80/", "[::1]"),
+        ] {
+            assert_eq!(site(link), expected, "{link}");
+        }
+    }
+
+    #[test]
+    fn letters_of_another_alphabet_give_a_disguise_away() {
+        for site in [
+            "g\u{43e}ogle.com",
+            "www.G\u{41e}OGLE.com",
+            "p\u{430}ypal.com.ya.ru",
+            // Dots are different, too.
+            "ya.ru\u{3002}p\u{430}ypal\u{ff0e}com",
+            // Latin, but not from this alphabet.
+            "\u{261}oogle.com",
+            "g\u{3bf}ogle.com",
+            // Not a single Latin letter in the name.
+            "\u{430}\u{440}\u{440}\u{4cf}\u{435}.com",
+            "\u{421}\u{41e}\u{421}\u{410}.com",
+            "\u{43e}\u{440}\u{435}-24.com.",
+        ] {
+            assert!(is_disguised(site), "{site}");
+        }
+        for site in [
+            "ya.ru",
+            "localhost",
+            "[::1]",
+            "10.0.0.1",
+            "münchen.de",
+            "xn--e1afmkfd.xn--p1ai",
+            "пример.рф",
+            "почта.example.com",
+            "сор.рф",
+            "топ-10.com",
+            "",
+            "..",
+        ] {
+            assert!(!is_disguised(site), "{site}");
         }
     }
 

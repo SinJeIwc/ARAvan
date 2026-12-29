@@ -173,6 +173,27 @@ fn one_role_for_one_person(cx: &mut TestAppContext) {
     assert_eq!(changed(&desk.orders()), [give]);
 }
 
+/// Somebody was pressed by mistake and pressed again.
+#[gpui_kit::test]
+fn second_press_gives_the_former_role_back(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, with_roles());
+    choose(&mut desk, GUARD_ROW);
+    desk.click(holder(BORYA));
+    desk.click(holder(BORYA));
+    assert_eq!(holds(&mut desk, BORYA), Some(false));
+    assert_eq!(bar(&mut desk), None, "it is as it was");
+    choose(&mut desk, GUIDE_ROW);
+    assert_eq!(holds(&mut desk, BORYA), Some(true));
+
+    desk.click(holder(BORYA));
+    save(&mut desk);
+    let give = RoleChange::Give {
+        user: user(BORYA),
+        role: Role::Member,
+    };
+    assert_eq!(changed(&desk.orders()), [give]);
+}
+
 #[gpui_kit::test]
 fn new_role_begins_with_nothing_but_a_name(cx: &mut TestAppContext) {
     let mut desk = open_with(cx, with_roles());

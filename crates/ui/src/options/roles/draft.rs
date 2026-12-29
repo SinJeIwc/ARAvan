@@ -163,6 +163,14 @@ impl Draft {
         self.given.insert(user, which);
     }
 
+    /// If the person had another one before, that was not to be lost.
+    pub fn take(&mut self, person: &Person, which: Which, group: &Group) {
+        self.given.remove(&person.id);
+        if self.role_of(person, group) == which {
+            self.give(person.id, Which::Everyone);
+        }
+    }
+
     pub fn make(&mut self, name: String, colour: u8) -> Which {
         let rights = Rights::NONE;
         self.made.push(Some(RoleCard {

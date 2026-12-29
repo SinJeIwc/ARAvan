@@ -266,6 +266,13 @@ impl RolesPage {
         }
     }
 
+    fn take(&mut self, user: UserId, which: Which, cx: &mut Context<Self>) {
+        let group = self.group.clone();
+        if let Some(person) = group.person(user) {
+            self.change(cx, |draft| draft.take(person, which, &group));
+        }
+    }
+
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let which = self.chosen;
         let delete = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -415,9 +422,9 @@ impl RolesPage {
             };
             let this = cx.weak_entity();
             let act = move |on: bool, window: &mut Window, cx: &mut App| {
-                let _ = this.update(cx, |this, cx| {
-                    let which = if on { which } else { Which::Everyone };
-                    this.give(user, which, window, cx);
+                let _ = this.update(cx, |this, cx| match on {
+                    true => this.give(user, which, window, cx),
+                    false => this.take(user, which, cx),
                 });
             };
             chip.draw(person.is_under_us.then_some(act), window, cx)

@@ -14,11 +14,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, SharedString,
-    Subscription, Window, div,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, SharedString, Subscription,
+    Window, div,
 };
 
-use super::{Board, Scenery, Sign, about, board_with, body, button, cancel, foot, show};
+use super::{Board, Scenery, Sign, about, board_with, body, button, cancel, foot, part, show};
 use crate::controls::Choice;
 use crate::look::{self, dp, signs, with_words};
 use crate::motion::Motion;
@@ -490,14 +490,4 @@ impl Board for Asked {
             .child(body().children(choice).children(story).children(blank))
             .footer(v_flex().child(buttons).children(consequences))
     }
-}
-
-/// Something to fill in, and what it is over it.
-fn part(words: &'static str, field: AnyElement, cx: &App) -> Div {
-    let caption = div()
-        .text_size(dp(14.))
-        .line_height(dp(20.))
-        .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(words));
-    v_flex().gap(dp(8.)).child(caption).child(field)
 }

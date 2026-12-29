@@ -1261,21 +1261,23 @@ pub fn in_channel(name: &str) -> String {
     format!("в «{name}»")
 }
 
+/// As they are said after a number.
+pub(crate) const MONTHS: [&str; 12] = [
+    "января",
+    "февраля",
+    "марта",
+    "апреля",
+    "мая",
+    "июня",
+    "июля",
+    "августа",
+    "сентября",
+    "октября",
+    "ноября",
+    "декабря",
+];
+
 pub fn day(day: Date, today: Date) -> String {
-    const MONTHS: [&str; 12] = [
-        "января",
-        "февраля",
-        "марта",
-        "апреля",
-        "мая",
-        "июня",
-        "июля",
-        "августа",
-        "сентября",
-        "октября",
-        "ноября",
-        "декабря",
-    ];
     if day == today {
         return "Сегодня".into();
     }

@@ -258,6 +258,14 @@ impl History {
                     }
                 }
             }
+            (Command::AskKeepers(file), _) => {
+                self.tell(Update::Keepers {
+                    file,
+                    by: vec![user(5)],
+                });
+                return None;
+            }
+            (Command::Keep(file), _) => return Some(Command::Fetch(file)),
             (order, _) => return Some(order),
         }
         self.tell_the_album();

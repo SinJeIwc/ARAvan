@@ -253,3 +253,13 @@ pub fn about(words: impl Into<SharedString>, cx: &App) -> Div {
         .text_color(cx.theme().muted_foreground)
         .child(words.into())
 }
+
+/// Something to fill in, and what it is over it.
+pub fn part(words: &'static str, field: AnyElement, cx: &App) -> Div {
+    let caption = div()
+        .text_size(dp(14.))
+        .line_height(dp(20.))
+        .text_color(cx.theme().muted_foreground)
+        .child(SharedString::from(words));
+    v_flex().gap(dp(8.)).child(caption).child(field)
+}

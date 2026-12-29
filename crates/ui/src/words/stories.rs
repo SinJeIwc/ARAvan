@@ -38,6 +38,65 @@ pub const DELETE_ASK: &str = "Удалить «Истории»?";
 pub const DELETE_ABOUT: &str =
     "Вместе с ними у всех пропадут события и все снимки. Вернуть их не получится.";
 
+// ---------- photos ----------
+
+pub const NO_PHOTOS: &str = "Снимков пока нет";
+/// Those that nobody knows the day of.
+pub const NO_DATE: &str = "Без даты";
+pub const WHERE_DATES: &str = "Откуда берётся дата";
+pub const WHERE_DATES_ABOUT: &str = "Камера записывает её внутрь снимка. Мессенджеры при пересылке эту запись стирают, поэтому \
+     лучше добавлять снимки прямо с телефона или камеры. Дату можно поставить и руками: открой \
+     снимок и нажми на карандаш.";
+
+/// Whose it is and when it was taken.
+pub fn shot(author: &str, when: Option<&str>) -> String {
+    format!("{author}, {}", when.unwrap_or("без даты"))
+}
+
+/// The same without the author, and where it lies.
+pub fn when(when: Option<&str>, story: Option<&str>) -> String {
+    let when = when.unwrap_or("без даты");
+    match story {
+        Some(story) => format!("{when}, «{story}»"),
+        None => when.into(),
+    }
+}
+
+pub const ONLY_YOU: &str = "хранишь только ты";
+/// Of those who are online now.
+pub fn only(friend: &str) -> String {
+    format!("хранит только {friend}")
+}
+pub const NOBODY: &str = "у тех, кто сейчас в сети, его нет";
+pub const KEEP: &str = "Хранить у себя";
+
+/// How long a film is.
+pub fn length(seconds: u32) -> String {
+    let (minutes, seconds) = (seconds / 60, seconds % 60);
+    match minutes / 60 {
+        0 => format!("{minutes}:{seconds:02}"),
+        hours => format!("{hours}:{:02}:{seconds:02}", minutes % 60),
+    }
+}
+
+pub const CHANGE_PHOTO: &str = "Поправить дату и событие";
+pub const PHOTO: &str = "Дата и событие";
+pub const TAKEN: &str = "Когда снято";
+pub const TAKEN_EXAMPLE: &str = "20.06.2026 15:30";
+pub const TAKEN_ABOUT: &str = "Можно и словами: 20 июня 2026. Если никто не помнит, оставь пустым.";
+pub const TAKEN_WRONG: &str = "Не понимаю, что это за день. Напиши так: 20.06.2026 15:30";
+pub const BELONGS: &str = "Событие";
+
+pub const DELETE_PHOTO: &str = "Удалить";
+pub const DELETE_PHOTO_ABOUT: &str = "Он исчезнет у всех друзей, и вернуть его не получится.";
+
+pub fn delete_photo_ask(plays: bool) -> &'static str {
+    match plays {
+        true => "Удалить это видео?",
+        false => "Удалить этот снимок?",
+    }
+}
+
 /// How much there is, such as «48 снимков, 2 видео».
 pub fn count(photos: usize, films: usize) -> String {
     let shots = counted(photos, ["снимок", "снимка", "снимков"]);
@@ -51,6 +110,13 @@ pub fn count(photos: usize, films: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn films_are_as_long_as_on_a_player() {
+        for (seconds, said) in [(7, "0:07"), (74, "1:14"), (3_725, "1:02:05")] {
+            assert_eq!(length(seconds), said);
+        }
+    }
 
     #[test]
     fn shots_are_counted_as_people_say_it() {

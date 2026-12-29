@@ -604,8 +604,8 @@ impl History {
                 "маршрут.gpx" => Delivery::Waiting,
                 "за_окном.jpg" | "1_0.jpg" | "котик.jpg" => Delivery::Here,
                 name if name.starts_with("2_") => Delivery::Here,
-                // Nobody has pressed this film yet.
-                "MVI_2144.mp4" => Delivery::Absent,
+                // Nobody has pressed these films yet.
+                "MVI_2144.mp4" | "MVI_2183.mp4" => Delivery::Absent,
                 name if name.starts_with("IMG_") || name.starts_with("MVI_") => Delivery::Here,
                 _ if file.danger.is_some() || file.picture.is_some() => Delivery::Absent,
                 _ => Delivery::Here,

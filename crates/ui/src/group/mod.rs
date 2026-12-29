@@ -60,7 +60,7 @@ use crate::pictures::Pictures;
 use crate::room;
 use crate::scene::{Landscape, Place, Walker};
 use crate::secret::Secret;
-use crate::stories::Stories;
+use crate::stories::{self, Stories};
 
 /// The panel to the right of the messages, where one searches.
 const PANEL: f32 = 348.;
@@ -162,7 +162,10 @@ impl GroupScreen {
             let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
             cx.new(|cx| Options::new(group, commands, faces, level, window, cx))
         };
-        let stories = cx.new(|cx| Stories::new(group.clone(), landscape.clone(), cx));
+        let stories = {
+            let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
+            cx.new(|cx| Stories::new(commands, group, landscape.clone(), faces, cx))
+        };
         let pictures = cx.new(|_| Pictures::new(commands.clone()));
         let watching = vec![
             cx.observe_window_activation(window, |this, window, cx| this.look(window, cx)),
@@ -182,6 +185,9 @@ impl GroupScreen {
             cx.observe(&pictures, |_, _, cx| cx.notify()),
             cx.subscribe_in(&options, window, |this, _, event, window, cx| match event {
                 options::Event::Invite => this.invite(window, cx),
+            }),
+            cx.subscribe_in(&stories, window, |this, _, event, window, cx| match event {
+                stories::Event::View(photo) => this.view_photo(*photo, window, cx),
             }),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {

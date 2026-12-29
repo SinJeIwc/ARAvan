@@ -4,14 +4,15 @@ mod common;
 
 use std::collections::HashMap;
 
-use aravan_protocol::{ChannelId, Right, Rights};
-use aravan_ui::link::{Album, Command, Standing, Update};
-use common::album::{ALBUM, album, photo, story};
-use common::{BORYA, Desk, channel_id, group, id, open_group, tab, unread};
+use aravan_protocol::{ChannelId, Right, Rights, Taken};
+use aravan_ui::link::{Album, Command, Delivery, Photo, PhotoChange, Shape, Standing, Update};
+use common::album::{ALBUM, AUGUST, album, photo, photo_id, story, story_id, taken};
+use common::{BORYA, Desk, ME, VASYA, channel_id, group, id, open_group, tab, unread, user};
 use gpui_kit::TestAppContext;
 
 const TALK: usize = 0;
 const SPECIAL: usize = 2;
+const HOUR: i64 = 3_600;
 
 fn seaside() -> Album {
     album(vec![story(1, "Море")], vec![photo(1, BORYA, 1)])
@@ -177,4 +178,253 @@ fn empty_stories_invite_to_begin(cx: &mut TestAppContext) {
 
     desk.hear(Update::Album(Some(seaside().into())));
     assert!(desk.see("album-empty").is_none());
+}
+
+// ---------- the wall and the viewer ----------
+
+/// Two of the third of August, one of the fifth, and one that nobody knows the
+/// day of. The first is ours.
+fn four() -> Album {
+    let photos = vec![
+        taken(AUGUST, 10 * HOUR, photo(1, ME, 1)),
+        taken(AUGUST, 12 * HOUR + 1_800, photo(2, BORYA, 1)),
+        photo(3, BORYA, 1),
+        taken(AUGUST + 2, 9 * HOUR, photo(4, BORYA, 2)),
+    ];
+    album(vec![story(1, "Море"), story(2, "Дача")], photos)
+}
+
+/// The album without some of its photos.
+fn without(gone: &[u8]) -> Album {
+    let mut album = four();
+    album
+        .photos
+        .retain(|photo| !gone.iter().any(|n| photo.id == photo_id(*n)));
+    album
+}
+
+fn open_all(desk: &mut Desk) {
+    desk.click("stories");
+    desk.settle();
+}
+
+fn frame(n: u8) -> gpui_kit::ElementId {
+    id("photo", photo_id(n).0)
+}
+
+fn viewed(desk: &mut Desk) -> String {
+    desk.label("viewer").expect("nothing is viewed")
+}
+
+fn with_rights(rights: &[Right]) -> Update {
+    let mut group = group();
+    group.can = Rights::of(rights);
+    Update::Group(group)
+}
+
+#[gpui_kit::test]
+fn album_opens_a_photo_and_goes_on(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, four());
+    open_all(&mut desk);
+    desk.orders();
+    desk.click(frame(1));
+    desk.settle();
+    assert_eq!(viewed(&mut desk), "Картинка «IMG_1.jpg»");
+    // From the last day to the first one, and those without a day at the end.
+    assert_eq!(desk.label("viewer-where").unwrap(), "2 из 4");
+    assert_eq!(
+        desk.label("viewer-when").unwrap(),
+        "3 августа, 10:00, «Море»"
+    );
+    let whole = photo(1, ME, 1).file.hash;
+    let orders = desk.orders();
+    let asks = |order: &Command| matches!(order, Command::See(file) if *file == whole);
+    assert!(orders.iter().any(asks), "the photo itself is wanted");
+    // Until then it is small, and on a small disk it does not come by itself.
+    let fetches = |order: &Command| matches!(order, Command::Fetch(file) if *file == whole);
+    assert!(orders.iter().any(fetches));
+
+    let mut seen = vec![];
+    while desk.see("viewer-next").is_some() {
+        desk.press("right");
+        desk.settle();
+        seen.push(viewed(&mut desk));
+    }
+    assert_eq!(seen, ["Картинка «IMG_2.jpg»", "Картинка «IMG_3.jpg»"]);
+    assert_eq!(desk.label("viewer-when").unwrap(), "без даты, «Море»");
+    desk.press("escape");
+    desk.settle();
+    assert!(desk.see("viewer").is_none());
+    assert!(desk.see("album").is_some(), "they stay where they were");
+}
+
+#[gpui_kit::test]
+fn foreign_photo_is_not_offered_to_delete(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, four());
+    open_all(&mut desk);
+    desk.click(frame(1));
+    for (rights, foreign) in [
+        (&[][..], [false, false]),
+        (&[Right::MakeStories], [true, false]),
+        (&[Right::Clean], [false, true]),
+    ] {
+        desk.hear(with_rights(rights));
+        let offered = |desk: &mut Desk| {
+            ["viewer-change", "viewer-delete"].map(|button| desk.see(button).is_some())
+        };
+        assert_eq!(viewed(&mut desk), "Картинка «IMG_1.jpg»");
+        assert_eq!(offered(&mut desk), [true, true], "it is ours");
+        desk.press("right");
+        desk.settle();
+        assert_eq!(offered(&mut desk), foreign, "{rights:?}");
+        desk.press("left");
+        desk.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn deleted_photo_gives_way_to_the_next(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, four());
+    open_all(&mut desk);
+    desk.click(frame(1));
+    desk.settle();
+    desk.click("viewer-delete");
+    desk.settle();
+    assert_eq!(desk.label("question").unwrap(), "Удалить этот снимок?");
+    desk.orders();
+    desk.click("ok");
+    desk.settle();
+    let orders = desk.orders();
+    let deletes = |order: &Command| matches!(order, Command::DeletePhotos(photos) if *photos == [photo_id(1)]);
+    assert!(orders.iter().any(deletes));
+
+    desk.hear(Update::Album(Some(without(&[1]).into())));
+    assert_eq!(viewed(&mut desk), "Картинка «IMG_2.jpg»");
+    assert_eq!(desk.label("viewer-where").unwrap(), "2 из 3");
+    // The keys are for the viewer again.
+    desk.press("right");
+    desk.settle();
+    assert_eq!(viewed(&mut desk), "Картинка «IMG_3.jpg»");
+    // The last one gives way to the one before it.
+    desk.hear(Update::Album(Some(without(&[1, 3]).into())));
+    assert_eq!(viewed(&mut desk), "Картинка «IMG_2.jpg»");
+    desk.hear(Update::Album(Some(without(&[1, 2, 3, 4]).into())));
+    assert!(desk.see("viewer").is_none());
+    assert!(desk.see("album").is_some());
+}
+
+/// Two friends have the same photo from a common chat.
+#[gpui_kit::test]
+fn copy_of_a_friend_stays_when_ours_is_deleted(cx: &mut TestAppContext) {
+    let same = |n, author| Photo {
+        file: photo(1, ME, 1).file,
+        ..photo(n, author, 1)
+    };
+    let photos = vec![same(1, ME), same(2, BORYA), same(3, ME)];
+    let mut desk = open_with(cx, album(vec![story(1, "Море")], photos));
+    open_all(&mut desk);
+    assert!(desk.see(frame(1)).is_some());
+    assert!(desk.see(frame(2)).is_none(), "it is shown once");
+    desk.click(frame(1));
+    desk.settle();
+    desk.click("viewer-delete");
+    desk.settle();
+    desk.orders();
+    desk.click("ok");
+    let deleted = desk.orders().into_iter().find_map(|order| match order {
+        Command::DeletePhotos(photos) => Some(photos),
+        _ => None,
+    });
+    assert_eq!(deleted.unwrap(), [photo_id(1), photo_id(3)]);
+}
+
+#[gpui_kit::test]
+fn date_and_event_of_a_photo_can_be_changed(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, four());
+    open_all(&mut desk);
+    desk.click(frame(3));
+    desk.settle();
+    desk.click("viewer-change");
+    desk.settle();
+    let field = desk.see("taken").unwrap();
+    assert_eq!(field.value().unwrap_or_default(), "", "nobody knows it");
+    desk.write("33.08.2026");
+    assert!(desk.see("wrong-date").is_some());
+    assert_eq!(desk.see("done").unwrap().disabled(), Some(true));
+    desk.press("ctrl-a");
+    desk.write("4 августа 2026, 18:20");
+    assert!(desk.see("wrong-date").is_none());
+    desk.click(("photo-story", 1usize));
+    desk.orders();
+    desk.click("done");
+    desk.settle();
+    let changes = desk.orders().into_iter().find_map(|order| match order {
+        Command::ChangePhotos(changes) => Some(changes),
+        _ => None,
+    });
+    let taken = Taken::Moment(i64::from(AUGUST + 1) * 24 * HOUR + 18 * HOUR + 1_200);
+    let change = PhotoChange {
+        photo: photo_id(3),
+        story: Some(story_id(2)),
+        taken,
+    };
+    assert_eq!(changes.unwrap(), [change]);
+    desk.press("left");
+    desk.settle();
+    assert_eq!(viewed(&mut desk), "Картинка «IMG_2.jpg»", "it has the keys");
+}
+
+fn film(n: u8) -> Photo {
+    let mut film = taken(AUGUST, 11 * HOUR, photo(n, BORYA, 1));
+    film.file.name = format!("MVI_{n}.mp4");
+    film.file.picture = film.file.picture.map(|shape| Shape {
+        plays: true,
+        ..shape
+    });
+    film.seconds = Some(74);
+    film
+}
+
+/// Films are large, so they come only to those who want them.
+#[gpui_kit::test]
+fn film_says_who_keeps_it(cx: &mut TestAppContext) {
+    let film = film(5);
+    let hash = film.file.hash;
+    let mut desk = open_with(cx, album(vec![story(1, "Море")], vec![film]));
+    desk.hear(Update::Files(vec![(hash, Delivery::Absent)]));
+    open_all(&mut desk);
+    let asked = |desk: &mut Desk| {
+        let orders = desk.orders().into_iter();
+        let asked = orders.filter(|order| matches!(order, Command::AskKeepers(it) if *it == hash));
+        asked.count()
+    };
+    assert_eq!(asked(&mut desk), 1);
+    assert_eq!(desk.label(id("length", photo_id(5).0)).unwrap(), "1:14");
+    let only = id("only", photo_id(5).0);
+    assert!(desk.see(only.clone()).is_none(), "nobody has answered yet");
+    let kept = |desk: &mut Desk, by: &[u8]| {
+        desk.hear(Update::Keepers {
+            file: hash,
+            by: by.iter().map(|n| user(*n)).collect(),
+        });
+    };
+    kept(&mut desk, &[BORYA, VASYA]);
+    assert!(desk.see(only.clone()).is_none(), "it will not be lost");
+    kept(&mut desk, &[BORYA]);
+    assert_eq!(desk.label(only.clone()).unwrap(), "хранит только Боря");
+    assert_eq!(asked(&mut desk), 0, "once is enough");
+
+    desk.click(frame(5));
+    desk.settle();
+    desk.orders();
+    desk.click("viewer-keep");
+    let keeps = |order: &Command| matches!(order, Command::Keep(it) if *it == hash);
+    assert!(desk.orders().iter().any(keeps));
+    desk.press("escape");
+    desk.hear(Update::Files(vec![(hash, Delivery::Here)]));
+    assert_eq!(asked(&mut desk), 1, "now we have it too");
+    kept(&mut desk, &[BORYA]);
+    assert!(desk.see(only.clone()).is_none());
+    kept(&mut desk, &[]);
+    assert_eq!(desk.label(only).unwrap(), "хранишь только ты");
 }

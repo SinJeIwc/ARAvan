@@ -98,6 +98,17 @@ impl Pictures {
         }
     }
 
+    /// Nobody looks at the screen any more.
+    pub fn forget_all(&mut self, cx: &mut Context<Self>) {
+        (self.queue, self.reading) = (VecDeque::new(), None);
+        for picture in std::mem::take(&mut self.all).into_values() {
+            if let Some(image) = picture.shown.image() {
+                // Not right now: the window may be busy with this very change.
+                cx.defer(move |cx| cx.drop_image(image, None));
+            }
+        }
+    }
+
     fn forget_the_old(&mut self) -> Vec<Arc<RenderImage>> {
         let sizes = self.all.values().map(|picture| picture.shown.memory());
         let mut all: usize = sizes.sum();

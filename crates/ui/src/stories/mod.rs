@@ -1,46 +1,92 @@
 //! The shared album. Every event is a stop on the road of the caravan, so it
 //! lies right on the landscape.
 
+mod days;
+mod fix;
+mod wall;
+pub mod when;
+
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use aravan_protocol::{ChannelId, Right};
+use aravan_protocol::{BlobHash, ChannelId, EventId, Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, FontWeight, Pixels, Subscription, Window,
-    canvas, div, px,
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FontWeight, Pixels, RenderImage,
+    SharedString, Subscription, Window, canvas, div, px,
 };
+use jiff::ZonedDateTime;
+use tokio::sync::mpsc::UnboundedSender;
 
-use crate::link::{Album, Group};
-use crate::look::{self, dp, gives_way, solid};
+use self::fix::Fixing;
+use self::wall::{Part, Wall};
+use crate::board::Ask;
+use crate::faces::Faces;
+use crate::link::{Album, Command, Delivery, File, Group, Photo, Update};
+use crate::look::{self, Look as _, dp, gives_way, solid};
+use crate::pictures::{Pictures, small_of};
 use crate::scene::{Garland, Landscape};
-use crate::words::stories as say;
+use crate::words::{group, stories as say};
+
+pub enum Event {
+    /// Show this photo over the whole window. The others are around it, see
+    /// [`Stories::in_order`].
+    View(EventId),
+}
 
 pub struct Stories {
+    commands: UnboundedSender<Command>,
     landscape: Entity<Landscape>,
+    faces: Entity<Faces>,
+    pictures: Entity<Pictures>,
     group: Group,
     album: Option<Arc<Album>>,
+    wall: Wall,
+    deliveries: HashMap<BlobHash, Delivery>,
+    /// Who has these films, as far as those who are online know. `None` until
+    /// they have answered.
+    keepers: HashMap<BlobHash, Option<Vec<UserId>>>,
     /// They are in the middle of the window, unless the settings lie there.
     is_open: bool,
     /// Something is drawn that moves together with the landscape.
     lively: bool,
-    _watching: Subscription,
+    _watching: [Subscription; 3],
 }
 
+impl EventEmitter<Event> for Stories {}
+
 impl Stories {
-    pub fn new(group: Group, landscape: Entity<Landscape>, cx: &mut Context<Self>) -> Stories {
-        let watching = cx.observe(&landscape, |this: &mut Self, _, cx| {
-            if this.lively {
-                cx.notify();
-            }
-        });
+    pub fn new(
+        commands: UnboundedSender<Command>,
+        group: Group,
+        landscape: Entity<Landscape>,
+        faces: Entity<Faces>,
+        cx: &mut Context<Self>,
+    ) -> Stories {
+        let pictures = cx.new(|_| Pictures::new(commands.clone()));
+        let watching = [
+            cx.observe(&landscape, |this: &mut Self, _, cx| {
+                if this.lively {
+                    cx.notify();
+                }
+            }),
+            cx.observe(&faces, |_, _, cx| cx.notify()),
+            cx.observe(&pictures, |_, _, cx| cx.notify()),
+        ];
         Stories {
+            commands,
             landscape,
+            faces,
+            pictures,
             group,
             album: None,
+            wall: Wall::default(),
+            deliveries: HashMap::new(),
+            keepers: HashMap::new(),
             is_open: false,
             lively: false,
             _watching: watching,
@@ -54,8 +100,34 @@ impl Stories {
 
     pub fn tell(&mut self, album: Option<Arc<Album>>, cx: &mut Context<Self>) {
         self.album = album;
-        if self.album.is_none() {
-            self.close(cx);
+        match &self.album {
+            Some(album) => self.wall.fill(everything(album), album),
+            None => self.close(cx),
+        }
+        cx.notify();
+    }
+
+    pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
+        match update {
+            Update::Files(files) => {
+                for (file, delivery) in files {
+                    let old = self.deliveries.insert(*file, *delivery);
+                    if old != Some(*delivery) && *delivery == Delivery::Here {
+                        // We have it as well now.
+                        self.keepers.remove(file);
+                    }
+                }
+            }
+            Update::Seen { picture, bytes } => {
+                let (picture, bytes) = (*picture, bytes.clone());
+                return self
+                    .pictures
+                    .update(cx, |all, cx| all.come(picture, bytes, cx));
+            }
+            Update::Keepers { file, by } => {
+                self.keepers.insert(*file, Some(by.clone()));
+            }
+            _ => return,
         }
         cx.notify();
     }
@@ -83,6 +155,8 @@ impl Stories {
     pub fn close(&mut self, cx: &mut Context<Self>) {
         self.is_open = false;
         self.lively = false;
+        self.keepers.clear();
+        self.pictures.update(cx, Pictures::forget_all);
         self.landscape
             .update(cx, |landscape, cx| landscape.title(None, cx));
         cx.notify();
@@ -91,6 +165,133 @@ impl Stories {
     fn may_make(&self) -> bool {
         self.group.is_heard() && self.group.may(Right::MakeStories)
     }
+
+    // ---------- photos ----------
+
+    pub fn photo(&self, photo: EventId) -> Option<&Photo> {
+        let photos = &self.album.as_ref()?.photos;
+        photos.iter().find(|known| known.id == photo)
+    }
+
+    /// Those that are before the eyes, as they go one after another.
+    pub fn in_order(&self) -> Vec<Photo> {
+        let Some(album) = &self.album else {
+            return vec![];
+        };
+        let photos = self.wall.photos();
+        photos.map(|photo| album.photos[photo].clone()).collect()
+    }
+
+    pub fn story_name(&self, story: Option<EventId>) -> Option<&str> {
+        let mut stories = self.album.as_ref()?.stories.iter();
+        let story = stories.find(|known| Some(known.id) == story)?;
+        Some(&story.card.name)
+    }
+
+    fn delivery(&self, file: BlobHash) -> Delivery {
+        let delivery = self.deliveries.get(&file).copied();
+        delivery.unwrap_or(Delivery::Waiting)
+    }
+
+    /// The small picture, if it has come.
+    pub fn small(&self, file: &File, cx: &mut App) -> Option<Arc<RenderImage>> {
+        let small = small_of(file)?;
+        self.pictures.update(cx, |all, _| all.show(small)).image()
+    }
+
+    /// Who of those that are online keeps this film. The first time they are
+    /// asked, and the answer comes later.
+    pub fn keepers(&mut self, film: BlobHash) -> Option<&[UserId]> {
+        let commands = &self.commands;
+        let known = self.keepers.entry(film).or_insert_with(|| {
+            let _ = commands.send(Command::AskKeepers(film));
+            None
+        });
+        known.as_deref()
+    }
+
+    /// The only one who has this film.
+    pub fn only(&mut self, photo: &Photo) -> Option<SharedString> {
+        if !photo.file.plays() {
+            // The others come to everybody by themselves.
+            return None;
+        }
+        let film = photo.file.hash;
+        let is_here = self.delivery(film) == Delivery::Here;
+        let only = match (is_here, self.keepers(film)?) {
+            (true, []) => return Some(say::ONLY_YOU.into()),
+            (false, [only]) => *only,
+            _ => return None,
+        };
+        Some(say::only(&self.group.name_of(only)).into())
+    }
+
+    fn may_change(&self, photo: &Photo) -> bool {
+        self.group.is_heard()
+            && (photo.author == self.group.me || self.group.may(Right::MakeStories))
+    }
+
+    fn may_delete(&self, photo: &Photo) -> bool {
+        self.group.is_heard() && (photo.author == self.group.me || self.group.may(Right::Clean))
+    }
+
+    /// This one and the same of the friends in the same event, which nobody
+    /// sees beside it.
+    fn copies(&self, photo: &Photo, may: fn(&Self, &Photo) -> bool) -> Vec<EventId> {
+        let photos = self.album.iter().flat_map(|album| &album.photos);
+        let copies = photos.filter(|copy| {
+            let is_same = (copy.file.hash, copy.story) == (photo.file.hash, photo.story);
+            is_same && may(self, copy)
+        });
+        copies.map(|copy| copy.id).collect()
+    }
+
+    /// What can be done with this photo: whether it can be changed, and whether
+    /// it can be deleted.
+    pub fn deeds(&self, photo: &Photo) -> (bool, bool) {
+        (self.may_change(photo), self.may_delete(photo))
+    }
+
+    pub fn fix(&self, photo: EventId, window: &mut Window, cx: &mut App) {
+        let (Some(album), Some(photo)) = (&self.album, self.photo(photo)) else {
+            return;
+        };
+        let road = days::road(album).into_iter().rev();
+        let stories = road.map(|stop| {
+            let story = &album.stories[stop.story];
+            (Some(story.id), story.card.name.clone().into())
+        });
+        let nowhere = (None, SharedString::from(say::WITHOUT));
+        Fixing::ask(
+            self.commands.clone(),
+            self.copies(photo, Self::may_change),
+            (photo.taken, photo.story),
+            std::iter::once(nowhere).chain(stories).collect(),
+            window,
+            cx,
+        );
+    }
+
+    pub fn ask_to_delete(&self, photo: EventId, window: &mut Window, cx: &mut App) {
+        let Some(photo) = self.photo(photo) else {
+            return;
+        };
+        let (commands, photos) = (self.commands.clone(), self.copies(photo, Self::may_delete));
+        let ask = Ask {
+            icon: IconName::Trash,
+            title: say::delete_photo_ask(photo.file.plays()).into(),
+            about: say::DELETE_PHOTO_ABOUT.into(),
+            yes: group::DELETE,
+            no: None,
+            bad: true,
+        };
+        let delete = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::DeletePhotos(photos.clone()));
+        };
+        ask.ask(delete, window, cx);
+    }
+
+    // ---------- the screen ----------
 
     /// Words lie right on the landscape, and it has to know where.
     fn measure(&self) -> impl IntoElement + use<> {
@@ -216,14 +417,58 @@ impl Stories {
     }
 }
 
+/// By days, the last one first: people come to see what is new.
+fn everything(album: &Album) -> Vec<Part> {
+    let today = ZonedDateTime::now().date();
+    let mut days = days::days(album, |_| true);
+    let known = days.iter().filter(|day| day.day.is_some()).count();
+    days[..known].reverse();
+    let parts = days.into_iter().map(|day| {
+        let date = day.day.and_then(when::date_of);
+        let mut names: Vec<&str> = vec![];
+        for photo in &day.photos {
+            let story = album.photos[*photo].story;
+            let story = album.stories.iter().find(|it| Some(it.id) == story);
+            let name = story.map(|story| &*story.card.name);
+            if let Some(name) = name.filter(|name| !names.contains(name)) {
+                names.push(name);
+            }
+        }
+        Part {
+            title: date
+                .map_or_else(|| say::NO_DATE.into(), |date| when::title(date, today))
+                .into(),
+            about: names.join(", ").into(),
+            is_lost: date.is_none(),
+            photos: day.photos,
+        }
+    });
+    parts.collect()
+}
+
 impl Render for Stories {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(album) = self.album.clone() else {
             return div();
         };
+        self.pictures.update(cx, |all, _| all.begin_frame(window));
         let is_empty = album.stories.is_empty() && album.photos.is_empty();
         self.lively = is_empty;
-        let inside = is_empty.then(|| self.invitation(cx));
+        let inside = match is_empty {
+            true => self.invitation(cx),
+            false => {
+                let theme = cx.theme();
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded_t(theme.radius_lg)
+                    .overflow_hidden()
+                    .bg(theme.panel())
+                    .text_color(theme.foreground)
+                    .child(self.wall(cx))
+                    .into_any_element()
+            }
+        };
         div().size_full().child(
             v_flex()
                 .id("album")
@@ -232,7 +477,7 @@ impl Render for Stories {
                 .size_full()
                 .text_color(look::air(cx).text)
                 .child(self.head(&album, cx))
-                .children(inside),
+                .child(inside),
         )
     }
 }

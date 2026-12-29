@@ -1,6 +1,7 @@
 //! The album of the group: events and what was photographed there.
 
 use std::collections::HashSet;
+use std::collections::hash_map::{Entry, HashMap};
 
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, StoryCard, Taken, UserId,
@@ -34,6 +35,9 @@ pub struct Photo {
     pub taken: Taken,
     /// Of a video.
     pub seconds: Option<u32>,
+    /// The same file in the same event once more, and who has added it. Nobody
+    /// needs to see it twice, but what is done to one is done to all of them.
+    pub copies: Vec<(EventId, UserId)>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -57,6 +61,11 @@ pub(crate) struct Kept {
     pub file: Attachment,
     pub taken: Taken,
     pub seconds: Option<u32>,
+}
+
+/// Where a photo is not needed twice.
+fn place_of(photo: &Kept) -> (Option<EventId>, BlobHash) {
+    (photo.story, photo.file.hash)
 }
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
@@ -180,13 +189,23 @@ impl Journal {
     }
 
     fn photos(&self, channel: &ChannelId, stories: &[Story]) -> Result<Vec<Photo>, JournalError> {
-        let mut twice = HashSet::new();
+        let mut copies: HashMap<_, Vec<_>> = HashMap::new();
         let mut photos = self.kept_photos(channel, stories)?;
-        photos.retain(|(_, photo)| twice.insert((photo.story, photo.file.hash)));
+        photos.retain(|(sign, photo)| match copies.entry(place_of(photo)) {
+            Entry::Vacant(entry) => {
+                entry.insert(vec![]);
+                true
+            }
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().push((sign.id, sign.author));
+                false
+            }
+        });
         let files = photos.iter().map(|(_, photo)| photo.file.clone());
         let files = self.attached(files.collect())?;
         let photos = photos.into_iter().zip(files);
         let photos = photos.map(|((sign, photo), file)| Photo {
+            copies: copies.remove(&place_of(&photo)).unwrap_or_default(),
             id: sign.id,
             author: sign.author,
             at: sign.at,
@@ -481,15 +500,23 @@ mod tests {
         let channel = album_made(&mut chat, true);
         let sea = chat.emit(true, Some(channel), Body::StoryCreate(card("Море")));
         let first = chat.emit(false, Some(channel), photo(Some(sea), 1));
-        chat.emit(true, Some(channel), photo(Some(sea), 1));
+        let second = chat.emit(true, Some(channel), photo(Some(sea), 1));
         // Somebody else may want it in another place.
         chat.emit(true, Some(channel), photo(None, 1));
         let seen = album(&chat);
         assert_eq!(places(&seen), [(1, Some(sea)), (1, None)]);
         assert_eq!(seen.photos[0].id, first);
+        // Whoever deletes it has to know about both.
+        assert_eq!(seen.photos[0].copies, [(second, chat.anya.user.id())]);
+        assert_eq!(seen.photos[1].copies, []);
         // When the first one goes, the second is still there.
         chat.emit(false, Some(channel), Body::PhotoDelete { target: first });
-        assert_eq!(places(&album(&chat)), [(1, Some(sea)), (1, None)]);
+        let seen = album(&chat);
+        assert_eq!(places(&seen), [(1, Some(sea)), (1, None)]);
+        assert_eq!(
+            (seen.photos[0].id, seen.photos[0].copies.len()),
+            (second, 0)
+        );
     }
 
     #[test]

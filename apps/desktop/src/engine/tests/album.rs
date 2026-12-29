@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use aravan_protocol::{StoryCard, Taken};
-use aravan_ui::link::{Adding, Album, Chosen, Delivery, Shot, Where};
+use aravan_ui::link::{Adding, Album, Chosen, Delivery, PhotoChange, Shot, Where};
 
 use super::files::{png, write};
 use super::*;
@@ -244,6 +244,37 @@ async fn friend_hears_about_a_batch_once() {
     borya.send(channel, "смотрите", None).await.unwrap();
     let words = notice(&mut program).await;
     assert_eq!((words.about, &*words.text), (Subject::Words, "смотрите"));
+}
+
+/// A part of them may have been deleted a moment ago.
+#[tokio::test(flavor = "multi_thread")]
+async fn photo_is_deleted_with_all_its_copies() {
+    let home = Home::new();
+    let (_program, mut link) = with_stories(&home).await;
+    let two = photos(&home, 2);
+    let paths = vec![two[0].clone(), two[0].clone(), two[1].clone()];
+    order(&link, Command::Examine(paths));
+    let shots = shots(&mut link).await;
+    let mut batch = chosen(&shots, Where::Nowhere);
+    batch[0].to = Where::New(0);
+    add(&link, vec![card("Море")], batch);
+    let three = album(&mut link, |album| album.photos.len() == 3).await;
+    let [first, second, gone] = [0, 1, 2].map(|n| three.photos[n].id);
+    order(&link, Command::DeletePhotos(vec![gone]));
+    order(
+        &link,
+        Command::ChangePhotos(vec![PhotoChange {
+            photo: second,
+            story: three.photos[0].story,
+            taken: three.photos[0].taken,
+        }]),
+    );
+    let one = album(&mut link, |album| album.photos.len() == 1).await;
+    let photo = &one.photos[0];
+    assert_eq!(photo.id, first);
+    assert_eq!(photo.copies, [(second, photo.author)]);
+    order(&link, Command::DeletePhotos(vec![gone, first, second]));
+    album(&mut link, |album| album.photos.is_empty()).await;
 }
 
 /// Whoever looks at the album has seen what comes to it.

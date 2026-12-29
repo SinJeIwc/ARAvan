@@ -283,26 +283,74 @@ fn deleted_photo_gives_way_to_the_next(cx: &mut TestAppContext) {
 /// Two friends have the same photo from a common chat.
 #[gpui_kit::test]
 fn copy_of_a_friend_stays_when_ours_is_deleted(cx: &mut TestAppContext) {
-    let same = |n, author| Photo {
-        file: photo(1, ME, 1).file,
-        ..photo(n, author, 1)
-    };
-    let photos = vec![same(1, ME), same(2, BORYA), same(3, ME)];
-    let mut desk = open_with(cx, album(vec![story(1, "Море")], photos));
+    let copy = |n, author| (photo_id(n), user(author));
+    // Whose it is, who else has added it, and what goes when we delete it.
+    let cases = [
+        (ME, vec![copy(2, BORYA), copy(3, ME)], vec![1, 3], true),
+        (BORYA, vec![copy(2, ME)], vec![2], true),
+        (ME, vec![copy(2, ME)], vec![1, 2], false),
+    ];
+    let mut desk = open_with(cx, album(vec![story(1, "Море")], vec![photo(1, ME, 1)]));
+    desk.hear(with_rights(&[]));
     open_all(&mut desk);
-    assert!(desk.see(frame(1)).is_some());
-    assert!(desk.see(frame(2)).is_none(), "it is shown once");
+    for (author, copies, gone, stays) in cases {
+        let photos = vec![Photo {
+            copies,
+            ..photo(1, author, 1)
+        }];
+        let album = album(vec![story(1, "Море")], photos);
+        desk.hear(Update::Album(Some(album.into())));
+        desk.click(frame(1));
+        desk.settle();
+        desk.click("viewer-delete");
+        desk.settle();
+        let about = desk.label("question-about").unwrap();
+        assert_eq!(about.contains("останется"), stays, "{about}");
+        desk.orders();
+        desk.click("ok");
+        let deleted = desk.orders().into_iter().find_map(|order| match order {
+            Command::DeletePhotos(photos) => Some(photos),
+            _ => None,
+        });
+        assert_eq!(
+            deleted.unwrap(),
+            gone.into_iter().map(photo_id).collect::<Vec<_>>()
+        );
+        desk.press("escape");
+        desk.settle();
+    }
+}
+
+/// A friend cannot be made to agree with another date, so there is nothing to
+/// change until the photo that is shown may be changed.
+#[gpui_kit::test]
+fn photo_is_changed_with_all_its_copies(cx: &mut TestAppContext) {
+    let shared = |author, copy| Photo {
+        copies: vec![(photo_id(2), user(copy)), (photo_id(3), user(ME))],
+        ..photo(1, author, 1)
+    };
+    let one = |photo| album(vec![story(1, "Море")], vec![photo]);
+    let mut desk = open_with(cx, one(shared(ME, BORYA)));
+    desk.hear(with_rights(&[]));
+    open_all(&mut desk);
     desk.click(frame(1));
     desk.settle();
-    desk.click("viewer-delete");
+    desk.click("viewer-change");
     desk.settle();
+    desk.write("4 августа 2026, 18:20");
     desk.orders();
-    desk.click("ok");
-    let deleted = desk.orders().into_iter().find_map(|order| match order {
-        Command::DeletePhotos(photos) => Some(photos),
+    desk.click("done");
+    desk.settle();
+    let changed = desk.orders().into_iter().find_map(|order| match order {
+        Command::ChangePhotos(changes) => Some(changes),
         _ => None,
     });
-    assert_eq!(deleted.unwrap(), [photo_id(1), photo_id(3)]);
+    let changed: Vec<_> = changed.unwrap().iter().map(|change| change.photo).collect();
+    assert_eq!(changed, [photo_id(1), photo_id(3)]);
+    desk.hear(Update::Album(Some(one(shared(BORYA, BORYA)).into())));
+    desk.settle();
+    assert!(desk.see("viewer-change").is_none());
+    assert!(desk.see("viewer-delete").is_some());
 }
 
 #[gpui_kit::test]

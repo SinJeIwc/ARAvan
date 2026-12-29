@@ -450,30 +450,28 @@ impl Stories {
         Some(say::only(&self.group.name_of(only)).into())
     }
 
-    fn may_change(&self, photo: &Photo) -> bool {
-        self.group.is_heard()
-            && (photo.author == self.group.me || self.group.may(Right::MakeStories))
+    fn may_change(&self, author: UserId) -> bool {
+        self.group.is_heard() && (author == self.group.me || self.group.may(Right::MakeStories))
     }
 
-    fn may_delete(&self, photo: &Photo) -> bool {
-        self.group.is_heard() && (photo.author == self.group.me || self.group.may(Right::Clean))
+    fn may_delete(&self, author: UserId) -> bool {
+        self.group.is_heard() && (author == self.group.me || self.group.may(Right::Clean))
     }
 
-    /// This one and the same of the friends in the same event, which nobody
-    /// sees beside it.
-    fn copies(&self, photo: &Photo, may: fn(&Self, &Photo) -> bool) -> Vec<EventId> {
-        let photos = self.album.iter().flat_map(|album| &album.photos);
-        let copies = photos.filter(|copy| {
-            let is_same = (copy.file.hash, copy.story) == (photo.file.hash, photo.story);
-            is_same && may(self, copy)
-        });
-        copies.map(|copy| copy.id).collect()
+    /// Those of this photo and its copies that we may touch.
+    fn ours(&self, photo: &Photo, may: fn(&Self, UserId) -> bool) -> Vec<EventId> {
+        let all = std::iter::once((photo.id, photo.author));
+        let all = all.chain(photo.copies.iter().copied());
+        let ours = all.filter(|(_, author)| may(self, *author));
+        ours.map(|(id, _)| id).collect()
     }
 
     /// What can be done with this photo: whether it can be changed, and whether
-    /// it can be deleted.
+    /// it can be deleted. Another date of a copy that nobody sees would change
+    /// nothing.
     pub fn deeds(&self, photo: &Photo) -> (bool, bool) {
-        (self.may_change(photo), self.may_delete(photo))
+        let deleted = self.ours(photo, Self::may_delete);
+        (self.may_change(photo.author), !deleted.is_empty())
     }
 
     pub fn fix(&self, photo: EventId, window: &mut Window, cx: &mut App) {
@@ -488,7 +486,7 @@ impl Stories {
         let nowhere = (None, SharedString::from(say::WITHOUT));
         Fixing::ask(
             self.commands.clone(),
-            self.copies(photo, Self::may_change),
+            self.ours(photo, Self::may_change),
             (photo.taken, photo.story),
             std::iter::once(nowhere).chain(stories).collect(),
             window,
@@ -500,11 +498,15 @@ impl Stories {
         let Some(photo) = self.photo(photo) else {
             return;
         };
-        let (commands, photos) = (self.commands.clone(), self.copies(photo, Self::may_delete));
+        let (commands, photos) = (self.commands.clone(), self.ours(photo, Self::may_delete));
+        let about = match photos.len() <= photo.copies.len() {
+            true => say::DELETE_COPY_ABOUT,
+            false => say::DELETE_PHOTO_ABOUT,
+        };
         let ask = Ask {
             icon: IconName::Trash,
             title: say::delete_photo_ask(photo.file.plays()).into(),
-            about: say::DELETE_PHOTO_ABOUT.into(),
+            about: about.into(),
             yes: group::DELETE,
             no: None,
             bad: true,

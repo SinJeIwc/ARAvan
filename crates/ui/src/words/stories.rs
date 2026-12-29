@@ -259,7 +259,9 @@ pub const TAKEN_WRONG: &str = "Не понимаю, что это за день.
 pub const BELONGS: &str = "Событие";
 
 pub const DELETE_PHOTO: &str = "Удалить";
-pub const DELETE_PHOTO_ABOUT: &str = "Он исчезнет у всех друзей, и вернуть его не получится.";
+pub const DELETE_PHOTO_ABOUT: &str = "Исчезнет у всех друзей, и вернуть уже не получится.";
+/// The same photo of somebody else, which we may not touch.
+pub const DELETE_COPY_ABOUT: &str = "То же самое сюда добавил ещё кто-то из друзей, поэтому в альбоме оно останется. Исчезнет только твоя копия.";
 
 pub fn delete_photo_ask(plays: bool) -> &'static str {
     match plays {

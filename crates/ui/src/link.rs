@@ -757,6 +757,8 @@ pub struct Photo {
     pub taken: Taken,
     /// How long a video is.
     pub seconds: Option<u32>,
+    /// The same photo in the same event once more, and who has added it.
+    pub copies: Vec<(EventId, UserId)>,
 }
 
 /// What may go to the album.

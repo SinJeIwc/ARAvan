@@ -66,6 +66,7 @@ pub fn photo(n: u8, author: u8, story: u8) -> Photo {
         },
         taken: Taken::Unknown,
         seconds: None,
+        copies: vec![],
     }
 }
 

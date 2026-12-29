@@ -138,6 +138,7 @@ mod tests {
             },
             taken: *taken,
             seconds: None,
+            copies: vec![],
         });
         Album {
             channel: ChannelId(EventId([9; 32])),

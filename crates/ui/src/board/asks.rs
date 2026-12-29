@@ -36,7 +36,12 @@ pub fn question(title: impl Into<SharedString>, details: impl Into<SharedString>
         .line_height(dp(25.))
         .font_weight(FontWeight::BOLD)
         .child(title);
-    body().gap(dp(8.)).child(title).child(about(details, cx))
+    let details = details.into();
+    let about = about(details.clone(), cx)
+        .id("question-about")
+        .test_support()
+        .aria_label(details);
+    body().gap(dp(8.)).child(title).child(about)
 }
 
 impl Ask {

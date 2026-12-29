@@ -202,6 +202,7 @@ impl Frame {
                 None => Taken::Unknown,
             },
             seconds: self.plays().then_some(17 + self.n as u32),
+            copies: vec![],
         }
     }
 }
@@ -435,6 +436,7 @@ impl History {
                         file: pictured(name, BATCHED),
                         taken: shot.taken,
                         seconds: None,
+                        copies: vec![],
                     })
                 });
                 album.photos.extend(photos);

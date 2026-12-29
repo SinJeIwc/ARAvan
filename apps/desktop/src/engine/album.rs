@@ -114,6 +114,20 @@ impl Gallery {
         }
     }
 
+    /// Returns those that nobody here has seen yet.
+    fn hear_of<'a>(&mut self, photos: &'a [album::Photo]) -> Vec<&'a album::Photo> {
+        let mut new = vec![];
+        for photo in photos {
+            let copies = photo.copies.iter().map(|(id, _)| *id);
+            let all = std::iter::once(photo.id).chain(copies);
+            let known = all.filter(|id| !self.known.insert(*id));
+            if known.count() == 0 {
+                new.push(photo);
+            }
+        }
+        new
+    }
+
     /// The person does not look at them any more.
     pub fn forget_shots(&mut self) {
         self.looks = JoinSet::new();
@@ -146,7 +160,7 @@ impl Worker {
     /// What is here when the program starts is not news.
     pub(super) async fn learn_the_album(&mut self, core: &Core) {
         if let Ok(Some(album)) = core.album().await {
-            self.gallery.known = album.photos.iter().map(|photo| photo.id).collect();
+            self.gallery.hear_of(&album.photos);
             self.gallery.channel = Some(album.channel);
         }
     }
@@ -182,9 +196,7 @@ impl Worker {
             self.tell(Update::Album(None));
             return Ok(());
         };
-        let known = &mut self.gallery.known;
-        let photos = album.photos.iter();
-        let new: Vec<_> = photos.filter(|photo| known.insert(photo.id)).collect();
+        let new = self.gallery.hear_of(&album.photos);
         let is_seen = self.read_at_once(core).await? == Some(album.channel);
         if !is_seen && !album.muted {
             self.call_about(core, &album, &new).await?;
@@ -388,10 +400,15 @@ pub(super) async fn change_photos(core: &Core, changes: Vec<PhotoChange>) -> Res
 }
 
 pub(super) async fn delete_photos(core: &Core, photos: Vec<EventId>) -> Result<(), CoreError> {
+    let mut deleted = Ok(());
     for photo in photos {
-        core.delete_photo(photo).await?;
+        match core.delete_photo(photo).await {
+            // Somebody else was faster, and this is what we wanted.
+            Ok(()) | Err(CoreError::Unknown) => {}
+            Err(e) => deleted = Err(e),
+        }
     }
-    Ok(())
+    deleted
 }
 
 pub(super) async fn keep(core: &Core, file: BlobHash) -> Result<(), CoreError> {
@@ -480,6 +497,7 @@ fn shown(album: album::Album, is_tight: bool) -> link::Album {
         file: files::told(photo.file),
         taken: photo.taken,
         seconds: photo.seconds,
+        copies: photo.copies,
     });
     link::Album {
         channel: album.channel,
@@ -489,5 +507,49 @@ fn shown(album: album::Album, is_tight: bool) -> link::Album {
         photos: photos.collect(),
         strays: album.strays,
         is_tight,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use aravan_protocol::Hlc;
+
+    use super::*;
+
+    fn photo(id: u8, copies: &[u8]) -> album::Photo {
+        let author = UserId([1; 32]);
+        let copies = copies.iter().map(|id| (EventId([*id; 32]), author));
+        album::Photo {
+            id: EventId([id; 32]),
+            author,
+            at: Hlc::default(),
+            story: None,
+            file: Attached {
+                hash: BlobHash([9; 32]),
+                name: "море.jpg".into(),
+                size: 1_000,
+                mime: "image/jpeg".into(),
+                preview: None,
+                pixels: None,
+                danger: None,
+                pretends: false,
+                blocked: false,
+            },
+            taken: Taken::Unknown,
+            seconds: None,
+            copies: copies.collect(),
+        }
+    }
+
+    /// Friends may add the same photo, and only one of them is shown.
+    #[tokio::test]
+    async fn copy_of_a_known_photo_is_no_news() {
+        let mut gallery = Gallery::default();
+        let mut news = |photo| gallery.hear_of(&[photo]).len();
+        assert_eq!(news(photo(1, &[2])), 1);
+        assert_eq!(news(photo(2, &[])), 0, "the first one was deleted");
+        assert_eq!(news(photo(3, &[2])), 0, "one was added earlier");
+        assert_eq!(news(photo(3, &[])), 0);
+        assert_eq!(news(photo(4, &[])), 1);
     }
 }

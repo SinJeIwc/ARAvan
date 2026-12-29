@@ -20,12 +20,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::body::{Admission, Body, Role, Seen, is_control_kind};
 use crate::event::{EventContent, VerifiedEvent};
 use crate::ids::{DeviceId, EventId, GroupId, RoleId, UserId};
-use crate::invite::Pass;
 use crate::rights::Right;
 use claim::Claim;
 pub use cuts::Place;
 use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Start, Turn};
-use doors::{Closing, Door, Entrance};
+use doors::Entrance;
+pub use doors::Invite;
 use order::Order;
 use roles::Roles;
 use standing::{OwnWords, Standings, last_before};
@@ -113,28 +113,6 @@ pub struct Rejudge {
     pub authors: BTreeSet<UserId>,
     /// Control events.
     pub events: BTreeSet<EventId>,
-}
-
-/// Permission for one person to join, see `invite.create`.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub struct Invite {
-    pub author: UserId,
-    /// Where it was made.
-    pub device: DeviceId,
-    pub issued_ms: u64,
-    pub expires_ms: u64,
-    /// Who has come in with it.
-    pub guest: Option<UserId>,
-    door: Option<Door>,
-    /// By its author, who is not an admin.
-    is_cancelled: bool,
-}
-
-impl Invite {
-    /// The event that has let the guest in.
-    pub fn door(&self) -> Option<EventId> {
-        self.door.map(|door| door.id)
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -314,32 +292,6 @@ impl Timeline {
     /// All invites that were ever made.
     pub fn invites(&self) -> &BTreeMap<EventId, Invite> {
         &self.invites
-    }
-
-    /// Whether somebody can still come in with this invite, if it is not too
-    /// late.
-    pub fn check_invite(&self, id: &EventId) -> Result<(), Reject> {
-        let invite = self.invites.get(id).ok_or(Reject::UnknownInvite)?;
-        if invite.guest.is_none()
-            && let Some(closing) = self.cuts.closing(id)
-        {
-            return Err(closing.reason());
-        }
-        self.require_open(invite)
-    }
-
-    /// Whether the invite lets someone in as long as no admin has spoken about it.
-    fn require_open(&self, invite: &Invite) -> Result<(), Reject> {
-        if invite.guest.is_some() {
-            return Err(Reject::InviteUsed);
-        }
-        if invite.is_cancelled {
-            return Err(Reject::InviteRevoked);
-        }
-        match self.rights(&invite.author).has(Right::Invite) {
-            true => Ok(()),
-            false => Err(Reject::BadInvite),
-        }
     }
 
     /// `None` for events that are not control events or were not in `build`.
@@ -533,30 +485,14 @@ impl Timeline {
                 let member = self.members.get(user).ok_or(Reject::NotMember)?;
                 self.set_member(at, *user, member.role, false);
             }
-            Body::InviteCreate { expires_ms, .. } => {
-                let invite = Invite {
-                    author,
-                    device,
-                    issued_ms: hlc.ms,
-                    expires_ms: *expires_ms,
-                    guest: None,
-                    door: None,
-                    is_cancelled: false,
-                };
-                self.invites.insert(claim.event.id, invite);
-            }
+            Body::InviteCreate { expires_ms, .. } => self.make_invite(claim, *expires_ms),
             Body::InviteSeen { invites } => {
                 self.close_invites(claim, at, invites, false);
             }
             Body::InviteClose { invites } if is_admin => {
                 self.close_invites(claim, at, invites, true);
             }
-            Body::InviteClose { invites } => {
-                for (id, _) in invites {
-                    let invite = self.invites.get_mut(id).ok_or(Reject::UnknownInvite)?;
-                    invite.is_cancelled = true;
-                }
-            }
+            Body::InviteClose { invites } => self.cancel_invites(invites)?,
             Body::RoleCreate(card) => self.roles.create(at, RoleId(claim.event.id), card),
             Body::RoleEdit { role: None, card } => self.roles.allow_everyone(at, card.rights),
             Body::RoleEdit {
@@ -656,74 +592,6 @@ impl Timeline {
         Ok(())
     }
 
-    /// The invite says who may come in. Whoever opens the door only says when, so
-    /// it does not matter what becomes of them, and not even whether they have
-    /// ever been a member: otherwise their friends could throw the guest out by
-    /// throwing them out. A stranger cannot use that, because the program of a
-    /// member does not talk to strangers.
-    fn open_door(
-        &mut self,
-        claim: &Claim,
-        at: &Place,
-        user: UserId,
-        pass: &Pass,
-    ) -> Result<(), Reject> {
-        let EventContent {
-            author,
-            device,
-            seq,
-            hlc,
-            ..
-        } = claim.event.content;
-        if !self.owns(&author, &device) {
-            return Err(Reject::BadDevice);
-        }
-        let id = claim.event.id;
-        let closing = self.cuts.closing(&pass.invite);
-        let is_confirmed = closing.is_some_and(|closing| closing.door == Some(id));
-        // As good as if the admin had added the person. The invite may be void by
-        // now: its author may have said that it was made on a stolen device.
-        let is_decided = is_confirmed && closing.is_some_and(|closing| closing.is_decided);
-        let invite = self.invites.get(&pass.invite);
-        if invite.is_none() && !is_decided {
-            return Err(Reject::UnknownInvite);
-        }
-        let inviter = claim.inviter.filter(|_| claim.is_signed);
-        let inviter = inviter.filter(|(user, device)| self.owns(user, device));
-        let inviter = inviter.ok_or(Reject::BadInvite)?;
-        if !is_confirmed {
-            if let Some(closing) = closing {
-                return Err(closing.reason());
-            }
-            if let Some(invite) = invite {
-                self.require_open(invite)?;
-                if hlc.ms > invite.expires_ms {
-                    return Err(Reject::InviteExpired);
-                }
-            }
-        }
-        if let Some(invite) = self.invites.get_mut(&pass.invite) {
-            invite.guest = Some(user);
-            invite.door = Some(Door {
-                id,
-                author,
-                device,
-                seq,
-            });
-        }
-        // Without the invite nobody could check the pass.
-        self.doors.extend([(author, device), inviter]);
-        self.standings.add(user, Entrance::Invite(pass.invite));
-        self.let_in(user, Entrance::Invite(pass.invite));
-        // The invite is spent all the same. Otherwise this person could leave
-        // "before that" and throw out whoever has come in with it since.
-        if self.members.contains_key(&user) {
-            return Err(Reject::AlreadyMember);
-        }
-        self.set_member(at, user, Role::Member, false);
-        Ok(())
-    }
-
     /// Everything the person has written that is not in `seen` comes after this
     /// event. That holds even if the event itself has nothing left to do: the
     /// person may have left "a moment before" exactly to escape it.
@@ -748,27 +616,6 @@ impl Timeline {
         let cut = PersonCut::new(at, start, seen, own_words);
         self.decide(claim, at, Cut::Person(user, cut));
         Ok(())
-    }
-
-    fn close_invites(
-        &mut self,
-        claim: &Claim,
-        at: &Place,
-        invites: &[(EventId, Option<EventId>)],
-        is_decided: bool,
-    ) {
-        let EventContent { author, device, .. } = claim.event.content;
-        let closing = |door| Closing {
-            door,
-            is_decided,
-            author,
-            device,
-            rank: self.ranks[&author].clone(),
-            at: at.clone(),
-        };
-        let closings = invites.iter().map(|(id, door)| (*id, closing(*door)));
-        let closings = closings.collect();
-        self.decide(claim, at, Cut::Invites(closings));
     }
 
     fn decide(&mut self, claim: &Claim, at: &Place, cut: Cut) {

@@ -304,7 +304,10 @@ impl World {
         let Some(founder) = own.into_iter().find(is_good) else {
             return false;
         };
-        let unused = t.invites.iter().filter(|(_, invite)| invite.door.is_none());
+        let unused = t
+            .invites
+            .iter()
+            .filter(|(_, invite)| invite.door().is_none());
         let cancel = Body::InviteClose {
             invites: unused.map(|(id, _)| (*id, None)).collect(),
         };

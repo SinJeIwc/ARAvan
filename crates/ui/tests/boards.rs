@@ -3,13 +3,13 @@
 
 mod common;
 
-use aravan_protocol::ChannelId;
+use aravan_protocol::{ChannelId, ChannelLook};
 use aravan_ui::link::{Command, Update};
 use aravan_ui::look;
 use aravan_ui::motion::Motion;
 use common::{Desk, FIRE, channel_id, id, open_rooms, tab, with_rooms};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{ElementId, TestAppContext};
+use gpui_kit::{ElementId, TestAppContext, px};
 
 const CHANGE: &str = "Изменить";
 const DELETE: &str = "Удалить";
@@ -43,13 +43,30 @@ fn change(desk: &mut Desk, row: ElementId) {
     desk.settle();
 }
 
-fn made(desk: &mut Desk) -> Vec<(&'static str, String)> {
+/// Whether it is for voice, how it is called and what it looks like.
+fn made(desk: &mut Desk) -> Vec<(bool, String, ChannelLook)> {
     let made = desk.orders().into_iter().filter_map(|order| match order {
-        Command::AddChannel(name) => Some(("channel", name)),
-        Command::AddRoom(name) => Some(("room", name)),
+        Command::AddChannel {
+            name,
+            for_voice,
+            look,
+        } => Some((for_voice, name, look)),
         _ => None,
     });
     made.collect()
+}
+
+fn changed(desk: &mut Desk) -> Vec<(ChannelId, String, ChannelLook)> {
+    let orders = desk.orders().into_iter();
+    let changed = orders.filter_map(|order| match order {
+        Command::ChangeChannel {
+            channel,
+            name,
+            look,
+        } => Some((channel, name, look)),
+        _ => None,
+    });
+    changed.collect()
 }
 
 fn deleted(desk: &mut Desk) -> Vec<ChannelId> {
@@ -70,27 +87,207 @@ fn sign(desk: &mut Desk) -> String {
 #[gpui_kit::test]
 fn new_place_is_a_channel_or_a_room(cx: &mut TestAppContext) {
     let mut desk = open_as(cx, false);
-    for (button, other, [kind, turned]) in [
-        ("new-channel", ROOM, ["channel", "room"]),
-        ("new-room", CHANNEL, ["room", "channel"]),
-    ] {
+    for (button, other, for_voice) in [("new-channel", ROOM, false), ("new-room", CHANNEL, true)] {
         desk.click(button);
         desk.settle();
         desk.write(" Кино ");
         desk.click("done");
         desk.settle();
-        assert_eq!(made(&mut desk), [(kind, "Кино".to_string())]);
+        let [(kind, name, _)] = &made(&mut desk)[..] else {
+            panic!("one is made");
+        };
+        assert_eq!((*kind, name.as_str()), (for_voice, "Кино"));
         assert!(desk.see("board").is_none());
 
         desk.click(button);
         desk.settle();
-        assert_eq!(desk.is_chosen(("place", other)), Some(false));
+        assert_eq!(desk.is_chosen(("kind", other)), Some(false));
         desk.write("Чай");
-        desk.click(("place", other));
+        desk.click(("kind", other));
         desk.click("done");
         desk.settle();
-        let made = made(&mut desk);
-        assert_eq!(made, [(turned, "Чай".to_string())], "the name is kept");
+        let [(kind, name, _)] = &made(&mut desk)[..] else {
+            panic!("one is made");
+        };
+        assert_eq!((*kind, name.as_str()), (!for_voice, "Чай"), "it is kept");
+    }
+}
+
+const SEA: u8 = 4;
+const STEPPE: u8 = 5;
+
+/// The buttons are counted from nothing, and the numbers from one.
+fn nth(kind: &'static str, number: u8) -> ElementId {
+    (kind, usize::from(number) - 1).into()
+}
+
+fn chosen(desk: &mut Desk) -> ChannelLook {
+    let mut chosen = |kind, last| {
+        (1..=last)
+            .find(|number| desk.is_chosen(nth(kind, *number)) == Some(true))
+            .unwrap_or(0)
+    };
+    ChannelLook {
+        icon: chosen("icon", 18),
+        colour: chosen("tone", 8),
+        place: chosen("place", 5),
+    }
+}
+
+#[gpui_kit::test]
+fn new_channel_gets_an_icon_a_colour_and_a_place(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    desk.click("new-channel");
+    desk.settle();
+    desk.write("Поход");
+    assert_eq!(desk.label("scenery").as_deref(), Some("Море"));
+    assert_eq!(desk.label("tile").as_deref(), Some("разговор, голубой"));
+    desk.click(nth("icon", 6));
+    desk.click(nth("tone", 7));
+    assert_eq!(desk.label("tile").as_deref(), Some("палатка, зелёный"));
+    desk.click(nth("place", STEPPE));
+    assert_eq!(desk.label("scenery").as_deref(), Some("Степь"));
+    desk.click("done");
+    desk.settle();
+    let look = ChannelLook {
+        icon: 6,
+        colour: 7,
+        place: STEPPE,
+    };
+    assert_eq!(made(&mut desk), [(false, "Поход".to_string(), look)]);
+}
+
+/// As in the mockup: two rows of icons, a row of colours and a row of places.
+#[gpui_kit::test]
+fn everything_has_its_row(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    for text in look::TEXT {
+        desk.at(|_, cx| look::change(cx, |taste| taste.text = text));
+        desk.click("new-channel");
+        desk.settle();
+        let mut at = |kind, number| {
+            let place = desk.see(nth(kind, number)).unwrap().bounds();
+            (
+                f32::from(place.left()),
+                f32::from(place.top()),
+                f32::from(place.right()),
+            )
+        };
+        assert_eq!(at("icon", 1).1, at("icon", 9).1, "{text}");
+        assert_eq!(at("icon", 1).0, at("icon", 10).0, "{text}");
+        assert_eq!(at("icon", 10).1, at("icon", 18).1, "{text}");
+        assert_eq!(at("tone", 1).1, at("tone", 8).1, "{text}");
+        assert_eq!(at("place", 1).1, at("place", 5).1, "{text}");
+        let edge = at("place", 5).2;
+        let field = desk.see("name-field").unwrap().bounds();
+        assert!(edge <= f32::from(field.right()) + 1., "{text}: {edge}");
+        desk.press("escape");
+        desk.settle();
+    }
+}
+
+#[gpui_kit::test]
+fn what_nobody_has_chosen_is_there_all_the_same(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    desk.click("new-channel");
+    desk.settle();
+    desk.write("Кухня");
+    assert_eq!(chosen(&mut desk).icon, 1);
+    desk.click(("kind", ROOM));
+    let seen = chosen(&mut desk);
+    assert_eq!(seen.icon, 7, "a room has an icon of its own");
+    desk.click("done");
+    desk.settle();
+    assert_eq!(made(&mut desk), [(true, "Кухня".to_string(), seen)]);
+
+    // But one that has been chosen stays.
+    desk.click("new-channel");
+    desk.settle();
+    desk.click(nth("icon", 10));
+    desk.click(("kind", ROOM));
+    assert_eq!(chosen(&mut desk).icon, 10);
+}
+
+#[gpui_kit::test]
+fn new_channel_is_not_like_the_others(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    let mut group = with_rooms();
+    let like = |colour, place| ChannelLook {
+        icon: 1,
+        colour,
+        place,
+    };
+    (group.channels[0].look, group.channels[1].look) = (like(5, SEA), like(6, STEPPE));
+    (group.rooms[0].look, group.rooms[1].look) = (like(7, 1), like(1, 1));
+    desk.hear(Update::Group(group));
+    desk.click("new-channel");
+    desk.settle();
+    assert_eq!(chosen(&mut desk), like(8, 2));
+}
+
+#[gpui_kit::test]
+fn nothing_changed_sends_nothing(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    for (row, what, name) in places() {
+        change(&mut desk, row.clone());
+        desk.click("done");
+        desk.settle();
+        assert_eq!(changed(&mut desk), []);
+
+        change(&mut desk, row);
+        assert_eq!(chosen(&mut desk).colour, 0, "nobody has chosen it yet");
+        desk.click(nth("tone", 3));
+        desk.click("done");
+        desk.settle();
+        let look = ChannelLook {
+            colour: 3,
+            ..ChannelLook::default()
+        };
+        assert_eq!(changed(&mut desk), [(what, name.to_string(), look)]);
+    }
+}
+
+/// A friend may have a newer program.
+#[gpui_kit::test]
+fn strange_number_is_drawn_as_usual_and_kept(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    let strange = ChannelLook {
+        icon: 200,
+        colour: 99,
+        place: 77,
+    };
+    let mut group = with_rooms();
+    group.channels[1].look = strange;
+    desk.hear(Update::Group(group));
+    let [(row, what, _), _] = places();
+    change(&mut desk, row);
+    assert_eq!(desk.label("tile").as_deref(), Some("как обычно"));
+    desk.write("Шахматы");
+    desk.click("done");
+    desk.settle();
+    assert_eq!(changed(&mut desk), [(what, "Шахматы".to_string(), strange)]);
+}
+
+/// A dozen of channels is easier to look through with pictures.
+#[gpui_kit::test]
+fn icon_is_seen_wherever_the_name_is(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, false);
+    let mut group = with_rooms();
+    let look = ChannelLook {
+        icon: 14,
+        colour: 2,
+        place: 0,
+    };
+    group.channels[0].look = look;
+    group.rooms[0].look = look;
+    desk.hear(Update::Group(group));
+    desk.click(id("room", [FIRE; 32]));
+    desk.settle();
+    for sign in ["header-sign", "room-sign"] {
+        assert_eq!(desk.label(sign).as_deref(), Some("книга"), "{sign}");
+    }
+    for row in [id("channel-sign", [1; 32]), id("channel-sign", [FIRE; 32])] {
+        assert_eq!(desk.label(row).as_deref(), Some("книга"));
     }
 }
 
@@ -99,7 +296,7 @@ fn name_is_seen_on_the_sign_at_once(cx: &mut TestAppContext) {
     let mut desk = open_as(cx, false);
     desk.click("new-channel");
     assert_eq!(sign(&mut desk), "Новый канал");
-    desk.click(("place", ROOM));
+    desk.click(("kind", ROOM));
     assert_eq!(sign(&mut desk), "Новая комната");
     desk.click("name-field");
     desk.write("Кухня");
@@ -126,13 +323,11 @@ fn nothing_is_made_without_a_name(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn channel_is_changed_and_deleted_in_one_place(cx: &mut TestAppContext) {
     let mut desk = open_as(cx, true);
+
     for (row, what, name) in places() {
         change(&mut desk, row.clone());
         assert_eq!(sign(&mut desk), name);
-        assert!(
-            desk.see(("place", CHANNEL)).is_none(),
-            "it stays what it is"
-        );
+        assert!(desk.see(("kind", CHANNEL)).is_none(), "it stays what it is");
 
         assert_eq!(desk.label("delete").as_deref(), Some(DELETE));
         assert!(desk.see("consequences").is_none());
@@ -143,12 +338,28 @@ fn channel_is_changed_and_deleted_in_one_place(cx: &mut TestAppContext) {
         assert_eq!(desk.label("delete").as_deref(), Some(SURE));
         assert!(desk.see("consequences").is_some());
         let now = desk.see("delete").unwrap().bounds();
-        assert_eq!(now.origin, place.origin, "it does not run from the mouse");
+        // The kit puts a dialog on whole pixels, so it may move by one.
+        let moved = now.origin - place.origin;
+        assert!(
+            moved.x == px(0.) && moved.y.abs() <= px(1.),
+            "it runs from the mouse: {moved:?}"
+        );
         desk.click("delete");
         desk.settle();
         assert_eq!(deleted(&mut desk), [what]);
         assert!(desk.see("board").is_none());
     }
+}
+
+#[gpui_kit::test]
+fn deletion_says_that_nothing_comes_back(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, true);
+    let [(row, ..), _] = places();
+    change(&mut desk, row);
+    desk.click("delete");
+    let warning = desk.label("consequences").unwrap();
+    assert!(warning.contains("у всех"), "{warning}");
+    assert!(warning.contains("Вернуть её не получится"), "{warning}");
 }
 
 #[gpui_kit::test]

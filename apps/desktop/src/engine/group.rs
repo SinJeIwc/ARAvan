@@ -115,14 +115,15 @@ impl Worker {
         }
         let (mut channels, mut rooms) = (vec![], vec![]);
         for channel in core.channels().await? {
-            let (id, name) = (channel.id, channel.name);
+            let (id, name, look) = (channel.id, channel.name, channel.look);
             match channel.kind {
                 ChannelKind::Text => channels.push(Channel {
                     id,
                     name,
+                    look,
                     muted: channel.muted,
                 }),
-                ChannelKind::Voice => rooms.push(Room { id, name }),
+                ChannelKind::Voice => rooms.push(Room { id, name, look }),
             }
         }
         let roles = core.roles().await?;

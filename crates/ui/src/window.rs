@@ -437,17 +437,16 @@ impl AppWindow {
         self.paper = Some(paper);
     }
 
-    /// Every channel is another place on the road.
+    /// Every channel is another place on the road, and so is every room.
     fn look_around(&mut self, cx: &mut Context<Self>) {
-        let channel = match &self.screen {
-            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).open_channel(),
+        let stop = match &self.screen {
+            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).outside(),
             _ => None,
         };
         let taste = look::taste(cx).clone();
-        let stop = channel.map_or(self.stop, |(_, stop)| stop);
+        let (place, stop) = stop.unwrap_or((START, self.stop));
         let forward = stop >= self.stop;
         self.stop = stop;
-        let place = channel.map_or(START, |(channel, _)| Place::of(&channel));
         let (place, hour) = (
             taste.place.unwrap_or(place),
             taste.hour.unwrap_or_else(Hour::now),
@@ -577,8 +576,9 @@ impl Render for AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, Rights, Role, UserId};
+    use aravan_protocol::{ChannelId, ChannelLook, DeviceId, EventId, Hlc, Rights, Role, UserId};
     use gpui_kit::component::Root;
+    use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
     use tokio::sync::watch;
@@ -592,6 +592,7 @@ mod tests {
         Channel {
             id: ChannelId(EventId([n; 32])),
             name: format!("{n}"),
+            look: ChannelLook::default(),
             muted: false,
         }
     }
@@ -642,6 +643,62 @@ mod tests {
         cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Calm));
         cx.run_until_parked();
         assert!(orders.try_recv().is_err(), "nothing has changed");
+    }
+
+    /// A friend chooses a place for everybody, and whoever likes another one
+    /// more chooses it for themselves.
+    #[gpui_kit::test]
+    fn own_place_is_stronger_than_the_shared_one(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let ((commands, _orders), (updates, news)) = (unbounded_channel(), unbounded_channel());
+        let link = Link {
+            commands,
+            updates: news,
+        };
+        let mut root = None;
+        let window = cx.open_window(size(px(1200.), px(800.)), |window, cx| {
+            let view = cx.new(|cx| AppWindow::new(link, window, cx));
+            root = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let root = root.unwrap();
+        let place = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            root.read_with(cx, |root, cx| root.landscape.read(cx).order(cx).0)
+        };
+        let click = |id: gpui_kit::ElementId, cx: &mut TestAppContext| {
+            VisualTestContext::from_window(window.into(), cx)
+                .update(|window, cx| window.click(id, cx));
+        };
+        let wears = |place: Place| ChannelLook {
+            place: place.number(),
+            ..ChannelLook::default()
+        };
+        let mut group = group(2, vec![person(1, true)]);
+        group.rooms = vec![Room {
+            id: ChannelId(EventId([9; 32])),
+            name: "Костёр".into(),
+            look: wears(Place::Steppe),
+        }];
+        updates.send(Update::Group(group.clone())).unwrap();
+        assert_eq!(place(cx), Place::Peaks, "nobody has chosen one");
+        group.channels[0].look = wears(Place::Sea);
+        updates.send(Update::Group(group)).unwrap();
+        assert_eq!(place(cx), Place::Sea);
+
+        // A room is a place too, until the person comes back to a channel.
+        let (room, channel) = (group::id("room", &[9; 32]), || {
+            group::id("channel", &[1; 32])
+        });
+        click(room, cx);
+        assert_eq!(place(cx), Place::Steppe);
+        click(channel(), cx);
+        assert_eq!(place(cx), Place::Sea);
+
+        cx.update(|cx| look::change(cx, |taste| taste.place = Some(Place::Dunes)));
+        assert_eq!(place(cx), Place::Dunes);
+        cx.update(|cx| look::change(cx, |taste| taste.place = None));
+        assert_eq!(place(cx), Place::Sea);
     }
 
     fn person(n: u8, online: bool) -> Person {
@@ -740,6 +797,7 @@ mod tests {
         group.rooms = vec![Room {
             id: fire,
             name: "Костёр".into(),
+            look: ChannelLook::default(),
         }];
         updates.send(Update::Group(group)).unwrap();
         let seat = |n| Seat {
@@ -849,6 +907,7 @@ mod tests {
         group.rooms = vec![Room {
             id: fire,
             name: "Костёр".into(),
+            look: ChannelLook::default(),
         }];
         updates.send(Update::Group(group)).unwrap();
         let seat = |n| Seat {
@@ -957,6 +1016,7 @@ mod tests {
         group.rooms = vec![Room {
             id: fire,
             name: "Костёр".into(),
+            look: ChannelLook::default(),
         }];
         let left = |cx: &mut TestAppContext| {
             cx.executor().advance_clock(Duration::from_secs(2));
@@ -1101,6 +1161,7 @@ mod tests {
         group.rooms = vec![Room {
             id: fire,
             name: "Костёр".into(),
+            look: ChannelLook::default(),
         }];
         updates.send(Update::Group(group)).unwrap();
         let of = DeviceId([2; 32]);
@@ -1299,10 +1360,10 @@ mod tests {
         let place = |cx: &mut TestAppContext| {
             root.read_with(cx, |root, cx| root.landscape.read(cx).order(cx).0)
         };
-        assert_eq!(place(cx), Place::of(&channel(1).id));
+        assert_eq!(place(cx), Place::Peaks);
         updates.send(Update::Show(channel(2).id)).unwrap();
         cx.run_until_parked();
-        assert_eq!(place(cx), Place::of(&channel(2).id));
+        assert_eq!(place(cx), Place::Forest);
 
         // Those who are online walk, and whoever has written something hops.
         let caravan = |cx: &mut TestAppContext| {

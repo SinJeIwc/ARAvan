@@ -533,7 +533,7 @@ fn menu_of(
 mod tests {
     use std::time::Duration;
 
-    use aravan_protocol::{ChannelId, Hlc, Rights};
+    use aravan_protocol::{ChannelId, ChannelLook, Hlc, Rights};
     use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
@@ -576,6 +576,7 @@ mod tests {
             let channel = Channel {
                 id: CHANNEL,
                 name: "общий".into(),
+                look: ChannelLook::default(),
                 muted: false,
             };
             let group = Group {

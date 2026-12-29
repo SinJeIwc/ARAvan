@@ -1,7 +1,7 @@
 //! What the person has asked for.
 
 use aravan_core::{Core, CoreError, Others};
-use aravan_protocol::{ChannelKind, ChannelLook, Role};
+use aravan_protocol::{ChannelKind, Role};
 use aravan_ui::link::{Command, Question, Update};
 use aravan_ui::words;
 use aravan_words::explain;
@@ -145,23 +145,24 @@ impl Worker {
             }
             Command::Check(file) => self.porter.check(core, file, self.asker()),
             Command::Block(file) => core.block_file(file).await?,
-            Command::AddChannel(name) => {
-                let usual = ChannelLook::default();
-                let channel = core.add_channel(&name, ChannelKind::Text, usual).await?;
+            Command::AddChannel {
+                name,
+                for_voice: false,
+                look,
+            } => {
+                let channel = core.add_channel(&name, ChannelKind::Text, look).await?;
                 self.tell_group().await;
                 self.tell(Update::Show(channel));
             }
-            Command::AddRoom(name) => {
-                let usual = ChannelLook::default();
-                core.add_channel(&name, ChannelKind::Voice, usual).await?;
+            Command::AddChannel { name, look, .. } => {
+                core.add_channel(&name, ChannelKind::Voice, look).await?;
                 self.tell_group().await;
             }
-            Command::RenameChannel { channel, name } => {
-                let mut known = core.channels().await?.into_iter();
-                let known = known.find(|known| known.id == channel);
-                let look = known.map(|known| known.look).unwrap_or_default();
-                core.change_channel(channel, &name, look).await?;
-            }
+            Command::ChangeChannel {
+                channel,
+                name,
+                look,
+            } => core.change_channel(channel, &name, look).await?,
             Command::DeleteChannel(channel) => core.delete_channel(channel).await?,
             Command::SetName(name) => core.set_name(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),

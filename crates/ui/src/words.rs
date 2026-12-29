@@ -493,6 +493,64 @@ pub mod reactions {
 }
 
 /// How a person makes the window their own.
+/// How the icons, the colours and the places of the channels are called.
+pub mod signs {
+    use crate::look::signs::nth;
+
+    pub const ICON: &str = "Иконка";
+    pub const TONE: &str = "Цвет";
+    pub const PLACE: &str = "Место за окном";
+    pub const USUAL: &str = "как обычно";
+
+    pub fn icon(number: u8) -> Option<&'static str> {
+        const NAMES: [&str; 18] = [
+            "разговор",
+            "солнце",
+            "игра",
+            "кино",
+            "музыка",
+            "палатка",
+            "огонь",
+            "сердце",
+            "звезда",
+            "чашка",
+            "мяч",
+            "машина",
+            "лапа",
+            "книга",
+            "код",
+            "фотоаппарат",
+            "луна",
+            "листок",
+        ];
+        nth(&NAMES, number)
+    }
+
+    pub fn tone(number: u8) -> Option<&'static str> {
+        const NAMES: [&str; 8] = [
+            "песочный",
+            "коралловый",
+            "розовый",
+            "сиреневый",
+            "голубой",
+            "бирюзовый",
+            "зелёный",
+            "жёлтый",
+        ];
+        nth(&NAMES, number)
+    }
+
+    /// What is on the sign, for those who cannot see it.
+    pub fn worn(icon: u8, tone: u8) -> String {
+        let known = [self::icon(icon), self::tone(tone)];
+        let known: Vec<_> = known.into_iter().flatten().collect();
+        match known.is_empty() {
+            true => USUAL.into(),
+            false => known.join(", "),
+        }
+    }
+}
+
 pub mod look {
     use crate::look::{Sheet, Talk};
     use crate::motion::Motion;

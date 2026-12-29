@@ -86,6 +86,7 @@ fn keep(page: &LookPage, sets: Vec<Set>, cx: &mut Context<LookPage>) {
 fn ask_to_keep(window: &mut Window, cx: &mut Context<LookPage>) {
     let kind = Kind {
         icon: IconName::Palette,
+        suggests: 0,
         name: say::KEEP_SET,
         nameless: say::KEEP_SET,
         field: say::SET_NAME,
@@ -97,6 +98,7 @@ fn ask_to_keep(window: &mut Window, cx: &mut Context<LookPage>) {
         name: None,
         act: say::SAVE_SET,
         delete: None,
+        dress: None,
     };
     let this = cx.weak_entity();
     let then = move |answer, window: &mut Window, cx: &mut App| {

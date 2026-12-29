@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_protocol::ChannelId;
+use aravan_protocol::{ChannelId, ChannelLook};
 use aravan_ui::link::{Command, Group, Standing, Update};
 use common::{Desk, FIRE, channel_id, id, open, with_rooms};
 use gpui_kit::test::TestWindowExt as _;
@@ -15,6 +15,7 @@ fn group_of(admin: bool) -> Group {
     group.channels.push(aravan_ui::link::Channel {
         id: channel_id(3),
         name: "кино".into(),
+        look: ChannelLook::default(),
         muted: false,
     });
     if admin {
@@ -43,7 +44,7 @@ fn menu_of(desk: &mut Desk, row: ElementId) {
 fn renamed(desk: &mut Desk) -> Option<(ChannelId, String)> {
     let orders = desk.orders().into_iter();
     let mut renamed = orders.filter_map(|order| match order {
-        Command::RenameChannel { channel, name } => Some((channel, name)),
+        Command::ChangeChannel { channel, name, .. } => Some((channel, name)),
         _ => None,
     });
     let first = renamed.next();

@@ -62,7 +62,7 @@ async fn rooms_are_not_channels() {
     create(&link);
     let before = group(&mut link).await;
     assert!(before.rooms.is_empty());
-    order(&link, Command::AddRoom("болталка".into()));
+    order(&link, new_channel("болталка", true));
     let after = loop {
         let update = link.updates.recv().await.unwrap();
         assert!(

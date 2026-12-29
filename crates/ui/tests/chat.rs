@@ -458,7 +458,8 @@ fn channel_is_created_and_opened(cx: &mut TestAppContext) {
     desk.write("кино");
     desk.press("enter");
     let orders = desk.orders();
-    let created = |order: &Command| matches!(order, Command::AddChannel(name) if name == "кино");
+    let created =
+        |order: &Command| matches!(order, Command::AddChannel { name, .. } if name == "кино");
     assert!(orders.iter().any(created));
     desk.hear(Update::Show(channel_id(2)));
     assert_eq!(desk.label("channel-name").unwrap(), "игры");

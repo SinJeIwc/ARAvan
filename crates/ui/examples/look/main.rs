@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, Rights, Role, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
     Automatic, Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite,
     Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread, Update,
@@ -457,6 +457,7 @@ fn group() -> Group {
             .map(|n| Channel {
                 id: channel(n),
                 name: CHANNELS[n].into(),
+                look: worn(n),
                 muted: n == 2,
             })
             .collect(),
@@ -1002,4 +1003,14 @@ fn main() {
         })
         .detach_and_log_err(cx);
     });
+}
+
+/// Most of them have something of their own, the first one is as it was made.
+fn worn(channel: usize) -> ChannelLook {
+    let [icon, colour, place] = [[0, 0, 0], [3, 5, 3], [4, 8, 2], [5, 3, 5], [12, 7, 1]][channel];
+    ChannelLook {
+        icon,
+        colour,
+        place,
+    }
 }

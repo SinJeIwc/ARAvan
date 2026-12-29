@@ -6,6 +6,7 @@ mod dress;
 pub mod face;
 mod icons;
 mod sets;
+pub(crate) mod signs;
 mod taste;
 
 use gpui_kit::component::input::Search;
@@ -16,7 +17,7 @@ use gpui_kit::{
 
 pub use dress::{
     Air, Ground, Swatch, air, called, curtain, darkness, hang, lit, mark, mine, outside, overlook,
-    painted, picture, plate, swatch, system_is, tile, worn_picture, written,
+    painted, picture, plate, swatch, system_is, tile, with_words, worn_picture, written,
 };
 pub use icons::Icons;
 pub use sets::{

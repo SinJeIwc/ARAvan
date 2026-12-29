@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{
-    BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role, RoleCard,
-    RoleId, UserId,
+    BlobHash, ChannelId, ChannelLook, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role,
+    RoleCard, RoleId, UserId,
 };
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
@@ -119,12 +119,17 @@ pub enum Command {
         channel: ChannelId,
         muted: bool,
     },
-    AddChannel(String),
-    AddRoom(String),
+    /// To write in, or a room to talk in.
+    AddChannel {
+        name: String,
+        for_voice: bool,
+        look: ChannelLook,
+    },
     /// A room as well.
-    RenameChannel {
+    ChangeChannel {
         channel: ChannelId,
         name: String,
+        look: ChannelLook,
     },
     /// With everything that was said there.
     DeleteChannel(ChannelId),
@@ -556,6 +561,8 @@ pub struct Decision {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    /// The numbers in it may be anything.
+    pub look: ChannelLook,
     pub muted: bool,
 }
 
@@ -564,6 +571,7 @@ pub struct Channel {
 pub struct Room {
     pub id: ChannelId,
     pub name: String,
+    pub look: ChannelLook,
 }
 
 /// Who is in the voice rooms.

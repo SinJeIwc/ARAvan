@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use aravan_protocol::{ChannelId, DeviceId};
+use aravan_protocol::{ChannelId, ChannelLook, DeviceId};
 use aravan_ui::link::{
     Command, Devices, Exhibit, Film, Quality, Room, Seat, Shows, Sound, TalkKey, Update, Viewer,
     Voice,
@@ -35,6 +35,11 @@ pub fn rooms() -> Vec<Room> {
         .map(|(n, name)| Room {
             id: channel(FIRST + n),
             name: (*name).into(),
+            look: ChannelLook {
+                icon: [7, 3, 17][n],
+                colour: [1, 0][n % 2],
+                place: 0,
+            },
         })
         .collect()
 }

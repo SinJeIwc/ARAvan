@@ -22,6 +22,7 @@ use super::text::{free, links};
 use super::{GroupScreen, id};
 use crate::guise::Layer;
 use crate::link::{Channel, Command, File, Message, Reply};
+use crate::look::signs::Emblem;
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
 use crate::words::group as say;
@@ -43,6 +44,15 @@ struct Can {
 impl GroupScreen {
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = self.current().map(|channel| channel.name.clone());
+        let emblem = self.current().map(|channel| {
+            let emblem = Emblem {
+                look: channel.look,
+                for_voice: false,
+                ground: Ground::Sheet,
+                usual: cx.theme().muted_foreground,
+            };
+            emblem.draw("header-sign", 24., cx)
+        });
         let online = self.group.people.iter().filter(|person| person.online);
         let about = h_flex()
             .items_baseline()
@@ -76,6 +86,7 @@ impl GroupScreen {
             .pl(dp(24.))
             .pr(dp(16.))
             .gap(dp(4.))
+            .children(emblem.map(|emblem| div().flex_none().pr(dp(7.)).child(emblem)))
             .child(about)
             .child(self.magnifier(cx))
             .children(self.current().map(|channel| self.bell(channel, cx)))

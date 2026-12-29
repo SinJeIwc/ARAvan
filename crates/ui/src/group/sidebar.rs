@@ -16,6 +16,7 @@ use super::{GroupScreen, id};
 use crate::guise::{Guise, Layer};
 use crate::link::{Channel, Person, Question, Unread};
 use crate::look::face::face;
+use crate::look::signs::Emblem;
 use crate::look::{self, Ground, dp, gives_way};
 use crate::options::{Options, Tab};
 use crate::rows::{BETWEEN, ROW, caption, mark};
@@ -255,7 +256,14 @@ impl GroupScreen {
         });
         let bright = open || mentions > 0 || unread > 0 && !muted;
         let channel_id = channel.id;
-        let menu = self.menu_for((channel.id, &channel.name), Some(muted), cx);
+        let menu = self.menu_for((channel.id, &channel.name, channel.look), Some(muted), cx);
+        let emblem = Emblem {
+            look: channel.look,
+            for_voice: false,
+            ground: Ground::Air,
+            usual: if bright { air.muted } else { air.faint },
+        };
+        let emblem = emblem.draw(id("channel-sign", &channel.id.0.0), 18., cx);
         h_flex()
             .id(id("channel", &channel.id.0.0))
             .test_support()
@@ -263,7 +271,7 @@ impl GroupScreen {
             .h(dp(ROW))
             .flex_none()
             .px(dp(14.))
-            .gap(dp(8.))
+            .gap(dp(9.))
             .rounded(theme.radius)
             .font_weight(match bright {
                 true => FontWeight::SEMIBOLD,
@@ -274,6 +282,7 @@ impl GroupScreen {
             .when(!open, |row| row.hover(|row| row.bg(air.hover.opacity(0.5))))
             .active(gives_way)
             .on_click(cx.listener(move |this, _, window, cx| this.visit(channel_id, window, cx)))
+            .child(emblem)
             .child(
                 div()
                     .flex_1()

@@ -74,25 +74,39 @@ impl History {
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
-            Command::AddChannel(name) => {
+            Command::AddChannel {
+                name,
+                for_voice: false,
+                look,
+            } => {
                 self.talks.push(vec![]);
                 let id = channel(self.group.channels.len());
                 self.group.channels.push(Channel {
                     id,
                     name,
+                    look,
                     muted: false,
                 });
                 self.tell(Update::Group(self.group.clone()));
                 self.tell(Update::Show(id));
             }
-            Command::RenameChannel { channel, name } => {
+            Command::ChangeChannel {
+                channel,
+                name,
+                look,
+            } => {
                 let Group {
                     channels, rooms, ..
                 } = &mut self.group;
-                let channels = channels.iter_mut().map(|it| (it.id, &mut it.name));
-                let rooms = rooms.iter_mut().map(|it| (it.id, &mut it.name));
-                if let Some((_, old)) = channels.chain(rooms).find(|(id, _)| *id == channel) {
-                    *old = name;
+                let channels = channels
+                    .iter_mut()
+                    .map(|it| (it.id, &mut it.name, &mut it.look));
+                let rooms = rooms
+                    .iter_mut()
+                    .map(|it| (it.id, &mut it.name, &mut it.look));
+                let mut all = channels.chain(rooms);
+                if let Some((_, old, worn)) = all.find(|(id, ..)| *id == channel) {
+                    (*old, *worn) = (name, look);
                 }
                 self.tell(Update::Group(self.group.clone()));
             }

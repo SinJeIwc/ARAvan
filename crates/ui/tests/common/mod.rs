@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, Rights, Role, UserId};
+use aravan_protocol::{ChannelId, ChannelLook, DeviceId, EventId, Hlc, Rights, Role, UserId};
 use aravan_ui::link::{
     Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Standing, Unread, Update,
     Voice,
@@ -300,6 +300,7 @@ pub fn group() -> Group {
     let channel = |n, name: &str| Channel {
         id: channel_id(n),
         name: name.into(),
+        look: ChannelLook::default(),
         muted: false,
     };
     Group {
@@ -347,6 +348,7 @@ pub fn with_rooms() -> Group {
     let room = |n, name: &str| Room {
         id: channel_id(n),
         name: name.into(),
+        look: ChannelLook::default(),
     };
     let mut group = group();
     group.rooms = vec![room(FIRE, "Костёр"), room(GAMES, "Рейд")];

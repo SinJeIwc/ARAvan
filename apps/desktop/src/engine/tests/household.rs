@@ -375,8 +375,8 @@ async fn unwelcome_can_found_a_group() {
 async fn names_are_changed() {
     let home = Home::new();
     let (_program, mut link, borya, []) = admin_and(&home, []).await;
-    order(&link, Command::AddChannel("игры".into()));
-    order(&link, Command::AddRoom("Костёр".into()));
+    order(&link, new_channel("игры", false));
+    order(&link, new_channel("Костёр", true));
     let find = |group: &Group, name: &str| {
         let channels = group.channels.iter().map(|it| (it.id, it.name.clone()));
         let rooms = group.rooms.iter().map(|it| (it.id, it.name.clone()));
@@ -388,15 +388,25 @@ async fn names_are_changed() {
         find(&group, "игры").unwrap(),
         find(&group, "Костёр").unwrap(),
     );
-    let name = String::from("Шахматы");
-    order(
-        &link,
-        Command::RenameChannel {
-            channel: games,
-            name,
+    let (name, look) = (
+        String::from("Шахматы"),
+        ChannelLook {
+            icon: 9,
+            colour: 3,
+            place: 4,
         },
     );
-    until(&mut link, |group| find(group, "Шахматы") == Some(games)).await;
+    order(
+        &link,
+        Command::ChangeChannel {
+            channel: games,
+            name,
+            look,
+        },
+    );
+    let group = until(&mut link, |group| find(group, "Шахматы") == Some(games)).await;
+    let mut channels = group.channels.iter();
+    assert!(channels.any(|channel| channel.id == games && channel.look == look));
     order(&link, Command::DeleteChannel(fire));
     order(&link, Command::DeleteChannel(games));
     until(&mut link, |group| {

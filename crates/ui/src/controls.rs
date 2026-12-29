@@ -246,33 +246,103 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let radius = cx.theme().radius;
-        let buttons = self.buttons(radius, window, cx).into_iter().zip(views);
-        let buttons: Vec<_> = buttons
-            .enumerate()
-            .map(|(number, (button, (view, colour)))| {
-                let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
-                let name = div()
-                    .absolute()
-                    .left(dp(11.))
-                    .top(dp(6.))
-                    .text_color(colour)
-                    .child(button.name.clone());
-                let view = frame.around(view);
-                // As wide as two of the others with what is between them.
-                let width = if number == 0 { 375. } else { 183. };
-                button
-                    .with(view)
-                    .with(name)
-                    .radio(|radio| radio.flex_none().w(dp(width)).h(dp(86.)))
-            })
-            .collect();
+        // As wide as two of the others with what is between them.
+        let size = |number| [if number == 0 { 375. } else { 183. }, 86.];
+        let buttons = self.pictures(views, [11., 6.], size, window, cx);
         self.group()
             .flex()
             .flex_wrap()
             .gap(dp(9.))
             .text_size(dp(13.5))
             .font_weight(FontWeight::SEMIBOLD)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// The same, but all of one size and in one row of a dialog.
+    pub fn small_views(
+        self,
+        views: impl IntoIterator<Item = (AnyElement, Hsla)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let buttons = self.pictures(views, [8., 3.], |_| [80., 56.], window, cx);
+        // Widths are rounded to pixels, and five of them may need one more.
+        let buttons = buttons.into_iter().map(|button| button.flex_1().min_w_0());
+        self.group()
+            .flex()
+            .gap(dp(7.4))
+            .text_size(dp(12.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(buttons)
+            .into_any_element()
+    }
+
+    /// `at` is where the name is on them.
+    fn pictures(
+        &self,
+        views: impl IntoIterator<Item = (AnyElement, Hsla)>,
+        at: [f32; 2],
+        size: impl Fn(usize) -> [f32; 2],
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Radio> {
+        let radius = cx.theme().radius;
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(views);
+        let buttons = buttons.enumerate();
+        let buttons = buttons.map(|(number, (button, (view, colour)))| {
+            let frame = Frame::new((self.kind, number), button.chosen, radius, window, cx);
+            let ([left, top], [wide, high]) = (at, size(number));
+            let name = div()
+                .absolute()
+                .left(dp(left))
+                .top(dp(top))
+                .text_color(colour)
+                .child(button.name.clone());
+            button
+                .with(frame.around(view))
+                .with(name)
+                .radio(|radio| radio.flex_none().w(dp(wide)).h(dp(high)))
+        });
+        buttons.collect()
+    }
+
+    /// Only icons, in rows that are as wide as a dialog. The chosen one lies on
+    /// `paint` and has the colour that is read there.
+    pub fn icons(
+        self,
+        icon: impl Fn(T) -> IconName,
+        (paint, ink): (Hsla, Hsla),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let round = theme.radius * 0.8;
+        let (back, hover, text) = (theme.muted, theme.accent, theme.muted_foreground);
+        let buttons = self.buttons(round, window, cx).into_iter();
+        let buttons = buttons.map(|button| {
+            let (chosen, icon) = (button.chosen, Icon::from(icon(button.item)));
+            button.with(icon.size(dp(20.))).radio(|radio| {
+                radio
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(dp(42.))
+                    .rounded(round)
+                    .active(gives_way)
+                    .map(|radio| match chosen {
+                        true => radio.bg(paint).text_color(ink),
+                        false => radio
+                            .bg(back)
+                            .text_color(text)
+                            .hover(|radio| radio.bg(hover)),
+                    })
+            })
+        });
+        self.group()
+            .grid()
+            .grid_cols(9)
+            .gap(dp(6.))
             .children(buttons)
             .into_any_element()
     }

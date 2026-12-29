@@ -126,7 +126,11 @@ fn new_room_gets_a_name(cx: &mut TestAppContext) {
     desk.click("done");
     let orders = desk.orders();
     let names = orders.iter().filter_map(|order| match order {
-        Command::AddRoom(name) => Some(name.as_str()),
+        Command::AddChannel {
+            name,
+            for_voice: true,
+            ..
+        } => Some(name.as_str()),
         _ => None,
     });
     assert_eq!(names.collect::<Vec<_>>(), ["Кухня"]);

@@ -5,7 +5,7 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
-use aravan_protocol::{ChannelKind, EventId, Look, OrderKey, Role};
+use aravan_protocol::{ChannelKind, ChannelLook, EventId, Look, OrderKey, Role};
 use aravan_ui::link::{File, Group, Message, Person, Question};
 use aravan_ui::look::{Set, Sheet, Taste};
 use tokio::time::timeout;
@@ -190,6 +190,14 @@ async fn unread(link: &mut Link) -> usize {
 
 fn order(link: &Link, command: Command) {
     assert!(link.commands.send(command).is_ok());
+}
+
+fn new_channel(name: &str, for_voice: bool) -> Command {
+    Command::AddChannel {
+        name: name.into(),
+        for_voice,
+        look: ChannelLook::default(),
+    }
 }
 
 fn send(link: &Link, channel: ChannelId, text: &str) {
@@ -652,7 +660,7 @@ async fn channel_from_a_notice_is_shown_in_the_next_window() {
     let mut link = program.engine.attach();
     create(&link);
     let channel = group(&mut link).await.channels[0].id;
-    order(&link, Command::AddChannel("игры".into()));
+    order(&link, new_channel("игры", false));
     let shown = |update| match update {
         Update::Show(channel) => Some(channel),
         _ => None,

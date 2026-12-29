@@ -18,7 +18,8 @@ use gpui_kit::{
 use super::{Event, GroupScreen, id};
 use crate::link::{Command, Room};
 use crate::look::face::face;
-use crate::look::{self, dp, gives_way};
+use crate::look::signs::Emblem;
+use crate::look::{self, Ground, dp, gives_way};
 use crate::words::{self, room as say};
 
 /// How far a face goes over the one before it.
@@ -85,8 +86,14 @@ impl GroupScreen {
         let shown = self.around.room == Some(room.id);
         let bright = shown || own || !people.is_empty();
         let room_id = room.id;
-        let menu = self.menu_for((room.id, &room.name), None, cx);
-        let icon = Icon::from(IconName::AudioLines).size(dp(16.));
+        let menu = self.menu_for((room.id, &room.name, room.look), None, cx);
+        let emblem = Emblem {
+            look: room.look,
+            for_voice: true,
+            ground: Ground::Air,
+            usual: if own { air.accent } else { air.faint },
+        };
+        let emblem = emblem.draw(id("channel-sign", &room.id.0.0), 18., cx);
         let name = h_flex()
             .h(dp(crate::rows::ROW))
             .gap(dp(9.))
@@ -95,7 +102,7 @@ impl GroupScreen {
                 false => FontWeight::MEDIUM,
             })
             .text_color(if bright { air.text } else { air.muted })
-            .child(icon.text_color(if own { air.accent } else { air.faint }))
+            .child(emblem)
             .child(div().flex_1().min_w_0().truncate().child(room.name.clone()));
         let faces = people.iter().enumerate().map(|(at, user)| {
             div()
@@ -107,7 +114,7 @@ impl GroupScreen {
                 .child(face(self.faces.read(cx).of(*user), FACE))
         });
         let faces: Vec<_> = faces.collect();
-        let faces = (!faces.is_empty()).then(|| h_flex().pl(dp(25.)).pb(dp(9.)).children(faces));
+        let faces = (!faces.is_empty()).then(|| h_flex().pl(dp(27.)).pb(dp(9.)).children(faces));
         v_flex()
             .id(id("room", &room.id.0.0))
             .test_support()
@@ -119,12 +126,14 @@ impl GroupScreen {
             .cursor_pointer()
             .hover(|row| row.bg(air.hover.opacity(0.5)))
             .active(gives_way)
-            .on_click(cx.listener(
-                move |_, click: &ClickEvent, _, cx| match click.click_count() {
-                    2 => cx.emit(Event::Enter(room_id)),
-                    _ => cx.emit(Event::Room(room_id)),
-                },
-            ))
+            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                this.in_room = Some(room_id);
+                cx.emit(match click.click_count() {
+                    2 => Event::Enter(room_id),
+                    _ => Event::Room(room_id),
+                });
+                cx.notify();
+            }))
             .child(name)
             .children(faces)
             .context_menu(move |shown, _, _| menu.clone().show(shown))

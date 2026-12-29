@@ -1,14 +1,18 @@
 //! What can be done with a channel or a voice room from its menu.
 
-use aravan_protocol::{ChannelId, Right};
+use std::ops::RangeInclusive;
+
+use aravan_protocol::{ChannelId, ChannelLook, Right};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, WeakEntity, Window};
 
 use super::{Feed, GroupScreen};
-use crate::board::{Answer, Ask, Kind, Naming};
+use crate::board::{Answer, Ask, Dress, Kind, Naming};
 use crate::link::Command;
+use crate::look::signs;
+use crate::scene::Place;
 use crate::words::{self, group as say};
 
 /// It lies over a row of the sidebar and is made when it is opened, so it
@@ -17,6 +21,7 @@ use crate::words::{self, group as say};
 pub(super) struct Menu {
     pub id: ChannelId,
     pub name: String,
+    pub look: ChannelLook,
     /// Rooms cannot be muted.
     pub muted: Option<bool>,
     pub change: bool,
@@ -95,17 +100,30 @@ impl Menu {
     }
 
     fn change(&self, screen: &mut GroupScreen, window: &mut Window, cx: &mut Context<GroupScreen>) {
+        let kind = if self.is_room() { room() } else { channel() };
         let naming = Naming {
-            kinds: vec![if self.is_room() { room() } else { channel() }],
+            // It has the icon that it has.
+            kinds: vec![Kind {
+                suggests: 0,
+                ..kind
+            }],
             chosen: 0,
             name: Some(self.name.clone()),
             act: say::SAVE,
             delete: self.delete.then(|| self.consequences()),
+            dress: Some(Dress {
+                look: self.look,
+                usual: Place::of(&self.id, ChannelLook::default()),
+            }),
         };
         let (commands, channel) = (screen.commands.clone(), self.id);
         let then = move |answer, _: &mut Window, _: &mut App| {
             let _ = commands.send(match answer {
-                Answer::Name { name, .. } => Command::RenameChannel { channel, name },
+                Answer::Name { name, look, .. } => Command::ChangeChannel {
+                    channel,
+                    name,
+                    look,
+                },
                 Answer::Delete => Command::DeleteChannel(channel),
             });
         };
@@ -115,7 +133,8 @@ impl Menu {
 
 fn channel() -> Kind {
     Kind {
-        icon: IconName::MessagesSquare,
+        icon: signs::icon(0, false),
+        suggests: 1,
         name: say::TALK,
         nameless: say::NEW_CHANNEL,
         field: say::CHANNEL_NAME,
@@ -125,12 +144,21 @@ fn channel() -> Kind {
 
 fn room() -> Kind {
     Kind {
-        icon: IconName::AudioLines,
+        icon: signs::icon(0, true),
+        suggests: 7,
         name: say::VOICE,
         nameless: words::room::NEW,
         field: words::room::NAME,
         example: say::ROOM_EXAMPLE,
     }
+}
+
+/// The number that is the rarest among those that are taken. If there are
+/// several, it is the next one from `first` on.
+fn rarest(first: u8, all: RangeInclusive<u8>, taken: &[u8]) -> u8 {
+    let around = (first..=*all.end()).chain(*all.start()..first);
+    let count = |number: &u8| taken.iter().filter(|it| *it == number).count();
+    around.min_by_key(count).unwrap_or(first)
 }
 
 impl GroupScreen {
@@ -148,19 +176,43 @@ impl GroupScreen {
             name: None,
             act: say::CREATE,
             delete: None,
+            dress: Some(self.fresh()),
         };
         let commands = self.commands.clone();
         let then = move |answer, _: &mut Window, _: &mut App| {
-            if let Answer::Name { kind, name } = answer {
-                let _ = commands.send([Command::AddChannel, Command::AddRoom][kind](name));
+            if let Answer::Name { kind, name, look } = answer {
+                let _ = commands.send(Command::AddChannel {
+                    name,
+                    for_voice: kind == 1,
+                    look,
+                });
             }
         };
         naming.ask(then, window, cx);
     }
 
+    /// The colour and the place that the fewest of the others have.
+    fn fresh(&self) -> Dress {
+        let channels = self.group.channels.iter().map(|it| (it.id, it.look));
+        let rooms = self.group.rooms.iter().map(|it| (it.id, it.look));
+        let all: Vec<_> = channels.chain(rooms).collect();
+        let colours: Vec<_> = all.iter().map(|(_, look)| look.colour).collect();
+        let places = all.iter().map(|(id, look)| Place::of(id, *look));
+        let places: Vec<_> = places.map(Place::number).collect();
+        let look = ChannelLook {
+            icon: 0,
+            colour: rarest(5, signs::tones(), &colours),
+            place: rarest(Place::Sea.number(), signs::places(), &places),
+        };
+        Dress {
+            look,
+            usual: Place::Sea,
+        }
+    }
+
     pub(super) fn menu_for(
         &self,
-        (id, name): (ChannelId, &str),
+        (id, name, look): (ChannelId, &str, ChannelLook),
         muted: Option<bool>,
         cx: &Context<Self>,
     ) -> Menu {
@@ -169,6 +221,7 @@ impl GroupScreen {
         Menu {
             id,
             name: name.into(),
+            look,
             muted,
             change: self.may(Right::MakePlaces),
             delete: self.may(Right::DropPlaces) && !is_needed,

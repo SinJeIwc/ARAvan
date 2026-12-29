@@ -371,7 +371,7 @@ fn paint([r, g, b]: [f32; 3]) -> Hsla {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{ChannelId, EventId};
+    use aravan_protocol::{ChannelId, ChannelLook, EventId};
 
     use super::*;
 
@@ -398,9 +398,24 @@ mod tests {
 
     #[test]
     fn everyone_sees_the_same_place() {
-        let places = [0, 1, 7, 254, 255].map(|first| Place::of(&channel(first)));
+        let usual = ChannelLook::default();
+        let places = [0, 1, 7, 254, 255].map(|first| Place::of(&channel(first), usual));
         use Place::*;
         assert_eq!(places, [Dunes, Peaks, Forest, Steppe, Dunes]);
+        let chosen = |place| Place::of(&channel(7), ChannelLook { place, ..usual });
+        for place in Place::ALL {
+            assert_eq!(chosen(place.number()), place);
+        }
+        assert_eq!(
+            [Dunes, Steppe].map(Place::number),
+            [1, 5],
+            "as they are sent"
+        );
+        assert_eq!(
+            [6, 255].map(chosen),
+            [Forest; 2],
+            "a newer program knows more"
+        );
     }
 
     #[test]

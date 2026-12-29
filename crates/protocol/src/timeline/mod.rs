@@ -636,9 +636,9 @@ impl Timeline {
         });
     }
 
-    /// Since when this person is in the group, if they are at this place. The
-    /// decision depends on nothing that happens later, and changes nothing that
-    /// has happened before.
+    /// Since when this person is in the group at this place, or since when they
+    /// are out. The decision depends on nothing that happens later, and changes
+    /// nothing that has happened before.
     fn turn_of_member(&self, user: &UserId, at: &Place) -> Place {
         let changes = self.changes.get(user).map_or(&[][..], Vec::as_slice);
         let known = changes.partition_point(|(place, _)| place <= at);
@@ -647,11 +647,9 @@ impl Timeline {
             .iter()
             .rposition(is_out)
             .map_or(0, |n| n + 1);
-        match (changes[..known].get(came), changes.first()) {
-            (Some((since, _)), _) => since.clone(),
-            (None, Some((first, _))) => first.max(at).clone(),
-            (None, None) => at.clone(),
-        }
+        let known = &changes[..known];
+        let since = known.get(came).or(known.last()).or(changes.first());
+        since.map_or(at, |(since, _)| since).clone()
     }
 
     /// When this person was out the last time before this place.

@@ -7,6 +7,7 @@ use crate::ids::{GroupId, RoleId};
 use crate::invite::Ticket;
 use crate::rights::{Rights, RoleCard};
 use crate::testkit::{Actor, two_member_group};
+use crate::timeline::cuts::Turn;
 
 const INVITER: Rights = Rights::of(&[Right::Invite]);
 
@@ -381,6 +382,28 @@ fn link_of_a_stranger_stays_for_the_admin_who_has_come_in_with_it() {
     party.anya.decide(group, &mut party.events, promote, 13_000);
     let t = party.timeline();
     assert!(t.ranks.contains_key(&gena.user.id()));
+}
+
+/// For every turn the group is worked out once more, so it must not take
+/// thousands of them to hear out one person with a modified program.
+#[test]
+fn whoever_is_out_has_one_turn() {
+    let mut party = Party::new();
+    party.by_anya(remove(&party.borya), 8_000);
+    for n in 1..20 {
+        let revoke = stolen(&party.borya, 100 - n);
+        let event = party.borya.declare(party.group, revoke, 9_000 + n);
+        party.events.push(event);
+    }
+    let t = party.timeline();
+    let turns = t.decisions.iter().map(|decision| &decision.turn);
+    let mut turns: Vec<_> = turns
+        .filter(|turn| matches!(turn, Turn::Member { .. }))
+        .collect();
+    assert_eq!(turns.len(), 19);
+    turns.sort();
+    turns.dedup();
+    assert_eq!(turns.len(), 1);
 }
 
 /// A friend who was removed in anger still has the 24 words.

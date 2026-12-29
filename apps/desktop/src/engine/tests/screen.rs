@@ -19,9 +19,14 @@ struct Hall {
 
 /// Both sit in a room, and there is a board to show.
 async fn hall() -> Hall {
+    hall_with(None).await
+}
+
+async fn hall_with(monitor: Option<u32>) -> Hall {
     let (home, board) = (Home::new(), Board::new(SIZE.0, SIZE.1));
     let gear = Gear {
         screens: Screens::over(Arc::new(board.clone())),
+        monitor,
         ..Gear::default()
     };
     let (program, mut link, borya, _) = friends_with(&home, gear).await;
@@ -97,8 +102,7 @@ impl Hall {
 /// Another monitor may be quicker, and the film goes on there.
 #[tokio::test(flavor = "multi_thread")]
 async fn friend_shows_no_more_than_the_monitor_can() {
-    let mut hall = hall().await;
-    order(&hall.link, Command::Monitor(Some(30)));
+    let mut hall = hall_with(Some(30)).await;
     let mut film = hall.film().await;
     film.pictures.changed().await.unwrap();
     let made = async |fps| {

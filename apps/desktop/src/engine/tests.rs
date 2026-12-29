@@ -239,6 +239,9 @@ struct Gear {
     screens: Screens,
     /// Only Anya has one.
     hand: Arc<Hand>,
+    /// How many pictures her monitor shows. Her window says it at once, when
+    /// there is no group yet.
+    monitor: Option<u32>,
 }
 
 impl Default for Gear {
@@ -247,6 +250,7 @@ impl Default for Gear {
             sound: Arc::new(NoSound),
             screens: Screens::none(),
             hand: Arc::default(),
+            monitor: None,
         }
     }
 }
@@ -266,6 +270,7 @@ async fn friends_with(anya: &Home, gear: Gear) -> (Program, Link, Core, ChannelI
     let config = with_gear(anya.config(&[&borya]));
     let program = start_with(config, anya, gear.hand);
     let mut link = program.engine.attach();
+    order(&link, Command::Monitor(gear.monitor));
     let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
     order(&link, Command::Join { link: invite, name });
     let group = group(&mut link).await;

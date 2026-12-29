@@ -14,6 +14,8 @@ mod shot;
 
 use aravan_protocol::BlobHash;
 
+pub(crate) use album::AlbumFiles;
+pub use album::Keeping;
 pub use content::hidden;
 pub(crate) use content::look;
 pub(crate) use cover::cover;

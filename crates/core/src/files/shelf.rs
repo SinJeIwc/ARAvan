@@ -199,6 +199,13 @@ impl Shelf {
         self.state.lock().unwrap().here.values().sum()
     }
 
+    /// How many bytes the disk still has place for.
+    pub fn free_space(&self) -> io::Result<u64> {
+        // Our own folder is made only for the first file.
+        let mut there = self.folder.ancestors().filter(|folder| folder.exists());
+        fs4::available_space(there.next().unwrap_or(&self.folder))
+    }
+
     /// `None` if the file is not here, or not whole.
     pub fn size(&self, file: &BlobHash) -> Option<u64> {
         self.state.lock().unwrap().here.get(file).copied()

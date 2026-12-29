@@ -20,7 +20,7 @@ fn card(name: &str) -> StoryCard {
     }
 }
 
-async fn album(core: &Core) -> Album {
+pub async fn album(core: &Core) -> Album {
     core.album().await.unwrap().unwrap()
 }
 
@@ -29,13 +29,13 @@ async fn examine(core: &Core, path: PathBuf) -> Shot {
 }
 
 /// Puts it into the album with the date it has.
-async fn add(core: &Core, path: PathBuf, story: Option<EventId>) -> EventId {
+pub async fn add(core: &Core, path: PathBuf, story: Option<EventId>) -> EventId {
     let shot = examine(core, path).await;
     let added = core.add_photo(&shot, story, shot.facts.taken, true).await;
     added.unwrap()
 }
 
-async fn photos_come(core: &Core, count: usize) {
+pub async fn photos_come(core: &Core, count: usize) {
     eventually("the photos", || async {
         let album = core.album().await.unwrap();
         album.is_some_and(|album| album.photos.len() == count)

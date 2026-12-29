@@ -106,7 +106,10 @@ async fn give(hub: &Hub, question: Ask, mut send: SendStream) -> Option<()> {
             let _ = send.set_priority(FILE_PRIORITY);
             piece(hub, file, number).await
         }
-        Ask::Keeps(file) => hub.files.shelf.size(&file).map(|_| KEPT.to_vec()),
+        Ask::Keeps(file) => {
+            let is_kept = hub.files.album.keeps(&hub.files.shelf, &file);
+            is_kept.then(|| KEPT.to_vec())
+        }
         // It is not one answer, but a whole conversation.
         Ask::Screen { .. } => return None,
     };

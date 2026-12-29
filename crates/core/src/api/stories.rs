@@ -12,10 +12,12 @@ use aravan_protocol::{
 use super::files::{put_small_copy, small_copy};
 use super::{Core, CoreError, named};
 use crate::album::Album;
-use crate::files::{Facts, Held, Shelf, Washed, clean_name, danger_of_name, facts, look, preview};
+use crate::files::{
+    Facts, Held, Keeping, Shelf, Washed, clean_name, danger_of_name, facts, look, preview,
+};
 use crate::identity::Identity;
 use crate::journal::Journal;
-use crate::net::blocking;
+use crate::net::{AlbumSize, blocking};
 
 /// Where a photo is taken from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -193,6 +195,25 @@ impl Core {
         let written = self.node.write_with(gather).await?.into_iter();
         let moved = written.filter(|event| event.content.kind == "photo.delete");
         Ok(moved.count())
+    }
+
+    /// What this computer keeps of the album. The others do not know it.
+    pub async fn keeping(&self) -> Result<Keeping, CoreError> {
+        self.read(|journal| journal.keeping()).await
+    }
+
+    /// With small copies the originals go as soon as two others keep them.
+    pub async fn set_keeping(&self, keeping: Keeping) -> Result<(), CoreError> {
+        self.read(move |journal| journal.set_keeping(keeping))
+            .await?;
+        self.node.files().look_again();
+        Ok(())
+    }
+
+    /// How much of it is here. It is a part of [`Core::files_size`].
+    pub fn album_size(&self) -> AlbumSize {
+        let files = self.node.files();
+        files.album.size(&files.shelf)
     }
 
     /// Writes something about the album as a whole.

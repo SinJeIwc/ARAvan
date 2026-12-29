@@ -33,10 +33,13 @@ pub fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     path
 }
 
-/// Too large to be its own small copy.
+/// Too large to be its own small copy. Every name gives another one.
 pub fn picture(dir: &Path, name: &str) -> PathBuf {
     let path = dir.join(name);
-    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
+    let seed = name
+        .bytes()
+        .fold(5, |seed, byte| seed * 31 % 9973 + u32::from(byte));
+    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, seed)).unwrap();
     image.save_with_format(&path, ImageFormat::Png).unwrap();
     path
 }

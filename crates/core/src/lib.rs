@@ -23,6 +23,8 @@ pub use api::{
     Computer, Config, Core, CoreError, Others, Peer, Shot, Source, Standing, system_name,
 };
 pub use aravan_media::sound;
+pub use files::Keeping;
+pub use net::AlbumSize;
 
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]

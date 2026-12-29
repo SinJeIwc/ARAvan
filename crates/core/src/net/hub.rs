@@ -84,6 +84,7 @@ struct Live {
 /// Someone who can be asked for files.
 #[derive(Clone)]
 pub(crate) struct Friend {
+    pub device: DeviceId,
     /// Never comes again, unlike the id that a connection has itself.
     pub session: u64,
     pub connection: Connection,
@@ -118,7 +119,7 @@ impl Hub {
         config: NetConfig,
     ) -> io::Result<Hub> {
         Ok(Hub {
-            files: Files::new(folder)?,
+            files: Files::new(folder, config.album_speed)?,
             voices: Voices::new(sound),
             shows: Shows::new(screens),
             presence: watch::Sender::default(),
@@ -389,12 +390,37 @@ impl Hub {
 
     pub fn friends(&self) -> Vec<Friend> {
         let sessions = self.sessions.lock().unwrap();
-        let friends = sessions.values().map(|live| Friend {
+        let friends = sessions.iter().map(|(device, live)| Friend {
+            device: *device,
             session: live.session,
             connection: live.connection.clone(),
             pieces: live.pieces.clone(),
         });
         friends.collect()
+    }
+
+    /// Those who have told that they sit in no room, by their sessions. The
+    /// others need their connection for something better than old photos.
+    pub fn idle(&self) -> HashSet<u64> {
+        let sessions = self.sessions.lock().unwrap();
+        let is_idle = |live: &&Live| {
+            let presence = live.presence.as_ref();
+            presence.is_some_and(|presence| presence.room.is_none())
+        };
+        let idle = sessions.values().filter(is_idle);
+        idle.map(|live| live.session).collect()
+    }
+
+    /// Whether we sit in a room. Whoever shows a screen does.
+    pub fn is_in_room(&self) -> bool {
+        self.presence.borrow().room.is_some()
+    }
+
+    /// Resolves when we enter a room.
+    pub async fn enters_room(&self) {
+        let mut presence = self.presence.subscribe();
+        let entered = presence.wait_for(|presence| presence.room.is_some());
+        let _ = entered.await;
     }
 
     /// Remembers what a friend is doing now.

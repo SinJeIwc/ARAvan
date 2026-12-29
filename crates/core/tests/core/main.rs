@@ -5,6 +5,7 @@ mod board;
 mod channels;
 mod computers;
 mod files;
+mod originals;
 mod roles;
 mod screen;
 mod stories;
@@ -59,6 +60,8 @@ impl Home {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
                 backoff: [20, 40, 80, 160, 320].map(Duration::from_millis),
+                // Whoever runs the tests may have a small disk.
+                free_space: 0,
                 ..NetConfig::default()
             },
         }

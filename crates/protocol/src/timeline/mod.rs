@@ -24,8 +24,8 @@ use crate::rights::Right;
 use claim::Claim;
 pub use cuts::Place;
 use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Start, Turn};
-use doors::Entrance;
 pub use doors::Invite;
+use doors::{Door, Entrance};
 use order::Order;
 use roles::Roles;
 use standing::{OwnWords, Standings, last_before};
@@ -144,6 +144,8 @@ pub struct Timeline {
     /// history whatever becomes of their owner, or the guest would be out too.
     doors: BTreeSet<(UserId, DeviceId)>,
     invites: BTreeMap<EventId, Invite>,
+    /// Who has come in with invites that did not count at that place.
+    opened_before: BTreeMap<EventId, (UserId, Door)>,
     verdicts: BTreeMap<EventId, Result<(), Reject>>,
     cuts: Cuts,
     decisions: Vec<Decision>,
@@ -200,6 +202,7 @@ impl Timeline {
             certified: order.claims().filter_map(Claim::certifies).collect(),
             doors: BTreeSet::new(),
             invites: BTreeMap::new(),
+            opened_before: BTreeMap::new(),
             verdicts: BTreeMap::new(),
             cuts,
             decisions: vec![],

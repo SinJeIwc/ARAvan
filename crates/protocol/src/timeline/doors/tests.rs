@@ -286,6 +286,72 @@ fn only_admins_confirm_guests() {
     assert_eq!(party.verdict(&door), Ok(()));
 }
 
+/// Vera, an admin too, was offline and knows nothing of the link when she
+/// decides something about Borya. Whom the program of Anya has seen stays, and
+/// nobody else comes in with that link.
+#[test]
+fn guest_whom_an_admin_has_seen_stays_whatever_another_one_has_missed() {
+    let decisions: [fn(&Actor, RoleId, Seen) -> Body; 5] = [
+        |borya, role, seen| Body::MemberRole {
+            user: borya.user.id(),
+            role: Role::Own(role),
+            seen,
+            owner_sig: None,
+        },
+        |borya, _, seen| Body::MemberRole {
+            user: borya.user.id(),
+            role: Role::Member,
+            seen,
+            owner_sig: None,
+        },
+        |borya, _, seen| Body::MemberSeen {
+            user: borya.user.id(),
+            seen,
+        },
+        |borya, _, seen| Body::MemberSuspend {
+            user: borya.user.id(),
+            suspended: true,
+            seen,
+        },
+        |borya, _, seen| Body::MemberRemove {
+            user: borya.user.id(),
+            seen,
+            owner_sig: None,
+        },
+    ];
+    for (n, decide) in decisions.into_iter().enumerate() {
+        let mut party = Party::new();
+        let mut vera = guest(8);
+        let user = vera.user.id();
+        let via = Admission::ByAdmin;
+        party.by_anya(Body::MemberAdd { user, via }, 5_100);
+        party.events.push(vera.add_device(party.group, 5_200));
+        party.by_anya(give(&vera, Role::Admin), 5_300);
+
+        let (seen, last) = (party.borya.seen(), party.borya.seq());
+        let link = party.link_of_borya(6_000, 1);
+        let door = party.lets_in(&guest(3), &link, 7_000);
+        party.by_anya(saw(&link, Some(&door)), 7_001);
+        let decision = decide(&party.borya, party.role, seen);
+        let decision = vera.emit(party.group, None, decision, 8_000);
+        party.events.push(decision.clone());
+        assert_eq!(party.verdict(&decision), Ok(()), "{n}");
+        assert_eq!(party.verdict(&door), Ok(()), "{n}");
+        assert_eq!(party.to_say(None), [], "{n}");
+
+        let again = party.lets_in(&guest(4), &link, 9_000);
+        assert!(party.verdict(&again).is_err(), "{n}");
+        for invite in party.timeline().invites().values() {
+            assert_eq!(invite.guest, Some(guest(3).user.id()), "{n}");
+        }
+
+        // It was not Borya at all.
+        let revoke = stolen(&party.borya, last);
+        party.by_anya(revoke, 10_000);
+        assert_eq!(party.verdict(&door), Err(Reject::UnknownInvite), "{n}");
+    }
+}
+
 /// Whoever has the computer has the links that were made on it.
 #[test]
 fn own_program_cancels_the_links_of_a_stolen_computer() {

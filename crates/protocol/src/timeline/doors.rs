@@ -92,13 +92,15 @@ impl Invite {
 impl Timeline {
     pub(super) fn make_invite(&mut self, claim: &Claim, expires_ms: u64) {
         let content = &claim.event.content;
+        // It may stand behind the door now, see `is_by_a_member`.
+        let used = self.opened_before.get(&claim.event.id).copied();
         let invite = Invite {
             author: content.author,
             device: content.device,
             issued_ms: content.hlc.ms,
             expires_ms,
-            guest: None,
-            door: None,
+            guest: used.map(|(guest, _)| guest),
+            door: used.map(|(_, door)| door),
             is_cancelled: false,
         };
         self.invites.insert(claim.event.id, invite);
@@ -171,11 +173,14 @@ impl Timeline {
         // As good as if the admin had added the person. The invite may be void by
         // now: its author may have said that it was made on a stolen device.
         let is_decided = is_confirmed && closing.is_some_and(|closing| closing.is_decided);
+        let made = claim.invite;
+        let was_good = || is_confirmed && made.is_some_and(|made| self.is_by_a_member(made));
         let invite = self.invites.get(&pass.invite);
-        if invite.is_none() && !is_decided {
+        if invite.is_none() && !is_decided && !was_good() {
             return Err(Reject::UnknownInvite);
         }
-        let inviter = claim.inviter.filter(|_| claim.is_signed);
+        let inviter = made.filter(|_| claim.is_signed);
+        let inviter = inviter.map(|made| (made.content.author, made.content.device));
         let inviter = inviter.filter(|(user, device)| self.owns(user, device));
         let inviter = inviter.ok_or(Reject::BadInvite)?;
         if !is_confirmed {
@@ -189,14 +194,20 @@ impl Timeline {
                 }
             }
         }
-        if let Some(invite) = self.invites.get_mut(&pass.invite) {
-            invite.guest = Some(user);
-            invite.door = Some(Door {
-                id,
-                author,
-                device,
-                seq,
-            });
+        let door = Door {
+            id,
+            author,
+            device,
+            seq,
+        };
+        match self.invites.get_mut(&pass.invite) {
+            Some(invite) => {
+                invite.guest = Some(user);
+                invite.door = Some(door);
+            }
+            None => {
+                self.opened_before.insert(pass.invite, (user, door));
+            }
         }
         // Without the invite nobody could check the pass.
         self.doors.extend([(author, device), inviter]);
@@ -209,6 +220,17 @@ impl Timeline {
         }
         self.set_member(at, user, Role::Member, false);
         Ok(())
+    }
+
+    /// Whether the author of an invite that does not count was one of us when
+    /// they made it. An admin who has not heard of it may have moved it behind
+    /// some decision, or somebody has let the guest in before the news that the
+    /// author may not invite any more. That is no reason to throw out whom
+    /// another admin has seen coming in. What a thief has made is another matter.
+    fn is_by_a_member(&self, invite: &VerifiedEvent) -> bool {
+        let time = Place::from(invite.order_key());
+        self.changes.contains_key(&invite.content.author)
+            && !self.cuts.is_cut_off(&invite.content, &time)
     }
 
     pub(super) fn close_invites(

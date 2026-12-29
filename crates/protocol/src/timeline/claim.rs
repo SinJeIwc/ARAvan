@@ -14,28 +14,19 @@ pub(super) struct Claim<'a> {
     /// The person has signed it with their own key: a thief cannot do that, and
     /// it does not matter what has become of the device.
     pub is_by_owner: bool,
-    /// Who has made the invite with which someone comes in here, and where.
-    pub inviter: Option<(UserId, DeviceId)>,
+    /// The invite with which someone comes in here, whether it counts or not.
+    pub invite: Option<&'a VerifiedEvent>,
 }
 
-/// All invites, whoever has made them.
-type Invites = BTreeMap<EventId, Made>;
-
-#[derive(Clone, Copy)]
-struct Made {
-    by: (UserId, DeviceId),
-    key: [u8; 32],
-}
+/// All invites, whoever has made them, with their keys.
+type Invites<'a> = BTreeMap<EventId, (&'a VerifiedEvent, [u8; 32])>;
 
 impl<'a> Claim<'a> {
     pub fn all(group: GroupId, events: Vec<&'a VerifiedEvent>) -> Vec<Claim<'a>> {
         let read = |event: &'a VerifiedEvent| (event, event.body());
         let events: Vec<_> = events.into_iter().map(read).collect();
-        let made = |(event, body): &(&VerifiedEvent, Result<Body, BodyError>)| match body {
-            Ok(Body::InviteCreate { key, .. }) => {
-                let by = (event.content.author, event.content.device);
-                Some((event.id, Made { by, key: *key }))
-            }
+        let made = |(event, body): &(&'a VerifiedEvent, Result<Body, BodyError>)| match body {
+            Ok(Body::InviteCreate { key, .. }) => Some((event.id, (*event, *key))),
             _ => None,
         };
         let invites: Invites = events.iter().filter_map(made).collect();
@@ -47,7 +38,7 @@ impl<'a> Claim<'a> {
         group: GroupId,
         event: &'a VerifiedEvent,
         body: Result<Body, BodyError>,
-        invites: &Invites,
+        invites: &Invites<'a>,
     ) -> Claim<'a> {
         let EventContent { author, device, .. } = event.content;
         let invite = match &body {
@@ -65,7 +56,7 @@ impl<'a> Claim<'a> {
             Ok(Body::MemberAdd {
                 user,
                 via: Admission::Invite(pass),
-            }) => invite.is_some_and(|invite| pass.is_for(*user, device, &invite.key)),
+            }) => invite.is_some_and(|(_, key)| pass.is_for(*user, device, key)),
             _ => false,
         };
         let is_by_owner = match &body {
@@ -86,7 +77,7 @@ impl<'a> Claim<'a> {
             body,
             is_signed: is_signed && is_ours,
             is_by_owner: is_by_owner && is_ours,
-            inviter: invite.map(|invite| invite.by),
+            invite: invite.map(|(event, _)| *event),
         }
     }
 

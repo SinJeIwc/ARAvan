@@ -171,6 +171,7 @@ impl Journal {
     /// The members of the group.
     pub fn people(&self) -> Result<Vec<Person>, JournalError> {
         let mut profiles = self.profiles()?;
+        let roles = self.roles_of_members();
         let members = self.timeline().members().iter();
         let people = members.map(|(&user, member)| {
             let Profile { name, avatar, look } = profiles.remove(&user).unwrap_or_default();
@@ -179,7 +180,7 @@ impl Journal {
                 name: or_id(name, &user),
                 avatar,
                 look,
-                role: member.role,
+                role: roles[&user],
                 suspended: member.suspended,
             }
         });
@@ -268,6 +269,7 @@ impl Journal {
                 | Body::MemberRemove { user, .. }
                 | Body::MemberRole { user, .. }
                 | Body::MemberSuspend { user, .. }
+                | Body::MemberSeen { user, .. }
                 | Body::DeviceRevoke { user, .. } => vec![*user],
                 Body::InviteSeen { invites } | Body::InviteClose { invites } => {
                     let doors = invites.iter().filter_map(|(_, door)| door.as_ref());
@@ -455,6 +457,7 @@ pub fn clean_line(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::testchat::{CHANNEL, Chat};
+    use aravan_protocol::RoleCard;
     use aravan_protocol::testkit::Actor;
 
     fn some(texts: &[&str]) -> Vec<Option<String>> {
@@ -748,6 +751,25 @@ mod tests {
         chat.emit(true, None, removal);
         assert_eq!(chat.journal.people().unwrap().len(), 1);
         assert_eq!(chat.journal.everyone().unwrap(), everyone);
+    }
+
+    #[test]
+    fn decisions_name_everybody_they_are_about() {
+        let mut chat = Chat::new();
+        let (anya, user) = (chat.anya.user.id(), chat.borya.user.id());
+        let (name, avatar) = ("Боря".to_string(), None);
+        chat.emit(false, None, Body::ProfileUpdate { name, avatar });
+        let seen = chat.borya.seen();
+        chat.emit(true, None, Body::MemberSeen { user, seen });
+        let card = RoleCard {
+            name: "\u{202E}Помощник\n".into(),
+            ..RoleCard::default()
+        };
+        chat.emit(true, None, Body::RoleCreate(card));
+        let decisions = chat.journal.decisions_of(&anya).unwrap();
+        let about: Vec<_> = decisions.iter().map(|d| d.about.join(", ")).collect();
+        assert_eq!(about[about.len() - 2..], ["Боря", ""]);
+        assert_eq!(chat.journal.roles().own[0].1.name, "Помощник");
     }
 
     /// U+202E makes `fdp.exe` look like `exe.pdf`.

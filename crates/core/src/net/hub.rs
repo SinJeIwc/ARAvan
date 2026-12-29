@@ -207,10 +207,23 @@ impl Hub {
         owner: Option<UserKey>,
         decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
     ) -> Result<(), NodeError> {
+        let decide = move |journal: &mut Journal, identity: &Identity, now_ms| {
+            let bodies = decisions(journal);
+            journal.write_all(identity, owner.as_ref(), None, bodies, now_ms)
+        };
+        self.write_with(decide).await
+    }
+
+    /// The same for decisions that the journal puts together itself.
+    pub async fn write_with(
+        &self,
+        write: impl FnOnce(&mut Journal, &Identity, u64) -> Result<Vec<VerifiedEvent>, JournalError>
+        + Send
+        + 'static,
+    ) -> Result<(), NodeError> {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
-            let bodies = decisions(journal);
-            let mut events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            let mut events = write(journal, &identity, now_ms)?;
             events.extend(journal.confirm_guests(&identity, now_ms)?);
             News::of_own(journal, &events)
         };
@@ -720,6 +733,12 @@ mod tests {
             let config = NetConfig::default();
             let founding = Founding::new((config.now_ms)()).unwrap();
             let journal = Journal::create(store, &founding, "g").unwrap();
+            let seqs = |store: &Store| {
+                let mut seqs = vec![];
+                store.for_each(|e, _| seqs.push(e.content.seq)).unwrap();
+                seqs
+            };
+            let before = seqs(journal.store());
             let channel = Some(journal.channels().unwrap()[0].id);
             let db = &journal.store().db;
             let pages: i64 = db
@@ -746,12 +765,7 @@ mod tests {
             assert!(second.is_err(), "wrote after a failed write");
             hub.desk.stop().await;
 
-            let store = Store::open(&path).unwrap();
-            let mut seqs = vec![];
-            store
-                .for_each(|event, _| seqs.push(event.content.seq))
-                .unwrap();
-            assert_eq!(seqs, [1, 2]);
+            assert_eq!(seqs(&Store::open(&path).unwrap()), before);
         }
     }
 }

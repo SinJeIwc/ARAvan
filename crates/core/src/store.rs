@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, OrderKey, ProtocolVersion, SeqRange,
-    SignedEvent, UserId, VerifiedEvent, VersionVector,
+    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, KINDS, OrderKey, ProtocolVersion, SeqRange,
+    SignedEvent, UserId, VerifiedEvent, VersionVector, is_control_kind,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -373,11 +373,10 @@ impl Store {
 
     /// The events that decide who is in the group, in the order of the protocol.
     pub fn control_events(&self) -> Result<Vec<VerifiedEvent>, StoreError> {
-        let rest = format!(
-            "{RARE} AND (kind GLOB 'group.*' OR kind GLOB 'device.*' OR kind GLOB 'member.*'
-                  OR kind GLOB 'invite.*')
-             ORDER BY pos"
-        );
+        let kinds = KINDS.iter().filter(|kind| is_control_kind(kind));
+        let kinds: Vec<_> = kinds.map(|kind| format!("'{kind}'")).collect();
+        let kinds = kinds.join(", ");
+        let rest = format!("{RARE} AND kind IN ({kinds}) ORDER BY pos");
         let found = self.select(&rest, [])?;
         Ok(found.into_iter().map(|(event, _)| event).collect())
     }

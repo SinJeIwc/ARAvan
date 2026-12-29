@@ -120,7 +120,8 @@ async fn repeated_ranges_are_answered_once() {
     let mut ranges = vec![range(1, u64::MAX); MAX_WANT_RANGES - 1];
     ranges.push(range(3, 5));
     let ids = journal.outgoing(&ranges).unwrap();
-    assert_eq!(ids.len(), 22);
+    // Before the messages came the group, the rights of everybody and a channel.
+    assert_eq!(ids.len(), 3 + 20);
 }
 
 #[tokio::test(flavor = "multi_thread")]

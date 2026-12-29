@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod chat;
+mod roles;
 mod screen;
 mod text;
 mod voice;

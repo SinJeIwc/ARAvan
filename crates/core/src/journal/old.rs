@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::view::Message;
-use aravan_protocol::{ChannelKind, Role};
+use aravan_protocol::{ChannelKind, Right, Rights, Role};
 
 const WRITTEN_BY_0_1_0: &[u8] = include_bytes!("old/0.1.0.db");
 
@@ -111,4 +111,20 @@ fn history_of_0_1_0_opens_whole() {
         all.into_iter().map(verdict).collect()
     };
     assert_eq!(verdicts(events(journal.store())), verdicts(before));
+}
+
+/// There were no roles then, and everybody could make channels.
+#[test]
+fn old_group_stays_as_it_was() {
+    let old = Old::new();
+    let journal = old.open();
+    let roles = journal.roles();
+    assert_eq!(roles.everyone, Rights::OF_EVERYONE);
+    assert_eq!(roles.own, []);
+    let people = journal.people().unwrap();
+    let user = |name| people.iter().find(|p| p.name == name).unwrap().user;
+    assert_eq!(roles.founder, Some(user("Аня")));
+    let borya = journal.timeline().rights(&user("Боря"));
+    assert!(borya.has(Right::MakePlaces) && !borya.has(Right::DropPlaces));
+    assert_eq!(journal.timeline().rights(&user("Вера")), Rights::ALL);
 }

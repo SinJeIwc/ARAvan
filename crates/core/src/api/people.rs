@@ -2,13 +2,13 @@
 //! decide about them.
 
 use aravan_protocol::{
-    Body, DeviceId, DeviceLink, EventId, INVITE_TTL_MS, MAX_INVITE_PEERS, Role, Seen, Ticket,
-    UserId, UserKey, invite_key,
+    Body, DeviceId, DeviceLink, EventId, INVITE_TTL_MS, MAX_INVITE_PEERS, Rights, Role, Seen,
+    Ticket, UserId, UserKey, invite_key,
 };
 
 use super::{Core, CoreError};
-use crate::identity::{IdentityError, random};
-use crate::journal::Journal;
+use crate::identity::{Identity, IdentityError, random};
+use crate::journal::{Journal, RoleChange, Roles};
 use crate::view::{Decision, OpenInvite};
 
 /// What we are in the group, as far as this computer knows.
@@ -152,6 +152,24 @@ impl Core {
             owner_sig: None,
         };
         self.decide(user, phrase, decision).await
+    }
+
+    /// What we may do. An event of ours that takes more than this is refused.
+    pub async fn rights(&self) -> Result<Rights, CoreError> {
+        let me = self.user();
+        self.read(move |journal| Ok(journal.own_rights(&me))).await
+    }
+
+    pub async fn roles(&self) -> Result<Roles, CoreError> {
+        self.read(|journal| Ok(journal.roles())).await
+    }
+
+    /// All of it in one step, see [`Journal::change_roles`].
+    pub async fn change_roles(&self, changes: Vec<RoleChange>) -> Result<(), CoreError> {
+        let change = move |journal: &mut Journal, identity: &Identity, now_ms| {
+            journal.change_roles(identity, changes, now_ms)
+        };
+        Ok(self.node.write_with(change).await?)
     }
 
     /// Removes a person. Those who have left can be removed too: that puts an end

@@ -106,7 +106,7 @@ fn new_group_has_a_founder_and_a_channel() {
         .map(|(id, _)| journal.store().event(id).unwrap().unwrap().0)
         .map(|e| e.content.kind)
         .collect();
-    assert_eq!(kinds, ["group.create", "channel.create"]);
+    assert_eq!(kinds, ["group.create", "role.edit", "channel.create"]);
 }
 
 /// If the power goes out right after a message is sent, its number must

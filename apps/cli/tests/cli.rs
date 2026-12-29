@@ -133,7 +133,7 @@ fn two_profiles_chat() {
     borya.enter("/network");
     borya.wait_for("Проверить не вышло");
     borya.enter("/invite");
-    borya.wait_for("только админ");
+    borya.wait_for("Попроси админа");
     borya.enter("/find ТЕБ");
     borya.wait_for("Аня: и тебе");
     borya.enter("/find собака");
@@ -151,6 +151,35 @@ fn two_profiles_chat() {
     again.wait_for("Боря: привет");
     again.wait_for("Аня: и тебе");
     again.quit();
+}
+
+#[test]
+fn admin_gives_a_role() {
+    let (at_anya, at_borya) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut anya = Terminal::open(at_anya.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = anya.wait_for("Адрес: ").replace("Адрес: ", "");
+    anya.enter("/invite");
+    let invite = link(&anya.wait_for("aravan://join/"));
+    let args = ["--known", &address, "join", &invite, "--name", "Боря С"];
+    let mut borya = Terminal::open(at_borya.path(), &args);
+    borya.wait_for("Ты в группе");
+    borya.enter("/roles");
+    borya.wait_for("Админ: можно всё");
+    borya.wait_for("Все друзья: только писать, говорить и слать файлы");
+    borya.enter("/role Аня");
+    borya.wait_for("только админ");
+
+    anya.asks_until("/people", "Боря С");
+    anya.enter("/role Гена админ");
+    anya.wait_for("Такого человека нет");
+    anya.enter("/role Боря С повар");
+    anya.wait_for("Такой роли нет");
+    anya.enter("/role Боря С админ");
+    anya.wait_for("Готово");
+    borya.asks_until("/people", "Боря С, админ");
+    anya.enter("/role Боря С");
+    anya.wait_for("Готово");
+    borya.asks_until("/invite", "Попроси админа");
 }
 
 #[test]

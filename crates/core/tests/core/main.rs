@@ -3,6 +3,7 @@
 #[path = "../../../media/tests/common/board.rs"]
 mod board;
 mod files;
+mod roles;
 mod screen;
 mod voice;
 
@@ -992,28 +993,6 @@ async fn standing_is_known() {
 fn sorted<const N: usize>(mut people: [UserId; N]) -> [UserId; N] {
     people.sort();
     people
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn anybody_renames_a_channel() {
-    let at_borya = Home::new();
-    let anya = Home::new().create().await;
-    let borya = at_borya.join(&anya, "Боря").await;
-    let games = anya.add_channel("ирги", ChannelKind::Text).await.unwrap();
-    let names = async |core: &Core| {
-        let channels = core.channels().await.unwrap().into_iter();
-        channels.map(|channel| channel.name).collect::<Vec<_>>()
-    };
-    eventually("the channel", || async { names(&borya).await.len() == 2 }).await;
-    borya.rename_channel(games, " игры ").await.unwrap();
-    eventually("the name", || async {
-        names(&anya).await == ["общий", "игры"]
-    })
-    .await;
-    let nameless = anya.rename_channel(games, " ").await;
-    assert!(matches!(nameless, Err(CoreError::NoName)));
-    let refused = borya.delete_channel(games).await;
-    assert!(matches!(refused, Err(e) if is(&e, Reject::NotAllowed)));
 }
 
 /// No direct way between the two, like behind the worst home routers.

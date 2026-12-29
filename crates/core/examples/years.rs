@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aravan_core::identity::{Founding, MemoryKeyStore};
-use aravan_core::journal::Journal;
+use aravan_core::journal::{Journal, RoleChange};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::store::Store;
 use aravan_core::{Config, Core};
 use aravan_protocol::testkit::Actor;
 use aravan_protocol::{
-    Admission, Body, ChannelId, ChannelKind, EventId, GroupId, SignedEvent, VerifiedEvent,
-    VersionVector,
+    Admission, Body, ChannelId, ChannelKind, EventId, GroupId, Right, Rights, RoleCard,
+    SignedEvent, VerifiedEvent, VersionVector,
 };
 
 const FRIENDS: u8 = 7;
@@ -221,6 +221,16 @@ async fn main() -> Result<(), Failure> {
         seed += 1;
         let (user, via) = (Actor::new(100 + seed, 100).user.id(), Admission::ByAdmin);
         journal.write(&me, None, Body::MemberAdd { user, via }, now_ms())
+    })?;
+    let mut may = false;
+    time("change what everybody may do", 4, || {
+        may = !may;
+        let card = RoleCard {
+            rights: Rights::NONE.with(Right::MakePlaces, may),
+            ..RoleCard::default()
+        };
+        let edit = RoleChange::Edit { role: None, card };
+        journal.change_roles(&me, vec![edit], now_ms())
     })?;
     drop(journal);
 

@@ -9,10 +9,11 @@ use aravan_core::room::Seated;
 use aravan_core::screen::Source;
 use aravan_core::view::{Decision, Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, Ticket, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::roles::role_of;
 use crate::screen::Cinema;
 use crate::text;
 
@@ -26,7 +27,7 @@ const HELP: &str = "\
   /file    отправить файл: /file и путь к нему, можно просто перетащить его сюда
   /save    скачать файл и сохранить: /save 1, номера стоят перед файлами
   /check   что о файле говорит VirusTotal: /check 1
-  /block   удалить файл у всех и больше не пускать, для админа: /block 1
+  /block   удалить файл у всех и больше не пускать: /block 1
   /join    зайти в голосовую комнату: /join или /join и её название
   /leave   выйти из неё
   /rooms   кто где сидит, а /room болталка создаст новую комнату
@@ -44,6 +45,8 @@ const HELP: &str = "\
   /stolen  что решали с других твоих компьютеров, если какой-то украли
            а если украли у друга, админ наберёт /stolen Боря
   /people  кто в группе
+  /roles   какие есть роли и что они разрешают
+  /role    дать другу роль: /role Боря админ, а просто /role Боря её заберёт
   /peers   кто сейчас на связи и как
   /network как этот компьютер видно из интернета
   /quit    выйти";
@@ -227,11 +230,10 @@ impl Chat<'_> {
                     .await?;
             }
             "/people" => {
+                let roles = self.core.roles().await?;
                 for person in self.core.people().await? {
-                    let role = match person.role {
-                        Role::Admin => ", админ",
-                        Role::Member | Role::Own(_) => "",
-                    };
+                    let role = role_of(&person, &roles).map(|role| format!(", {role}"));
+                    let role = role.unwrap_or_default();
                     let state = if person.suspended {
                         ", приостановлен"
                     } else {
@@ -311,7 +313,10 @@ impl Chat<'_> {
                 }
             }
             command if command.starts_with('/') => {
-                if !self.enter_voice(command).await? && !self.enter_screen(command).await? {
+                let known = self.enter_roles(command).await?
+                    || self.enter_voice(command).await?
+                    || self.enter_screen(command).await?;
+                if !known {
                     println!("{HELP}");
                 }
             }

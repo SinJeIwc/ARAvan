@@ -1,6 +1,7 @@
 //! The history of one group: takes events in, decides what they are worth and
 //! writes new ones. Knows nothing about the network.
 
+mod roles;
 mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,6 +15,7 @@ use aravan_protocol::{
 
 use crate::identity::{Founding, Identity, IdentityError, random};
 use crate::store::{Store, StoreError, Stored};
+pub use roles::{RoleChange, Roles};
 use waiting::WaitingRoom;
 pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
 
@@ -61,6 +63,22 @@ pub struct Received {
     touched: BTreeSet<EventId>,
 }
 
+/// Our own events that are signed one after another and saved together.
+struct Draft<'a> {
+    identity: &'a Identity,
+    /// With this key the person signs what they decide about themselves.
+    owner: Option<&'a UserKey>,
+    channel: Option<ChannelId>,
+    now_ms: u64,
+    last: Option<Head>,
+    /// What the group is like after the events so far, if they change who may do
+    /// what.
+    after: Option<Timeline>,
+    /// What was said about invites already.
+    about: Vec<Body>,
+    events: Vec<VerifiedEvent>,
+}
+
 pub struct Journal {
     store: Store,
     group: GroupId,
@@ -99,7 +117,8 @@ impl Journal {
             name: "общий".into(),
             kind: aravan_protocol::ChannelKind::Text,
         };
-        journal.write(identity, None, general, at.ms)?;
+        let begin = vec![roles::of_a_new_group(), general];
+        journal.write_all(identity, None, None, begin, at.ms)?;
         journal.store.commit()?;
         Ok(journal)
     }
@@ -297,17 +316,11 @@ impl Journal {
         bodies: Vec<Body>,
         now_ms: u64,
     ) -> Result<Vec<VerifiedEvent>, JournalError> {
-        let me = identity.user();
-        let mut all: Vec<Body> = vec![];
+        let mut draft = self.draft(identity, owner, channel, now_ms);
         for body in bodies {
-            self.check_sense(&me, &body)?;
-            let about = self.timeline.about_invites(&self.control, &me, Some(&body));
-            let new = about.into_iter().filter(|about| !all.contains(about));
-            let new: Vec<_> = new.collect();
-            all.extend(new);
-            all.push(body);
+            self.put(&mut draft, body)?;
         }
-        self.write_exactly(identity, owner, channel, all, now_ms)
+        self.save_own(draft.events)
     }
 
     /// If we are an admin, says who has come in with the invites, unless we have
@@ -326,7 +339,11 @@ impl Journal {
         if about.is_empty() {
             return Ok(vec![]);
         }
-        match self.write_exactly(identity, None, None, about, now_ms) {
+        let mut draft = self.draft(identity, None, None, now_ms);
+        for body in about {
+            self.put_exactly(&mut draft, body)?;
+        }
+        match self.save_own(draft.events) {
             Err(JournalError::Rejected(reason)) => {
                 tracing::warn!("cannot say who has come in: {reason}");
                 Ok(vec![])
@@ -335,26 +352,54 @@ impl Journal {
         }
     }
 
-    fn write_exactly(
-        &mut self,
-        identity: &Identity,
-        owner: Option<&UserKey>,
+    fn draft<'a>(
+        &self,
+        identity: &'a Identity,
+        owner: Option<&'a UserKey>,
         channel: Option<ChannelId>,
-        bodies: Vec<Body>,
         now_ms: u64,
-    ) -> Result<Vec<VerifiedEvent>, JournalError> {
-        let mut last = self.have.head(&identity.user(), &identity.device.id());
-        let mut events = vec![];
-        for body in bodies {
-            let hlc = self.clock.tick(now_ms);
-            let body = match owner {
-                Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
-                None => body,
-            };
-            let event = self.sign(identity, channel, body, hlc, last)?;
-            last = Some(event.head());
-            events.push(event);
+    ) -> Draft<'a> {
+        Draft {
+            identity,
+            owner,
+            channel,
+            now_ms,
+            last: self.have.head(&identity.user(), &identity.device.id()),
+            after: None,
+            about: vec![],
+            events: vec![],
         }
+    }
+
+    /// Adds an event to the draft, and before it what has to be said about
+    /// invites and was not said there yet.
+    fn put(&mut self, draft: &mut Draft, body: Body) -> Result<EventId, JournalError> {
+        let me = draft.identity.user();
+        self.check_sense(&me, &body)?;
+        let timeline = draft.after.as_ref().unwrap_or(&self.timeline);
+        for about in timeline.about_invites(&self.control, &me, Some(&body)) {
+            if !draft.about.contains(&about) {
+                draft.about.push(about.clone());
+                self.put_exactly(draft, about)?;
+            }
+        }
+        self.put_exactly(draft, body)
+    }
+
+    fn put_exactly(&mut self, draft: &mut Draft, body: Body) -> Result<EventId, JournalError> {
+        let hlc = self.clock.tick(draft.now_ms);
+        let body = match draft.owner {
+            Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
+            None => body,
+        };
+        let event = self.sign(draft.identity, draft.channel, body, hlc, draft.last)?;
+        let id = event.id;
+        draft.last = Some(event.head());
+        draft.events.push(event);
+        Ok(id)
+    }
+
+    fn save_own(&mut self, events: Vec<VerifiedEvent>) -> Result<Vec<VerifiedEvent>, JournalError> {
         self.check_own(&events)?;
         self.save(events)
     }

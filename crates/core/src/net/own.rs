@@ -17,27 +17,29 @@ pub(super) struct Told {
     read: HashMap<ChannelId, (OrderKey, i64)>,
 }
 
-/// What the other computer has read. It has to wait until we have everything
-/// that this computer has, or a late message would seem to be a new one.
+/// What the other computer has said. It says it only once, but may call before
+/// we have heard whose it is.
 #[derive(Default)]
-pub(super) struct Heard(HashMap<ChannelId, OrderKey>);
+pub(super) struct Heard {
+    is_used: Option<bool>,
+    /// Has to wait until we have everything that this computer has, or a late
+    /// message would seem to be a new one.
+    read: HashMap<ChannelId, OrderKey>,
+}
 
 impl Heard {
-    pub fn add(&mut self, marks: Vec<ReadMark>) -> Result<(), SessionEnd> {
-        let marks = marks.into_iter().map(|mark| (mark.channel, mark.until));
-        self.0.extend(marks);
-        if self.0.len() > MAX_READ_MARKS {
+    pub fn add(&mut self, own: Own) -> Result<(), SessionEnd> {
+        self.is_used = Some(own.is_used);
+        let marks = own.read.into_iter().map(|mark| (mark.channel, mark.until));
+        self.read.extend(marks);
+        if self.read.len() > MAX_READ_MARKS {
             return Err(SessionEnd::BadPeer("too many channels"));
         }
         Ok(())
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn take(&mut self) -> Vec<ReadMark> {
-        let marks = self.0.drain();
+    fn take_read(&mut self) -> Vec<ReadMark> {
+        let marks = self.read.drain();
         let marks = marks.map(|(channel, until)| ReadMark { channel, until });
         marks.collect()
     }
@@ -58,12 +60,37 @@ impl Hub {
         self.own.send_modify(|_| {});
     }
 
-    pub async fn is_own(&self, device: DeviceId) -> Result<bool, SessionEnd> {
-        Ok(self.owner(device).await? == Some(self.identity.user()))
+    /// Takes what can be used already. `is_even`: we have all the messages that
+    /// this device has.
+    pub(super) async fn learn(
+        &self,
+        device: DeviceId,
+        session: u64,
+        heard: &mut Heard,
+        is_even: bool,
+    ) -> Result<(), SessionEnd> {
+        let may_read = is_even && !heard.read.is_empty();
+        if heard.is_used.is_none() && !may_read {
+            return Ok(());
+        }
+        let Some(owner) = self.owner(device).await? else {
+            return Ok(());
+        };
+        if owner != self.identity.user() {
+            *heard = Heard::default();
+            return Ok(());
+        }
+        if let Some(is_used) = heard.is_used.take() {
+            self.see_used(device, session, is_used);
+        }
+        if may_read {
+            self.read_elsewhere(heard.take_read()).await?;
+        }
+        Ok(())
     }
 
     /// The person has read this at another computer.
-    pub async fn read_elsewhere(&self, marks: Vec<ReadMark>) -> Result<(), SessionEnd> {
+    async fn read_elsewhere(&self, marks: Vec<ReadMark>) -> Result<(), SessionEnd> {
         let me = self.identity.user();
         let read = move |journal: &mut Journal| journal.read_elsewhere(&me, &marks);
         let changed = self.try_journal(read).await;

@@ -352,15 +352,13 @@ impl Session {
 
         loop {
             // Both have the same messages, so both mean the same by "read".
-            if !hungry && deadline.is_none() {
-                if !heard.is_empty() {
-                    self.hub.read_elsewhere(heard.take()).await?;
-                }
-                // The messages go first.
-                if tells_own && !news.has_changed().unwrap_or(false) {
-                    tells_own = false;
-                    outbox.push_back(Out::Own);
-                }
+            let is_even = !hungry && deadline.is_none();
+            let learn = self.hub.learn(self.device, session, &mut heard, is_even);
+            learn.await?;
+            // The messages go first.
+            if is_even && tells_own && !news.has_changed().unwrap_or(false) {
+                tells_own = false;
+                outbox.push_back(Out::Own);
             }
             let waits_for_turn = hungry && deadline.is_none();
             tokio::select! {
@@ -425,12 +423,7 @@ impl Session {
                         SyncMsg::Presence(presence) => {
                             self.hub.see(self.device, session, presence).await;
                         }
-                        SyncMsg::Own(own) => {
-                            if self.hub.is_own(self.device).await? {
-                                self.hub.see_used(self.device, session, own.is_used);
-                                heard.add(own.read)?;
-                            }
-                        }
+                        SyncMsg::Own(own) => heard.add(own)?,
                         SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => {
                             return Err(SessionEnd::BadPeer("a second greeting"));
                         }

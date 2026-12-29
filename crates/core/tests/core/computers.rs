@@ -345,6 +345,32 @@ async fn mark_waits_for_the_messages() {
     has_unread(&second, 0).await;
 }
 
+/// The first computer was off when the second one came, and there is no friend
+/// to tell about it. So it hears the news before it knows whose they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn news_from_an_unknown_computer_wait_until_it_is_known() {
+    let (at_anya, desk, laptop) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let first = desk.join(&anya, "Боря").await;
+    let (words, link) = (phrase(&first), anya.device_link().await.unwrap());
+    first.stop().await;
+    let second = Core::recover(laptop.config(&[&anya]), &words, &link, Others::Kept);
+    let second = second.await.unwrap();
+    say(&anya, "раз").await;
+    has(&second, 1).await;
+    let place = channel(&second).await;
+    second.mark_read(place).await.unwrap();
+    anya.stop().await;
+    second.stop().await;
+
+    let first = desk.open(&[]).await;
+    let second = laptop.open(&[&first]).await;
+    second.set_used(true);
+    has(&first, 1).await;
+    has_unread(&first, 0).await;
+    eventually("the news", || async { first.is_used_elsewhere() }).await;
+}
+
 /// Everything about reading that has come within a moment.
 async fn marks(stranger: &mut Stranger) -> Vec<ReadMark> {
     let mut marks = vec![];

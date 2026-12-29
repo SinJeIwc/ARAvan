@@ -366,6 +366,8 @@ async fn open_invites_are_remembered_until_they_expire() {
     let home = Home::new();
     let anya = home.create().await;
     let first = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    // Nobody knows which one of the same millisecond is older.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     let second = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
     anya.stop().await;
 

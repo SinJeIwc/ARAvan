@@ -60,8 +60,9 @@ impl Core {
     }
 
     /// Watches the screen of someone in our room, see
-    /// [`crate::room::Seated::screen`].
-    pub async fn watch(&self, device: DeviceId) -> Result<Watching, CoreError> {
+    /// [`crate::room::Seated::screen`]. Our monitor shows `fps` pictures in a
+    /// second, if anybody knows.
+    pub async fn watch(&self, device: DeviceId, fps: Option<u32>) -> Result<Watching, CoreError> {
         let hub = self.node.hub();
         let screens = hub.shows.screens.clone();
         // The first time it takes a moment.
@@ -74,6 +75,6 @@ impl Core {
         if hub.shows_us(&device, take) != Some(true) {
             return Err(CoreError::NotInRoom);
         }
-        Ok(hub.watch(device, take, codecs))
+        Ok(hub.watch(device, take, codecs, fps))
     }
 }

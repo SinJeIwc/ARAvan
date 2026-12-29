@@ -37,11 +37,12 @@ async fn hears_of_screen(friend: &Friend, of: &Friend, old: Option<Screen>) {
 }
 
 pub async fn show(friend: &Friend, sound: bool) {
+    show_as(friend, Plan::default(), sound).await;
+}
+
+async fn show_as(friend: &Friend, plan: Plan, sound: bool) {
     let board = friend.core.screens().await.unwrap().remove(0);
-    let has_sound = friend
-        .core
-        .show_screen(&board, Plan::default(), sound)
-        .await;
+    let has_sound = friend.core.show_screen(&board, plan, sound).await;
     assert_eq!(has_sound.unwrap(), sound);
 }
 
@@ -83,11 +84,11 @@ async fn friends_see_a_screen_when_they_want_to() {
     assert!(!anya.board.is_watched(), "nobody has asked for it");
     assert_eq!(anya.core.viewers().await.unwrap(), []);
 
-    let mut borya_watches = borya.core.watch(device).await.unwrap();
+    let mut borya_watches = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut borya_watches, 7).await;
     anya.board.draw(8);
     sees_number(&mut borya_watches, 8).await;
-    let mut gena_watches = gena.core.watch(device).await.unwrap();
+    let mut gena_watches = gena.core.watch(device, None).await.unwrap();
     sees_number(&mut gena_watches, 8).await;
     anya.board.resize(320, 180);
     anya.board.draw(9);
@@ -115,7 +116,7 @@ async fn friends_see_a_screen_when_they_want_to() {
         screen(borya, anya).await.is_none()
     })
     .await;
-    let over = borya.core.watch(device).await;
+    let over = borya.core.watch(device, None).await;
     assert!(matches!(over, Err(CoreError::Unknown)));
 }
 
@@ -134,9 +135,9 @@ async fn screen_is_only_for_the_room() {
     show(anya, false).await;
     borya.core.join_room(other).await.unwrap();
     hears_of_screen(borya, anya, None).await;
-    assert!(borya.core.watch(device).await.is_err());
+    assert!(borya.core.watch(device, None).await.is_err());
     borya.core.join_room(room).await.unwrap();
-    let mut watching = borya.core.watch(device).await.unwrap();
+    let mut watching = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut watching, 0).await;
     // Both ways out of the room end it.
     borya.core.join_room(other).await.unwrap();
@@ -146,7 +147,7 @@ async fn screen_is_only_for_the_room() {
     })
     .await;
     borya.core.join_room(room).await.unwrap();
-    let mut watching = borya.core.watch(device).await.unwrap();
+    let mut watching = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut watching, 0).await;
     anya.core.leave_room().await;
     ends(&mut watching).await;
@@ -166,7 +167,11 @@ async fn closed_window_ends_the_show() {
     let [anya, borya] = &all[..] else {
         unreachable!()
     };
-    let mut watching = borya.core.watch(anya.core.node().device()).await.unwrap();
+    let mut watching = borya
+        .core
+        .watch(anya.core.node().device(), None)
+        .await
+        .unwrap();
     sees_number(&mut watching, 0).await;
     let mut events = anya.core.subscribe();
     let window = anya.core.screens().await.unwrap().remove(0);
@@ -187,7 +192,11 @@ async fn another_microphone_does_not_end_the_show() {
     let [anya, borya] = &all[..] else {
         unreachable!()
     };
-    let mut watching = borya.core.watch(anya.core.node().device()).await.unwrap();
+    let mut watching = borya
+        .core
+        .watch(anya.core.node().device(), None)
+        .await
+        .unwrap();
     sees_number(&mut watching, 0).await;
     let settings = aravan_core::room::VoiceSettings {
         microphone: Some("Старый микрофон".into()),
@@ -204,7 +213,11 @@ async fn another_microphone_does_not_end_the_show() {
     show(anya, false).await;
     ends(&mut watching).await;
     hears_of_screen(borya, anya, old).await;
-    let mut watching = borya.core.watch(anya.core.node().device()).await.unwrap();
+    let mut watching = borya
+        .core
+        .watch(anya.core.node().device(), None)
+        .await
+        .unwrap();
     sees_number(&mut watching, 5).await;
 }
 
@@ -215,7 +228,7 @@ async fn watching_goes_on_after_a_lost_connection() {
         unreachable!()
     };
     let device = anya.core.node().device();
-    let mut watching = borya.core.watch(device).await.unwrap();
+    let mut watching = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut watching, 0).await;
     borya.core.node().disconnect(device);
     anya.board.draw(3);
@@ -231,13 +244,13 @@ async fn second_window_with_the_same_screen_replaces_the_first() {
     };
     let device = anya.core.node().device();
     let mut viewers = anya.core.subscribe();
-    let mut first = borya.core.watch(device).await.unwrap();
+    let mut first = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut first, 0).await;
     heard(&mut viewers, |event| {
         (*event == CoreEvent::Viewers).then_some(())
     })
     .await;
-    let mut second = borya.core.watch(device).await.unwrap();
+    let mut second = borya.core.watch(device, None).await.unwrap();
     ends(&mut first).await;
     sees_number(&mut second, 0).await;
     // The first one takes nothing with it.
@@ -256,7 +269,11 @@ async fn only_viewers_hear_the_computer() {
     let shown = screen(borya, anya).await.unwrap();
     assert!(shown.sound);
     borya.booth.stops_hearing().await;
-    let watching = borya.core.watch(anya.core.node().device()).await.unwrap();
+    let watching = borya
+        .core
+        .watch(anya.core.node().device(), None)
+        .await
+        .unwrap();
     borya.booth.starts_to_hear().await;
     gena.booth.stops_hearing().await;
     // She is muted, so it is the computer and not her.
@@ -281,6 +298,73 @@ async fn only_viewers_hear_the_computer() {
     assert_eq!(anya.booth.overhearing.load(SeqCst), 1);
     anya.core.stop_screen().await;
     assert_eq!(anya.booth.overhearing.load(SeqCst), 0);
+}
+
+/// Anya shows as many pictures as there can be. The others may watch now.
+async fn quick_cinema(names: &[&str]) -> (Vec<Friend>, ChannelId) {
+    let (all, room) = cinema(names, false).await;
+    let old = screen(&all[0], &all[0]).await;
+    let plan = Plan {
+        fps: 120,
+        ..Plan::default()
+    };
+    show_as(&all[0], plan, false).await;
+    for friend in &all[1..] {
+        hears_of_screen(friend, &all[0], old).await;
+    }
+    (all, room)
+}
+
+/// Waits until so many pictures in a second are made for this viewer.
+async fn gets(at: &Friend, viewer: UserId, fps: u32) {
+    let is_so = || async {
+        let viewers = at.core.viewers().await.unwrap();
+        let viewer = viewers.iter().find(|known| known.user == viewer);
+        let picture = viewer.and_then(|viewer| viewer.picture);
+        picture.is_some_and(|picture| picture.fps == fps)
+    };
+    eventually(&format!("{fps} pictures"), is_so).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn viewer_gets_as_many_pictures_as_the_monitor_shows() {
+    let (all, _) = quick_cinema(&["Аня", "Боря", "Гена"]).await;
+    let [anya, borya, gena] = &all[..] else {
+        unreachable!()
+    };
+    let device = anya.core.node().device();
+    let (his, hers) = (borya.core.user(), gena.core.user());
+    let mut slow = borya.core.watch(device, Some(60)).await.unwrap();
+    let mut quick = gena.core.watch(device, Some(144)).await.unwrap();
+    sees_number(&mut slow, 0).await;
+    sees_number(&mut quick, 0).await;
+    gets(anya, his, 60).await;
+    gets(anya, hers, 120).await;
+    // Windows says 119 about a monitor with 119.88.
+    for (monitor, fps) in [(Some(119), 120), (Some(75), 75), (None, 120)] {
+        slow.set_fps(monitor);
+        gets(anya, his, fps).await;
+    }
+    anya.board.draw(7);
+    sees_number(&mut slow, 7).await;
+    sees_number(&mut quick, 7).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn strange_rate_is_no_harm() {
+    let (mut all, room) = quick_cinema(&["Аня", "Боря"]).await;
+    let borya = all.pop().unwrap();
+    let anya = &all[0];
+    let user = borya.core.user();
+    let take = screen(anya, anya).await.unwrap().take;
+    let mut borya = Stranger::instead_of(borya, &anya.core).await;
+    borya.sit(room, 1).await;
+    let codecs = Codecs::H264;
+    for (fps, expected) in [(0, 120), (1, 15), (u16::MAX, 120)] {
+        let mut watching = ask(&borya, &Ask::Screen { take, codecs, fps }).await;
+        assert!(shot(&mut watching.1).await.unwrap().is_whole);
+        gets(anya, user, expected).await;
+    }
 }
 
 async fn ask(stranger: &Stranger, ask: &Ask) -> (SendStream, RecvStream) {
@@ -314,18 +398,18 @@ async fn strange_viewers_get_nothing_more_than_the_others() {
     let anya = &all[0];
     let take = seat(anya, anya).await.unwrap().screen.unwrap().take;
     let mut borya = Stranger::instead_of(borya, &anya.core).await;
-    let codecs = Codecs::H264 | Codecs::VP8;
-    let good = Ask::Screen { take, codecs };
+    let (codecs, fps) = (Codecs::H264 | Codecs::VP8, 0);
+    let good = Ask::Screen { take, codecs, fps };
     // Not in the room, another show, and no codec that we know.
     assert_eq!(shot(&mut ask(&borya, &good).await.1).await, None);
     borya.sit(room, 1).await;
     let take = take.wrapping_add(1);
-    let wrong = Ask::Screen { take, codecs };
+    let wrong = Ask::Screen { take, codecs, fps };
     assert_eq!(shot(&mut ask(&borya, &wrong).await.1).await, None);
     let (Ask::Screen { take, .. }, codecs) = (good, Codecs(1 << 20)) else {
         unreachable!()
     };
-    let unknown = Ask::Screen { take, codecs };
+    let unknown = Ask::Screen { take, codecs, fps };
     assert_eq!(shot(&mut ask(&borya, &unknown).await.1).await, None);
     assert!(!anya.board.is_watched());
     // In the room, but not watching.
@@ -442,7 +526,7 @@ async fn strange_screens_do_no_harm() {
         borya
             .sit_and_show(room, 1, Screen { take, sound: true })
             .await;
-        let mut watching = anya.core.watch(device).await.unwrap();
+        let mut watching = anya.core.watch(device, None).await.unwrap();
         // Every time that she asks.
         let connection = borya.connection.clone();
         let answers = tokio::spawn(async move {
@@ -482,7 +566,7 @@ async fn text_is_shown_with_all_its_letters() {
     anya.core.show_screen(&board, plan, false).await.unwrap();
     hears_of_screen(borya, anya, old).await;
     let device = anya.core.node().device();
-    let mut watching = borya.core.watch(device).await.unwrap();
+    let mut watching = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut watching, 0).await;
     let viewers = anya.core.viewers().await.unwrap();
     let Painted { width, fps, .. } = viewers[0].picture.unwrap();
@@ -497,11 +581,11 @@ async fn second_look_at_a_still_screen_shows_it_too() {
         unreachable!()
     };
     let device = anya.core.node().device();
-    let mut first = borya.core.watch(device).await.unwrap();
+    let mut first = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut first, 0).await;
     // A picture that does not move is repeated, but not for ever.
     tokio::time::sleep(Duration::from_secs(3)).await;
-    let mut second = borya.core.watch(device).await.unwrap();
+    let mut second = borya.core.watch(device, None).await.unwrap();
     sees_number(&mut second, 0).await;
     ends(&mut first).await;
 }
@@ -515,9 +599,9 @@ async fn whoever_leaves_and_comes_back_waits_for_the_old_encoder() {
     let take = seat(anya, anya).await.unwrap().screen.unwrap().take;
     let mut borya = Stranger::instead_of(borya, &anya.core).await;
     borya.sit(room, 1).await;
-    let codecs = Codecs::H264;
+    let (codecs, fps) = (Codecs::H264, 0);
     for _ in 0..10 {
-        let mut watching = ask(&borya, &Ask::Screen { take, codecs }).await;
+        let mut watching = ask(&borya, &Ask::Screen { take, codecs, fps }).await;
         assert!(shot(&mut watching.1).await.unwrap().is_whole);
         drop(watching);
         eventually("no viewers", || async {
@@ -539,8 +623,8 @@ async fn viewer_who_only_pretends_to_see_has_to_go() {
     let take = seat(anya, anya).await.unwrap().screen.unwrap().take;
     let mut borya = Stranger::instead_of(borya, &anya.core).await;
     borya.sit(room, 1).await;
-    let codecs = Codecs::H264;
-    let (mut send, _recv) = ask(&borya, &Ask::Screen { take, codecs }).await;
+    let (codecs, fps) = (Codecs::H264, 0);
+    let (mut send, _recv) = ask(&borya, &Ask::Screen { take, codecs, fps }).await;
     eventually("a viewer", || async { anya.board.is_watched() }).await;
     let start = Instant::now();
     for n in 1.. {
@@ -564,15 +648,23 @@ async fn suspended_friend_neither_watches_nor_shows() {
     };
     show(borya, false).await;
     hears_of_screen(gena, borya, None).await;
-    let mut his = gena.core.watch(borya.core.node().device()).await.unwrap();
+    let mut his = gena
+        .core
+        .watch(borya.core.node().device(), None)
+        .await
+        .unwrap();
     sees_number(&mut his, 0).await;
-    let mut ours = borya.core.watch(anya.core.node().device()).await.unwrap();
+    let mut ours = borya
+        .core
+        .watch(anya.core.node().device(), None)
+        .await
+        .unwrap();
     sees_number(&mut ours, 0).await;
     anya.core.suspend(borya.core.user(), true).await.unwrap();
     ends(&mut his).await;
     ends(&mut ours).await;
     assert_eq!(anya.core.viewers().await.unwrap(), []);
     rests(&anya.board).await;
-    let again = gena.core.watch(borya.core.node().device()).await;
+    let again = gena.core.watch(borya.core.node().device(), None).await;
     assert!(again.is_err());
 }

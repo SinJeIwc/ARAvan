@@ -206,6 +206,7 @@ impl Worker {
             Command::StopScreen => self.stop_screen(core),
             Command::Watch(whom) => self.watch(core, whom),
             Command::WatchVolume(volume) => self.set_film_volume(volume),
+            Command::Monitor(fps) => self.set_monitor(fps),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Wear(look) => core.set_look(look).await?,
             Command::GiveRole { user, role } => core.set_role(user, role).await?,

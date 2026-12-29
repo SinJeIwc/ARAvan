@@ -67,6 +67,20 @@ pub struct AppWindow {
     _room: Subscription,
 }
 
+/// Now, and whenever the window moves to another one.
+fn tell_about_the_monitor(commands: UnboundedSender<Command>, window: &mut Window, cx: &mut App) {
+    let mut told = None;
+    let mut tell = move |window: &mut Window, cx: &mut App| {
+        let fps = window.refresh_interval(cx);
+        let fps = fps.map(|time| (1. / time.as_secs_f64()).round() as u32);
+        if told.replace(fps) != Some(fps) {
+            let _ = commands.send(Command::Monitor(fps));
+        }
+    };
+    tell(window, cx);
+    window.observe_window_display(tell).detach();
+}
+
 enum Screen {
     Waiting,
     Welcome(Entity<Welcome>),
@@ -81,6 +95,7 @@ impl AppWindow {
         let system = cx.observe_window_appearance(window, |_, window, cx| {
             look::system_is(window.appearance(), cx);
         });
+        tell_about_the_monitor(link.commands.clone(), window, cx);
         let taste = look::taste(cx).clone();
         let (place, hour) = (
             taste.place.unwrap_or(START),
@@ -621,6 +636,7 @@ mod tests {
             landscape(cx),
             (Place::Forest, clock, Weather::Fireflies, Motion::All)
         );
+        assert!(matches!(orders.try_recv(), Ok(Command::Monitor(_))));
         assert!(orders.try_recv().is_err(), "the program knows it already");
 
         cx.update(|cx| {

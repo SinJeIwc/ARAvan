@@ -127,7 +127,14 @@ fn lines() -> Vec<String> {
         ("ask.stock", Ask::Stock(file)),
         ("ask.hashes", Ask::Hashes(file)),
         ("ask.piece", Ask::Piece { file, number }),
-        ("ask.screen", Ask::Screen { take, codecs }),
+        (
+            "ask.screen",
+            Ask::Screen {
+                take,
+                codecs,
+                fps: 144,
+            },
+        ),
     ] {
         add(name, &ask.encode());
     }

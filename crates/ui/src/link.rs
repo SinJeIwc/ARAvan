@@ -186,6 +186,9 @@ pub enum Command {
     Watch(Option<DeviceId>),
     /// How loud the computer is whose screen we watch.
     WatchVolume(f32),
+    /// So many pictures in a second the monitor shows that the window is on.
+    /// `None` if the system does not tell.
+    Monitor(Option<u32>),
     /// The button to talk in the window is held.
     Talk(bool),
     /// 1 is as loud as they speak.

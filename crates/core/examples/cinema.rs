@@ -376,7 +376,7 @@ async fn main() -> Result<(), Failure> {
     let device = anya.node().device();
     let start = Instant::now();
     let mut watching = loop {
-        match borya.watch(device).await {
+        match borya.watch(device, None).await {
             Ok(watching) => break watching,
             Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
         }

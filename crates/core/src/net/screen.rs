@@ -344,7 +344,7 @@ pub(super) async fn perform(
     hub: Arc<Hub>,
     device: DeviceId,
     (mut send, mut recv): (SendStream, RecvStream),
-    (take, codecs): (u32, Codecs),
+    (take, codecs, fps): (u32, Codecs, u16),
     turn: OwnedSemaphorePermit,
 ) {
     let codecs = known(codecs);
@@ -354,6 +354,7 @@ pub(super) async fn perform(
     let Some((mut ticket, leave)) = hub.admit(device, take) else {
         return;
     };
+    ticket.plan = no_more_than(fps, ticket.plan);
     tokio::select! {
         _ = leave => {}
         _ = play(&mut ticket, codecs, (&mut send, &mut recv), turn) => {}
@@ -468,6 +469,7 @@ pub struct Watching {
     device: DeviceId,
     ticket: u64,
     pictures: watch::Receiver<Option<Picture>>,
+    fps: watch::Sender<Option<u32>>,
     task: JoinHandle<()>,
 }
 
@@ -485,6 +487,16 @@ impl Watching {
         let volume = crate::room::allowed_volume(volume);
         self.hub.set_screen_volume(self.device, self.ticket, volume);
     }
+
+    /// So many pictures our monitor shows in a second now. The friend begins
+    /// anew, and until then the last picture stays.
+    pub fn set_fps(&self, fps: Option<u32>) {
+        self.fps.send_if_modified(|known| {
+            let is_changed = *known != fps;
+            *known = fps;
+            is_changed
+        });
+    }
 }
 
 impl Drop for Watching {
@@ -496,7 +508,13 @@ impl Drop for Watching {
 impl Hub {
     /// Asks a friend for the picture until it is over. If we watch already,
     /// that one ends.
-    pub fn watch(self: &Arc<Hub>, device: DeviceId, take: u32, codecs: Vec<Codec>) -> Watching {
+    pub fn watch(
+        self: &Arc<Hub>,
+        device: DeviceId,
+        take: u32,
+        codecs: Vec<Codec>,
+        fps: Option<u32>,
+    ) -> Watching {
         let ticket = self.shows.next.fetch_add(1, Relaxed);
         let watched = Watched {
             ticket,
@@ -508,6 +526,7 @@ impl Hub {
         self.set_screen_volume(device, ticket, 1.0);
         self.moved();
         let (out, pictures) = watch::channel(None);
+        let (fps, mut asked) = watch::channel(fps);
         let seat = Seat {
             hub: self.clone(),
             device,
@@ -517,7 +536,7 @@ impl Hub {
         let task = tokio::spawn(async move {
             tokio::select! {
                 () = seat.until_over() => {}
-                () = seat.look_again_and_again(&codecs, &out) => {}
+                () = seat.look_again_and_again(&codecs, &mut asked, &out) => {}
             }
         });
         Watching {
@@ -525,6 +544,7 @@ impl Hub {
             device,
             ticket,
             pictures,
+            fps,
             task,
         }
     }
@@ -590,7 +610,12 @@ impl Seat {
         }
     }
 
-    async fn look_again_and_again(&self, codecs: &[Codec], out: &watch::Sender<Option<Picture>>) {
+    async fn look_again_and_again(
+        &self,
+        codecs: &[Codec],
+        fps: &mut watch::Receiver<Option<u32>>,
+        out: &watch::Sender<Option<Picture>>,
+    ) {
         let mut moves = self.hub.moves.subscribe();
         let mut pause = PAUSES[0];
         loop {
@@ -600,7 +625,11 @@ impl Seat {
                 has_seen = true;
                 out.send_replace(Some(picture));
             };
-            self.look(codecs, show).await;
+            let asked = *fps.borrow_and_update();
+            tokio::select! {
+                _ = self.look(codecs, asked, show) => {}
+                Ok(()) = fps.changed() => continue,
+            }
             pause = match has_seen {
                 true => PAUSES[0],
                 false => (pause * 2).min(PAUSES[1]),
@@ -616,13 +645,19 @@ impl Seat {
     }
 
     /// Until something goes wrong.
-    async fn look(&self, codecs: &[Codec], mut show: impl FnMut(Picture)) -> Option<()> {
+    async fn look(
+        &self,
+        codecs: &[Codec],
+        fps: Option<u32>,
+        mut show: impl FnMut(Picture),
+    ) -> Option<()> {
         let connection = self.hub.connection(&self.device)?;
         let question = Ask::Screen {
             take: self.take,
             codecs: codecs
                 .iter()
                 .fold(Codecs::default(), |all, c| all | bit(*c)),
+            fps: fps.map_or(0, |fps| fps.min(u16::MAX.into()) as u16),
         };
         let begin = async {
             let (mut send, recv) = connection.open_bi().await.ok()?;
@@ -685,6 +720,16 @@ impl Seat {
             ended = read => ended,
             ended = view => ended,
         }
+    }
+}
+
+/// A monitor with 59.94 pictures in a second calls itself one with 59, and
+/// must not miss one of them every second.
+fn no_more_than(fps: u16, plan: Plan) -> Plan {
+    let fps = u32::from(fps);
+    match fps == 0 || plan.fps <= fps + 1 {
+        true => plan,
+        false => Plan { fps, ..plan },
     }
 }
 

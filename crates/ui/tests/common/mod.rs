@@ -162,7 +162,7 @@ impl Desk<'_> {
     /// almost every key.
     pub fn orders(&mut self) -> Vec<Command> {
         let mut orders = self.all_orders();
-        orders.retain(|order| !matches!(order, Command::Typing(_)));
+        orders.retain(|order| !matches!(order, Command::Typing(_) | Command::Monitor(_)));
         orders
     }
 

@@ -3,6 +3,7 @@
 use aravan_core::Keeping;
 use aravan_core::album::Photo;
 use aravan_core::files::{Automatic, Choice, FileState};
+use std::collections::HashSet;
 use tempfile::TempDir;
 
 use super::board::Board;
@@ -214,8 +215,15 @@ async fn film_comes_when_asked() {
     }
     tokio::time::sleep(WHILE).await;
     assert_eq!(borya.file(film.hash), FileState::Absent);
+    let anya = &all[0].core;
+    assert_eq!(borya.keepers(film.hash).await, HashSet::from([anya.user()]));
+    assert!(anya.keepers(film.hash).await.is_empty());
     borya.choose_file(film.hash, Choice::Asked).await.unwrap();
     arrives(borya, film.hash).await;
+    eventually("Borya keeps it", || async {
+        anya.keepers(film.hash).await == HashSet::from([borya.user()])
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Automatic, Command, Sound, Space, TalkKey, Update};
+use aravan_ui::link::{AlbumSpace, Automatic, Command, Sound, Space, TalkKey, Update};
 use common::{
     BORYA, Desk, FIRE, ME, channel_id, id, open_group, open_rooms, said, seat, tab, voice,
 };
@@ -212,6 +212,8 @@ fn place_for_files_is_chosen(cx: &mut TestAppContext) {
             taken,
             limit,
             automatic: Automatic::Nothing,
+            washes: true,
+            album: AlbumSpace::default(),
         })
     };
     desk.hear(space(GB * 3 / 2, 10 * GB));
@@ -243,6 +245,8 @@ fn files_come_by_themselves_only_if_told_to(cx: &mut TestAppContext) {
             taken: 0,
             limit: 10 << 30,
             automatic,
+            washes: true,
+            album: AlbumSpace::default(),
         })
     };
     desk.hear(space(Automatic::Nothing));

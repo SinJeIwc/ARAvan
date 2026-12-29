@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use aravan_protocol::{
     BlobHash, ChannelId, ChannelLook, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role,
-    RoleCard, RoleId, UserId,
+    RoleCard, RoleId, StoryCard, Taken, UserId,
 };
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
@@ -134,6 +134,56 @@ pub enum Command {
     },
     /// With everything that was said there.
     DeleteChannel(ChannelId),
+    /// The album of the group. There can be only one.
+    MakeStories,
+    /// Answered with [`Update::ShowStory`].
+    AddStory(StoryCard),
+    ChangeStory {
+        story: EventId,
+        card: StoryCard,
+    },
+    /// Its photos stay in the album.
+    DeleteStory(EventId),
+    /// Look at what is going to the album, also at everything in the folders.
+    /// Answered with [`Update::Shots`], a few at a time.
+    Examine(Vec<PathBuf>),
+    /// The same with a picture that has come to the chat.
+    ExamineFile {
+        file: BlobHash,
+        name: String,
+    },
+    /// The person has changed their mind.
+    ForgetShots,
+    /// Put them into the album. Goes on without the window as well, see
+    /// [`Update::Adding`].
+    AddShots {
+        /// Events to make first.
+        stories: Vec<StoryCard>,
+        shots: Vec<Chosen>,
+        /// Take the place where they were taken out of them.
+        wash: bool,
+    },
+    /// All of them or none.
+    ChangePhotos(Vec<PhotoChange>),
+    DeletePhotos(Vec<EventId>),
+    /// Get this file and never let it go.
+    Keep(BlobHash),
+    /// Answered with [`Update::Keepers`].
+    AskKeepers(BlobHash),
+    /// Copies of all its photos go into a new folder in this one. `None` is
+    /// for those without an event. Answered with [`Update::StorySaved`].
+    SaveStory {
+        story: Option<EventId>,
+        folder: PathBuf,
+    },
+    /// Move our photos out of the album that nobody sees.
+    GatherStrays,
+    /// All originals of the album are here, or only the small copies. Answered
+    /// with [`Update::Space`].
+    KeepOriginals(bool),
+    /// Whether photos in the chat lose the place where they were taken.
+    /// Answered with [`Update::Space`].
+    Wash(bool),
     /// How the friends call us from now on.
     SetName(String),
     /// Sit down in this voice room, and leave the one before it.
@@ -291,6 +341,32 @@ pub enum Enclosure {
     },
 }
 
+/// Where a photo from a batch goes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Where {
+    Nowhere,
+    Story(EventId),
+    /// The number of an event that is made together with the batch.
+    New(usize),
+}
+
+/// One of the batch, as the person wants it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Chosen {
+    /// See [`Shot::id`].
+    pub shot: u64,
+    pub to: Where,
+    pub taken: Taken,
+}
+
+/// How it has to be. Whatever is the same already stays as it is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PhotoChange {
+    pub photo: EventId,
+    pub story: Option<EventId>,
+    pub taken: Taken,
+}
+
 /// What to do with the copy that was made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Then {
@@ -376,6 +452,28 @@ pub enum Update {
     /// The name of the folder where the copy is now.
     Saved {
         folder: String,
+    },
+    /// `None` if the group has none.
+    Album(Option<Arc<Album>>),
+    /// These have been looked at, and so many still have to be.
+    Shots {
+        shots: Vec<Shot>,
+        left: usize,
+    },
+    Adding(Adding),
+    /// Who of those that are online keeps this file, the person's other
+    /// computer included.
+    Keepers {
+        file: BlobHash,
+        by: Vec<UserId>,
+    },
+    /// Open this event of the album.
+    ShowStory(EventId),
+    StorySaved {
+        folder: String,
+        saved: usize,
+        /// These are not here.
+        absent: usize,
     },
     /// This file on the own disk is something else than its name says.
     Disguised {
@@ -578,6 +676,21 @@ pub struct Space {
     /// asked for a moment ago.
     pub limit: u64,
     pub automatic: Automatic,
+    /// Photos lose the place where they were taken before friends get them.
+    pub washes: bool,
+    pub album: AlbumSpace,
+}
+
+/// The album is not counted in the limit for the chat.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub struct AlbumSpace {
+    pub taken: u64,
+    /// So many originals are still on their way.
+    pub coming: usize,
+    /// The disk is almost full, so they do not come.
+    pub is_tight: bool,
+    /// Otherwise only the small copies stay.
+    pub originals: bool,
 }
 
 /// Which files of the friends come without being asked for.
@@ -595,6 +708,79 @@ pub struct Decision {
     pub id: EventId,
     pub ago_ms: u64,
     pub what: String,
+}
+
+/// Events of the friends and what they have photographed there.
+#[derive(Clone, PartialEq)]
+pub struct Album {
+    /// It is a channel for whatever has to do with reading.
+    pub channel: ChannelId,
+    pub muted: bool,
+    /// Whoever has made it.
+    pub author: UserId,
+    /// In the order they were made.
+    pub stories: Vec<Story>,
+    /// In the order they were added.
+    pub photos: Vec<Photo>,
+    /// So many of our photos are in an album that nobody sees: somebody else
+    /// has made theirs a moment earlier.
+    pub strays: usize,
+    /// The disk is almost full, so the originals do not come.
+    pub is_tight: bool,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Story {
+    pub id: EventId,
+    pub author: UserId,
+    /// The numbers in it may be anything.
+    pub card: StoryCard,
+    pub made_ms: u64,
+}
+
+/// A photo or a video.
+#[derive(Clone, PartialEq)]
+pub struct Photo {
+    pub id: EventId,
+    pub author: UserId,
+    pub added_ms: u64,
+    /// One of the events of the album, or none.
+    pub story: Option<EventId>,
+    pub file: File,
+    pub taken: Taken,
+    /// How long a video is.
+    pub seconds: Option<u32>,
+}
+
+/// What may go to the album.
+#[derive(Clone, PartialEq)]
+pub struct Shot {
+    /// Larger than those before it.
+    pub id: u64,
+    pub name: String,
+    /// Why it cannot go there.
+    pub trouble: Option<String>,
+    pub taken: Taken,
+    pub seconds: Option<u32>,
+    pub plays: bool,
+    pub preview: Option<Arc<[u8]>>,
+    pub pixels: Option<(u32, u32)>,
+}
+
+/// How far the batches have come that are on their way to the album.
+#[derive(Clone, PartialEq, Default)]
+pub struct Adding {
+    pub all: usize,
+    pub done: usize,
+    pub failed: usize,
+    /// Why, each reason once.
+    pub troubles: Vec<String>,
+}
+
+impl Adding {
+    pub fn is_over(&self) -> bool {
+        self.done + self.failed >= self.all
+    }
 }
 
 #[derive(Clone, PartialEq)]

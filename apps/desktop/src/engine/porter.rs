@@ -2,6 +2,7 @@
 //! this goes on by itself.
 
 use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -133,6 +134,20 @@ impl Porter {
         });
     }
 
+    /// Copies of all these files that are here go into one new folder.
+    pub fn save_all(
+        &mut self,
+        core: Arc<Core>,
+        files: Vec<Attached>,
+        folder: PathBuf,
+        asker: Asker,
+    ) {
+        self.works.spawn(async move {
+            let saved = save_all(&core, files, folder).await;
+            report(asker, None, saved)
+        });
+    }
+
     pub fn save_diary(&mut self, core: Arc<Core>, data: PathBuf, asker: Asker) {
         let (diary, downloads) = (self.diary.clone(), self.downloads.clone());
         let errands = self.errands.clone();
@@ -250,6 +265,40 @@ impl Drop for Table {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+async fn save_all(core: &Core, files: Vec<Attached>, folder: PathBuf) -> Result<Update, CoreError> {
+    let folder = new_folder(&folder).map_err(CoreError::Folder)?;
+    let (mut saved, mut absent) = (0, 0);
+    for file in files.iter().filter(|file| file.danger.is_none()) {
+        match core.save_file(file, &folder).await {
+            Ok(_) => saved += 1,
+            Err(CoreError::NoFile) => absent += 1,
+            Err(e) => return Err(e),
+        }
+    }
+    let folder = folder.file_name().unwrap_or_default();
+    Ok(Update::StorySaved {
+        folder: folder.to_string_lossy().into_owned(),
+        saved,
+        absent,
+    })
+}
+
+/// Whatever was saved there before stays apart.
+fn new_folder(folder: &Path) -> std::io::Result<PathBuf> {
+    let mut path = folder.to_path_buf();
+    for n in 2.. {
+        match std::fs::create_dir(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                let mut name = folder.as_os_str().to_owned();
+                name.push(format!(" ({n})"));
+                path = name.into();
+            }
+            made => return made.map(|()| path),
+        }
+    }
+    unreachable!("numbers do not end")
 }
 
 async fn copy_once(

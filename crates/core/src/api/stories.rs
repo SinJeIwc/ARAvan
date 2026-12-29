@@ -1,5 +1,6 @@
 //! The album of the group: events and photos.
 
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{self, Seek};
 use std::path::PathBuf;
@@ -7,6 +8,7 @@ use std::sync::Arc;
 
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, ChannelKind, ChannelLook, EventId, StoryCard, Taken,
+    UserId,
 };
 
 use super::files::{put_small_copy, small_copy};
@@ -37,7 +39,7 @@ pub struct Shot {
     pub facts: Facts,
     pub size: u64,
     /// A small copy, `None` if nobody here knows how to draw it.
-    pub preview: Option<Vec<u8>>,
+    pub preview: Option<Arc<[u8]>>,
     /// Width and height of the big one.
     pub pixels: Option<(u32, u32)>,
 }
@@ -216,6 +218,12 @@ impl Core {
         files.album.size(&files.shelf)
     }
 
+    /// Who of those that are online has this file and is not going to delete
+    /// it. Another computer of the person counts too.
+    pub async fn keepers(&self, file: BlobHash) -> HashSet<UserId> {
+        self.node.keepers(file).await
+    }
+
     /// Writes something about the album as a whole.
     async fn put(&self, body: Body) -> Result<EventId, CoreError> {
         let album = self.read(|journal| journal.stories_channel()).await?;
@@ -251,7 +259,8 @@ fn examine(
         (Source::Here(_), _) => small_copy(&mut file, None, &facts).map_err(bad)?,
     };
     let size = file.metadata().map_err(bad)?.len();
-    let (preview, pixels) = small.map(|small| (small.picture, small.pixels)).unzip();
+    let small = small.map(|small| (small.picture.into(), small.pixels));
+    let (preview, pixels) = small.unzip();
     Ok(Shot {
         source,
         name,

@@ -1,5 +1,6 @@
 //! What the window knows about files: where each of them is, and the pictures.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -11,8 +12,8 @@ use aravan_ui::link::{self, Delivery, File, Shape, Space, Then, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
-use super::Worker;
 use super::news::shown;
+use super::{Worker, album};
 
 #[derive(Default)]
 pub struct Cargo {
@@ -56,6 +57,27 @@ impl Worker {
         }
     }
 
+    /// The same about files that are in no message. Says only what is new.
+    pub(super) fn tell_places(&mut self, core: &Core, files: Vec<BlobHash>) {
+        let mut news = vec![];
+        for file in files {
+            let told = delivery(core, file);
+            let known = self.cargo.known.entry(file);
+            let is_known = matches!(&known, Entry::Occupied(known) if known.get().told == told);
+            let known = known.or_insert(Known {
+                messages: vec![],
+                told,
+            });
+            known.told = told;
+            if !is_known {
+                news.push((file, told));
+            }
+        }
+        if !news.is_empty() {
+            self.tell(Update::Files(news));
+        }
+    }
+
     pub(super) async fn tell_space(&self, core: &Core) -> Result<(), CoreError> {
         self.tell(Update::Space(Space {
             taken: core.files_size(),
@@ -65,6 +87,8 @@ impl Worker {
                 Automatic::Pictures => link::Automatic::Pictures,
                 Automatic::Small => link::Automatic::Small,
             },
+            washes: core.washes().await?,
+            album: album::space(core).await?,
         }));
         Ok(())
     }
@@ -89,7 +113,7 @@ impl Worker {
         core: &Core,
         files: HashSet<BlobHash>,
     ) -> Result<(), CoreError> {
-        let mut news = vec![];
+        let (mut news, mut in_album) = (vec![], vec![]);
         for hash in files {
             let now = delivery(core, hash);
             if let Some(known) = self.cargo.known.get_mut(&hash) {
@@ -99,6 +123,9 @@ impl Worker {
                     // Only now it is known what is inside, and the window has
                     // to hear that before it offers to open the file. Or it is
                     // gone because it was blocked.
+                    if known.messages.is_empty() {
+                        in_album.push(hash);
+                    }
                     for id in known.messages.clone() {
                         self.tell_again(core, id).await?;
                     }
@@ -110,6 +137,12 @@ impl Worker {
         }
         if !news.is_empty() {
             self.tell(Update::Files(news));
+        }
+        for hash in in_album {
+            // Thousands of them come one by one, and most are what they seem.
+            if core.danger_inside(hash).await?.is_some() {
+                self.gallery.hear();
+            }
         }
         Ok(())
     }

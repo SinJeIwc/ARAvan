@@ -39,6 +39,7 @@ pub struct Photo {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Album {
     pub channel: ChannelId,
+    pub muted: bool,
     pub author: UserId,
     /// In the order they were made.
     pub stories: Vec<Story>,
@@ -119,19 +120,23 @@ impl Journal {
     }
 
     pub fn album(&self, me: &UserId) -> Result<Option<Album>, JournalError> {
-        let mut albums = self.albums()?.into_iter().map(|album| album.id);
-        let Some(channel) = albums.next() else {
+        let mut albums = self.albums()?.into_iter();
+        let Some(Channel {
+            id: channel, muted, ..
+        }) = albums.next()
+        else {
             return Ok(None);
         };
         let mut strays = 0;
         for other in albums {
-            strays += self.store().strays_in(&other, me)?;
+            strays += self.store().strays_in(&other.id, me)?;
         }
         let made = self.store().event(&channel.0)?;
         let author = made.ok_or(StoreError::Damaged)?.0.content.author;
         let stories = self.stories(&channel)?;
         Ok(Some(Album {
             channel,
+            muted,
             author,
             photos: self.photos(&channel, &stories)?,
             stories,

@@ -17,6 +17,7 @@ mod screen;
 mod session;
 mod voice;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,7 +26,8 @@ use std::time::Duration;
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey, VerifiedEvent,
+    BlobHash, Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey,
+    VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
@@ -277,6 +279,10 @@ impl Node {
 
     pub(crate) fn files(&self) -> &Files {
         &self.hub.files
+    }
+
+    pub(crate) async fn keepers(&self, file: BlobHash) -> HashSet<UserId> {
+        album::keepers(&self.hub, file).await
     }
 
     /// Reads or changes the history on its own thread.

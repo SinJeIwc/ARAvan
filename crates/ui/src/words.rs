@@ -1184,6 +1184,8 @@ pub mod me {
     }
 }
 
+pub mod stories;
+
 pub mod tray {
     pub const OPEN: &str = "Открыть";
     pub const QUIT: &str = "Выйти";

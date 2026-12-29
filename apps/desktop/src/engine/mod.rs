@@ -1,6 +1,7 @@
 //! Owns the core and works without a window. A window may come and go: when it
 //! comes, it is told everything it has to show.
 
+mod album;
 mod attention;
 mod booth;
 mod cinema;
@@ -30,6 +31,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+use self::album::{Gallery, Word as OfAlbum};
 use self::attention::Attention;
 use self::booth::{Booth, Rumour};
 use self::cinema::{Cinema, News as Showing};
@@ -56,6 +58,15 @@ pub struct Notice {
     pub count: usize,
     /// It calls the person by name or answers them.
     pub called: bool,
+    pub about: Subject,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Subject {
+    Words,
+    /// Somebody adds photos to the album. The name of the channel is that of
+    /// the event then.
+    Photos,
 }
 
 /// Where the engine tells what has to be done outside of the window.
@@ -142,6 +153,11 @@ impl Engine {
             people: vec![],
             cargo: Cargo::default(),
             taken: vec![],
+            // Its clock belongs to the runtime as well.
+            gallery: {
+                let _inside = runtime.enter();
+                Gallery::default()
+            },
         };
         let thread = std::thread::Builder::new()
             .name("engine".into())
@@ -233,6 +249,7 @@ struct Worker {
     people: Vec<view::Person>,
     cargo: Cargo,
     taken: Vec<Taken>,
+    gallery: Gallery,
     attention: Attention,
     booth: Booth,
     cinema: Cinema,
@@ -252,6 +269,7 @@ enum Next {
     Attention,
     Rumour(Rumour),
     Showing(Showing),
+    Album(OfAlbum),
     Version(Word),
 }
 
@@ -292,6 +310,7 @@ impl Worker {
                 rumour = self.booth.rumour() => Next::Rumour(rumour),
                 news = self.cinema.news() => Next::Showing(news),
                 word = self.renewal.word() => Next::Version(word),
+                word = self.gallery.word() => Next::Album(word),
                 event = events => Next::Event(event),
             };
             match next {
@@ -300,6 +319,7 @@ impl Worker {
                     self.seen = None;
                     self.cargo = Cargo::default();
                     self.typing = vec![];
+                    self.gallery.forget_shots();
                     self.warned.clear();
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
@@ -323,6 +343,7 @@ impl Worker {
                 Next::Command(None) => {
                     self.window = None;
                     self.seen = None;
+                    self.gallery.forget_shots();
                     self.set_in_front(false).await;
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
@@ -332,6 +353,7 @@ impl Worker {
                 Next::Rumour(rumour) => self.hear_rumour(rumour).await,
                 Next::Showing(news) => self.hear_from_the_cinema(news).await,
                 Next::Version(word) => self.hear_about_versions(word),
+                Next::Album(word) => self.hear_about_the_album(word).await,
                 Next::Taste => self.keep_the_taste(),
                 Next::Carried(trouble) => {
                     self.owed.extend(trouble);
@@ -379,6 +401,7 @@ impl Worker {
         self.has_group = false;
         self.refused_by.clear();
         self.booth.hush(&core);
+        self.learn_the_album(&core).await;
         self.state = State::Inside(Arc::new(core));
         self.look_for_the_person().await;
     }
@@ -387,6 +410,7 @@ impl Worker {
         self.events = None;
         self.taken.clear();
         self.porter.finish().await;
+        self.gallery.finish().await;
         self.checks.shutdown().await;
         self.booth.finish().await;
         self.cinema.finish().await;

@@ -158,20 +158,44 @@ async fn kept_by_others(hub: &Arc<Hub>, files: &[BlobHash]) -> Vec<BlobHash> {
 
 /// Our other computers do not count: whoever loses one often loses both.
 async fn others(hub: &Hub) -> Vec<(UserId, Connection)> {
-    let (friends, me) = (hub.friends(), hub.identity.user());
+    let me = hub.identity.user();
+    let mut online = online(hub).await;
+    online.retain(|(user, _)| *user != me);
+    online
+}
+
+/// Everybody whom we could ask, and whose answer counts.
+async fn online(hub: &Hub) -> Vec<(UserId, Connection)> {
+    let friends = hub.friends();
     let find = move |journal: &mut Journal| {
         let suspended = journal.suspended_devices();
-        let others = friends.into_iter().filter_map(|friend| {
+        let online = friends.into_iter().filter_map(|friend| {
             let user = journal.owner(&friend.device)?;
-            let counts = user != me && !suspended.contains(&friend.device);
+            let counts = !suspended.contains(&friend.device);
             counts.then_some((user, friend.connection))
         });
-        others.collect()
+        online.collect()
     };
     hub.desk.run(find).await.unwrap_or_default()
 }
 
+/// Who has this file and is not going to delete it, of those who are online.
+/// With our other computers.
+pub(super) async fn keepers(hub: &Hub, file: BlobHash) -> HashSet<UserId> {
+    answers(hub, &online(hub).await, file, usize::MAX).await
+}
+
 async fn is_kept(hub: &Hub, friends: &[(UserId, Connection)], file: BlobHash) -> bool {
+    answers(hub, friends, file, KEEPERS).await.len() >= KEEPERS
+}
+
+/// Those who say that they keep it. So many are enough.
+async fn answers(
+    hub: &Hub,
+    friends: &[(UserId, Connection)],
+    file: BlobHash,
+    enough: usize,
+) -> HashSet<UserId> {
     let mut answers = JoinSet::new();
     for (user, connection) in friends {
         let (user, connection) = (*user, connection.clone());
@@ -182,13 +206,12 @@ async fn is_kept(hub: &Hub, friends: &[(UserId, Connection)], file: BlobHash) ->
         });
     }
     let mut keepers = HashSet::new();
-    while let Some(answer) = answers.join_next().await {
+    while keepers.len() < enough
+        && let Some(answer) = answers.join_next().await
+    {
         if let Ok((user, true)) = answer {
             keepers.insert(user);
         }
-        if keepers.len() >= KEEPERS {
-            return true;
-        }
     }
-    false
+    keepers
 }

@@ -85,6 +85,7 @@ impl Render for SpacePage {
             taken,
             limit,
             automatic,
+            ..
         } = space;
         let this = cx.weak_entity();
         let come = Choice::new(

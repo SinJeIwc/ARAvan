@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure, File, Group,
-    Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread,
-    Update,
+    AlbumSpace, Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure,
+    File, Group, Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space,
+    Standing, Unread, Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -566,6 +566,13 @@ impl History {
                 taken: 3_435_973_837,
                 limit: 10 << 30,
                 automatic: Automatic::Nothing,
+                washes: true,
+                album: AlbumSpace {
+                    taken: 5_046_586_573,
+                    coming: 0,
+                    is_tight: false,
+                    originals: true,
+                },
             },
             unread: HashMap::from([(
                 channel(1),

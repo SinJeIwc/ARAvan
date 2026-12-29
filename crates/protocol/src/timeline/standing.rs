@@ -10,8 +10,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::Place;
 use super::doors::Entrance;
-use super::{Place, last_before};
 use crate::ids::UserId;
 
 #[derive(Clone, Debug, Default)]
@@ -110,4 +110,11 @@ impl Standing {
             self.past.push((since, at.clone()));
         }
     }
+}
+
+/// When the last of these times that began before `rank` was over. They go one
+/// after another.
+pub(super) fn last_before(past: &[(Place, Place)], rank: &Place) -> Option<Place> {
+    let began = past.partition_point(|(since, _)| since < rank);
+    past[..began].last().map(|(_, until)| until.clone())
 }

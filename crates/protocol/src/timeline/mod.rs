@@ -11,6 +11,7 @@
 mod claim;
 mod cuts;
 mod doors;
+mod order;
 mod standing;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,7 +24,8 @@ use claim::Claim;
 pub use cuts::Place;
 use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Start, Turn};
 use doors::{Closing, Door, Entrance};
-use standing::{OwnWords, Standings};
+use order::Order;
+use standing::{OwnWords, Standings, last_before};
 
 /// Devices of one person over the whole life of the group, revoked ones
 /// included. Everyone keeps the last event of every device, so without a limit
@@ -797,62 +799,6 @@ impl Timeline {
             changes.push((at.clone(), status));
         }
     }
-}
-
-/// All claims from the first to the last.
-struct Order<'a>(Vec<(Place, &'a Claim<'a>)>);
-
-impl<'a> Order<'a> {
-    fn new(claims: &'a [Claim<'a>]) -> Order<'a> {
-        let place = |claim: &Claim| Place::from(claim.event.order_key());
-        let mut order: Vec<_> = claims.iter().map(|claim| (place(claim), claim)).collect();
-        order.sort_by(|(a, _), (b, _)| a.cmp(b));
-        Order(order)
-    }
-
-    /// Takes into account what was decided about these people. Returns whether
-    /// anything stands elsewhere now.
-    fn update(&mut self, cuts: &Cuts, people: &BTreeSet<UserId>) -> bool {
-        let mut has_changed = false;
-        for (place, claim) in &mut self.0 {
-            let event = &claim.event.content;
-            if claim.stands_alone() || !people.contains(&event.author) {
-                continue;
-            }
-            let new = cuts.place(event, claim.event.order_key(), claim.is_by_owner);
-            has_changed |= new != *place;
-            *place = new;
-        }
-        if has_changed {
-            self.0.sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        has_changed
-    }
-
-    fn claims(&self) -> impl Iterator<Item = &'a Claim<'a>> {
-        self.0.iter().map(|(_, claim)| *claim)
-    }
-
-    fn registered(&self) -> BTreeMap<UserId, BTreeMap<DeviceId, EventId>> {
-        let mut registered: BTreeMap<UserId, BTreeMap<_, _>> = BTreeMap::new();
-        for claim in self.claims() {
-            let Some((user, device)) = claim.certifies() else {
-                continue;
-            };
-            let devices = registered.entry(user).or_default();
-            if devices.len() < MAX_DEVICES {
-                devices.entry(device).or_insert(claim.event.id);
-            }
-        }
-        registered
-    }
-}
-
-/// When the last of these times that began before `rank` was over. They go one
-/// after another.
-fn last_before(past: &[(Place, Place)], rank: &Place) -> Option<Place> {
-    let began = past.partition_point(|(since, _)| since < rank);
-    past[..began].last().map(|(_, until)| until.clone())
 }
 
 #[cfg(test)]

@@ -13,9 +13,10 @@ pub struct Pile {
     pub shots: Vec<usize>,
 }
 
-/// `spans` are the events with their first and last days. A photo of the day
-/// before or after belongs there as well: people come home after midnight.
-/// Others make new events, and days in a row are one event.
+/// `spans` are the events with their first and last days, and one event may
+/// have several of them. A photo of the day before or after belongs there as
+/// well: people come home after midnight. Others make new events, and days in
+/// a row are one event.
 pub fn arrange(shots: &[Taken], spans: &[(EventId, i32, i32)]) -> Vec<Pile> {
     let mut order: Vec<usize> = (0..shots.len()).collect();
     order.sort_by_key(|n| when::second(shots[*n]));

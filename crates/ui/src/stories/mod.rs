@@ -296,7 +296,7 @@ impl Stories {
                     .update(cx, |all, cx| all.come(picture, bytes, cx));
             }
             Update::Keepers { file, by } => {
-                self.keepers.insert(*file, Some(by.clone()));
+                self.keepers.insert(*file, by.clone());
             }
             _ => return,
         }
@@ -354,6 +354,7 @@ impl Stories {
             id: stop.id,
             name: album.stories[stop.story].card.name.clone().into(),
             days: stop.days,
+            stretches: stop.stretches.clone(),
         });
         adding::Album {
             stories: known.collect(),

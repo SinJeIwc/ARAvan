@@ -53,6 +53,8 @@ pub struct Known {
     pub id: EventId,
     pub name: SharedString,
     pub days: Option<(i32, i32)>,
+    /// See [`super::days::Stop::stretches`].
+    pub stretches: Vec<(i32, i32)>,
 }
 
 /// Where the photos are going to.
@@ -292,9 +294,9 @@ impl Sorting {
     fn sort_by_days(&mut self, free: &[usize], window: &mut Window, cx: &mut Context<Self>) {
         let taken = free.iter().map(|n| self.taken(&self.held[*n]));
         let taken: Vec<_> = taken.collect();
-        let spans = { self.album.stories.iter() }.filter_map(|known| {
-            let (first, last) = known.days?;
-            Some((known.id, first, last))
+        let spans = { self.album.stories.iter() }.flat_map(|known| {
+            let stretches = known.stretches.iter();
+            stretches.map(|(first, last)| (known.id, *first, *last))
         });
         let spans: Vec<_> = spans.collect();
         let mut used = HashSet::new();

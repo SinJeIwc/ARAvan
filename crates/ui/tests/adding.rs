@@ -138,6 +138,26 @@ fn batch_is_sorted_before_it_is_added(cx: &mut TestAppContext) {
     assert!(desk.see("done").is_none(), "the dialog is closed");
 }
 
+/// Otherwise everything of these ten years would be offered to the sea.
+#[gpui_kit::test]
+fn one_wrong_clock_does_not_stretch_an_event(cx: &mut TestAppContext) {
+    let mut album = summer();
+    let lost = taken(AUGUST - 4_000, 9 * HOUR, photo(90, ME, SEA));
+    album.photos.push(lost);
+    let mut desk = open_with(cx, album);
+    open_all(&mut desk);
+    desk.click("add-photos");
+    desk.settle();
+    let shots = vec![
+        shot(1, at(AUGUST - 1_000, 9 * HOUR)),
+        shot(2, at(AUGUST + 2, 9 * HOUR)),
+    ];
+    sort(&mut desk, shots);
+    let mut targets = [0, 1].map(|pile| target(&mut desk, pile));
+    targets.sort();
+    assert_eq!(targets, ["Море", "Новое событие"]);
+}
+
 #[gpui_kit::test]
 fn new_event_is_called_by_its_days(cx: &mut TestAppContext) {
     let shots = vec![

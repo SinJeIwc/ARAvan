@@ -1,6 +1,6 @@
 //! Which photos were taken on which day, and in which order the events go.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use aravan_protocol::{EventId, Taken};
 use gpui_kit::SharedString;
@@ -56,6 +56,8 @@ pub struct Stop {
     pub days: Option<(i32, i32)>,
     /// If nobody knows its days, it is where it was made.
     pub begins: i32,
+    /// The same days without the long times when nothing was photographed.
+    pub stretches: Vec<(i32, i32)>,
 }
 
 impl Stop {
@@ -66,6 +68,21 @@ impl Stop {
     }
 }
 
+/// If nothing was photographed for so many days, it was not one trip, or the
+/// clock of somebody's camera was wrong.
+const BREAK: i32 = 14;
+
+fn stretches(days: BTreeSet<i32>) -> Vec<(i32, i32)> {
+    let mut stretches: Vec<(i32, i32)> = vec![];
+    for day in days {
+        match stretches.last_mut() {
+            Some((_, last)) if day - *last <= BREAK => *last = day,
+            _ => stretches.push((day, day)),
+        }
+    }
+    stretches
+}
+
 /// All events from the first one to the last one.
 pub fn road(album: &Album) -> Vec<Stop> {
     let stories = album.stories.iter().enumerate();
@@ -74,25 +91,29 @@ pub fn road(album: &Album) -> Vec<Stop> {
         story,
         days: None,
         begins: day_of_making(it.made_ms),
+        stretches: vec![],
     });
-    let mut stops: BTreeMap<EventId, Stop> = stops.map(|stop| (stop.id, stop)).collect();
+    let mut stops: Vec<_> = stops.collect();
+    let mut days: HashMap<EventId, BTreeSet<i32>> = HashMap::new();
     for photo in &album.photos {
-        let stop = photo.story.and_then(|story| stops.get_mut(&story));
         let day = photo.taken.day().filter(|_| photo.taken.is_real());
-        if let (Some(stop), Some(day)) = (stop, day) {
-            let (first, last) = stop.days.unwrap_or((day, day));
-            stop.days = Some((first.min(day), last.max(day)));
+        if let (Some(story), Some(day)) = (photo.story, day) {
+            days.entry(story).or_default().insert(day);
         }
     }
-    let mut stops: Vec<_> = stops.into_values().collect();
     for stop in &mut stops {
+        let mut days = days.remove(&stop.id).unwrap_or_default();
         // A camera may have a wrong clock, but a person knows when it was.
         let said = Taken::Day(album.stories[stop.story].card.day.unwrap_or(i32::MAX));
-        if let Some(first) = said.day().filter(|_| said.is_real()) {
-            let last = stop.days.map_or(first, |(_, last)| last.max(first));
-            stop.days = Some((first, last));
-        }
+        let said = said.day().filter(|_| said.is_real());
+        days.extend(said);
+        let ends = days.first().copied().zip(days.last().copied());
+        stop.days = ends.map(|(first, last)| match said {
+            Some(said) => (said, last),
+            None => (first, last),
+        });
         stop.begins = stop.days.map_or(stop.begins, |(first, _)| first);
+        stop.stretches = stretches(days);
     }
     stops.sort_by_key(|stop| {
         let made = album.stories[stop.story].made_ms;
@@ -208,6 +229,15 @@ mod tests {
             (3, Some((700, 702))),
         ];
         assert_eq!(stops, expected);
+    }
+
+    #[test]
+    fn event_falls_apart_where_nothing_was_for_long() {
+        let days = [510, 500, 3, 524, 539].map(Taken::Day);
+        let album = events(&[(None, 900, &days), (Some(400), 900, &[Taken::Day(402)])]);
+        let stops = road(&album);
+        assert_eq!(stops[0].stretches, [(3, 3), (500, 524), (539, 539)]);
+        assert_eq!(stops[1].stretches, [(400, 402)]);
     }
 
     fn numbers(album: &Album) -> Vec<(Option<i32>, Vec<usize>)> {

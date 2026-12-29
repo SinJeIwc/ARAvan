@@ -252,6 +252,24 @@ impl Journal {
         Ok(())
     }
 
+    /// Whether photos lose the place where they were taken before they go to
+    /// the friends.
+    pub fn washes(&self) -> Result<bool, JournalError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'keeps_place')";
+        let keeps = self.store().db.query_row(sql, [], |row| row.get(0));
+        let keeps: bool = keeps.map_err(StoreError::from)?;
+        Ok(!keeps)
+    }
+
+    pub fn set_washes(&self, washes: bool) -> Result<(), JournalError> {
+        let sql = match washes {
+            true => "DELETE FROM meta WHERE key = 'keeps_place'",
+            false => "INSERT OR REPLACE INTO meta (key, value) VALUES ('keeps_place', x'01')",
+        };
+        self.store().db.execute(sql, []).map_err(StoreError::from)?;
+        Ok(())
+    }
+
     pub(crate) fn choose_file(
         &self,
         hash: &BlobHash,

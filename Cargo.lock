@@ -412,6 +412,7 @@ dependencies = [
  "image",
  "iroh",
  "iroh-relay",
+ "jiff 1.1.1",
  "kessel-video",
  "keyring",
  "proptest",

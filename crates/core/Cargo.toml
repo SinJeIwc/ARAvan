@@ -14,6 +14,7 @@ aravan-protocol = { path = "../protocol" }
 getrandom = "0.4"
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem", "fast-apple-datapath", "unstable-net-report"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+jiff = "1.1"
 keyring = "4.2"
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.11"

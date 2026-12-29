@@ -91,6 +91,51 @@ async fn nothing_comes_by_itself() {
     }
 }
 
+/// A photo with a date and with the place where it was taken.
+const PHOTO: &[u8] = include_bytes!("../../testdata/photo.jpg");
+
+fn has(bytes: &[u8], what: &[u8]) -> bool {
+    bytes.windows(what.len()).any(|part| part == what)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photo_in_the_chat_loses_its_place() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = write(dir.path(), "дача.jpg", PHOTO);
+    assert!(core.washes().await.unwrap());
+    send(&core, vec![photo.clone()]).await;
+    let sent = files(&core).await.remove(0);
+    let shown = core.show_file(sent.hash).await.unwrap().unwrap();
+    assert!(has(PHOTO, b"PLACE") && !has(&shown, b"PLACE"));
+    assert!(has(&shown, b"2026:06:20 15:30:12"));
+    assert_eq!(
+        (sent.size, sent.pixels),
+        (PHOTO.len() as u64, Some((64, 48)))
+    );
+    // The photo of the person stays as it was.
+    assert_eq!(std::fs::read(&photo).unwrap(), PHOTO);
+    core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn place_stays_if_the_person_wants() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = write(dir.path(), "дача.jpg", PHOTO);
+    core.set_washes(false).await.unwrap();
+    core.stop().await;
+    let core = home.open(&[]).await;
+    assert!(!core.washes().await.unwrap());
+    send(&core, vec![photo]).await;
+    let sent = files(&core).await.remove(0);
+    let shown = core.show_file(sent.hash).await.unwrap();
+    assert_eq!(shown.as_deref(), Some(PHOTO));
+    core.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn what_is_here_stays_when_nothing_comes_by_itself() {
     let (at_anya, at_borya) = (Home::new(), Home::new());

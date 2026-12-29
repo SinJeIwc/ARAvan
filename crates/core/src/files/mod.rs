@@ -7,6 +7,7 @@ mod plan;
 mod preview;
 mod save;
 mod shelf;
+mod shot;
 
 use aravan_protocol::BlobHash;
 
@@ -19,6 +20,8 @@ pub use plan::Choice;
 pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};
 pub(crate) use save::save;
 pub(crate) use shelf::{Held, Part, Shelf};
+pub use shot::Facts;
+pub(crate) use shot::{Washed, facts};
 
 /// Why a file has to be opened with care.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

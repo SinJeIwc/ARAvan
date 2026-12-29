@@ -1,6 +1,6 @@
 //! Files, the way the interface sees them.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Core, CoreError};
 use crate::files::{
-    Attached, Automatic, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, clean_name,
-    look, preview, save,
+    Attached, Automatic, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, Washed,
+    clean_name, facts, look, preview, save,
 };
 use crate::journal::Journal;
 use crate::net::blocking;
@@ -54,11 +54,12 @@ impl Core {
 
     async fn attach(&self, path: PathBuf, held: &mut Vec<Held>) -> Result<Attachment, CoreError> {
         let shelf = self.node.files().shelf.clone();
+        let washes = self.washes().await?;
         let Prepared {
             attachment,
             danger,
             holds,
-        } = blocking(move || prepare(&shelf, &path)).await?;
+        } = blocking(move || prepare(&shelf, &path, washes)).await?;
         held.extend(holds);
         let (hash, now_ms) = (attachment.hash, self.node.now_ms());
         let keep = move |journal: &mut Journal| {
@@ -183,6 +184,16 @@ impl Core {
         self.node.files().look_again();
         Ok(())
     }
+
+    /// Whether a photo or a video forgets where it was taken when it is sent.
+    /// What is on the disk of the person stays as it is.
+    pub async fn washes(&self) -> Result<bool, CoreError> {
+        self.read(|journal| journal.washes()).await
+    }
+
+    pub async fn set_washes(&self, washes: bool) -> Result<(), CoreError> {
+        self.read(move |journal| journal.set_washes(washes)).await
+    }
 }
 
 struct HashWriter<'a>(&'a mut Sha256);
@@ -204,18 +215,24 @@ struct Prepared {
     holds: Vec<Held>,
 }
 
-fn prepare(shelf: &Arc<Shelf>, path: &Path) -> Result<Prepared, CoreError> {
+fn prepare(shelf: &Arc<Shelf>, path: &Path, washes: bool) -> Result<Prepared, CoreError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = clean_name(&name);
-    let copied = copy(shelf, path, name.clone());
+    let copied = copy(shelf, path, name.clone(), washes);
     copied.map_err(|e| CoreError::BadFile(name, e))
 }
 
-fn copy(shelf: &Arc<Shelf>, path: &Path, name: String) -> io::Result<Prepared> {
+fn copy(shelf: &Arc<Shelf>, path: &Path, name: String, washes: bool) -> io::Result<Prepared> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::ErrorKind::IsADirectory.into());
     }
-    let held = shelf.add(&mut std::fs::File::open(path)?)?;
+    let mut file = std::fs::File::open(path)?;
+    let place = match washes {
+        true => facts(&mut file, &name)?.place,
+        false => vec![],
+    };
+    file.rewind()?;
+    let held = shelf.add(&mut Washed::new(file, place))?;
     let look = look(&mut shelf.read(&held.hash)?)?;
     let mut attachment = Attachment {
         hash: held.hash,

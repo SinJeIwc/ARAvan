@@ -5,7 +5,7 @@ mod common;
 use std::collections::VecDeque;
 
 use aravan_media::voice::{
-    Frame, Listener, Mixer, Quality, RATE, SILENCE, Settings, Speaker, Tick, loudness,
+    Frame, Listener, Mixer, Quality, RATE, SILENCE, Settings, Speaker, Tick, loudness, strength,
 };
 use common::Voice;
 use proptest::prelude::*;
@@ -30,7 +30,7 @@ fn plain() -> Settings {
         echo: false,
         noise: false,
         gain: false,
-        quality: Quality::Speech,
+        ..Settings::default()
     }
 }
 
@@ -260,6 +260,106 @@ fn noise_becomes_quieter_and_the_voice_does_not() {
     assert!(removed < -10.0, "the noise is only {removed} dB quieter");
     let own = decibels(&heard, &said);
     assert!(own > -4.0, "the voice is {own} dB quieter");
+}
+
+/// Of the usual voice.
+const WHISPER: f32 = 0.12;
+
+/// A second of a voice, as loud as asked for.
+fn say(speaker: &mut Speaker, voice: &mut Voice, volume: f32) -> Vec<Tick> {
+    let ticks = (0..TICKS_PER_SECOND).map(|_| {
+        speaker.say(&voice.tick().map(|sample| sample * volume));
+        *speaker.said()
+    });
+    ticks.collect()
+}
+
+#[test]
+fn microphone_can_be_louder_and_quieter() {
+    let said = |volume| {
+        let settings = Settings { volume, ..plain() };
+        say(&mut Speaker::new(settings), &mut Voice::new(130.0), 0.3)
+    };
+    let usual = said(100);
+    let (louder, quieter) = (said(200), said(50));
+    let (more, less) = (decibels(&louder, &usual), decibels(&quieter, &usual));
+    assert!((more - 6.0).abs() < 0.1, "{more}");
+    assert!((less + 6.0).abs() < 0.1, "{less}");
+}
+
+#[test]
+fn loud_microphone_does_not_crackle() {
+    let settings = Settings {
+        volume: 200,
+        ..Settings::music()
+    };
+    let said = say(&mut Speaker::new(settings), &mut Voice::new(130.0), 2.0);
+    let samples = || said.iter().flatten();
+    assert!(samples().any(|sample| sample.abs() > 0.9), "it is loud");
+    let cut = samples().filter(|sample| sample.abs() > 0.99).count();
+    assert_eq!(cut, 0, "the tops of the waves are cut off");
+}
+
+#[test]
+fn quieter_than_the_threshold_is_not_heard() {
+    let settings = Settings {
+        threshold: 40,
+        ..plain()
+    };
+    let mut speaker = Speaker::new(settings.clone());
+    let mut voice = Voice::new(130.0);
+    let whisper = say(&mut speaker, &mut voice, WHISPER);
+    let level = whisper.iter().map(|tick| strength(loudness(tick)));
+    assert!(level.fold(0.0, f32::max) < 0.01);
+    // The person has to see how far it is from being heard.
+    let mut most: f32 = 0.0;
+    for _ in 0..TICKS_PER_SECOND {
+        speaker.say(&voice.tick().map(|sample| sample * WHISPER));
+        most = most.max(speaker.level());
+    }
+    assert!(most > 0.05 && most < 0.4, "{most}");
+
+    // A word comes whole: its end is quieter than its middle.
+    let (mut voice, mut same) = (Voice::new(130.0), Voice::new(130.0));
+    let through = say(&mut Speaker::new(settings), &mut voice, 1.0);
+    let whole = say(&mut Speaker::new(plain()), &mut same, 1.0);
+    let lost = decibels(&through, &whole);
+    assert!(lost > -0.2, "{lost}");
+}
+
+#[test]
+fn threshold_leaves_music_alone() {
+    let settings = Settings {
+        threshold: 100,
+        ..Settings::music()
+    };
+    let said = say(&mut Speaker::new(settings), &mut Voice::new(130.0), WHISPER);
+    assert!(said.iter().map(loudness).fold(0.0, f32::max) > 0.3);
+}
+
+/// The person moves the slider while they talk.
+#[test]
+fn slider_does_not_interrupt_the_voice() {
+    let mut speaker = Speaker::new(Settings::default());
+    let mut voice = Voice::new(130.0);
+    let mut frames = 0;
+    for volume in 0..TICKS_PER_SECOND as u32 {
+        speaker.change(Settings {
+            volume: 50 + volume,
+            threshold: volume / 10,
+            ..Settings::default()
+        });
+        frames += usize::from(speaker.say(&voice.tick()).is_some());
+    }
+    assert!(frames >= TICKS_PER_SECOND / 2 - 1, "{frames}");
+}
+
+#[test]
+fn noise_of_a_room_is_not_a_voice() {
+    assert_eq!(strength(0.0), 0.0);
+    assert_eq!(strength(0.3), 0.0);
+    assert!(strength(0.5) > 0.3 && strength(0.5) < 0.4);
+    assert_eq!(strength(1.0), 1.0);
 }
 
 #[test]

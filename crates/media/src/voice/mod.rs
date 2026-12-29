@@ -1,5 +1,6 @@
 //! Everything here goes in ticks of 10 ms.
 
+mod gate;
 mod listen;
 mod mix;
 mod speak;
@@ -33,6 +34,13 @@ pub fn loudness(tick: &Tick) -> f32 {
     let power = tick.iter().map(|sample| sample * sample).sum::<f32>() / tick.len() as f32;
     let decibels = 10.0 * power.max(1e-10).log10();
     ((decibels + QUIET) / QUIET).clamp(0.0, 1.0)
+}
+
+/// How strong a voice of this loudness is, from 0 to 1. What a microphone
+/// hears in an empty room is not a voice.
+pub fn strength(loudness: f32) -> f32 {
+    let (nobody, scream) = (0.35, 0.8);
+    ((loudness - nobody) / (scream - nobody)).clamp(0.0, 1.0)
 }
 
 /// So many decibels below the full volume there is nothing to hear.

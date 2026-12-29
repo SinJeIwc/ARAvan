@@ -94,6 +94,9 @@ pub struct Chat<'a> {
     downloads: PathBuf,
     /// Are saved when they come.
     asked: HashSet<BlobHash>,
+    /// What the person has read about friends. Their computers go on calling,
+    /// and it is the same at every call.
+    warned: HashSet<String>,
     pub muted: bool,
     pub deaf: bool,
     /// Friends in the voice rooms, as the person has seen them last.
@@ -126,6 +129,7 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         files: vec![],
         downloads,
         asked: HashSet::new(),
+        warned: HashSet::new(),
         muted: false,
         deaf: false,
         seats: BTreeMap::new(),
@@ -493,8 +497,9 @@ impl Chat<'_> {
             | CoreEvent::WrongClock { user, .. }
             | CoreEvent::LogForked { user, .. } => {
                 let name = self.name(user).await?;
-                self.warn(&event, &name);
+                self.warn_once(&event, &name);
             }
+            CoreEvent::NotWelcome(_) => self.warn_once(&event, ""),
             CoreEvent::File(hash) => {
                 if let Err(e) = self.file_came(hash).await {
                     println!("{}", text::explain(&e));
@@ -504,18 +509,22 @@ impl Chat<'_> {
             CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) | CoreEvent::Read => {}
-            CoreEvent::NotWelcome(_)
-            | CoreEvent::Failed(_)
+            CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
             | CoreEvent::SoundTrouble(_)
             | CoreEvent::RoomTakenOver
-            | CoreEvent::ScreenEnded => self.warn(&event, ""),
+            | CoreEvent::ScreenEnded => {
+                if let Some(text) = aravan_words::trouble(&event, "") {
+                    println!("* {text}");
+                }
+            }
         }
         Ok(())
     }
 
-    fn warn(&self, event: &CoreEvent, name: &str) {
-        if let Some(text) = aravan_words::trouble(event, name) {
+    fn warn_once(&mut self, event: &CoreEvent, name: &str) {
+        let text = aravan_words::trouble(event, name);
+        if let Some(text) = text.filter(|text| self.warned.insert(text.clone())) {
             println!("* {text}");
         }
     }

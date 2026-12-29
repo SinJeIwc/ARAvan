@@ -126,6 +126,7 @@ impl Engine {
             autostart,
             notices: reports.notices,
             air: reports.air,
+            warned: HashSet::new(),
             window: None,
             state: State::Outside(None),
             events: None,
@@ -207,6 +208,9 @@ struct Worker {
     checks: JoinSet<()>,
     /// Troubles that happened without a window.
     owed: Vec<String>,
+    /// What this window has heard about friends. Their computers go on calling,
+    /// and nobody wants to read the same thing at every call.
+    warned: HashSet<String>,
     window: Option<Window>,
     state: State,
     events: Option<broadcast::Receiver<CoreEvent>>,
@@ -296,6 +300,7 @@ impl Worker {
                     self.seen = None;
                     self.cargo = Cargo::default();
                     self.typing = vec![];
+                    self.warned.clear();
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
                     self.window = Some(window);

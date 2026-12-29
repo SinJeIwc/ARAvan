@@ -187,14 +187,21 @@ impl Worker {
         Ok(())
     }
 
-    async fn warn(&self, core: &Core, event: &CoreEvent) {
-        let name = match event {
+    async fn warn(&mut self, core: &Core, event: &CoreEvent) {
+        let friend = match event {
             CoreEvent::Incompatible { user, .. }
             | CoreEvent::WrongClock { user, .. }
-            | CoreEvent::LogForked { user, .. } => name_of(core, *user).await.unwrap_or_default(),
-            _ => String::new(),
+            | CoreEvent::LogForked { user, .. } => Some(*user),
+            _ => None,
         };
-        if let Some(text) = trouble(event, &name) {
+        let name = match friend {
+            Some(user) => name_of(core, user).await.unwrap_or_default(),
+            None => String::new(),
+        };
+        let Some(text) = trouble(event, &name) else {
+            return;
+        };
+        if friend.is_none() || self.warned.insert(text.clone()) {
             self.tell(Update::Trouble(text));
         }
     }

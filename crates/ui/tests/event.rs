@@ -185,7 +185,7 @@ fn new_event_has_a_name_a_day_and_a_place(cx: &mut TestAppContext) {
     desk.press("enter");
     desk.settle();
     assert!(changes(&mut desk).is_empty());
-    desk.press("ctrl-a");
+    desk.press("secondary-a");
     desk.write("5 августа 2026");
     desk.click(("place", 1usize));
     desk.click(("story-hour", 3usize));

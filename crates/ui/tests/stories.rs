@@ -366,7 +366,7 @@ fn date_and_event_of_a_photo_can_be_changed(cx: &mut TestAppContext) {
     desk.write("33.08.2026");
     assert!(desk.see("wrong-date").is_some());
     assert_eq!(desk.see("done").unwrap().disabled(), Some(true));
-    desk.press("ctrl-a");
+    desk.press("secondary-a");
     desk.write("4 августа 2026, 18:20");
     assert!(desk.see("wrong-date").is_none());
     desk.click(("photo-story", 1usize));

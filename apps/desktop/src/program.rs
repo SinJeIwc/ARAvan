@@ -273,6 +273,12 @@ fn open(cx: &mut App) {
                 cx.global_mut::<Program>().place = Some(window.window_bounds());
             })
             .detach();
+            cx.observe_window_activation(window, |_, window, cx| {
+                if let Some(engine) = &cx.global::<Program>().engine {
+                    engine.set_in_front(window.is_window_active());
+                }
+            })
+            .detach();
             AppWindow::new(link, window, cx)
         })
     })

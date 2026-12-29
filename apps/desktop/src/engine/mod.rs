@@ -1,6 +1,7 @@
 //! Owns the core and works without a window. A window may come and go: when it
 //! comes, it is told everything it has to show.
 
+mod attention;
 mod booth;
 mod cinema;
 mod files;
@@ -29,6 +30,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+use self::attention::Attention;
 use self::booth::{Booth, Rumour};
 use self::cinema::{Cinema, News as Showing};
 use self::files::{Cargo, Taken};
@@ -78,6 +80,7 @@ pub struct Engine {
 enum Request {
     Attach(Window),
     Show(ChannelId),
+    InFront(bool),
     Stop,
 }
 
@@ -110,6 +113,7 @@ impl Engine {
         let worker = Worker {
             renewal,
             taste: Keeper::new(&config.data_dir),
+            attention: Attention::new(fingers.clone()),
             booth: Booth::new(&config.data_dir, fingers),
             cinema: Cinema::default(),
             porter: Porter::new(&config.data_dir, downloads, diary, reports.errands),
@@ -159,6 +163,11 @@ impl Engine {
     /// Opens a channel in the window that is there or in the next one.
     pub fn show(&self, channel: ChannelId) {
         let _ = self.requests.send(Request::Show(channel));
+    }
+
+    /// Whether the window is the one the person works in.
+    pub fn set_in_front(&self, is_in_front: bool) {
+        let _ = self.requests.send(Request::InFront(is_in_front));
     }
 
     /// Finishes what has been started and closes the history.
@@ -220,6 +229,7 @@ struct Worker {
     people: Vec<view::Person>,
     cargo: Cargo,
     taken: Vec<Taken>,
+    attention: Attention,
     booth: Booth,
     cinema: Cinema,
     renewal: Renewal,
@@ -234,6 +244,8 @@ enum Next {
     Carried(Option<String>),
     /// It is time to write down how the person likes the window.
     Taste,
+    /// It is time to look whether the person is here.
+    Attention,
     Rumour(Rumour),
     Showing(Showing),
     Version(Word),
@@ -267,6 +279,7 @@ impl Worker {
                 request = requests.recv() => Next::Request(request),
                 command = commands => Next::Command(command),
                 () = self.taste.due() => Next::Taste,
+                () = self.attention.due() => Next::Attention,
                 Some(result) = self.entering.join_next() => match result {
                     Ok(result) => Next::Entered(Box::new(result)),
                     Err(_) => continue,
@@ -298,15 +311,18 @@ impl Worker {
                     self.show = Some(channel);
                     self.tell_what_to_show();
                 }
+                Next::Request(Some(Request::InFront(is))) => self.set_in_front(is).await,
                 Next::Request(Some(Request::Stop) | None) => break,
                 Next::Command(Some(command)) => self.obey(command).await,
                 // The window is closed.
                 Next::Command(None) => {
                     self.window = None;
                     self.seen = None;
+                    self.set_in_front(false).await;
                     self.booth.change_window(self.core().as_deref());
                     self.cinema.change_window();
                 }
+                Next::Attention => self.look_for_the_person().await,
                 Next::Event(event) => self.react(event).await,
                 Next::Rumour(rumour) => self.hear_rumour(rumour).await,
                 Next::Showing(news) => self.hear_from_the_cinema(news).await,
@@ -359,6 +375,7 @@ impl Worker {
         self.refused_by.clear();
         self.booth.hush(&core);
         self.state = State::Inside(Arc::new(core));
+        self.look_for_the_person().await;
     }
 
     async fn leave(&mut self) {

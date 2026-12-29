@@ -115,7 +115,7 @@ impl Worker {
         everything: bool,
     ) -> Result<(), CoreError> {
         let mut news: HashMap<ChannelId, News> = HashMap::new();
-        let mut last_seen = None;
+        let (seen, mut last_seen) = (self.read_at_once(core).await?, None);
         let channels = match said.is_empty() {
             true => vec![],
             false => core.channels().await?,
@@ -136,7 +136,7 @@ impl Worker {
             if !is_new {
                 continue;
             }
-            if self.seen == Some(channel) {
+            if seen == Some(channel) {
                 last_seen = Some(id);
                 continue;
             }
@@ -156,13 +156,15 @@ impl Worker {
                 Some(known) => news.insert(channel, known.and(new)),
             };
         }
-        match (self.seen, last_seen) {
+        match (seen, last_seen) {
             // The window shows the whole channel anew.
             (Some(channel), _) if everything => core.mark_read(channel).await?,
             (_, Some(message)) => core.mark_read_up_to(message).await?,
             _ => {}
         }
-        for (id, news) in news {
+        // Their other computer has the same messages and calls them.
+        let may_call = self.attention.may_call(core);
+        for (id, news) in news.into_iter().filter(|_| may_call) {
             let name = channels.iter().find(|channel| channel.id == id);
             let _ = self.notices.send(Notice {
                 channel: id,

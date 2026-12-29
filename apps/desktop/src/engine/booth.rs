@@ -459,6 +459,10 @@ mod tests {
         fn is_down(&self, _: u8) -> bool {
             false
         }
+
+        fn idle(&self) -> Option<Duration> {
+            None
+        }
     }
 
     fn booth() -> Booth {

@@ -15,6 +15,7 @@ use crate::taste;
 
 use super::*;
 
+mod attention;
 #[path = "../../../../crates/media/tests/common/board.rs"]
 #[allow(dead_code, reason = "we need only a part of it")]
 mod board;
@@ -72,6 +73,7 @@ struct Hand {
     keys: Mutex<HashSet<u8>>,
     /// Like on a system that does not tell about keys.
     is_hidden: bool,
+    idle: Mutex<Option<Duration>>,
 }
 
 impl Fingers for Hand {
@@ -82,6 +84,10 @@ impl Fingers for Hand {
     fn is_down(&self, key: u8) -> bool {
         self.keys.lock().unwrap().contains(&key)
     }
+
+    fn idle(&self) -> Option<Duration> {
+        *self.idle.lock().unwrap()
+    }
 }
 
 impl Hand {
@@ -91,6 +97,10 @@ impl Hand {
 
     fn release(&self, key: u8) {
         self.keys.lock().unwrap().remove(&key);
+    }
+
+    fn rest(&self, minutes: Option<u64>) {
+        *self.idle.lock().unwrap() = minutes.map(|n| Duration::from_secs(n * 60));
     }
 }
 

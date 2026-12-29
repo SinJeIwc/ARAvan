@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::doors::{Closing, Entrance};
 use super::standing::OwnWords;
-use crate::body::Seen;
+use crate::body::{Seen, is_control_kind};
 use crate::event::{EventContent, OrderKey};
 use crate::ids::{DeviceId, EventId, UserId};
 
@@ -48,7 +48,7 @@ pub(super) struct Decision {
 
 /// When a decision is taken into account. What it cuts off may hold other
 /// decisions, so the most senior admin speaks first. Whatever falls because of
-/// that is junior to them.
+/// that is junior to them, or not an admin at all.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) enum Turn {
     Admin {
@@ -56,8 +56,9 @@ pub(super) enum Turn {
         /// The person comes before their device: they may say it was stolen.
         by_device: bool,
     },
-    /// Of someone who is not an admin. It concerns nobody but themselves.
-    Nobody,
+    /// Of someone who is not an admin. It concerns themselves and those who have
+    /// come in with their invites, so whoever has come first speaks first.
+    Member { since: Place },
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -71,6 +72,9 @@ pub(super) enum Cut {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(super) struct DeviceCut {
     pub start: Start,
+    /// The same for what the device has changed in the group. Whoever was removed
+    /// cannot take back their guests together with the messages of a thief.
+    pub start_in_group: Start,
     pub last_valid_seq: u64,
 }
 
@@ -186,9 +190,15 @@ impl Cuts {
     }
 
     pub fn is_cut_off(&self, event: &EventContent, place: &Place) -> bool {
-        self.of_device(&event.author, &event.device)
-            .iter()
-            .any(|cut| event.seq > cut.last_valid_seq && is_after(place, &cut.start))
+        let is_about_group = is_control_kind(&event.kind);
+        let cuts = self.of_device(&event.author, &event.device);
+        cuts.iter().any(|cut| {
+            let start = match is_about_group {
+                true => &cut.start_in_group,
+                false => &cut.start,
+            };
+            event.seq > cut.last_valid_seq && is_after(place, start)
+        })
     }
 
     pub fn closing(&self, invite: &EventId) -> Option<&Closing> {
@@ -280,7 +290,8 @@ mod tests {
             let user = UserId([1; 32]);
             let mut all = Cuts::default();
             for cut in cuts {
-                let turn = Turn::Nobody;
+                let since = Place::from(time(0));
+                let turn = Turn::Member { since };
                 let cut = Cut::Person(user, cut);
                 all.add(Decision { id: EventId([3; 32]), turn, cut });
             }

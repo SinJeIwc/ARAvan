@@ -47,7 +47,7 @@ impl Roles {
     }
 
     /// What this role allows at this place, or now.
-    fn rights(&self, role: Role, at: Option<&Place>) -> Rights {
+    pub fn rights(&self, role: Role, at: Option<&Place>) -> Rights {
         let everyone = before(&self.everyone, at).copied();
         let everyone = everyone.unwrap_or(Rights::OF_EVERYONE);
         match role {

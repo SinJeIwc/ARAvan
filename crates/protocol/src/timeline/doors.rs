@@ -15,6 +15,7 @@ use super::{Place, Reject, Timeline};
 use crate::body::{Admission, Body, Closings, MAX_CLOSINGS, Role};
 use crate::event::VerifiedEvent;
 use crate::ids::{DeviceId, EventId, UserId};
+use crate::rights::{Right, Rights};
 
 /// How someone has become a member.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -65,9 +66,10 @@ impl Closing {
 }
 
 impl Timeline {
-    /// What the program of an admin has to say about invites before it writes
+    /// What the program of `author` has to say about invites before it writes
     /// this decision, or at any time if there is none. `events` are those from
-    /// which the timeline was built. Empty if `author` is not an admin.
+    /// which the timeline was built. Whoever is not an admin has something to say
+    /// only about their own ones.
     pub fn about_invites(
         &self,
         events: &[VerifiedEvent],
@@ -86,9 +88,11 @@ impl Timeline {
         };
         let known = without.as_ref().unwrap_or(self);
         if !known.ranks.contains_key(author) {
-            return vec![];
+            let own = known.own_to_cancel(author, decision);
+            return parts(own, |invites| Body::InviteClose { invites });
         }
         let mut seen = known.not_said_by(author);
+        seen.extend(known.dead());
         let mut closed = vec![];
         match decision {
             Some(Body::MemberRole {
@@ -97,16 +101,22 @@ impl Timeline {
                 ..
             }) => closed.extend(known.way_in(author, user)),
             Some(
-                Body::MemberRemove { user, .. }
+                decision @ (Body::MemberRemove { user, .. }
                 | Body::MemberSuspend {
                     user,
                     suspended: true,
                     ..
                 }
-                | Body::MemberRole { user, .. },
+                | Body::MemberRole { user, .. }),
             ) => {
                 let is_theirs = |by: &UserId, _: &DeviceId| by == user;
-                seen.extend(known.unused(is_theirs));
+                let rights = match decision {
+                    Body::MemberRole { role, .. } => known.roles.rights(*role, None),
+                    _ => Rights::NONE,
+                };
+                if !rights.has(Right::Invite) {
+                    seen.extend(known.unused(is_theirs));
+                }
                 closed.extend(known.kept_in_reserve(is_theirs));
             }
             Some(Body::DeviceRevoke {
@@ -123,18 +133,43 @@ impl Timeline {
                         && event.content.seq > *last_valid_seq
                 });
                 closed.extend(known.opened_by(by_thief));
-                closed.sort();
-                closed.dedup();
             }
             _ => {}
         }
-        let seen = seen.chunks(MAX_CLOSINGS).map(|part| Body::InviteSeen {
-            invites: part.to_vec(),
+        let mut say = parts(seen, |invites| Body::InviteSeen { invites });
+        say.extend(parts(closed, |invites| Body::InviteClose { invites }));
+        say
+    }
+
+    /// Those who leave or give up a device do not leave links behind. Who still
+    /// has them is not known, and one day the right to invite may come back.
+    fn own_to_cancel(&self, author: &UserId, decision: Option<&Body>) -> Closings {
+        if !self.rights(author).has(Right::Invite) {
+            return vec![];
+        }
+        let mut own = match decision {
+            Some(Body::MemberRemove { user, .. }) if user == author => {
+                self.unused(|by, _| by == author)
+            }
+            Some(Body::DeviceRevoke { user, device, .. }) if user == author => {
+                self.unused(|by, on| (by, on) == (user, device))
+            }
+            _ => vec![],
+        };
+        own.retain(|(id, _)| !self.invites[id].is_cancelled);
+        own
+    }
+
+    /// The invites that let nobody in any more, while no admin has said so yet:
+    /// their author has cancelled them or may not invite now. The time on the
+    /// event that opens the door could still be from before that.
+    fn dead(&self) -> Closings {
+        let unused = self.unused(|_, _| true).into_iter();
+        let dead = unused.filter(|(id, _)| {
+            let invite = &self.invites[id];
+            invite.is_cancelled || !self.rights(&invite.author).has(Right::Invite)
         });
-        let closed = closed.chunks(MAX_CLOSINGS).map(|part| Body::InviteClose {
-            invites: part.to_vec(),
-        });
-        seen.chain(closed).collect()
+        dead.collect()
     }
 
     /// Those who have come in with an invite while this admin has not said so yet.
@@ -162,7 +197,7 @@ impl Timeline {
     }
 
     /// The invites that this person has made and nobody has used. An admin who was
-    /// offline may be wrong about that, so it is not a decision.
+    /// offline may be wrong about that, so for them it is not a decision.
     fn unused(&self, is_theirs: impl Fn(&UserId, &DeviceId) -> bool) -> Closings {
         let unused = self.invites.iter().filter(|(id, invite)| {
             invite.door.is_none()
@@ -188,8 +223,13 @@ impl Timeline {
     fn way_in(&self, author: &UserId, user: &UserId) -> Closings {
         let said = self.said_by(author, |closing| closing.is_decided);
         let entrances = self.entrances.get(user).into_iter().flatten();
+        let door = |id| match self.invites.get(id) {
+            Some(invite) => invite.door(),
+            // The invite is void, but another admin has decided that they stay.
+            None => self.cuts.closing(id)?.door,
+        };
         let invites = entrances.filter_map(|way| match way {
-            Entrance::Invite(id) if !said.contains(id) => Some((*id, self.invites.get(id)?.door())),
+            Entrance::Invite(id) if !said.contains(id) => Some((*id, door(id))),
             _ => None,
         });
         invites.collect()
@@ -227,3 +267,14 @@ impl Timeline {
         undone.collect()
     }
 }
+
+/// As many events as it takes.
+fn parts(mut invites: Closings, say: impl Fn(Closings) -> Body) -> Vec<Body> {
+    invites.sort();
+    invites.dedup();
+    let parts = invites.chunks(MAX_CLOSINGS);
+    parts.map(|part| say(part.to_vec())).collect()
+}
+
+#[cfg(test)]
+mod tests;

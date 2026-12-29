@@ -277,7 +277,7 @@ async fn invite_lists_several_devices() {
     assert_eq!(peers, others);
     let link = DeviceLink::from_link(&borya.device_link().await.unwrap()).unwrap();
     assert_eq!(link.peers.len(), 3);
-    assert!(matches!(borya.invite().await, Err(e) if is(&e, Reject::NotAdmin)));
+    assert!(matches!(borya.invite().await, Err(e) if is(&e, Reject::NotAllowed)));
 }
 
 #[tokio::test(flavor = "multi_thread")]

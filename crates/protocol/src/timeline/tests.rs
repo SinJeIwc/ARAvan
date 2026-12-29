@@ -59,8 +59,9 @@ fn moves(people: impl Into<Option<Range<usize>>>) -> impl Strategy<Value = Vec<M
 }
 
 impl World {
-    /// Borya is an admin since the 4th second and Vasya since the 5th.
-    fn new() -> World {
+    /// Borya is an admin since the 4th second and Vasya since the 5th. Sometimes
+    /// everybody may invite.
+    fn new(all_invite: bool) -> World {
         let mut people = Vec::from(PEOPLE.map(|(user, device)| Actor::new(user, device)));
         let (group, founded) = people[0].create_group(1_000);
         let mut world = World {
@@ -88,6 +89,15 @@ impl World {
             world
                 .events
                 .push(people[0].emit(group, None, promote, ms + 2_000));
+        }
+        if all_invite {
+            let card = RoleCard {
+                name: String::new(),
+                colour: 0,
+                rights: Rights::ALL,
+            };
+            let edit = Body::RoleEdit { role: None, card };
+            world.events.push(people[0].emit(group, None, edit, 5_500));
         }
         world.people = people;
         world
@@ -347,8 +357,8 @@ proptest! {
     /// decisions that are in force, or two peers could end up with different
     /// groups.
     #[test]
-    fn what_is_cut_off_follows_from_decisions_in_force(moves in moves(None)) {
-        let mut world = World::new();
+    fn what_is_cut_off_follows_from_decisions_in_force(all_invite: bool, moves in moves(None)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         let in_force: BTreeSet<_> = t.decisions.iter().map(|decision| decision.id).collect();
@@ -367,8 +377,8 @@ proptest! {
 
     /// Peers get events in any order, and do not keep those of strangers.
     #[test]
-    fn everyone_comes_to_the_same_group(moves in moves(None)) {
-        let mut world = World::new();
+    fn everyone_comes_to_the_same_group(all_invite: bool, moves in moves(None)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         world.events.reverse();
@@ -391,8 +401,8 @@ proptest! {
     }
 
     #[test]
-    fn nobody_takes_the_group_from_its_founder(moves in moves(1..6)) {
-        let mut world = World::new();
+    fn nobody_takes_the_group_from_its_founder(all_invite: bool, moves in moves(1..6)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         prop_assert_eq!(t.members.get(&user(0)).map(|m| m.role), Some(Role::Admin));
@@ -400,10 +410,11 @@ proptest! {
     }
 
     /// Whoever has never been an admin decides only about themselves, even if
-    /// they know all the links that have ever been used.
+    /// they know all the links that have ever been used. Those who may invite
+    /// also decide about their guests, but not about admins.
     #[test]
-    fn a_member_changes_nothing_for_the_others(before in moves(None), after in moves(3..5)) {
-        let mut world = World::new();
+    fn a_member_changes_nothing_for_the_others(all_invite: bool, before in moves(None), after in moves(3..5)) {
+        let mut world = World::new(all_invite);
         let is_promotion = |step: &Move| step.1 == 1 && (3..5).contains(&step.2);
         let before: Vec<_> = before.into_iter().filter(|step| !is_promotion(step)).collect();
         world.act(&before, &EVERYTHING);
@@ -413,18 +424,27 @@ proptest! {
         let t = world.timeline();
         world.act(&after, &EVERYTHING);
         let after = world.timeline();
+        prop_assert_eq!(&t.ranks, &after.ranks);
+        prop_assert_eq!(&t.past_ranks, &after.past_ranks);
+        prop_assert_eq!(&t.roles, &after.roles);
+        let could_invite = |t: &Timeline| {
+            let rights = [3, 4].map(|n| t.rights_over_time(&user(n)));
+            rights.iter().flatten().any(|(_, rights)| rights.has(Right::Invite))
+        };
+        if could_invite(&t) || could_invite(&after) {
+            return Ok(());
+        }
         for n in [0, 1, 2, 5] {
             prop_assert_eq!(t.changes.get(&user(n)), after.changes.get(&user(n)));
             prop_assert_eq!(t.devices.get(&user(n)), after.devices.get(&user(n)));
-            prop_assert_eq!(t.ranks.get(&user(n)), after.ranks.get(&user(n)));
         }
     }
 
     /// An admin decides only about those who became admins later, whatever they
     /// say about the time and about what they have seen.
     #[test]
-    fn an_admin_changes_nothing_for_the_senior_ones(before in moves(None), after in moves(2..3)) {
-        let mut world = World::new();
+    fn an_admin_changes_nothing_for_the_senior_ones(all_invite: bool, before in moves(None), after in moves(2..3)) {
+        let mut world = World::new(all_invite);
         world.act(&before, &EVERYTHING);
         let t = world.timeline();
         let ranks = |user| {
@@ -450,11 +470,12 @@ proptest! {
     /// they write after that, with any device and at any time, changes nothing.
     #[test]
     fn nobody_strikes_back_from_the_past(
+        all_invite: bool,
         before in moves(0..6),
         (who, is_theft, has_new_device) in (0usize..6, any::<bool>(), any::<bool>()),
         after in moves(0..1),
     ) {
-        let mut world = World::new();
+        let mut world = World::new(all_invite);
         let is_theft = is_theft || who == 0;
         world.act(&before, &Powers { honest: is_theft, ..EVERYTHING });
         let (g, target) = (world.group, user(who));

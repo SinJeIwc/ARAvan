@@ -751,7 +751,7 @@ fn bad_invites_are_rejected() {
     });
     events.extend(joins.iter().map(|(join, _)| join.clone()));
     let t = Timeline::build(g, &events);
-    assert_eq!(verdict(&t, &by_member), Err(Reject::NotAdmin));
+    assert_eq!(verdict(&t, &by_member), Err(Reject::NotAllowed));
     for (join, why) in &joins {
         assert_eq!(verdict(&t, join), Err(*why));
     }

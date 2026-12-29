@@ -17,11 +17,18 @@ pub struct Found {
 }
 
 pub fn read(file: &mut (impl Read + Seek)) -> io::Result<Found> {
-    let Marks { tiffs, mut place } = search(file)?;
+    let Marks {
+        mut tiffs,
+        mut place,
+    } = search(file)?;
+    if is_raw(file)? && tiffs.first() != Some(&0) {
+        tiffs.insert(0, 0);
+    }
     let mut taken = Taken::Unknown;
     for at in tiffs {
         let before = part(file, at.saturating_sub(FRONT), FRONT.min(at) as usize)?;
-        let bytes = part(file, at, room(&before))?;
+        let room = if at == 0 { RAW } else { room(&before) };
+        let bytes = part(file, at, room)?;
         let tiff = Tiff::new(&bytes);
         if taken == Taken::Unknown {
             taken = tiff.taken().unwrap_or(Taken::Unknown);
@@ -36,6 +43,14 @@ pub fn read(file: &mut (impl Read + Seek)) -> io::Result<Found> {
     Ok(Found { taken, place })
 }
 
+/// A photo as the camera saw it, which is one large Exif itself.
+pub fn is_raw(file: &mut (impl Read + Seek)) -> io::Result<bool> {
+    Ok(is_tiff(&part(file, 0, 4)?))
+}
+
+/// Tables of a raw photo may lie anywhere in it. Phones make them of up to a
+/// hundred megabytes.
+const RAW: usize = 128 * 1024 * 1024;
 /// Everything of one Exif is within this.
 const WINDOW: usize = 256 * 1024;
 /// How much of what stands in front of it is looked at.
@@ -100,7 +115,7 @@ fn search_part(bytes: &[u8], end: usize, at: u64, marks: &mut Marks) {
     for i in 0..end {
         let rest = &bytes[i..];
         let tiff = match rest[0] {
-            b'E' if is_tiff(rest.strip_prefix(b"Exif\0\0")) => Some(6),
+            b'E' if rest.strip_prefix(b"Exif\0\0").is_some_and(is_tiff) => Some(6),
             b'I' if rest.starts_with(b"II*\0\x08\0\0\0") => Some(0),
             b'M' if rest.starts_with(b"MM\0*\0\0\0\x08") => Some(0),
             _ => None,
@@ -112,8 +127,8 @@ fn search_part(bytes: &[u8], end: usize, at: u64, marks: &mut Marks) {
     marks.place.extend(written_place(bytes, end, at));
 }
 
-fn is_tiff(rest: Option<&[u8]>) -> bool {
-    rest.is_some_and(|rest| rest.starts_with(b"II*\0") || rest.starts_with(b"MM\0*"))
+fn is_tiff(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*")
 }
 
 /// Coordinates in a text about the picture, which is XML, and in the video that
@@ -212,6 +227,16 @@ struct Entry {
     at: usize,
 }
 
+impl Entry {
+    fn is_whole(&self) -> bool {
+        (1..=13).contains(&self.kind)
+    }
+
+    fn is_place(&self) -> bool {
+        self.tag <= LAST_PLACE && self.is_whole()
+    }
+}
+
 const MAX_ENTRIES: usize = 4096;
 const EXIF: u16 = 0x8769;
 const PLACE: u16 = 0x8825;
@@ -303,16 +328,21 @@ impl Tiff<'_> {
         let first = self.first()?;
         let at = self.below(&first, PLACE)?;
         let count = usize::from(self.short(at)?);
-        let entries = self.entries(at)?;
-        // If the number is wrong, there is a part of the picture here.
-        let is_place = |entry: &Entry| entry.tag <= LAST_PLACE && (1..=13).contains(&entry.kind);
-        if entries.len() != count || !entries.iter().all(is_place) {
+        let mut entries = self.entries(at)?;
+        let mut tables = vec![];
+        if !entries.iter().any(Entry::is_place) {
             return None;
+        } else if entries.len() == count && entries.iter().all(Entry::is_whole) {
+            tables.push(at..at + 2 + count * 12);
+        } else {
+            // The number may be wrong, and then a part of the picture is here
+            // as well.
+            entries.retain(Entry::is_place);
+            tables.extend(entries.iter().map(|entry| entry.at - 8..entry.at + 4));
         }
         let values = entries.iter().filter_map(|entry| self.value(entry));
         let values = values.filter(|value| value.len() <= MAX_PLACE_BYTES);
-        let table = at..at + 2 + count * 12;
-        Some(values.chain(std::iter::once(table)).collect())
+        Some(values.chain(tables).collect())
     }
 }
 
@@ -333,6 +363,12 @@ pub(super) mod tests {
 
     /// What a phone writes: a date, and where it was.
     pub fn exif(is_big: bool) -> Vec<u8> {
+        exif_with(is_big, None, 0)
+    }
+
+    /// `strange` are the tag and the kind of one more entry about the place, and
+    /// the tables begin after a `gap`.
+    fn exif_with(is_big: bool, strange: Option<[u16; 2]>, gap: usize) -> Vec<u8> {
         let short = |n: u16| match is_big {
             true => n.to_be_bytes(),
             false => n.to_le_bytes(),
@@ -353,19 +389,24 @@ pub(super) mod tests {
             true => b"MM\0*",
             false => b"II*\0",
         };
-        let (shot, date) = (8 + 2 + 24 + 4, 8 + 2 + 24 + 4 + 2 + 12 + 4);
+        let begin = 8 + gap as u32;
+        let shot = begin + 2 + 24 + 4;
+        let date = shot + 2 + 12 + 4;
         let place = date + 20;
-        let latitude = place + 2 + 24 + 4;
+        let strange = strange.map(|[tag, kind]| entry(tag, kind, 4, [7; 4]));
+        let latitude = place + 2 + 24 + 12 * strange.is_some() as u32 + 4;
+        let known = [entry(1, 2, 2, *b"N\0\0\0"), entry(2, 5, 3, long(latitude))];
         [
             head.to_vec(),
-            long(8).to_vec(),
+            long(begin).to_vec(),
+            vec![0x55; gap],
             table(&[
                 entry(EXIF, 4, 1, long(shot)),
                 entry(PLACE, 4, 1, long(place)),
             ]),
             table(&[entry(DATES[0], 2, 20, long(date))]),
             b"2026:06:20 15:30:12\0".to_vec(),
-            table(&[entry(1, 2, 2, *b"N\0\0\0"), entry(2, 5, 3, long(latitude))]),
+            table(&strange.into_iter().chain(known).collect::<Vec<_>>()),
             SECRET.to_vec(),
         ]
         .concat()
@@ -464,6 +505,38 @@ pub(super) mod tests {
         }
         let bare = drawn(ImageFormat::Png);
         assert_eq!(wash(&bare), bare);
+    }
+
+    /// Windows leaves its own padding there, and other programs make mistakes.
+    #[test]
+    fn place_is_covered_beside_a_strange_entry() {
+        for strange in [[0xEA1C, 7], [0xEA1C, 99], [6, 99]] {
+            for is_big in [false, true] {
+                let exif = exif_with(is_big, Some(strange), 0);
+                for file in [jpeg(&exif), png(&exif), webp(&exif)] {
+                    let washed = wash(&file);
+                    assert!(!has(&washed, SECRET), "{strange:x?}");
+                    let pixels = |file| image::load_from_memory(file).unwrap().to_rgb8();
+                    assert_eq!(pixels(&washed), pixels(&file));
+                    assert_eq!(wash(&washed), washed);
+                }
+            }
+        }
+    }
+
+    /// It is one large Exif itself, and its tables may lie far away.
+    #[test]
+    fn raw_photo_tells_no_place() {
+        for (is_big, gap) in [(false, 0), (true, 0), (false, 2 * WINDOW), (true, 10)] {
+            let raw = exif_with(is_big, None, gap);
+            let facts = facts(&mut Cursor::new(&raw), "IMG_1.dng").unwrap();
+            assert_eq!(facts.taken, THEN);
+            let mut washed = vec![];
+            let mut reader = Washed::new(&raw[..], facts.place);
+            reader.read_to_end(&mut washed).unwrap();
+            assert!(!has(&washed, SECRET), "after {gap}");
+            assert_eq!(washed.len(), raw.len());
+        }
     }
 
     /// The mark lies where one part of the file ends and the next one begins.

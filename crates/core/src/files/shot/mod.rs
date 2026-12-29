@@ -109,7 +109,7 @@ fn facts_in(zone: &TimeZone, file: &mut (impl Read + Seek), name: &str) -> io::R
             facts.has_film = film.has_picture;
             facts.place = film.place;
         }
-        _ if mime.starts_with("image/") => {
+        _ if mime.starts_with("image/") || exif::is_raw(file)? => {
             let found = exif::read(file)?;
             facts.taken = first_known([found.taken, named]);
             facts.place = found.place;

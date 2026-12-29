@@ -23,6 +23,18 @@ pub const BORYA: u8 = 2;
 /// 25 December 2026, noon in London.
 pub const NOON: u64 = 1_798_200_000_000;
 
+/// The settings, one under another as they stand in the list.
+pub mod tab {
+    pub const ME: usize = 0;
+    pub const SAFETY: usize = 1;
+    pub const LOOK: usize = 2;
+    pub const SOUND: usize = 3;
+    pub const SPACE: usize = 4;
+    pub const FRIENDS: usize = 5;
+    pub const WAYS: usize = 6;
+    pub const ABOUT: usize = 7;
+}
+
 pub struct Desk<'a> {
     pub cx: &'a mut TestAppContext,
     pub window: AnyWindowHandle,
@@ -159,6 +171,16 @@ impl Desk<'_> {
 
     pub fn click(&mut self, id: impl Into<ElementId>) {
         self.at(|window, cx| window.click(id, cx));
+    }
+
+    /// Opens the settings if they are not before the eyes yet.
+    pub fn open_tab(&mut self, tab: usize) {
+        if self.see("options").is_none() {
+            self.click("settings");
+            self.settle();
+        }
+        self.click(("tab", tab));
+        self.settle();
     }
 
     /// As somebody does who is used to opening files this way.

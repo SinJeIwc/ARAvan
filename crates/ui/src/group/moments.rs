@@ -1,6 +1,6 @@
 //! What happens in the chat and how it looks while it happens.
 
-use aravan_protocol::{BlobHash, ChannelId, EventId};
+use aravan_protocol::{ChannelId, EventId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{MotionReveal, TestSupportExt as _};
 use gpui_kit::component::Icon;
@@ -9,10 +9,10 @@ use gpui_kit::{
     AnyElement, App, Div, Hsla, SpringConfig, div, linear_color_stop, linear_gradient, relative,
 };
 
+use super::cargo::Load;
 use super::{GroupScreen, id};
 use crate::look::{self, dp};
 use crate::motion::{Motion, sprung};
-use crate::tune::WIDTH;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Moment {
@@ -22,7 +22,7 @@ pub enum Moment {
     /// There is more to read in that channel.
     Counted(ChannelId),
     /// The camel is at the end of its way.
-    Carried(BlobHash),
+    Carried(Load),
     /// Somebody has put or taken this reaction.
     Reacted(EventId, u64),
     /// It was the person themselves, and the emojis fly.
@@ -34,13 +34,15 @@ pub enum Moment {
     /// Another channel is open.
     Turned,
     PanelOpened,
+    /// Another picture is before the eyes.
+    Leafed,
 }
 
 const ARRIVAL: SpringConfig = SpringConfig::new(300., 24., 1.);
 const POP: SpringConfig = SpringConfig::new(260., 12., 1.);
 const TURN: SpringConfig = SpringConfig::new(190., 24., 1.);
 /// Does not swing: it would open a gap at the edge of the window.
-const PANEL: SpringConfig = SpringConfig::new(300., 35., 1.);
+const OPENING: SpringConfig = SpringConfig::new(300., 35., 1.);
 const ARROW: SpringConfig = SpringConfig::new(300., 26., 1.);
 
 impl GroupScreen {
@@ -96,8 +98,8 @@ impl GroupScreen {
 
     /// The panel comes from behind the edge of the window.
     pub fn panel_opening(&self, panel: Div, cx: &App) -> Div {
-        match self.along(Moment::PanelOpened, PANEL, cx) {
-            Some(there) => panel.left(dp((WIDTH + 12.) * (1. - there))),
+        match self.along(Moment::PanelOpened, OPENING, cx) {
+            Some(there) => panel.left(dp((super::PANEL + 12.) * (1. - there))),
             None => panel,
         }
     }

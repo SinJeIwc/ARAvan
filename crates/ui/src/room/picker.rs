@@ -2,22 +2,29 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, Context, FontWeight, Role, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, FontWeight, Role, WeakEntity, Window, div};
 
 use super::RoomView;
-use crate::link::{Command, Exhibit};
-use crate::look::{dp, gives_way};
-use crate::tune::controls::{Choice, toggle};
-use crate::tune::note;
+use crate::board::{Board, Sign, board, body, button, foot, show};
+use crate::controls::{Choice, toggle};
+use crate::link::{Command, Exhibit, SoundChange};
+use crate::look::dp;
+use crate::options::parts::note;
 use crate::words::screen as say;
 
 const LINES: [u32; 4] = [720, 1080, 1440, 2160];
+/// Pictures in a second.
+pub const FPS: [u32; 3] = [30, 60, 120];
+const WIDE: f32 = 520.;
+/// How much the dialog takes without the list, in points.
+const REST: f32 = 608.;
 
 /// How the screen is to be shown. Stays the same for the next time.
 #[derive(Clone, Copy, PartialEq)]
@@ -43,15 +50,18 @@ pub struct Picker {
     found: Option<Vec<Exhibit>>,
     chosen: usize,
     manner: Manner,
+    /// Kept by the program, because the settings show it too.
+    fps: u32,
 }
 
 impl Picker {
-    pub fn new(room: WeakEntity<RoomView>, manner: Manner) -> Picker {
+    pub fn new(room: WeakEntity<RoomView>, manner: Manner, fps: u32) -> Picker {
         Picker {
             room,
             found: None,
             chosen: 0,
             manner,
+            fps,
         }
     }
 
@@ -68,23 +78,27 @@ impl Picker {
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(found) = &self.found else { return };
-        let manner = self.manner;
+        let (manner, fps) = (self.manner, self.fps);
         let order = Command::ShowScreen {
             which: (!found.is_empty()).then_some(self.chosen),
             sharp: manner.sharp,
             lines: manner.lines,
+            fps,
             sound: manner.sound,
         };
         let _ = self.room.update(cx, |room, _| {
             room.manner = manner;
+            if room.fps != fps {
+                room.fps = fps;
+                room.send(Command::Sound(SoundChange::Fps(fps)));
+            }
             room.send(order);
         });
         window.close_dialog(cx);
     }
 
     fn list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        // The rest of the dialog has to fit in as well.
-        let free = window.viewport_size().height / (window.rem_size() / 15.) - 440.;
+        let free = window.viewport_size().height / (window.rem_size() / 15.) - REST;
         let place = v_flex().id("exhibits").w_full();
         let place = place.h(dp(free.clamp(110., 268.)));
         let Some(found) = &self.found else {
@@ -185,7 +199,7 @@ impl Picker {
             .into_any_element()
     }
 
-    fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 4] {
+    fn settings(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let manner = self.manner;
         let this = cx.weak_entity();
         let look = Choice::new(
@@ -210,42 +224,66 @@ impl Picker {
             },
         );
         let this = cx.weak_entity();
-        let sound = move |sound, _: &mut Window, cx: &mut gpui_kit::App| {
+        let fps = Choice::new(
+            "fps",
+            say::FPS,
+            self.fps,
+            FPS,
+            say::fps,
+            move |fps, _, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.fps = fps;
+                    cx.notify();
+                });
+            },
+        );
+        // Letters stay sharp with fewer pictures than any of these.
+        let fps = (!manner.sharp).then(|| fps.segments(window, cx));
+        let this = cx.weak_entity();
+        let sound = move |sound, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.change(|it| it.sound = sound, cx));
         };
         let about = match manner.sharp {
             true => say::SHARP_ABOUT,
             false => say::SMOOTH_ABOUT,
         };
-        [
+        let mut all = vec![
             look.segments(window, cx),
             note(about, cx),
             lines.segments(window, cx),
-            toggle("with-sound", say::SOUND, manner.sound, Some(sound), cx),
-        ]
+        ];
+        all.extend(fps);
+        all.push(toggle(
+            "with-sound",
+            say::SOUND,
+            None,
+            manner.sound,
+            Some(sound),
+            cx,
+        ));
+        all
     }
 }
 
-impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Board for Picker {
+    fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let list = self.list(window, cx);
         let settings = self.settings(window, cx);
-        v_flex()
-            .pt(dp(4.))
-            .gap(dp(10.))
-            .child(list)
-            .children(settings)
-            .child(
-                Button::new("show")
-                    .active(gives_way)
-                    .primary()
-                    .disabled(self.found.is_none())
-                    .icon(IconName::ScreenShare)
-                    .label(say::SHOW_IT)
-                    .h(dp(46.))
-                    .w_full()
-                    .on_click(cx.listener(|this, _, window, cx| this.show(window, cx))),
-            )
+        let sign = Sign {
+            icon: IconName::ScreenShare,
+            name: Some(say::SHOW.into()),
+            bad: false,
+        };
+        let show = button("show")
+            .primary()
+            .flex_1()
+            .disabled(self.found.is_none())
+            .icon(IconName::ScreenShare)
+            .label(say::SHOW_IT)
+            .on_click(cx.listener(|this, _, window, cx| this.show(window, cx)));
+        board(dialog, WIDE, sign, window, cx)
+            .child(body().gap(dp(10.)).child(list).children(settings))
+            .footer(foot().child(show))
     }
 }
 
@@ -253,18 +291,11 @@ impl RoomView {
     pub(super) fn choose_a_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send(Command::Screens);
         let this = cx.weak_entity();
-        let picker = cx.new(|_| Picker::new(this.clone(), self.manner));
+        let picker = cx.new(|_| Picker::new(this.clone(), self.manner, self.fps));
         self.picker = Some(picker.clone());
-        window.open_dialog(cx, move |dialog, _, _| {
-            let this = this.clone();
-            dialog
-                .title(say::SHOW)
-                .w(px(520.))
-                .p(dp(24.))
-                .on_close(move |_, _, cx| {
-                    let _ = this.update(cx, |this, _| this.picker = None);
-                })
-                .child(picker.clone())
-        });
+        let gone = move |cx: &mut App| {
+            let _ = this.update(cx, |this, _| this.picker = None);
+        };
+        show(picker, gone, window, cx);
     }
 }

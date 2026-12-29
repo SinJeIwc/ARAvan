@@ -10,13 +10,11 @@ async fn admin_and<const N: usize>(
     names: [&str; N],
 ) -> (Program, Link, Core, [Core; N]) {
     let (program, mut link, borya, _) = two_friends(home).await;
+    // Her name may still be on its way.
     let people = borya.people().await.unwrap();
-    let anya = people
-        .iter()
-        .find(|person| person.name == "Аня")
-        .unwrap()
-        .user;
-    borya.set_role(anya, Role::Admin).await.unwrap();
+    let anya = people.iter().find(|person| person.user != borya.user());
+    let set = borya.set_role(anya.unwrap().user, Role::Admin);
+    set.await.unwrap();
     let mut others = vec![];
     for name in names {
         let home = Home::new();

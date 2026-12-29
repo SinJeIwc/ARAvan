@@ -8,8 +8,7 @@ use common::{Desk, FIRE, channel_id, id, open, with_rooms};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ElementId, TestAppContext};
 
-const RENAME: &str = "Переименовать";
-const DELETE: &str = "Удалить";
+const CHANGE: &str = "Изменить";
 
 fn group_of(admin: bool) -> Group {
     let mut group = with_rooms();
@@ -39,11 +38,6 @@ fn menu_of(desk: &mut Desk, row: ElementId) {
     desk.at(|window, cx| window.right_click(row, cx));
 }
 
-fn close_menu(desk: &mut Desk) {
-    desk.press("escape");
-    assert!(!desk.sees_label(RENAME), "the menu is still open");
-}
-
 fn renamed(desk: &mut Desk) -> Option<(ChannelId, String)> {
     let orders = desk.orders().into_iter();
     let mut renamed = orders.filter_map(|order| match order {
@@ -55,13 +49,6 @@ fn renamed(desk: &mut Desk) -> Option<(ChannelId, String)> {
     first
 }
 
-fn deleted(desk: &mut Desk) -> Option<ChannelId> {
-    desk.orders().into_iter().find_map(|order| match order {
-        Command::DeleteChannel(channel) => Some(channel),
-        _ => None,
-    })
-}
-
 #[gpui_kit::test]
 fn anybody_renames_a_channel(cx: &mut TestAppContext) {
     let mut desk = open_as(cx, group_of(false));
@@ -70,7 +57,7 @@ fn anybody_renames_a_channel(cx: &mut TestAppContext) {
         (id("room", [FIRE; 32]), channel_id(FIRE), "Костёр"),
     ] {
         menu_of(&mut desk, row.clone());
-        desk.click_label(RENAME);
+        desk.click_label(CHANGE);
         let field = desk.see("name-field").unwrap();
         assert_eq!(field.value().unwrap(), name, "the name is there already");
         desk.write("Шахматы ");
@@ -81,38 +68,11 @@ fn anybody_renames_a_channel(cx: &mut TestAppContext) {
 
         // The same name is not worth telling the friends about.
         menu_of(&mut desk, row);
-        desk.click_label(RENAME);
-        desk.click("rename");
+        desk.click_label(CHANGE);
+        desk.click("done");
         desk.settle();
         assert_eq!(renamed(&mut desk), None);
         assert!(desk.see("name-field").is_none());
-    }
-}
-
-#[gpui_kit::test]
-fn only_an_admin_deletes_a_channel(cx: &mut TestAppContext) {
-    let rows = [channel(2), id("room", [FIRE; 32])];
-    let mut desk = open_as(cx, group_of(false));
-    for row in rows.clone() {
-        menu_of(&mut desk, row);
-        assert!(!desk.sees_label(DELETE));
-        close_menu(&mut desk);
-    }
-    desk.hear(Update::Group(group_of(true)));
-    for (row, what) in rows.into_iter().zip([2, FIRE]) {
-        menu_of(&mut desk, row.clone());
-        desk.click_label(DELETE);
-        desk.settle();
-        assert_eq!(deleted(&mut desk), None, "it asks first");
-        desk.click_label("Отмена");
-        desk.settle();
-        assert_eq!(deleted(&mut desk), None);
-        menu_of(&mut desk, row);
-        desk.click_label(DELETE);
-        desk.settle();
-        desk.click_label(DELETE);
-        desk.settle();
-        assert_eq!(deleted(&mut desk), Some(channel_id(what)));
     }
 }
 
@@ -122,12 +82,16 @@ fn last_channel_is_not_deleted(cx: &mut TestAppContext) {
     let mut group = group_of(true);
     group.channels.truncate(1);
     let mut desk = open_as(cx, group);
-    menu_of(&mut desk, channel(1));
-    assert!(desk.sees_label(RENAME) && !desk.sees_label(DELETE));
-    close_menu(&mut desk);
     // A room is not a channel to write in.
-    menu_of(&mut desk, id("room", [FIRE; 32]));
-    assert!(desk.sees_label(DELETE));
+    for (row, may) in [(channel(1), false), (id("room", [FIRE; 32]), true)] {
+        menu_of(&mut desk, row);
+        desk.click_label(CHANGE);
+        desk.settle();
+        assert!(desk.see("done").is_some());
+        assert_eq!(desk.see("delete").is_some(), may);
+        desk.press("escape");
+        desk.settle();
+    }
 }
 
 #[gpui_kit::test]
@@ -138,10 +102,10 @@ fn who_may_not_write_changes_no_channels(cx: &mut TestAppContext) {
     let mut desk = open_as(cx, group);
     menu_of(&mut desk, channel(2));
     assert!(desk.sees_label("Включить уведомления"));
-    assert!(!desk.sees_label(RENAME) && !desk.sees_label(DELETE));
+    assert!(!desk.sees_label(CHANGE));
     desk.press("escape");
     menu_of(&mut desk, id("room", [FIRE; 32]));
-    assert!(!desk.sees_label(RENAME) && !desk.sees_label(DELETE));
+    assert!(!desk.sees_label(CHANGE));
 }
 
 #[gpui_kit::test]

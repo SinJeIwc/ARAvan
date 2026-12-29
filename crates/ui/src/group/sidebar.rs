@@ -7,45 +7,21 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, App, Bounds, Context, Div, ExternalPaths, FontWeight, Pixels, SharedString, Window,
-    canvas, div,
+    Anchor, AnyElement, App, Bounds, Context, Div, ExternalPaths, FontWeight, Pixels, SharedString,
+    Window, canvas, div,
 };
 
-use super::{GroupScreen, Panel, id};
+use super::{GroupScreen, id};
 use crate::guise::{Guise, Layer};
-use crate::link::{Channel, Command, Person, Question, Unread};
+use crate::link::{Channel, Person, Question, Unread};
 use crate::look::face::face;
 use crate::look::{self, Ground, dp, gives_way};
-use crate::motion::slide;
+use crate::options::{Options, Tab};
+use crate::rows::{BETWEEN, ROW, caption, mark};
 use crate::words::{self, group as say};
 
-/// How high a channel is, and how far from the next one.
-pub(super) const ROW: f32 = 38.;
-const BETWEEN: f32 = 2.;
-
-/// Lies under the open channel and slides to the next one.
-fn mark(at: usize, window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
-    let place = slide("mark", at as f32, window, cx);
-    // Stretches on the way, like a drop.
-    let stretch = ((at as f32 - place).abs() / 4.).min(0.35);
-    let height = ROW * (1. + 0.6 * stretch);
-    let top = place * (ROW + BETWEEN) - (height - ROW) / 2.;
-    div()
-        .id("mark")
-        .test_support()
-        .absolute()
-        .top(dp(top))
-        .h(dp(height))
-        .left(dp(12. * stretch))
-        .right(dp(12. * stretch))
-        .rounded(cx.theme().radius)
-        .bg(look::mark())
-        .border_1()
-        .border_color(look::air(cx).hover)
-}
-
-/// A button as wide as the list, for something new in it.
-pub(super) fn wide(button: Button, words: &'static str) -> Button {
+/// A button as wide as the list.
+pub(super) fn wide(button: Button, icon: IconName, words: &'static str) -> Button {
     button
         .accessibility_label(words)
         .h(dp(ROW))
@@ -55,7 +31,7 @@ pub(super) fn wide(button: Button, words: &'static str) -> Button {
             h_flex()
                 .w_full()
                 .gap(dp(8.))
-                .child(Icon::from(IconName::Plus))
+                .child(Icon::from(icon))
                 .child(words),
         )
 }
@@ -75,17 +51,7 @@ pub(super) fn heading(
         .items_end()
         .pl(dp(14.))
         .pr(dp(4.))
-        .child(
-            h_flex()
-                .id(words)
-                .test_support()
-                .aria_label(words)
-                .h(dp(32.))
-                .text_size(dp(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(look::air(cx).faint)
-                .child(words),
-        )
+        .child(caption(words, cx))
         .child(h_flex().gap(dp(2.)).children(buttons))
 }
 
@@ -112,11 +78,56 @@ fn named(name: impl IntoElement, guise: &Guise, cx: &App) -> Div {
 
 impl GroupScreen {
     pub fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let list = match self.is_tuned(cx) {
+            true => self.tabs(window, cx),
+            false => self.everyone(window, cx),
+        };
+        v_flex()
+            .h_full()
+            .pb(dp(12.))
+            .text_color(look::air(cx).text)
+            .child(list)
+            .child(self.road())
+            .child(self.myself(window, cx))
+    }
+
+    /// What there is in the settings, while they are open.
+    fn tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let back = Button::new("close-options")
+            .active(gives_way)
+            .custom(look::air(cx).button(cx))
+            .on_click(cx.listener(|this, _, window, cx| this.close_options(window, cx)));
+        let screen = cx.weak_entity();
+        let turn = move |tab, window: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |this, cx| this.open_options(tab, window, cx));
+        };
+        let list = Options::list(&self.options, turn, window, cx);
+        v_flex()
+            .id("tabs")
+            .test_support()
+            .flex_shrink_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            // There was a friend here a moment ago, and they may have been
+            // clicked twice.
+            .capture_any_mouse_down(|press, _, cx| {
+                if press.click_count > 1 {
+                    cx.stop_propagation();
+                }
+            })
+            .child(wide(back, IconName::ChevronLeft, words::options::BACK))
+            .child(list)
+            .into_any_element()
+    }
+
+    /// Channels, rooms and friends.
+    fn everyone(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let channels = self.group.channels.iter();
         let channels: Vec<_> = channels
             .map(|channel| self.channel_row(channel, cx))
             .collect();
-        let mark = self.open_channel().map(|(_, at)| mark(at, window, cx));
+        let open = self.open_channel();
+        let mark = open.map(|(_, at)| mark("mark", at as f32, window, cx));
         let channels = v_flex()
             .relative()
             .flex_none()
@@ -135,8 +146,8 @@ impl GroupScreen {
         let new_channel = Button::new("new-channel")
             .active(gives_way)
             .custom(air.button(cx))
-            .on_click(cx.listener(|this, _, window, cx| this.ask_channel_name(window, cx)));
-        let new_channel = wide(new_channel, say::NEW_CHANNEL);
+            .on_click(cx.listener(|this, _, window, cx| this.make_a_place(false, window, cx)));
+        let new_channel = wide(new_channel, IconName::Plus, say::NEW_CHANNEL);
         let invite = self.am_admin().then(|| {
             Button::new("invite")
                 .active(gives_way)
@@ -147,17 +158,7 @@ impl GroupScreen {
                     this.show_secret(Question::Invite, window, cx);
                 }))
         });
-        let household = Button::new("household")
-            .active(gives_way)
-            .custom(air.button(cx))
-            .icon(IconName::UsersRound)
-            .tooltip(words::household::TITLE)
-            .selected(self.panel == Some(Panel::Household))
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.toggle(Panel::Household, window, cx);
-            }));
-        let buttons = invite.into_iter().chain([household]);
-        let everyone = v_flex()
+        v_flex()
             .id("sidebar")
             .flex_shrink_1()
             .min_h_0()
@@ -166,15 +167,9 @@ impl GroupScreen {
             .child(channels)
             .child(new_channel)
             .child(self.rooms(cx))
-            .child(heading(say::FRIENDS, buttons, cx))
-            .children(friends);
-        v_flex()
-            .h_full()
-            .pb(dp(12.))
-            .text_color(air.text)
-            .child(everyone)
-            .child(self.road())
-            .child(self.myself(window, cx))
+            .child(heading(say::FRIENDS, invite, cx))
+            .children(friends)
+            .into_any_element()
     }
 
     /// Nothing but room for the caravan that walks behind the window.
@@ -352,25 +347,26 @@ impl GroupScreen {
     /// dropped here becomes the new picture.
     fn myself(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let me = self.group.me;
-        let name = self.name_of(me);
-        let guise = self.faces.read(cx).guise(me);
-        let place = (Layer::Group, Ground::Air);
         let faces = self.faces.read(cx);
+        let name = faces
+            .me()
+            .map_or_else(|| self.name_of(me), |(_, name)| name);
+        let guise = faces.guise(me);
+        let place = (Layer::Group, Ground::Air);
         let nick = faces.nick((me, name.clone()), place, 1., cx);
-        let has_picture = self.person(me).is_some_and(|me| me.avatar.is_some());
-        let autostart = self.autostart;
+
         let screen = cx.weak_entity();
         let label: SharedString = format!("{}: {name}", say::ME).into();
         let air = look::air(cx);
-        let gear = Button::new("tune")
+        let gear = Button::new("settings")
             .active(gives_way)
             .custom(air.button(cx))
             .icon(IconName::Settings)
-            .tooltip(words::look::TITLE)
-            .selected(self.panel == Some(Panel::Tune))
+            .tooltip(words::options::TITLE)
+            .selected(self.is_tuned(cx))
             .w(dp(32.))
             .h(dp(38.))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Tune, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_options(None, window, cx)));
         let senses = self.senses(window, cx);
         let button = Button::new("myself")
             .active(gives_way)
@@ -409,46 +405,16 @@ impl GroupScreen {
                             let _ = screen.update(cx, |screen, cx| act(screen, window, cx));
                         })
                 };
-                menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, Self::show_me))
-                    .item(item(
-                        words::household::TITLE,
-                        IconName::UsersRound,
-                        |this, window, cx| this.open_panel(Panel::Household, window, cx),
-                    ))
-                    .item(item(
-                        say::CHOOSE_PICTURE,
-                        IconName::ImagePlus,
-                        Self::choose_picture,
-                    ))
-                    .when(has_picture, |menu| {
-                        menu.item(item(
-                            say::REMOVE_PICTURE,
-                            IconName::ImageOff,
-                            Self::remove_picture,
-                        ))
-                    })
-                    .item(item(
-                        words::sound::TITLE,
-                        IconName::AudioLines,
-                        |this, window, cx| this.open_panel(Panel::Sound, window, cx),
-                    ))
+                let show_me = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                    this.open_options(Tab::Me, window, cx);
+                };
+                menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, show_me))
                     .separator()
                     .item(item(
                         say::DEVICE,
                         IconName::MonitorSmartphone,
                         |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
                     ))
-                    .when_some(autostart, |menu, on| {
-                        let screen = screen.clone();
-                        let item = PopupMenuItem::new(words::AUTOSTART).checked(on).on_click(
-                            move |_, _, cx| {
-                                let _ = screen.update(cx, |screen, _| {
-                                    screen.send(Command::Autostart(!on));
-                                });
-                            },
-                        );
-                        menu.separator().item(item)
-                    })
             });
         h_flex()
             .id("drop-picture")
@@ -460,7 +426,7 @@ impl GroupScreen {
             .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(air.accent.opacity(0.25)))
             .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
                 if let Some(file) = files.paths().first() {
-                    this.set_picture(file.clone(), window, cx);
+                    this.try_picture(file.clone(), window, cx);
                 }
             }))
             .child(div().flex_1().min_w_0().child(button))

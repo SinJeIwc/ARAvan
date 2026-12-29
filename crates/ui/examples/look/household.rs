@@ -150,6 +150,10 @@ impl History {
                 self.space.taken = self.space.taken.min(limit);
                 self.tell(Update::Space(self.space));
             }
+            Command::LoadByItself(what) => {
+                self.space.automatic = what;
+                self.tell(Update::Space(self.space));
+            }
             Command::CheckNetwork => self.tell(Update::Network(Check {
                 verdict: "Обычный домашний интернет".into(),
                 about: "Напрямую получится почти со всеми. Если роутер строгий и у друга, вас \

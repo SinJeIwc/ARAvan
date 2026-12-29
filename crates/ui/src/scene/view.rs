@@ -6,7 +6,10 @@ use std::time::{Duration, Instant};
 
 use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
-use gpui_kit::{App, Bounds, Context, Pixels, Subscription, Task, Window, canvas, px};
+use gpui_kit::{
+    App, Bounds, Context, Entity, Global, Pixels, Subscription, Task, WeakEntity, Window, canvas,
+    px,
+};
 
 use super::camel::{Pose, camel};
 use super::caravan::{Caravan, LARGEST, Walker};
@@ -183,6 +186,7 @@ impl Landscape {
             bar: heights(BAR.to_pixels(rem)),
             column: heights(road.right() + GAP.to_pixels(rem)),
             road: [road.top(), road.bottom()].map(heights),
+            fade: 0.,
             hall: self.hall.map(|hall| {
                 let left = hall.left() - GAP.to_pixels(rem);
                 [left, hall.bottom()].map(heights)
@@ -330,20 +334,55 @@ impl Landscape {
     }
 }
 
+/// What is outside the only window, for those who show it in small.
+struct Outside(WeakEntity<Landscape>);
+
+impl Global for Outside {}
+
+pub fn look_out(landscape: &Entity<Landscape>, cx: &mut App) {
+    cx.set_global(Outside(landscape.downgrade()));
+}
+
+pub(super) fn outside(cx: &App) -> Option<Entity<Landscape>> {
+    cx.try_global::<Outside>()?.0.upgrade()
+}
+
 impl Landscape {
-    fn paint_the_scene(&self, words: Option<Words>, easel: &mut Easel) {
-        let veil = Veil::over(&self.scene, words);
-        paint::sky(&self.scene, self.time, easel);
-        paint::sun(&self.scene.sun(), &self.scene, &veil, easel);
-        for fall in &self.falls {
-            if fall.weather() == Weather::Rain {
-                paint::clouds(fall.strength(), &self.scene, easel);
+    /// The same view through a smaller window, and nobody walks there. It moves
+    /// because the whole window is drawn anew when this landscape is.
+    pub(super) fn paint_in_small(&self, words: Option<Words>, easel: &mut Easel) {
+        match &self.picture {
+            Some(picture) => paint_a_picture(picture, words, easel),
+            None => {
+                let scene = self.scene.deserted();
+                let veil = Veil::over(&scene, words);
+                self.paint_the_sky(&scene, &veil, easel);
+                paint::land(&scene, 0..LAYERS, self.time, easel);
+                veil.paint(easel);
             }
         }
+        for fall in &self.falls {
+            paint::fall(fall, easel);
+        }
+    }
+
+    fn paint_the_scene(&self, words: Option<Words>, easel: &mut Easel) {
+        let veil = Veil::over(&self.scene, words);
+        self.paint_the_sky(&self.scene, &veil, easel);
         paint::land(&self.scene, 0..ROAD + 1, self.time, easel);
         self.paint_the_caravan(easel);
         paint::land(&self.scene, ROAD + 1..LAYERS, self.time, easel);
         veil.paint(easel);
+    }
+
+    fn paint_the_sky(&self, scene: &Scene, veil: &Veil, easel: &mut Easel) {
+        paint::sky(scene, self.time, easel);
+        paint::sun(&scene.sun(), scene, veil, easel);
+        for fall in &self.falls {
+            if fall.weather() == Weather::Rain {
+                paint::clouds(fall.strength(), scene, easel);
+            }
+        }
     }
 
     fn paint_the_caravan(&self, easel: &mut Easel) {
@@ -373,6 +412,11 @@ impl Landscape {
     }
 }
 
+fn paint_a_picture(picture: &Picture, words: Option<Words>, easel: &mut Easel) {
+    easel.picture(&picture.image, picture.wide);
+    Veil::over(&picture.seen(easel.width), words).paint(easel);
+}
+
 impl Render for Landscape {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(test)]
@@ -390,10 +434,7 @@ impl Render for Landscape {
                 let this = this.read(cx);
                 let words = this.words(rem, &easel);
                 match &this.picture {
-                    Some(picture) => {
-                        easel.picture(&picture.image, picture.wide);
-                        Veil::over(&picture.seen(easel.width), words).paint(&mut easel);
-                    }
+                    Some(picture) => paint_a_picture(picture, words, &mut easel),
                     None => this.paint_the_scene(words, &mut easel),
                 }
                 for fall in &this.falls {
@@ -407,7 +448,7 @@ impl Render for Landscape {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Entity, TestAppContext, WindowHandle, size};
+    use gpui_kit::{TestAppContext, WindowHandle, size};
 
     use super::*;
 

@@ -1,9 +1,9 @@
-//! How the friends are connected, how the internet is doing, and the log.
+//! How the friends are connected and how the internet is doing.
 
 mod common;
 
-use aravan_ui::link::{Check, Command, Path, Space, Update};
-use common::{BORYA, Desk, VASYA, group, id, open, person, user};
+use aravan_ui::link::{Check, Command, Path, Update};
+use common::{BORYA, Desk, VASYA, group, id, open, person, tab, user};
 use gpui_kit::TestAppContext;
 
 fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
@@ -13,10 +13,10 @@ fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     group.people.push(person(VASYA, "Вася"));
     desk.hear(Update::Group(group));
     desk.page(1, vec![], true);
-    desk.click("household");
+    desk.click("settings");
     desk.settle();
     desk.orders();
-    desk.click(("tab", 2usize));
+    desk.click(("tab", tab::WAYS));
     desk
 }
 
@@ -31,18 +31,18 @@ fn paths_are_asked_only_while_they_are_seen(cx: &mut TestAppContext) {
     assert_eq!(asked(&mut desk), 1, "at once");
     desk.wait(5_000);
     assert_eq!(asked(&mut desk), 2, "every two seconds");
-    desk.click(("tab", 0usize));
+    desk.click(("tab", tab::FRIENDS));
     asked(&mut desk);
     desk.wait(5_000);
     assert_eq!(asked(&mut desk), 0, "another tab");
 
-    desk.click(("tab", 2usize));
+    desk.click(("tab", tab::WAYS));
     assert_eq!(asked(&mut desk), 1);
-    desk.click("close-household");
+    desk.click("close-options");
     asked(&mut desk);
     desk.wait(5_000);
-    assert_eq!(asked(&mut desk), 0, "the panel is closed");
-    desk.click("household");
+    assert_eq!(asked(&mut desk), 0, "the settings are closed");
+    desk.click("settings");
     assert_eq!(asked(&mut desk), 1, "the tab is the same");
 }
 
@@ -98,47 +98,4 @@ fn verdict_is_told(cx: &mut TestAppContext) {
     assert_eq!(checks(&mut desk), 1, "once more");
     desk.hear(Update::Network(check(true)));
     assert!(desk.see("fits-a-node").is_some());
-}
-
-#[gpui_kit::test]
-fn place_for_files_is_chosen(cx: &mut TestAppContext) {
-    const GB: u64 = 1 << 30;
-    let mut desk = open_tab(cx);
-    let asks = |desk: &mut Desk| {
-        let orders = desk.orders().into_iter();
-        orders.filter(|it| matches!(it, Command::AskSpace)).count()
-    };
-    assert_eq!(asks(&mut desk), 1);
-    assert!(desk.see("taken").is_none(), "it is not known yet");
-    let space = |taken, limit| Update::Space(Space { taken, limit });
-    desk.hear(space(GB * 3 / 2, 10 * GB));
-    assert_eq!(desk.label("taken").unwrap(), "Сейчас занято 1,5 ГБ.");
-    let given = |desk: &mut Desk| {
-        let orders = desk.orders().into_iter();
-        let given = orders.filter_map(|order| match order {
-            Command::GiveSpace(bytes) => Some(bytes / GB),
-            _ => None,
-        });
-        given.collect::<Vec<_>>()
-    };
-    desk.click(("space", 2usize));
-    assert!(given(&mut desk).is_empty(), "it is ten already");
-    desk.click(("space", 3usize));
-    assert_eq!(given(&mut desk), [25]);
-    // Somebody has chosen it in another way.
-    desk.hear(space(0, 7 * GB));
-    desk.click(("space", 2usize));
-    assert_eq!(given(&mut desk), [10]);
-}
-
-#[gpui_kit::test]
-fn log_is_saved(cx: &mut TestAppContext) {
-    let mut desk = open_tab(cx);
-    desk.orders();
-    desk.click("save-log");
-    let saved = |desk: &mut Desk| {
-        let mut orders = desk.orders().into_iter();
-        orders.any(|order| matches!(order, Command::SaveDiary))
-    };
-    assert!(saved(&mut desk));
 }

@@ -195,7 +195,7 @@ impl Camera {
             let now = Instant::now();
             if let Some(frame) = waiting.take_if(|_| now >= beat.next()) {
                 let (width, height) = (frame.width, frame.height);
-                let plan = Formats::new(self.plan.look, self.plan.lines, width, height);
+                let plan = Formats::new(self.plan, width, height);
                 let format = plan.chosen();
                 beat.strike(format.fps, now);
                 if let Some(picture) = self.picture(frame, format.width, format.height) {

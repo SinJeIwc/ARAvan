@@ -1,6 +1,6 @@
 //! Which files to keep on this computer.
 
-use std::cmp::Reverse;
+use std::cmp::{Ordering, Reverse};
 
 use aravan_protocol::BlobHash;
 
@@ -9,9 +9,21 @@ use aravan_protocol::BlobHash;
 pub enum Choice {
     #[default]
     Nothing,
-    /// It is their own, or they have asked for it.
+    /// It is their own.
     Keep,
+    /// It comes, and may go when it is old.
+    Asked,
     Drop,
+}
+
+/// What is said later wins when the same file is in several messages.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Need {
+    Unasked,
+    /// Good to have if there is place.
+    Place,
+    Dropped,
+    Always,
 }
 
 /// A file that a message in the history has.
@@ -19,59 +31,51 @@ pub enum Choice {
 pub struct Candidate {
     pub hash: BlobHash,
     pub size: u64,
+    /// How much of the place it needs right now. One that was asked for needs
+    /// nothing until it begins to come: it may never do so, and its size is
+    /// only what the sender says.
+    pub takes: u64,
     /// When it was sent or opened the last time.
     pub used_ms: u64,
-    pub choice: Choice,
-    /// Whether it may come without being asked for.
-    pub automatic: bool,
+    pub need: Need,
 }
 
-/// The files to have here, those that are needed first go first.
-///
-/// What the person has chosen always stays. The rest of the place is for the
-/// files that were used last.
-pub fn plan(mut candidates: Vec<Candidate>, limit: u64) -> Vec<(BlobHash, u64)> {
+/// The files to have here, those that are needed first go first. The files
+/// that were used last get the place that is left.
+pub fn plan(mut candidates: Vec<Candidate>, limit: u64) -> Vec<Candidate> {
     // The same file may be in several messages.
     candidates.sort_by_key(|file| (file.hash, Reverse(file.used_ms)));
     candidates.dedup_by(|other, file| {
         let is_same = other.hash == file.hash;
         if is_same {
-            if file.choice == Choice::Nothing {
-                file.choice = other.choice;
-            }
             // Only one of them can be right about the size. Whoever has asked
             // for the file agrees to any, but by itself it must not be large.
-            let is_chosen = file.choice == Choice::Keep;
-            file.size = match (file.automatic, other.automatic) {
-                (true, false) if !is_chosen => file.size,
-                (false, true) if !is_chosen => other.size,
-                _ => file.size.max(other.size),
+            (file.size, file.takes) = match file.need.cmp(&other.need) {
+                Ordering::Greater => (file.size, file.takes),
+                Ordering::Less => (other.size, other.takes),
+                Ordering::Equal => (file.size.max(other.size), file.takes.max(other.takes)),
             };
-            file.automatic |= other.automatic;
+            file.need = file.need.max(other.need);
         }
         is_same
     });
     candidates.sort_by_key(|file| {
-        (
-            file.choice != Choice::Keep,
-            Reverse(file.used_ms),
-            file.hash,
-        )
+        let is_needed = file.need == Need::Always;
+        (!is_needed, Reverse(file.used_ms), file.hash)
     });
     let mut free = limit;
-    let mut here = vec![];
-    for file in candidates {
-        let wanted = match file.choice {
-            Choice::Keep => true,
-            Choice::Drop => false,
-            Choice::Nothing => file.automatic && file.size <= free,
+    candidates.retain(|file| {
+        let is_wanted = match file.need {
+            Need::Always => true,
+            Need::Place => file.takes <= free,
+            Need::Unasked | Need::Dropped => false,
         };
-        if wanted {
-            free = free.saturating_sub(file.size);
-            here.push((file.hash, file.size));
+        if is_wanted {
+            free = free.saturating_sub(file.takes);
         }
-    }
-    here
+        is_wanted
+    });
+    candidates
 }
 
 #[cfg(test)]
@@ -82,15 +86,20 @@ mod tests {
         Candidate {
             hash: BlobHash([n; 32]),
             size,
+            takes: size,
             used_ms,
-            choice: Choice::Nothing,
-            automatic: true,
+            need: Need::Place,
         }
     }
 
     fn planned(candidates: &[Candidate], limit: u64) -> Vec<u8> {
         let plan = plan(candidates.to_vec(), limit);
-        plan.into_iter().map(|(hash, _)| hash.0[0]).collect()
+        plan.into_iter().map(|file| file.hash.0[0]).collect()
+    }
+
+    fn sizes(candidates: &[Candidate], limit: u64) -> Vec<(BlobHash, u64)> {
+        let plan = plan(candidates.to_vec(), limit).into_iter();
+        plan.map(|file| (file.hash, file.size)).collect()
     }
 
     #[test]
@@ -107,20 +116,34 @@ mod tests {
     #[test]
     fn choice_of_the_person_comes_first() {
         let mut own = file(1, 90, 1);
-        own.choice = Choice::Keep;
+        own.need = Need::Always;
         let mut dropped = file(2, 10, 5);
-        dropped.choice = Choice::Drop;
+        dropped.need = Need::Dropped;
         let mut large = file(3, 10, 4);
-        large.automatic = false;
+        large.need = Need::Unasked;
         let files = [file(4, 20, 9), dropped, large, file(5, 10, 2), own];
         assert_eq!(planned(&files, 100), [1, 5]);
         assert_eq!(planned(&files, 50), [1], "own files stay over the limit");
     }
 
     #[test]
+    fn what_has_not_begun_to_come_takes_no_place() {
+        let mut asked = file(1, 90, 9);
+        (asked.need, asked.takes) = (Need::Always, 0);
+        let old = file(2, 60, 1);
+        // Another message with the same file.
+        let mut other = file(1, 90, 8);
+        other.need = Need::Unasked;
+        let mut files = [asked, old, other];
+        assert_eq!(planned(&files, 100), [1, 2]);
+        files[0].takes = 90;
+        assert_eq!(planned(&files, 100), [1]);
+    }
+
+    #[test]
     fn same_file_in_two_messages_counts_once() {
         let mut asked = file(1, 60, 1);
-        asked.choice = Choice::Keep;
+        asked.need = Need::Always;
         let files = [file(1, 60, 9), asked, file(2, 40, 5), file(2, 40, 4)];
         assert_eq!(planned(&files, 100), [1, 2]);
         // Two senders disagree about the size, and one of them lies.
@@ -134,14 +157,14 @@ mod tests {
         let good = file(1, 40, 1);
         for size in [40, u64::MAX] {
             let mut other = file(1, size, 2);
-            other.automatic = false;
+            other.need = Need::Unasked;
             let mut files = [good.clone(), other];
-            assert_eq!(plan(files.to_vec(), 100), [(good.hash, 40)]);
+            assert_eq!(sizes(&files, 100), [(good.hash, 40)]);
             // The person has seen the larger one and asked for it.
             for file in &mut files {
-                file.choice = Choice::Keep;
+                file.need = Need::Always;
             }
-            assert_eq!(plan(files.to_vec(), 100), [(good.hash, size)]);
+            assert_eq!(sizes(&files, 100), [(good.hash, size)]);
         }
     }
 }

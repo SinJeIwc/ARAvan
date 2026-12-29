@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use aravan_core::files::Attached;
+use aravan_core::files::{Attached, hidden};
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, ChannelId, EventId};
 use aravan_ui::link::{Enclosure, Then, Update};
@@ -149,6 +149,15 @@ impl Porter {
                     tell(asker, Update::Failed { draft: None, text })
                 }
             }
+        });
+    }
+
+    /// Says nothing if the file is what it is called. If it cannot be read,
+    /// the person hears about it when they send it.
+    pub fn look_inside(&mut self, path: PathBuf, asker: Asker) {
+        self.works.spawn_blocking(move || {
+            let danger = aravan_words::danger(hidden(&path).ok()??);
+            tell(asker, Update::Disguised { path, danger })
         });
     }
 

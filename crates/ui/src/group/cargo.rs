@@ -4,32 +4,44 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use aravan_protocol::BlobHash;
+use aravan_protocol::{BlobHash, EventId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, FontWeight, SharedString, WeakEntity, Window, div};
+use gpui_kit::{
+    App, ClickEvent, Context, ElementId, FontWeight, SharedString, WeakEntity, Window, div,
+};
 
 use super::moments::Moment;
 use super::{GroupScreen, id};
+use crate::board::Ask;
 use crate::files;
+use crate::hint::alarm;
 use crate::link::{Command, Delivery, File, Then};
 use crate::look::{self, Look, dp, gives_way};
 use crate::scene::Trail;
 use crate::words::files as say;
-use crate::words::group::CANCEL;
 
 #[derive(Default)]
 pub struct Cargo {
     deliveries: HashMap<BlobHash, Delivery>,
     /// Those that are before the eyes and on their way.
-    roads: HashMap<BlobHash, Road>,
+    roads: HashMap<Load, Road>,
+}
+
+/// What one camel carries.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Load {
+    File(BlobHash),
+    /// All pictures of this message.
+    Pack(EventId),
 }
 
 struct Road {
+    files: Vec<BlobHash>,
     /// How much of the way the person has seen it go.
     done: f32,
     /// In the time of the landscape.
@@ -39,6 +51,11 @@ struct Road {
 }
 
 impl Cargo {
+    pub fn delivery(&self, file: BlobHash) -> Delivery {
+        let delivery = self.deliveries.get(&file);
+        delivery.copied().unwrap_or(Delivery::Waiting)
+    }
+
     /// Whoever is not drawn in this frame is forgotten in the next one.
     pub fn begin_frame(&mut self) {
         self.roads.retain(|_, road| std::mem::take(&mut road.drawn));
@@ -47,10 +64,35 @@ impl Cargo {
 
 /// How a camel looks at this moment.
 #[derive(Default)]
-struct Way {
+pub struct Way {
     done: f32,
     step: f32,
     hop: f32,
+}
+
+impl Way {
+    pub fn trail(self, sky: bool, cx: &App) -> Trail {
+        let (place, hour) = look::outside(cx);
+        Trail {
+            place,
+            hour,
+            done: self.done,
+            step: self.step,
+            hop: self.hop,
+            rug: look::air(cx).accent,
+            sky,
+            round: cx.theme().radius,
+        }
+    }
+}
+
+/// Where a load is right now.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Going {
+    /// Nobody brings it yet. Such a part of it is here.
+    Stands(f32),
+    Comes(f32),
+    There,
 }
 
 /// Steps in a second, in radians.
@@ -58,7 +100,7 @@ const PACE: f64 = 9.;
 /// Seconds for what is left of the way when the file is here already.
 const LAST_STEPS: f32 = 0.35;
 
-fn share(come: u64, size: u64) -> f32 {
+pub fn share(come: u64, size: u64) -> f32 {
     match size {
         0 => 0.,
         size => (come as f64 / size as f64).min(1.) as f32,
@@ -78,34 +120,80 @@ fn hop(seconds: f32) -> f32 {
     height.max(0.)
 }
 
+/// For what is on its way.
+pub fn stop(id: ElementId) -> Button {
+    Button::new(id)
+        .active(gives_way)
+        .ghost()
+        .size(dp(24.))
+        .icon(IconName::X)
+        .accessibility_label(say::STOP)
+        .tooltip(say::STOP)
+}
+
 impl GroupScreen {
     pub fn delivery(&self, file: &File) -> Delivery {
-        let delivery = self.cargo.deliveries.get(&file.hash);
-        delivery.copied().unwrap_or(Delivery::Waiting)
+        self.cargo.delivery(file.hash)
     }
 
     /// What has become of the files.
     pub fn deliver(&mut self, files: Vec<(BlobHash, Delivery)>, cx: &App) {
-        for (file, delivery) in files {
-            let is_seen = self.cargo.roads.get(&file).is_some_and(|road| road.drawn);
-            if delivery == Delivery::Here && is_seen {
-                self.moments.begin(Moment::Carried(file), cx);
+        let come = files.iter().filter(|(_, now)| *now == Delivery::Here);
+        let come: Vec<_> = come.map(|(file, _)| *file).collect();
+        self.cargo.deliveries.extend(files);
+        let deliveries = &self.cargo.deliveries;
+        let is_done = |file| {
+            let delivery = deliveries.get(file);
+            matches!(delivery, Some(Delivery::Here | Delivery::Absent))
+        };
+        for (load, road) in &self.cargo.roads {
+            let is_last = road.files.iter().any(|file| come.contains(file));
+            if road.drawn && is_last && road.files.iter().all(is_done) {
+                self.moments.begin(Moment::Carried(*load), cx);
             }
-            self.cargo.deliveries.insert(file, delivery);
         }
     }
 
     fn way(&mut self, file: &File, cx: &App) -> Way {
+        let going = match self.delivery(file) {
+            Delivery::Absent | Delivery::Waiting => Going::Stands(0.),
+            Delivery::Coming(come) => Going::Comes(share(come, file.size)),
+            Delivery::Here => Going::There,
+        };
+        let way = self.travel(Load::File(file.hash), &[file.hash], going, cx);
+        way.unwrap_or(Way {
+            done: 1.,
+            ..Way::default()
+        })
+    }
+
+    /// `None` when there is nothing to carry any more.
+    pub fn travel(
+        &mut self,
+        load: Load,
+        files: &[BlobHash],
+        going: Going,
+        cx: &App,
+    ) -> Option<Way> {
         let landscape = self.landscape.read(cx);
         let (time, moves) = (landscape.time(), landscape.is_moving());
         let pace = f64::from(landscape.motion(cx).pace());
-        let coming = match self.delivery(file) {
-            Delivery::Absent | Delivery::Waiting => return Way::default(),
-            Delivery::Coming(come) => Some(share(come, file.size)),
-            Delivery::Here => None,
+        let coming = match going {
+            Going::Stands(done) => {
+                if let Some(road) = self.cargo.roads.get_mut(&load) {
+                    (road.done, road.at, road.drawn) = (done, time, true);
+                }
+                return Some(Way {
+                    done,
+                    ..Way::default()
+                });
+            }
+            Going::Comes(there) => Some(there),
+            Going::There => None,
         };
         if let Some(there) = coming {
-            let road = self.cargo.roads.entry(file.hash).or_insert(Road {
+            let road = self.cargo.roads.entry(load).or_insert(Road {
+                files: files.to_vec(),
                 done: there,
                 at: time,
                 drawn: true,
@@ -116,64 +204,63 @@ impl GroupScreen {
             road.done = if moves { there + behind } else { there };
             (road.at, road.drawn) = (time, true);
             self.lively |= moves;
-            return Way {
+            return Some(Way {
                 done: road.done,
                 step: match moves {
                     true => (time * PACE * pace).rem_euclid(f64::from(TAU)) as f32,
                     false => 0.,
                 },
                 hop: 0.,
-            };
+            });
         }
-        let seconds = self.moments.since(&Moment::Carried(file.hash), cx);
-        let (Some(seconds), Some(road)) = (seconds, self.cargo.roads.get_mut(&file.hash)) else {
-            return Way {
-                done: 1.,
-                ..Way::default()
-            };
-        };
+        let seconds = self.moments.since(&Moment::Carried(load), cx)?;
+        let road = self.cargo.roads.get_mut(&load)?;
         road.drawn = true;
         let left = (1. - seconds / LAST_STEPS).max(0.);
-        Way {
+        Some(Way {
             done: 1. - (1. - road.done) * left * left,
             step: if left > 0. { 20. * seconds } else { 0. },
             hop: hop(seconds - LAST_STEPS),
+        })
+    }
+
+    /// Why nothing comes yet. As far as we know only the author has it.
+    pub fn waits_for(&self, author: UserId) -> SharedString {
+        match self.person(author) {
+            Some(friend) if !friend.online => say::comes_with(&friend.name).into(),
+            _ => say::WAITS.into(),
         }
     }
 
     pub fn card(
         &mut self,
         file: &File,
+        author: UserId,
         mine: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let delivery = self.delivery(file);
         let is_here = delivery == Delivery::Here && !file.blocked;
+        let disguise = file.danger.filter(|_| file.pretends && !file.blocked);
         let size = match delivery {
             Delivery::Coming(come) => say::come(come, file.size),
             _ => say::size(file.size),
         };
-        let about = match delivery {
-            _ if file.blocked => Some(say::BLOCKED),
-            Delivery::Waiting => Some(say::WAITS),
+        let about: Option<SharedString> = match (delivery, disguise) {
+            _ if file.blocked => Some(say::BLOCKED.into()),
+            (Delivery::Waiting, _) => Some(self.waits_for(author)),
+            (_, Some(danger)) => Some(say::disguised(danger).into()),
             _ => None,
         };
         let size = (!file.blocked).then_some(size);
-        let label = [Some(file.name.clone()), size.clone(), about.map(Into::into)];
+        let label = [
+            Some(file.name.clone()),
+            size.clone(),
+            about.as_ref().map(ToString::to_string),
+        ];
         let label: Vec<_> = label.into_iter().flatten().collect();
         let round = cx.theme().radius;
-        let trail = (!file.blocked).then(|| {
-            let ((place, hour), way) = (look::outside(cx), self.way(file, cx));
-            Trail {
-                place,
-                hour,
-                done: way.done,
-                step: way.step,
-                hop: way.hop,
-                rug: look::air(cx).accent,
-                round,
-            }
-        });
+        let trail = (!file.blocked).then(|| self.way(file, cx).trail(true, cx));
         let name = div()
             .id(id("file-name", &file.hash.0))
             .test_support()
@@ -189,27 +276,60 @@ impl GroupScreen {
                 .text_color(cx.theme().faint())
                 .child(size)
         });
-        let fetch = (delivery == Delivery::Absent && !file.blocked).then(|| {
-            let hash = file.hash;
-            Button::new(id("file-fetch", &hash.0))
+        let is_absent = delivery == Delivery::Absent && !file.blocked;
+        let fetch = is_absent.then(|| {
+            let taken = file.clone();
+            Button::new(id("file-fetch", &file.hash.0))
                 .active(gives_way)
                 .h(dp(26.))
                 .px(dp(12.))
                 .label(say::FETCH)
-                .on_click(cx.listener(move |this, _, _, _| this.send(Command::Fetch(hash))))
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    // The card is behind it.
+                    cx.stop_propagation();
+                    if click.click_count() < 2 {
+                        this.send(Command::Take(taken.clone()));
+                    }
+                }))
+        });
+        let is_coming = matches!(delivery, Delivery::Waiting | Delivery::Coming(_));
+        let stop = (is_coming && !file.blocked).then(|| {
+            let hash = file.hash;
+            stop(id("file-stop", &hash.0)).on_click(cx.listener(
+                move |this, click: &ClickEvent, _, _| {
+                    // It comes in the place of the other one, right under the
+                    // mouse of whoever clicks twice.
+                    if click.click_count() < 2 {
+                        this.send(Command::Stop(hash));
+                    }
+                },
+            ))
+        });
+        let alarm = disguise.map(|_| {
+            let id = id("disguise", &file.hash.0);
+            let why = match author == self.group.me {
+                true => say::DISGUISE_OWN,
+                false => say::DISGUISE_HERE,
+            };
+            alarm(id, say::DISGUISE, why, cx)
         });
         let more = is_here.then(|| self.file_menu(file, cx));
         let line = h_flex()
             .items_start()
             .gap(dp(10.))
             .pl(dp(14.))
-            .pr(dp(if more.is_some() { 8. } else { 14. }))
+            .pr(dp(match more.is_some() || stop.is_some() {
+                true => 8.,
+                false => 14.,
+            }))
             .pt(dp(8.))
             .pb(dp(10.))
             .line_height(dp(24.))
             .child(name)
             .children(size)
+            .children(alarm)
             .children(fetch)
+            .children(stop)
             .children(more);
         let about = about.map(|about| {
             div()
@@ -217,13 +337,16 @@ impl GroupScreen {
                 .pb(dp(10.))
                 .mt(dp(-8.))
                 .text_size(dp(13.))
-                .text_color(cx.theme().faint())
+                .text_color(match disguise {
+                    Some(_) => cx.theme().muted_foreground,
+                    None => cx.theme().faint(),
+                })
                 .child(about)
         });
-        let warning = file.danger.filter(|_| !file.blocked);
+        let warning = file.danger.filter(|_| !file.blocked && !file.pretends);
         let warning = warning.map(|danger| self.warning(file, danger, is_here, cx));
-        let opens = is_here && file.danger.is_none();
-        let opened = file.clone();
+        let does = (is_here || is_absent) && file.danger.is_none();
+        let pressed = file.clone();
         v_flex()
             .id(id("file", &file.hash.0))
             .test_support()
@@ -235,12 +358,14 @@ impl GroupScreen {
                 true => look::mine(cx),
                 false => cx.theme().muted,
             })
-            .when(opens, |card| {
+            .when(does, |card| {
                 card.cursor_pointer().on_click(cx.listener(
                     move |this, click: &ClickEvent, _, _| {
                         // Many are used to clicking twice.
-                        if click.click_count() < 2 {
-                            this.save(&opened, Then::Open);
+                        match click.click_count() < 2 {
+                            true if is_here => this.save(&pressed, Then::Open),
+                            true => this.send(Command::Take(pressed.clone())),
+                            false => {}
                         }
                     },
                 ))
@@ -338,39 +463,35 @@ impl GroupScreen {
     }
 
     fn ask_to_open(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask {
+            icon: IconName::ShieldAlert,
+            title: say::OPEN_ASK.into(),
+            about: say::careful(file.danger.unwrap_or_default()).into(),
+            yes: say::OPEN_ANYWAY,
+            no: None,
+            bad: true,
+        };
         let (screen, file) = (cx.weak_entity(), file.clone());
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let (screen, file) = (screen.clone(), file.clone());
-            dialog
-                .confirm()
-                .title(say::OPEN_ASK)
-                .description(say::careful(file.danger.unwrap_or_default()))
-                .ok_text(say::OPEN_ANYWAY)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(CANCEL)
-                .on_ok(move |_, _, cx| {
-                    let _ = screen.update(cx, |screen, _| screen.save(&file, Then::Open));
-                    true
-                })
-        });
+        let then = move |_: &mut Window, cx: &mut App| {
+            let _ = screen.update(cx, |screen, _| screen.save(&file, Then::Open));
+        };
+        ask.ask(then, window, cx);
     }
 
     fn ask_to_block(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        let ask = Ask {
+            icon: IconName::Ban,
+            title: say::BLOCK_ASK.into(),
+            about: say::BLOCK_ABOUT.into(),
+            yes: say::DO_BLOCK,
+            no: None,
+            bad: true,
+        };
         let (commands, file) = (self.commands.clone(), file.hash);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let commands = commands.clone();
-            dialog
-                .confirm()
-                .title(say::BLOCK_ASK)
-                .description(say::BLOCK_ABOUT)
-                .ok_text(say::DO_BLOCK)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(CANCEL)
-                .on_ok(move |_, _, _| {
-                    let _ = commands.send(Command::Block(file));
-                    true
-                })
-        });
+        let then = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::Block(file));
+        };
+        ask.ask(then, window, cx);
     }
 }
 
@@ -397,12 +518,9 @@ fn menu_of(
     let check = item(say::CHECK, IconName::ShieldCheck, |screen, file, _, _| {
         screen.send(Command::Check(file.hash));
     });
-    menu.item(show)
-        .item(item(
-            say::SAVE,
-            IconName::FolderDown,
-            GroupScreen::save_somewhere,
-        ))
+    let save = item(say::SAVE, IconName::FolderDown, GroupScreen::save_somewhere);
+    // Nothing helps to start what pretends to be something else.
+    menu.when(!file.pretends, |menu| menu.item(show).item(save))
         .item(check)
         .when(is_admin, |menu| {
             menu.separator()
@@ -414,7 +532,7 @@ fn menu_of(
 mod tests {
     use std::time::Duration;
 
-    use aravan_protocol::{ChannelId, EventId, Hlc, UserId};
+    use aravan_protocol::{ChannelId, Hlc};
     use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
@@ -425,7 +543,6 @@ mod tests {
     use crate::faces::Faces;
     use crate::link::{Channel, Group, Message, Part, Standing, Update};
     use crate::motion::Motion;
-    use crate::room;
     use crate::scene::{Hour, Landscape, Place};
 
     const CHANNEL: ChannelId = ChannelId(EventId([1; 32]));
@@ -470,9 +587,9 @@ mod tests {
                 standing: Standing::Member,
             };
             let faces = cx.new(|_| Faces::default());
-            let sound = cx.new(|cx| room::SoundPanel::new(commands.clone(), cx));
+            let level = cx.new(|_| None);
             let screen =
-                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
+                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
             made = Some(screen.clone());
             let stage = cx.new(|_| Stage(screen));
             Root::new(stage, window, cx)
@@ -503,6 +620,7 @@ mod tests {
             size: 1000,
             picture: None,
             danger: None,
+            pretends: false,
             blocked: false,
         };
         Message {

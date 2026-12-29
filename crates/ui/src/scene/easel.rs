@@ -165,6 +165,15 @@ impl<'a> Easel<'a> {
     /// Patches that touch do not overlap, or the seam would be seen through
     /// them.
     pub fn patch(&mut self, across: [f32; 2], down: [f32; 2], from: Hsla, to: Hsla) {
+        self.sloped(180., across, down, [from, to]);
+    }
+
+    /// The same, but the colour changes from left to right.
+    pub fn strip(&mut self, across: [f32; 2], down: [f32; 2], from: Hsla, to: Hsla) {
+        self.sloped(90., across, down, [from, to]);
+    }
+
+    fn sloped(&mut self, angle: f32, across: [f32; 2], down: [f32; 2], [from, to]: [Hsla; 2]) {
         if from.a < 0.004 && to.a < 0.004 {
             return;
         }
@@ -172,7 +181,11 @@ impl<'a> Easel<'a> {
         let snap = |place: Pixels| px((f32::from(place) * scale).round() / scale);
         let corner = |x, y| self.at(x, y).map(snap);
         let place = Bounds::from_corners(corner(across[0], down[0]), corner(across[1], down[1]));
-        let paint = linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.));
+        let paint = linear_gradient(
+            angle,
+            linear_color_stop(from, 0.),
+            linear_color_stop(to, 1.),
+        );
         self.window.paint_quad(fill(place, paint));
     }
 

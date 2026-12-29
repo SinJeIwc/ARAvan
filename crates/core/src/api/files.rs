@@ -10,8 +10,8 @@ use sha2::{Digest, Sha256};
 
 use super::{Core, CoreError};
 use crate::files::{
-    Attached, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, clean_name, look, preview,
-    save,
+    Attached, Automatic, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, clean_name,
+    look, preview, save,
 };
 use crate::journal::Journal;
 use crate::net::blocking;
@@ -60,13 +60,13 @@ impl Core {
             holds,
         } = blocking(move || prepare(&shelf, &path)).await?;
         held.extend(holds);
-        let hash = attachment.hash;
+        let (hash, now_ms) = (attachment.hash, self.node.now_ms());
         let keep = move |journal: &mut Journal| {
             if journal.is_blocked(&hash)? {
                 return Ok(false);
             }
-            journal.choose_file(&hash, Choice::Keep)?;
-            journal.file_is(&hash, danger)?;
+            journal.choose_file(&hash, Choice::Keep, now_ms)?;
+            journal.file_came(&hash, danger, now_ms)?;
             Ok(true)
         };
         match self.read(keep).await? {
@@ -83,11 +83,13 @@ impl Core {
 
     /// Asks for a file, or lets it be deleted here.
     pub async fn choose_file(&self, file: BlobHash, choice: Choice) -> Result<(), CoreError> {
+        let now_ms = self.node.now_ms();
         let choose = move |journal: &mut Journal| {
-            if choice == Choice::Keep && journal.is_blocked(&file)? {
+            let is_asked = matches!(choice, Choice::Keep | Choice::Asked);
+            if is_asked && journal.is_blocked(&file)? {
                 return Ok(false);
             }
-            journal.choose_file(&file, choice)?;
+            journal.choose_file(&file, choice, now_ms)?;
             Ok(true)
         };
         if !self.read(choose).await? {
@@ -95,6 +97,11 @@ impl Core {
         }
         self.node.files().look_again();
         Ok(())
+    }
+
+    /// What was found in a file when it came, whatever its name says.
+    pub async fn danger_inside(&self, file: BlobHash) -> Result<Option<Danger>, CoreError> {
+        self.read(move |journal| journal.danger_inside(&file)).await
     }
 
     /// Where to see what antiviruses think of this file. The link has only its
@@ -160,6 +167,18 @@ impl Core {
 
     pub async fn set_file_limit(&self, bytes: u64) -> Result<(), CoreError> {
         self.read(move |journal| journal.set_file_limit(bytes))
+            .await?;
+        self.node.files().look_again();
+        Ok(())
+    }
+
+    /// Which files come here without being asked for. Those that are here stay.
+    pub async fn automatic(&self) -> Result<Automatic, CoreError> {
+        self.read(|journal| journal.automatic()).await
+    }
+
+    pub async fn set_automatic(&self, what: Automatic) -> Result<(), CoreError> {
+        self.read(move |journal| journal.set_automatic(what))
             .await?;
         self.node.files().look_again();
         Ok(())

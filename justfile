@@ -52,9 +52,9 @@ call:
 show:
     cargo run --release -p aravan-media --features devices --example screen
 
-# The same from friend to friend, over a line of so many megabits if you like
-cinema MEGABITS="":
-    cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }}
+# The same from friend to friend, over a line of so many megabits and with so many frames
+cinema MEGABITS="" FPS="":
+    cargo run --release -p aravan-core --features testkit --example cinema -- {{ MEGABITS }} {{ FPS }}
 
 # The program itself; `just run --profile another` is another person
 run *ARGS:

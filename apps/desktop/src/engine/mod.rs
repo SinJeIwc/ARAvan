@@ -32,7 +32,7 @@ use tokio::task::JoinSet;
 
 use self::booth::{Booth, Rumour};
 use self::cinema::{Cinema, How, News as Showing};
-use self::files::Cargo;
+use self::files::{Cargo, Taken};
 pub use self::porter::Errand;
 use self::porter::{Asker, Parcel, Porter};
 pub use self::renewal::Source;
@@ -139,6 +139,7 @@ impl Engine {
             avatars: HashMap::new(),
             people: vec![],
             cargo: Cargo::default(),
+            taken: vec![],
         };
         let thread = std::thread::Builder::new()
             .name("engine".into())
@@ -221,6 +222,7 @@ struct Worker {
     /// Everybody in the group, to find their names in texts.
     people: Vec<view::Person>,
     cargo: Cargo,
+    taken: Vec<Taken>,
     booth: Booth,
     cinema: Cinema,
     renewal: Renewal,
@@ -364,6 +366,7 @@ impl Worker {
 
     async fn leave(&mut self) {
         self.events = None;
+        self.taken.clear();
         self.porter.finish().await;
         self.checks.shutdown().await;
         self.booth.finish().await;
@@ -565,12 +568,17 @@ impl Worker {
             Command::Edit { draft, .. } => Some(*draft),
             _ => None,
         };
+        let is_profile = matches!(
+            command,
+            Command::SetName(_) | Command::Wear(_) | Command::Avatar(_)
+        );
         match self.carry_out(command).await {
             Ok(()) => {
                 if let Some(draft) = draft {
                     self.tell(Update::Sent { draft });
                 }
             }
+            Err(e) if is_profile => self.tell(Update::ProfileFailed(explain(&e))),
             Err(e) => self.tell(Update::Failed {
                 draft,
                 text: explain(&e),
@@ -646,6 +654,9 @@ impl Worker {
                 put,
             } => core.react(message, &emoji, put).await?,
             Command::Fetch(file) => self.fetch(&core, file).await?,
+            Command::Take(file) => self.take(&core, file).await?,
+            Command::Stop(file) => self.stop_file(&core, file).await?,
+            Command::LookInside(path) => self.porter.look_inside(path, self.asker()),
             Command::See(picture) => self.see(&core, picture).await?,
             Command::Save {
                 file,
@@ -682,6 +693,7 @@ impl Worker {
                 core.set_file_limit(bytes).await?;
                 self.tell_space(&core).await?;
             }
+            Command::LoadByItself(what) => self.load_by_itself(&core, what).await?,
             Command::SaveDiary => {
                 let data = self.config.data_dir.clone();
                 self.porter.save_diary(core, data, self.asker());
@@ -694,11 +706,13 @@ impl Worker {
                 which,
                 sharp,
                 lines,
+                fps,
                 sound,
             } => {
                 let how = How {
                     sharp,
                     lines,
+                    fps,
                     sound,
                 };
                 self.show_screen(core, which, how)?;
@@ -843,6 +857,11 @@ impl Worker {
             self.tell(Update::Stale);
         }
         if let Err(e) = self.spread(&core, said, everything).await {
+            self.tell(Update::Trouble(explain(&e)));
+        }
+        if (!files.is_empty() || all_files || everything)
+            && let Err(e) = self.put_away(&core).await
+        {
             self.tell(Update::Trouble(explain(&e)));
         }
         let seats = presence || people || everything;

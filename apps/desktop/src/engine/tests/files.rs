@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use aravan_core::files::{Attached, Danger};
-use aravan_ui::link::{Delivery, Enclosure, Then};
+use aravan_ui::link::{Delivery, Enclosure, Shape, Then};
 
 use super::*;
 
@@ -38,6 +38,13 @@ pub fn write(home: &Home, name: &str, bytes: &[u8]) -> std::path::PathBuf {
     path
 }
 
+/// As somebody who wants to have all of them.
+fn press(link: &Link, message: &Message) {
+    for file in &message.files {
+        order(link, Command::Fetch(file.hash));
+    }
+}
+
 /// The last a window knows about a message with one file when it has come.
 async fn delivered(link: &mut Link) -> (Message, Vec<Delivery>) {
     let (mut last, mut way) = (None, vec![]);
@@ -49,6 +56,10 @@ async fn delivered(link: &mut Link) -> (Message, Vec<Delivery>) {
         match update.await {
             Update::Message { message, .. } => {
                 assert!(!way.is_empty(), "nothing is known about the file");
+                if last.is_none() {
+                    assert!(way == [Delivery::Absent], "nobody has asked for it");
+                    press(link, &message);
+                }
                 last = Some(message);
             }
             Update::Files(files) => way.extend(files.into_iter().map(|(_, now)| now)),
@@ -111,7 +122,7 @@ async fn disguised_program_is_named_when_it_comes() {
     let (message, _) = delivered(&mut link).await;
     let file = &message.files[0];
     assert_eq!(file.danger, Some("это программа"));
-    assert!(file.picture.is_none());
+    assert!(file.picture.is_none() && file.pretends);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -141,23 +152,26 @@ async fn picture_is_told_when_it_is_here() {
     });
     let message = message.await;
     assert!(early.is_none(), "seen before the message");
+    press(&link, &message);
     let shapes: Vec<_> = message
         .files
         .iter()
         .map(|file| file.picture.unwrap())
         .collect();
-    assert_eq!((shapes[0].preview, shapes[0].pixels), (hash, (20, 20)));
-    assert_eq!(shapes[1].pixels, (400, 400));
-    assert_ne!(shapes[1].preview, message.files[1].hash);
+    assert_eq!(shapes[0].preview, None, "it is small enough itself");
+    assert_eq!(shapes[0].pixels, Some((20, 20)));
+    assert_eq!(shapes[1].pixels, Some((400, 400)));
+    let preview = shapes[1].preview.unwrap();
+    assert_ne!(preview, message.files[1].hash);
     let (picture, bytes) = hear(&mut link, seen).await;
     assert!(picture == hash && *bytes.unwrap() == *small);
-    order(&link, Command::See(shapes[1].preview));
+    order(&link, Command::See(preview));
     let (picture, bytes) = hear(&mut link, seen).await;
-    assert!(picture == shapes[1].preview && bytes.unwrap().len() <= 100 * 1024);
+    assert!(picture == preview && bytes.unwrap().len() <= 100 * 1024);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_what_can_be_seen_is_a_picture() {
+async fn only_what_can_be_seen_or_played_is_a_picture() {
     let attached = Attached {
         hash: BlobHash([1; 32]),
         name: "дача.png".into(),
@@ -166,29 +180,48 @@ async fn only_what_can_be_seen_is_a_picture() {
         preview: None,
         pixels: Some((4, 3)),
         danger: None,
+        pretends: false,
         blocked: false,
     };
     let picture = |change: &dyn Fn(&mut Attached)| {
         let mut attached = attached.clone();
         change(&mut attached);
-        super::super::files::told(attached)
-            .picture
-            .map(|picture| picture.preview)
+        super::super::files::told(attached).picture
     };
-    let (own, small) = (BlobHash([1; 32]), BlobHash([2; 32]));
-    assert_eq!(picture(&|_| ()), Some(own));
-    assert_eq!(picture(&|file| file.preview = Some(small)), Some(small));
+    let plain = Shape {
+        preview: None,
+        pixels: Some((4, 3)),
+        plays: false,
+    };
+    let preview = Some(BlobHash([2; 32]));
+    assert_eq!(picture(&|_| ()), Some(plain));
+    assert_eq!(
+        picture(&|file| file.preview = preview),
+        Some(Shape { preview, ..plain })
+    );
+    assert_eq!(
+        picture(&|file| file.pixels = None),
+        Some(Shape {
+            pixels: None,
+            ..plain
+        }),
+        "the sender could not tell"
+    );
+    assert_eq!(
+        picture(&|file| file.size = 260 << 20),
+        Some(plain),
+        "it waits for a press as any other"
+    );
+    assert_eq!(
+        picture(&|file| file.mime = "video/mp4".into()),
+        Some(Shape {
+            plays: true,
+            ..plain
+        })
+    );
     assert_eq!(picture(&|file| file.mime = "image/svg+xml".into()), None);
-    assert_eq!(picture(&|file| file.pixels = None), None);
     assert_eq!(picture(&|file| file.danger = Some(Danger::Program)), None);
     assert_eq!(picture(&|file| file.blocked = true), None);
-    assert_eq!(
-        picture(&|file| file.size = 26 << 20),
-        None,
-        "does not come by itself"
-    );
-    let large = |file: &mut Attached| (file.size, file.preview) = (26 << 20, Some(small));
-    assert_eq!(picture(&large), Some(small));
 }
 
 fn enclose(link: &Link, draft: u64, channel: ChannelId, files: Vec<Enclosure>) {
@@ -366,6 +399,94 @@ async fn file_is_saved_once() {
     assert!(folder.join("песня.mp3").exists());
 }
 
+async fn saved(link: &mut Link) -> String {
+    let saved = hear(link, |update| match update {
+        Update::Saved { folder } => Some(folder),
+        _ => None,
+    });
+    saved.await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_goes_straight_to_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    order(&link, Command::Take(file.clone()));
+    saved(&mut link).await;
+    let song = home.downloads().join("песня.mp3");
+    assert_eq!(std::fs::read(&song).unwrap(), b"la la la");
+    // It is here already.
+    std::fs::remove_file(&song).unwrap();
+    order(&link, Command::Take(file));
+    saved(&mut link).await;
+    assert!(song.exists());
+}
+
+/// The person has pressed on a paper, not on a program.
+#[tokio::test(flavor = "multi_thread")]
+async fn disguised_file_stays_out_of_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let files = vec![
+        write(&table, "отчёт.pdf", b"MZ\x90\0"),
+        write(&table, "игра.exe", b"MZ\x90\0 and more"),
+    ];
+    borya.send_files(channel, "", None, files).await.unwrap();
+    let sent = message(&mut link).await;
+    assert!(sent.files.iter().all(|file| !file.pretends));
+    for file in &sent.files {
+        order(&link, Command::Take(file.clone()));
+    }
+    // The game was called dangerous before the press.
+    let (mut is_saved, mut is_named) = (false, false);
+    hear(&mut link, |update| {
+        match update {
+            Update::Saved { .. } => is_saved = true,
+            Update::Message { message, .. } if message.files[0].pretends => {
+                assert_eq!(message.files[0].danger, Some("это программа"));
+                is_named = true;
+            }
+            _ => {}
+        }
+        (is_saved && is_named).then_some(())
+    })
+    .await;
+    order(
+        &link,
+        Command::LookInside(table.dir.path().join("отчёт.pdf")),
+    );
+    hear(&mut link, |update| {
+        assert!(!matches!(update, Update::Saved { .. }));
+        matches!(update, Update::Disguised { .. }).then_some(())
+    })
+    .await;
+    let game = home.downloads().join("игра.exe");
+    assert_eq!(everything_in(&home.downloads()), [game]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sender_is_told_about_a_false_picture() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, _) = alone(&home).await;
+    let real = write(&table, "дача.png", &png(20));
+    let fake = write(&table, "котик.jpg", b"MZ\x90\0");
+    let nowhere = table.dir.path().join("нет такого.jpg");
+    for path in [real, nowhere, fake.clone()] {
+        order(&link, Command::LookInside(path));
+    }
+    let told = hear(&mut link, |update| match update {
+        Update::Disguised { path, danger } => Some((path, danger)),
+        _ => None,
+    });
+    assert_eq!(told.await, (fake, "это программа"));
+}
+
 /// `a.bat` is asked about before it is opened, and `notes.txt` is not.
 #[tokio::test(flavor = "multi_thread")]
 async fn click_opens_the_file_that_was_clicked() {
@@ -410,4 +531,60 @@ async fn blocked_file_is_told_as_blocked() {
     assert!(!file.blocked);
     order(&link, Command::Block(file.hash));
     while !message(&mut link).await.files[0].blocked {}
+}
+
+/// Until the window hears that it is so with a file.
+async fn becomes(link: &mut Link, file: BlobHash, delivery: Delivery) {
+    hear(link, |update| match update {
+        Update::Files(files) => files.contains(&(file, delivery)).then_some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_can_be_called_off() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    borya.stop().await;
+    order(&link, Command::Take(file.clone()));
+    becomes(&mut link, file.hash, Delivery::Waiting).await;
+    order(&link, Command::Stop(file.hash));
+    becomes(&mut link, file.hash, Delivery::Absent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn called_off_file_does_not_get_into_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    order(&link, Command::Take(file.clone()));
+    order(&link, Command::Stop(file.hash));
+    // Now only to look at it here.
+    order(&link, Command::Fetch(file.hash));
+    becomes(&mut link, file.hash, Delivery::Here).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(everything_in(&home.downloads()).is_empty());
+}
+
+/// It has come while the person was pressing. Nobody else may have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_that_is_here_cannot_be_called_off() {
+    let home = Home::new();
+    let (mut program, link, file) = kept(&home, "песня.mp3", b"la la la").await;
+    order(&link, Command::Stop(file.hash));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    save(&link, &file, None, Then::Open);
+    assert!(matches!(errand(&mut program).await, Errand::Open(_)));
 }

@@ -2,16 +2,14 @@
 
 use aravan_protocol::ChannelId;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, WeakEntity, Window};
+use gpui_kit::{App, Context, WeakEntity, Window};
 
 use super::{Feed, GroupScreen};
+use crate::board::{Answer, Kind, Naming};
 use crate::link::Command;
-use crate::naming::Naming;
-use crate::words::group as say;
+use crate::words::{self, group as say};
 
 /// It lies over a row of the sidebar and is made when it is opened, so it
 /// keeps everything it needs.
@@ -21,7 +19,7 @@ pub(super) struct Menu {
     pub name: String,
     /// Rooms cannot be muted.
     pub muted: Option<bool>,
-    pub rename: bool,
+    pub change: bool,
     pub delete: bool,
     pub screen: WeakEntity<GroupScreen>,
 }
@@ -54,65 +52,79 @@ impl Menu {
             })
         });
         menu.when_some(mute, PopupMenu::item)
-            .when(self.rename, |menu| {
-                menu.item(item(say::RENAME, IconName::Pencil, Menu::ask_for_a_name))
-            })
-            .when(self.delete, |menu| {
-                let delete = item(say::DELETE, IconName::Trash, Menu::ask_to_delete);
-                menu.separator().item(delete.danger())
+            .when(self.change, |menu| {
+                menu.item(item(say::CHANGE, IconName::Pencil, Menu::change))
             })
     }
 
-    fn ask_for_a_name(
-        &self,
-        screen: &mut GroupScreen,
-        window: &mut Window,
-        cx: &mut Context<GroupScreen>,
-    ) {
-        let (title, label) = match self.muted {
-            Some(_) => (say::RENAME_CHANNEL, say::CHANNEL_NAME),
-            None => (say::RENAME_ROOM, crate::words::room::NAME),
+    fn change(&self, screen: &mut GroupScreen, window: &mut Window, cx: &mut Context<GroupScreen>) {
+        let (kind, about) = match self.muted {
+            Some(_) => (channel(), say::DELETE_CHANNEL_ABOUT),
+            None => (room(), say::DELETE_ROOM_ABOUT),
         };
-        let ask = Naming {
-            title,
-            label,
-            button: ("rename", say::SAVE),
-            name: self.name.clone(),
+        let naming = Naming {
+            kinds: vec![kind],
+            chosen: 0,
+            name: Some(self.name.clone()),
+            act: say::SAVE,
+            delete: self.delete.then_some(about),
         };
-        let channel = self.id;
-        let rename = move |name| Command::RenameChannel { channel, name };
-        screen.ask_name(ask, rename, window, cx);
+        let (commands, channel) = (screen.commands.clone(), self.id);
+        let then = move |answer, _: &mut Window, _: &mut App| {
+            let _ = commands.send(match answer {
+                Answer::Name { name, .. } => Command::RenameChannel { channel, name },
+                Answer::Delete => Command::DeleteChannel(channel),
+            });
+        };
+        naming.ask(then, window, cx);
     }
+}
 
-    fn ask_to_delete(
-        &self,
-        screen: &mut GroupScreen,
-        window: &mut Window,
-        cx: &mut Context<GroupScreen>,
-    ) {
-        let (title, about) = match self.muted {
-            Some(_) => (say::delete_channel(&self.name), say::DELETE_CHANNEL_ABOUT),
-            None => (say::delete_room(&self.name), say::DELETE_ROOM_ABOUT),
-        };
-        let (commands, id) = (screen.commands.clone(), self.id);
-        window.open_alert_dialog(cx, move |dialog, _, _| {
-            let commands = commands.clone();
-            dialog
-                .confirm()
-                .title(title.clone())
-                .description(about)
-                .ok_text(say::DELETE)
-                .ok_variant(ButtonVariant::Danger)
-                .cancel_text(say::CANCEL)
-                .on_ok(move |_, _, _| {
-                    let _ = commands.send(Command::DeleteChannel(id));
-                    true
-                })
-        });
+fn channel() -> Kind {
+    Kind {
+        icon: IconName::MessagesSquare,
+        name: say::TALK,
+        nameless: say::NEW_CHANNEL,
+        field: say::CHANNEL_NAME,
+        example: say::CHANNEL_EXAMPLE,
+    }
+}
+
+fn room() -> Kind {
+    Kind {
+        icon: IconName::AudioLines,
+        name: say::VOICE,
+        nameless: words::room::NEW,
+        field: words::room::NAME,
+        example: say::ROOM_EXAMPLE,
     }
 }
 
 impl GroupScreen {
+    /// A new channel, or a room to talk in: whoever has pressed the wrong plus
+    /// does not have to begin again.
+    pub(super) fn make_a_place(
+        &self,
+        for_voice: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let naming = Naming {
+            kinds: vec![channel(), room()],
+            chosen: usize::from(for_voice),
+            name: None,
+            act: say::CREATE,
+            delete: None,
+        };
+        let commands = self.commands.clone();
+        let then = move |answer, _: &mut Window, _: &mut App| {
+            if let Answer::Name { kind, name } = answer {
+                let _ = commands.send([Command::AddChannel, Command::AddRoom][kind](name));
+            }
+        };
+        naming.ask(then, window, cx);
+    }
+
     pub(super) fn menu_for(
         &self,
         (id, name): (ChannelId, &str),
@@ -125,7 +137,7 @@ impl GroupScreen {
             id,
             name: name.into(),
             muted,
-            rename: self.may_write(),
+            change: self.may_write(),
             delete: self.may_write() && self.am_admin() && !is_needed,
             screen: cx.weak_entity(),
         }

@@ -47,6 +47,7 @@ impl Hall {
             which,
             sharp: false,
             lines: 1440,
+            fps: 120,
             sound: false,
         };
         order(&self.link, command);
@@ -146,6 +147,7 @@ async fn sound_that_the_system_keeps_is_missed() {
         which: Some(0),
         sharp: true,
         lines: 720,
+        fps: 60,
         sound: true,
     };
     order(&hall.link, command);
@@ -171,7 +173,12 @@ async fn viewers_are_told() {
     hall.board.draw(1);
     watching.picture().await.unwrap();
     // Nobody tells the program about this, it has to look.
-    while hall.viewers().await[0].picture.is_none() {}
+    let picture = loop {
+        if let Some(picture) = hall.viewers().await[0].picture {
+            break picture;
+        }
+    };
+    assert_eq!(picture.fps, 120, "as many as the person has chosen");
     drop(watching);
     while !hall.viewers().await.is_empty() {}
 }
@@ -223,6 +230,11 @@ async fn film_ends_with_the_show() {
     let mut film = hall.film().await;
     hall.borya.stop_screen().await;
     is_over(&mut film).await;
+    // Or the next show would look like the same one, which is no news.
+    sees(&mut hall.link, |voice| {
+        seat_of(voice, &hall.borya).is_some_and(|seat| seat.shows.is_none())
+    })
+    .await;
     // The person has closed it themselves.
     let mut film = hall.film().await;
     order(&hall.link, Command::Watch(None));

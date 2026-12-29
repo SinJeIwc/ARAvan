@@ -1,24 +1,23 @@
 //! Looks that are put on with one press.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{
-    Button, ButtonCustomVariant, ButtonVariant, ButtonVariants as _,
-};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Window, div, px, relative, transparent_black};
 
-use super::controls::Choice;
-use super::{Event, Tune};
+use super::LookPage;
+use crate::board::{Answer, Ask, Kind, Naming};
+use crate::controls::Choice;
+use crate::link::Command;
 use crate::look::{
     self, Set, Swatch, Talk, Taste, add_set, dp, gives_way, own_sets, ready_sets, swatch,
 };
-use crate::naming::Naming;
 use crate::scene::{Hour, Place, Scene, Vista};
 use crate::words::look as say;
 
-impl Tune {
+impl LookPage {
     pub(super) fn sets(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = ready_sets();
         let first = ready.len();
@@ -44,7 +43,7 @@ impl Tune {
             move |set, window, cx| {
                 let set = set.and_then(|set| sets.get(set));
                 if let Some(set) = set {
-                    let _ = this.update(cx, |tune, cx| tune.put_on(&set.taste, window, cx));
+                    let _ = this.update(cx, |page, cx| page.put_on(&set.taste, window, cx));
                 }
             },
         );
@@ -53,12 +52,12 @@ impl Tune {
             .icon(IconName::Plus)
             .label(say::KEEP_SET)
             .h(dp(40.))
-            .w_full()
             .on_click(cx.listener(|_, _, window, cx| ask_to_keep(window, cx)));
         v_flex()
+            .pt(dp(22.))
             .gap(dp(12.))
             .child(choice.cards(cards, window, cx))
-            .child(keep)
+            .child(h_flex().child(keep))
             .into_any_element()
     }
 
@@ -79,36 +78,47 @@ fn with(new: &Taste, old: &Taste) -> Taste {
     }
 }
 
-fn keep(sets: Vec<Set>, cx: &mut Context<Tune>) {
-    cx.emit(Event::Sets(sets.clone()));
+fn keep(page: &LookPage, sets: Vec<Set>, cx: &mut Context<LookPage>) {
+    page.send(Command::Sets(sets.clone()));
     look::keep_sets(sets, cx);
 }
 
-fn ask_to_keep(window: &mut Window, cx: &mut Context<Tune>) {
-    let ask = Naming {
-        title: say::KEEP_SET,
-        label: say::SET_NAME,
-        button: ("save-set", say::SAVE_SET),
-        name: String::new(),
+fn ask_to_keep(window: &mut Window, cx: &mut Context<LookPage>) {
+    let kind = Kind {
+        icon: IconName::Palette,
+        name: say::KEEP_SET,
+        nameless: say::KEEP_SET,
+        field: say::SET_NAME,
+        example: say::SET_EXAMPLE,
+    };
+    let naming = Naming {
+        kinds: vec![kind],
+        chosen: 0,
+        name: None,
+        act: say::SAVE_SET,
+        delete: None,
     };
     let this = cx.weak_entity();
-    let then = move |name: String, window: &mut Window, cx: &mut App| {
-        let _ = this.update(cx, |_, cx| {
+    let then = move |answer, window: &mut Window, cx: &mut App| {
+        let Answer::Name { name, .. } = answer else {
+            return;
+        };
+        let _ = this.update(cx, |this, cx| {
             let mut sets = own_sets(cx).to_vec();
             let Some(new) = Set::named(&name, look::taste(cx).clone()) else {
                 return;
             };
             match add_set(&mut sets, new) {
-                true => keep(sets, cx),
+                true => keep(this, sets, cx),
                 false => window.push_notification(Notification::warning(say::TOO_MANY_SETS), cx),
             }
         });
     };
-    ask.ask(then, window, cx);
+    naming.ask(then, window, cx);
 }
 
 /// Deletes one's own set.
-fn cross(number: usize, set: &Set, cx: &mut Context<Tune>) -> AnyElement {
+fn cross(number: usize, set: &Set, cx: &mut Context<LookPage>) -> AnyElement {
     let name = set.name.clone();
     let theme = cx.theme();
     let (back, hover) = (theme.background, theme.muted);
@@ -126,25 +136,23 @@ fn cross(number: usize, set: &Set, cx: &mut Context<Tune>) -> AnyElement {
         .rounded_full()
         .child(Icon::from(IconName::X).size(dp(12.)))
         .on_click(cx.listener(move |_, _, window, cx| {
+            let ask = Ask {
+                icon: IconName::Trash,
+                title: (say::delete_set(&name) + "?").into(),
+                about: say::DELETE_SET_ABOUT.into(),
+                yes: say::DELETE_SET,
+                no: Some(say::KEEP),
+                bad: true,
+            };
             let (this, name) = (cx.weak_entity(), name.clone());
-            window.open_alert_dialog(cx, move |dialog, _, _| {
-                let (this, name) = (this.clone(), name.clone());
-                dialog
-                    .confirm()
-                    .title(say::delete_set(&name) + "?")
-                    .description(say::DELETE_SET_ABOUT)
-                    .ok_text(say::DELETE_SET)
-                    .ok_variant(ButtonVariant::Danger)
-                    .cancel_text(say::KEEP)
-                    .on_ok(move |_, _, cx| {
-                        let _ = this.update(cx, |_, cx| {
-                            let mut sets = own_sets(cx).to_vec();
-                            sets.retain(|set| set.name != name);
-                            keep(sets, cx);
-                        });
-                        true
-                    })
-            });
+            let then = move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    let mut sets = own_sets(cx).to_vec();
+                    sets.retain(|set| set.name != name);
+                    keep(this, sets, cx);
+                });
+            };
+            ask.ask(then, window, cx);
         }));
     // The kit lets a little of what is behind through its own colours.
     let button = div().rounded_full().bg(back).child(button);

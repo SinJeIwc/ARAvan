@@ -60,9 +60,9 @@ pub enum Sheet {
 #[serde(rename_all = "kebab-case")]
 pub enum Talk {
     #[default]
+    Bubbles,
     Roomy,
     Dense,
-    Bubbles,
 }
 
 impl Default for Taste {
@@ -282,6 +282,17 @@ mod tests {
         assert_eq!((old.logo, old.radius), (Logo::Face, 3));
         let odd = Taste::from_json(r#"{"logo": "dragon", "radius": 3}"#);
         assert_eq!((odd.logo, odd.radius), (Logo::Face, 3));
+    }
+
+    #[test]
+    fn chosen_talk_stays() {
+        let chosen = Taste::from_json(r#"{"talk": "roomy", "radius": 3}"#);
+        assert_eq!(chosen.talk, Talk::Roomy);
+        let old = Taste::from_json(r#"{"radius": 3}"#);
+        assert_eq!(
+            (old.talk, Taste::default().talk),
+            (Talk::Bubbles, Talk::Bubbles)
+        );
     }
 
     #[test]

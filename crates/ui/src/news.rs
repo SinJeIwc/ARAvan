@@ -3,15 +3,18 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, FontWeight, Global, SharedString, Window, div, px, relative};
+use gpui_kit::{AnyElement, App, FontWeight, Global, SharedString, Window, div, relative};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::board::{Ask, Sign, about, board, body, button, foot};
 use crate::link::{Command, News, Step};
-use crate::look::{dp, gives_way};
+use crate::look::dp;
 use crate::words::news as say;
+
+const WIDE: f32 = 480.;
 
 type Commands = UnboundedSender<Command>;
 
@@ -21,6 +24,8 @@ pub struct Cost {
     pub call: bool,
     /// Something is written or still on its way.
     pub words: bool,
+    /// The person has changed how they look and has not saved it.
+    pub profile: bool,
 }
 
 /// What the bar says about it. The cost is asked for when it matters.
@@ -93,52 +98,47 @@ pub fn sign(
 }
 
 fn restart(cost: Cost, commands: &Commands, window: &mut Window, cx: &mut App) {
-    let commands = commands.clone();
     let title = match cost {
         Cost { call: true, .. } => say::TEAR_THE_CALL,
-        Cost { words: true, .. } => say::RESTART_NOW,
+        Cost { words: true, .. } | Cost { profile: true, .. } => say::RESTART_NOW,
         _ => {
             let _ = commands.send(Command::Restart);
             return;
         }
     };
-    let why = [(cost.call, say::IN_A_CALL), (cost.words, say::UNSENT)];
+    let why = [
+        (cost.call, say::IN_A_CALL),
+        (cost.words, say::UNSENT),
+        (cost.profile, say::UNSAVED),
+    ];
     let why = why.into_iter().filter_map(|(is, why)| is.then_some(why));
     let why: SharedString = why.chain([say::LATER]).collect::<Vec<_>>().join(" ").into();
-    window.open_alert_dialog(cx, move |dialog, _, _| {
-        let commands = commands.clone();
-        dialog
-            .confirm()
-            .title(title)
-            .description(why.clone())
-            .ok_text(say::RESTART)
-            .ok_variant(ButtonVariant::Primary)
-            .cancel_text(say::NOT_NOW)
-            .on_ok(move |_, _, _| {
-                let _ = commands.send(Command::Restart);
-                true
-            })
-    });
+    let ask = Ask {
+        icon: IconName::RefreshCw,
+        title: title.into(),
+        about: why,
+        yes: say::RESTART,
+        no: Some(say::NOT_NOW),
+        bad: false,
+    };
+    let commands = commands.clone();
+    let then = move |_: &mut Window, _: &mut App| {
+        let _ = commands.send(Command::Restart);
+    };
+    ask.ask(then, window, cx);
 }
 
 fn tell(news: News, commands: Commands, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, window, cx| {
-        let theme = cx.theme();
-        let about = v_flex()
+        let words = v_flex()
             .id("about-news")
-            .max_h(window.viewport_size().height * 0.5)
-            .overflow_y_scroll()
             .gap(dp(6.))
-            .text_size(dp(15.))
             .line_height(dp(22.))
             .children(news.about.lines().filter_map(line));
         let act = |id: &'static str, label: &'static str, command: fn() -> Command| {
             let commands = commands.clone();
-            Button::new(id)
-                .active(gives_way)
+            button(id)
                 .primary()
-                .h(dp(40.))
-                .px(dp(16.))
                 .label(label)
                 .on_click(move |_, window, cx| {
                     let _ = commands.send(command());
@@ -156,41 +156,26 @@ fn tell(news: News, commands: Commands, window: &mut Window, cx: &mut App) {
             Step::ByHand => Some(say::BY_HAND),
             _ => None,
         };
-        let not_now = Button::new("not-now")
-            .active(gives_way)
+        let not_now = button("not-now")
             .ghost()
-            .h(dp(40.))
-            .px(dp(16.))
             .label(if act.is_some() {
                 say::NOT_NOW
             } else {
                 say::CLOSE
             })
             .on_click(|_, window, cx| window.close_dialog(cx));
-        dialog
-            .title(say::is_out(&news.version))
-            .w(px(460.))
-            .p(dp(24.))
+        let sign = Sign {
+            icon: IconName::Download,
+            name: Some(say::is_out(&news.version).into()),
+            bad: false,
+        };
+        board(dialog, WIDE, sign, window, cx)
             .child(
-                v_flex()
-                    .pt(dp(4.))
-                    .gap(dp(18.))
-                    .child(about)
-                    .children(hint.map(|hint| {
-                        div()
-                            .text_size(dp(14.))
-                            .line_height(dp(20.))
-                            .text_color(theme.muted_foreground)
-                            .child(hint)
-                    }))
-                    .child(
-                        h_flex()
-                            .justify_end()
-                            .gap(dp(8.))
-                            .child(not_now)
-                            .children(act),
-                    ),
+                body()
+                    .child(words)
+                    .children(hint.map(|hint| about(hint, cx))),
             )
+            .footer(foot().child(not_now).children(act))
     });
 }
 

@@ -1,13 +1,25 @@
 //! What is inside a file. The name may lie.
 
+use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 
-use super::Danger;
+use super::{Danger, pretends};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Look {
     pub mime: &'static str,
     pub danger: Option<Danger>,
+}
+
+/// What a file on the disk hides behind an ordinary name.
+pub fn hidden(path: &Path) -> io::Result<Option<Danger>> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Ok(None);
+    }
+    let inside = look(&mut File::open(path)?)?.danger;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(inside.filter(|_| pretends(&name, inside)))
 }
 
 const HEAD: usize = 64 * 1024;
@@ -121,8 +133,14 @@ fn mime(head: &[u8]) -> &'static str {
     match (head.get(..4), head.get(4..8), head.get(8..12)) {
         (Some(b"RIFF"), _, Some(b"WEBP")) => "image/webp",
         (Some(b"RIFF"), _, Some(b"WAVE")) => "audio/wav",
-        (_, Some(b"ftyp"), Some(b"M4A ")) => "audio/mp4",
-        (_, Some(b"ftyp"), _) => "video/mp4",
+        (Some(b"RIFF"), _, Some(b"AVI ")) => "video/x-msvideo",
+        (_, Some(b"ftyp"), Some(kind)) => match kind {
+            b"M4A " => "audio/mp4",
+            b"qt  " => "video/quicktime",
+            b"avif" | b"avis" => "image/avif",
+            [b'h', b'e', ..] | b"mif1" | b"msf1" => "image/heic",
+            _ => "video/mp4",
+        },
         _ if is_text(head) => "text/plain",
         _ => "application/octet-stream",
     }
@@ -204,6 +222,20 @@ mod tests {
     }
 
     #[test]
+    fn sender_learns_what_a_file_hides() {
+        let folder = tempfile::tempdir().unwrap();
+        let hides = |name: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            hidden(&path).unwrap()
+        };
+        assert_eq!(hides("котик.jpg", b"MZ\x90\0"), Some(Danger::Program));
+        assert_eq!(hides("котик.jpg", b"\xFF\xD8\xFF\xE0"), None);
+        assert_eq!(hides("игра.exe", b"MZ\x90\0"), None);
+        assert!(hidden(&folder.path().join("нет такого")).is_err());
+    }
+
+    #[test]
     fn type_is_known_by_the_content() {
         for (bytes, expected) in [
             (&b"\x89PNG\r\n\x1A\n...."[..], "image/png"),
@@ -211,7 +243,14 @@ mod tests {
             (b"GIF89a", "image/gif"),
             (b"RIFF\x10\0\0\0WEBPVP8 ", "image/webp"),
             (b"RIFF\x10\0\0\0WAVEfmt ", "audio/wav"),
+            (b"RIFF\x10\0\0\0AVI LIST", "video/x-msvideo"),
             (b"\0\0\0\x20ftypisom", "video/mp4"),
+            (b"\0\0\0\x14ftypqt  ", "video/quicktime"),
+            (b"\0\0\0\x20ftypM4A ", "audio/mp4"),
+            // A photo from an iPhone is not a film.
+            (b"\0\0\0\x20ftypheic", "image/heic"),
+            (b"\0\0\0\x20ftypmif1", "image/heic"),
+            (b"\0\0\0\x20ftypavif", "image/avif"),
             (b"\x1A\x45\xDF\xA3", "video/webm"),
             (b"ID3\x04", "audio/mpeg"),
             (b"OggS\0", "audio/ogg"),

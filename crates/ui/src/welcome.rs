@@ -12,10 +12,10 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::board;
 use crate::link::Command;
 use crate::look::face::{drawn, face};
 use crate::look::{self, Look, dp, gives_way};
-use crate::naming;
 use crate::scene::{Badge, Landscape};
 use crate::words::{self, welcome as say};
 
@@ -53,7 +53,7 @@ impl Welcome {
         let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
         let (group, name) = (field(say::GROUP_EXAMPLE), field(say::NAME_EXAMPLE));
         for field in [&group, &name] {
-            field.update(cx, |field, cx| field.set_validator(naming::fits, cx));
+            field.update(cx, |field, cx| field.set_validator(board::fits, cx));
         }
         let mut field = |example| cx.new(|cx| InputState::new(window, cx).placeholder(example));
         let link = field("aravan://…");

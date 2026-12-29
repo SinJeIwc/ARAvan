@@ -3,8 +3,8 @@
 mod common;
 
 use aravan_ui::link::{Command, Message, Part, Update};
-use common::{BORYA, Desk, ME, channel_id, id, many, open_group, row, said, scroll, top};
-use gpui_kit::{ElementId, TestAppContext};
+use common::{BORYA, Desk, ME, channel_id, id, many, open_group, row, said, scroll, tab, top};
+use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
 
 fn hit(message: &Message) -> ElementId {
     id("found", message.id.0)
@@ -498,21 +498,61 @@ fn search_works_from_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn panels_take_turns(cx: &mut TestAppContext) {
+fn search_leaves_room_for_the_chat(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    for (width, height, over) in [(720., 480., true), (1180., 760., false)] {
+        desk.resize(width, height);
+        let before = desk.see("chat").unwrap().bounds();
+        desk.press("secondary-f");
+        desk.settle();
+        let (chat, panel) = (desk.see("chat"), desk.see("search-panel"));
+        let (chat, panel) = (chat.unwrap().bounds(), panel.unwrap().bounds());
+        assert!(panel.right() <= px(width) && panel.bottom() <= px(height));
+        match over {
+            true => assert_eq!(chat, before),
+            false => assert!(chat.right() < panel.left() && chat.size.width > px(500.)),
+        }
+        desk.press("escape");
+    }
+}
+
+/// In a narrow window the bell of the channel is right under the cross.
+#[gpui_kit::test]
+fn clicks_do_not_go_through_the_panel(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.resize(900., 640.);
+    let under = ["search", "mute"].map(|id| desk.see(id).unwrap().bounds());
+    for place in under {
+        desk.press("secondary-f");
+        desk.settle();
+        let panel = desk.see("panel").unwrap().bounds();
+        assert!(panel.contains(&place.center()));
+        let cross = desk.see("close-search").unwrap().bounds();
+        desk.orders();
+        VisualTestContext::from_window(desk.window, desk.cx)
+            .simulate_click(place.center(), Modifiers::default());
+        assert!(desk.orders().is_empty());
+        let closed = desk.see("search-panel").is_none();
+        assert_eq!(closed, cross.contains(&place.center()));
+        desk.press("escape");
+    }
+}
+
+#[gpui_kit::test]
+fn search_and_settings_take_turns(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     // The buttons are not under the panel.
     desk.resize(1200., 700.);
-    desk.click("tune");
-    desk.settle();
+    desk.open_tab(tab::LOOK);
     desk.press("secondary-f");
-    assert!(desk.see("tune-panel").is_none());
+    assert!(desk.see("options").is_none());
     assert!(desk.see("search-panel").is_some());
     desk.write("кот");
     desk.settle();
     let cat = said(BORYA, 0, "кот");
     found(&mut desk, "кот", Some(1), &[(1, &cat)]);
-    desk.click("tune");
-    assert!(desk.see("tune-panel").is_some());
+    desk.click("settings");
+    assert!(desk.see("options").is_some());
     assert!(desk.see("search-panel").is_none());
     desk.orders();
     desk.press("secondary-f");

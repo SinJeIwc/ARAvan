@@ -36,7 +36,7 @@ pub use picture::Picture;
 pub(crate) use place::chance;
 pub use place::{Place, Weather};
 pub use trail::Trail;
-pub use view::Landscape;
+pub use view::{Landscape, look_out};
 pub use vista::{Vista, round_corners};
 
 #[cfg(test)]
@@ -89,6 +89,13 @@ struct Room {
     hills: f64,
 }
 
+impl Room {
+    const WIDE: Room = Room {
+        lower: 0.,
+        hills: 1.,
+    };
+}
+
 impl Scene {
     pub fn new(place: Place, hour: Hour) -> Scene {
         Scene {
@@ -96,10 +103,19 @@ impl Scene {
             places: Blend::still(place as usize),
             hours: Blend::still(hour as usize),
             forward: true,
-            room: Room {
-                lower: 0.,
-                hills: 1.,
-            },
+            room: Room::WIDE,
+        }
+    }
+
+    /// The same, but nobody walks there, so the ground is as high as it wants
+    /// to be.
+    fn deserted(&self) -> Scene {
+        Scene {
+            camera: self.camera,
+            places: self.places.clone(),
+            hours: self.hours.clone(),
+            forward: self.forward,
+            room: Room::WIDE,
         }
     }
 
@@ -292,6 +308,7 @@ impl Scene {
 
 /// One of several things that slowly gives way to another. When it is hurried,
 /// it goes on from the mixture it has reached.
+#[derive(Clone)]
 struct Blend<const N: usize> {
     from: [f32; N],
     to: usize,

@@ -11,7 +11,7 @@ use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, Context, Window};
 
-use super::Tune;
+use super::LookPage;
 use crate::files;
 use crate::look::{self, Taste, dp, gives_way};
 use crate::words::look as say;
@@ -20,7 +20,7 @@ const EXTENSION: &str = "aravan-look";
 /// Ours takes less than a page.
 const LARGEST: u64 = 64 << 10;
 
-impl Tune {
+impl LookPage {
     pub(super) fn share(&self, cx: &mut Context<Self>) -> AnyElement {
         let button = |id: &'static str, icon, label: &'static str| {
             Button::new(id)
@@ -28,7 +28,6 @@ impl Tune {
                 .icon(icon)
                 .label(label)
                 .h(dp(40.))
-                .flex_1()
         };
         let save = button("save-look", IconName::Download, say::SAVE)
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
@@ -46,14 +45,14 @@ impl Tune {
         let name = format!("{}.{EXTENSION}", say::FILE);
         let folder = std::env::home_dir().unwrap_or_default();
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
-        cx.spawn_in(window, async move |tune, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(file))) = chosen.await else {
                 return;
             };
             let written = cx.background_executor();
             let written = written.spawn(async move { std::fs::write(named(file), text) });
             if written.await.is_err() {
-                let _ = tune.update_in(cx, |_, window, cx| {
+                let _ = this.update_in(cx, |_, window, cx| {
                     window.push_notification(Notification::error(say::NOT_SAVED), cx);
                 });
             }
@@ -71,13 +70,13 @@ impl Tune {
 
     fn wear(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let read = cx.background_executor().spawn(async move { read(file) });
-        cx.spawn_in(window, async move |tune, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let read = read.await;
-            let _ = tune.update_in(cx, |tune, window, cx| match read {
+            let _ = this.update_in(cx, |this, window, cx| match read {
                 Some(new) => {
                     // The picture has stayed with the friend.
                     let picture = false;
-                    tune.put_on(&Taste { picture, ..new }, window, cx);
+                    this.put_on(&Taste { picture, ..new }, window, cx);
                 }
                 None => window.push_notification(Notification::error(say::NOT_A_LOOK), cx),
             });

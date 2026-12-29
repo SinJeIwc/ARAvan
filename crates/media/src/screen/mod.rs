@@ -53,6 +53,8 @@ pub struct Plan {
     /// The largest picture. 1440 means as many pixels as 2560x1440 has, in any
     /// shape.
     pub lines: u32,
+    /// So many pictures in a second, if everything can keep up.
+    pub fps: u32,
 }
 
 /// A screen or a window.
@@ -93,6 +95,7 @@ impl Default for Plan {
         Plan {
             look: Look::Smooth,
             lines: 1440,
+            fps: 60,
         }
     }
 }

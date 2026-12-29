@@ -276,7 +276,7 @@ async fn file_without_words_has_a_notice() {
         borya.send_files(channel, "", None, files).await.unwrap();
         assert_eq!(notice(&mut program).await.text, expected);
     };
-    say(vec![photo.clone()], "Картинка").await;
+    say(vec![photo.clone()], "Фото").await;
     say(vec![song.clone()], "Файл «песня.mp3»").await;
     say(vec![photo, song], "Файлы: 2").await;
 }

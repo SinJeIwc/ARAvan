@@ -67,23 +67,20 @@ pub mod group {
     pub const CREATE: &str = "Создать";
     pub const SAVE: &str = "Сохранить";
     pub const CANCEL: &str = "Отмена";
-    pub const RENAME: &str = "Переименовать";
-    pub const RENAME_CHANNEL: &str = "Переименовать канал";
-    pub const RENAME_ROOM: &str = "Переименовать комнату";
+    pub const CLOSE: &str = "Закрыть";
+    pub const CHANGE: &str = "Изменить";
+    pub const SURE: &str = "Точно удалить?";
+    pub const KIND: &str = "Что это будет";
+    pub const TALK: &str = "Переписка";
+    pub const VOICE: &str = "Голос";
+    pub const CHANNEL_EXAMPLE: &str = "Например, «Кино»";
+    pub const ROOM_EXAMPLE: &str = "Например, «Костёр»";
     pub const DELETE_CHANNEL_ABOUT: &str =
         "Вместе с ним у всех пропадёт и переписка. Вернуть её не получится.";
     pub const DELETE_ROOM_ABOUT: &str = "Те, кто сейчас в ней говорит, сразу из неё выйдут.";
     pub const NO_CHANNELS: &str = "Каналов не осталось";
     pub const NO_CHANNELS_ABOUT: &str = "Создай новый в списке слева, и можно писать дальше.";
     pub const INVITE: &str = "Позвать друга";
-
-    pub fn delete_channel(name: &str) -> String {
-        format!("Удалить канал «{name}»?")
-    }
-
-    pub fn delete_room(name: &str) -> String {
-        format!("Удалить комнату «{name}»?")
-    }
 
     pub const ONLINE: &str = "в сети";
     pub const OFFLINE: &str = "не в сети";
@@ -129,8 +126,6 @@ pub mod group {
     pub const STOP_REPLYING: &str = "Не отвечать";
 
     pub const ME: &str = "Ты";
-    pub const CHOOSE_PICTURE: &str = "Поставить аву…";
-    pub const REMOVE_PICTURE: &str = "Убрать аву";
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
@@ -180,7 +175,6 @@ pub mod room {
 }
 
 pub mod sound {
-    pub const TITLE: &str = "Звук";
     pub const MICROPHONE: &str = "Микрофон";
     pub const SPEAKERS: &str = "Колонки";
     pub const USUAL: &str = "Как в системе";
@@ -194,6 +188,7 @@ pub mod sound {
     pub const NOISE: &str = "Убирать шум";
     pub const GAIN: &str = "Тихий голос делать громче";
     pub const MUSIC: &str = "Чистый звук";
+    pub const MUSIC_MORE: &str = "Зачем он нужен";
     pub const MUSIC_ABOUT: &str = "Чистый звук нужен, чтобы сыграть друзьям на гитаре. Голос идёт \
                                    как есть, без всего, что выше, так что надень наушники.";
 
@@ -234,6 +229,14 @@ pub mod screen {
     pub const SHARP_ABOUT: &str = "Для текста и кода. Если интернет не справляется, кадров станет \
                                    меньше, но буквы останутся чёткими.";
     pub const SIZE: &str = "Размер картинки";
+    pub const FPS: &str = "Кадры в секунду";
+    pub const FPS_TITLE: &str = "Кадры в секунду, когда показываешь экран";
+    pub const FPS_MORE: &str = "Когда нужны 120 кадров";
+    pub const FPS_ABOUT: &str = "120 кадров заметны в быстрых играх, если монитор друга \
+                                 показывает столько же. Интернета на каждого зрителя уходит \
+                                 почти вдвое больше: до 31 Мбит/с, когда картинка 1440p. Если \
+                                 интернет или видеокарта не успевают, показ сам вернётся к 60. \
+                                 Показ, который уже идёт, останется как был.";
     pub const SOUND: &str = "Со звуком компьютера";
 
     pub const NOT_WATCHED: &str = "Экран пока никто не смотрит";
@@ -244,6 +247,10 @@ pub mod screen {
             2160 => "4K".into(),
             lines => format!("{lines}p"),
         }
+    }
+
+    pub fn fps(fps: u32) -> String {
+        format!("{fps} кадров")
     }
 
     pub fn watched(by: usize) -> String {
@@ -299,9 +306,14 @@ pub mod search {
 }
 
 pub mod files {
-    pub const PICTURE: &str = "Картинка";
+    use crate::link::File;
 
-    pub const FETCH: &str = "Скачать";
+    pub const FETCH: &str = "Загрузить";
+    pub const STOP: &str = "Отменить загрузку";
+    pub const KEEP: &str = "Сохранить на компьютер";
+    pub const PLAY: &str = "Открыть в плеере";
+    pub const BACK: &str = "Назад";
+    pub const NEXT: &str = "Дальше";
     pub const OPEN: &str = "Открыть";
     pub const SHOW: &str = "Показать в папке";
     pub const SAVE: &str = "Сохранить в…";
@@ -330,6 +342,24 @@ pub mod files {
     /// `danger` is what the file is, in a few words.
     pub fn careful(danger: &str) -> String {
         format!("Осторожно, {danger}. Открывай, только если точно знаешь, от кого это и зачем.")
+    }
+
+    /// The same about a file with an ordinary name.
+    pub fn disguised(danger: &str) -> String {
+        format!("на самом деле {danger}")
+    }
+
+    pub const DISGUISE: &str = "Это не то, чем названо";
+    pub const DISGUISE_HERE: &str = "Файл назван как обычный, а внутри другое. Открыть его отсюда \
+                                     нельзя. Спроси друга, посылал ли он это: так обычно \
+                                     выглядит вирус, который рассылает себя сам.";
+    pub const DISGUISE_OWN: &str = "Файл назван как обычный, а внутри другое. Если это назвал не \
+                                    ты, похоже на вирус, и компьютер стоит проверить. У друзей \
+                                    такой файл не откроется.";
+
+    /// Whoever has sent it is not online.
+    pub fn comes_with(friend: &str) -> String {
+        format!("загрузится, когда {friend} будет в сети")
     }
 
     pub fn saved(folder: &str) -> String {
@@ -382,8 +412,37 @@ pub mod files {
         at.strftime("Снимок %Y-%m-%d %H.%M.%S.png").to_string()
     }
 
-    pub fn picture(name: &str) -> String {
-        format!("{PICTURE} «{name}»")
+    pub fn picture(name: &str, plays: bool) -> String {
+        match plays {
+            true => format!("Видео «{name}»"),
+            false => format!("Картинка «{name}»"),
+        }
+    }
+
+    pub fn place(at: usize, all: usize) -> String {
+        format!("{} из {all}", at + 1)
+    }
+
+    pub fn pack(photos: usize, films: usize) -> String {
+        match (photos, films) {
+            (1, 0) => "Фото".into(),
+            (0, 1) => "Видео".into(),
+            (photos, 0) => format!("{photos} фото"),
+            (0, films) => format!("{films} видео"),
+            (photos, films) => format!("{photos} фото и {films} видео"),
+        }
+    }
+
+    /// What is in a message without words.
+    pub fn gist(files: &[File]) -> String {
+        let shapes = files.iter().filter_map(|file| file.picture);
+        let films = shapes.clone().filter(|shape| shape.plays).count();
+        let seen = shapes.count();
+        match files {
+            files if seen == files.len() => pack(seen - films, films),
+            [file] => named(&file.name),
+            files => several(files.len()),
+        }
     }
 
     pub fn several(count: usize) -> String {
@@ -416,16 +475,12 @@ pub mod reactions {
     }
 }
 
-/// The panel where a person makes the window their own.
+/// How a person makes the window their own.
 pub mod look {
     use crate::look::{Sheet, Talk};
     use crate::motion::Motion;
     use crate::scene::{Hour, Logo, Place, Weather};
 
-    pub const TITLE: &str = "Вид";
-    pub const CLOSE: &str = "Закрыть";
-    pub const MY_WINDOW: &str = "Моё окно";
-    pub const ME: &str = "Я";
     pub const MOTION: &str = "Движение";
 
     pub const SETS: &str = "Готовые виды";
@@ -437,6 +492,7 @@ pub mod look {
     pub const BY_THE_SEA: &str = "У моря";
     pub const KEEP_SET: &str = "Сохранить этот вид";
     pub const SET_NAME: &str = "Как его назвать";
+    pub const SET_EXAMPLE: &str = "Например, «Вечер»";
     pub const SAVE_SET: &str = "Сохранить";
     pub const TOO_MANY_SETS: &str =
         "Двадцать видов уже есть. Удали какой-нибудь, и появится место для нового.";
@@ -463,16 +519,19 @@ pub mod look {
     pub const FROM_PICTURE: &str = "Взять с картинки";
     pub const TALK: &str = "Сообщения";
     pub const LOGO: &str = "Логотип";
-    pub const LOGO_ABOUT: &str = "Меняется в окне и у значка рядом с часами. На рабочем столе остаётся первый: свой значок \
-         программа поменять не может.";
+    pub const LOGO_MORE: &str = "Что меняется";
+    pub const LOGO_ABOUT: &str = "Верблюд в окне и значок возле часов. Ярлык на рабочем столе остаётся \
+         прежним: его рисует сама система, и программа его поменять не может.";
     pub const HOW_MUCH: &str = "Сколько движения";
+    pub const RESTS_MORE: &str = "Не тратит ли это компьютер";
     pub const RESTS: &str =
         "Когда ты смотришь в другое окно, всё замирает само и не тратит компьютер.";
     pub const SYSTEM_STILL: &str =
         "В настройках компьютера анимации выключены, поэтому и здесь всё стоит на месте.";
 
     pub const THEME: &str = "Поделиться видом";
-    pub const THEME_ABOUT: &str = "Всё, что выбрано здесь, можно сохранить в файл и отдать другу. Он откроет его и увидит \
+    pub const THEME_MORE: &str = "Как это работает";
+    pub const THEME_ABOUT: &str = "Всё, что выбрано на этой вкладке, можно сохранить в файл и отдать другу. Он откроет его и увидит \
          такое же окно. Твоя картинка в файл не попадает.";
     pub const SAVE: &str = "Сохранить в файл";
     pub const OPEN: &str = "Открыть файл";
@@ -569,8 +628,7 @@ pub mod look {
 
 /// The panel where the group is looked after.
 pub mod household {
-    pub const TITLE: &str = "Группа";
-    pub const CLOSE: &str = "Закрыть";
+    use crate::link::Automatic;
 
     pub const YOU: &str = "это ты";
     pub const ADMIN: &str = "админ";
@@ -628,10 +686,6 @@ pub mod household {
         }
     }
 
-    pub const PEOPLE: &str = "Люди";
-    pub const SAFETY: &str = "Защита";
-    pub const LINKS: &str = "Связь";
-
     pub const WAYS: &str = "Кто на связи";
     pub const NOBODY: &str = "Сейчас никого нет в сети.";
     pub const DIRECT: &str = "напрямую";
@@ -644,10 +698,26 @@ pub mod household {
                                    включён и хранит переписку для всех. Такой режим появится \
                                    позже.";
     pub const SPACE: &str = "Место под файлы";
+    pub const SPACE_MORE: &str = "Что будет, когда место кончится";
     pub const SPACE_ABOUT: &str = "Когда оно кончится, с этого компьютера пропадут файлы, \
                                    которые дольше всех не открывали. Скачать их снова можно \
-                                   будет у друзей. Твои файлы и те, что ты просил сам, \
-                                   останутся.";
+                                   будет у друзей. Твои собственные файлы останутся, и всё, \
+                                   что ты загрузил за последние сутки, тоже.";
+    pub const AUTOMATIC: &str = "Загружать без нажатия";
+    pub const AUTOMATIC_MORE: &str = "Что приедет само";
+    pub const AUTOMATIC_ABOUT: &str = "Обычно файл друга приезжает, только когда на него нажмёшь. \
+                                       Можно сделать так, чтобы картинки или вообще всё \
+                                       небольшое приезжало само. Программы и архивы всё равно \
+                                       подождут нажатия, а то, что уже загружено, никуда не \
+                                       денется.";
+
+    pub fn automatic(what: Automatic) -> &'static str {
+        match what {
+            Automatic::Nothing => "Ничего",
+            Automatic::Pictures => "Картинки",
+            Automatic::Small => "Всё до 25 МБ",
+        }
+    }
 
     pub fn taken(bytes: u64) -> String {
         format!("Сейчас занято {}.", super::files::size(bytes))
@@ -659,8 +729,8 @@ pub mod household {
                                     вы соединяетесь. Отправь её тому, кто чинит.";
     pub const SAVE_LOG: &str = "Сохранить журнал";
     pub const SAVE_LOG_ABOUT: &str = "Ляжет в «Загрузки», и папка откроется";
-    pub const HAS_CRASHED: &str = "В прошлый раз в программе что-то сломалось. Открой «Связь» в \
-                                   панели группы, сохрани журнал и отправь тому, кто чинит: что \
+    pub const HAS_CRASHED: &str = "В прошлый раз в программе что-то сломалось. Открой в настройках \
+                                   «О программе», сохрани журнал и отправь тому, кто чинит: что \
                                    случилось, записано там.";
 
     pub fn cannot_save_log(why: &std::io::Error) -> String {
@@ -680,6 +750,7 @@ pub mod household {
                                       Вернись по ним с чистого, и этот отключится сам. Пока \
                                       чистого нет, попроси админа приостановить тебя.";
     pub const OWN_DECISIONS: &str = "Решения с других твоих компьютеров";
+    pub const OWN_DECISIONS_MORE: &str = "Что с ними делать";
     pub const OWN_DECISIONS_ABOUT: &str = "Если чего-то ты не решал, отмени самое первое такое.";
 
     pub const ONESELF: &str = "Для этого понадобятся 24 слова";
@@ -714,7 +785,7 @@ pub mod household {
     pub const COME_BACK: &str = "Вернуться";
     pub const START_OVER: &str = "Начать заново";
 
-    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Защита».";
+    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Безопасность».";
     pub const IS_SENIOR: &str =
         "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
 
@@ -754,15 +825,78 @@ fn counted(n: usize, [one, few, many]: [&'static str; 3]) -> &'static str {
 pub const AUTOSTART: &str = "Запускать вместе с компьютером";
 pub const AUTOSTART_FAILED: &str = "Не получилось изменить запуск вместе с компьютером.";
 
+/// The settings, all of them.
+pub mod options {
+    use crate::options::Tab;
+
+    pub const TITLE: &str = "Настройки";
+    pub const BACK: &str = "Назад к друзьям";
+
+    pub const SAVE: &str = "Сохранить";
+    pub const TAKE_BACK: &str = "Отменить";
+    pub const LEAVE_ASK: &str = "Сохранить перед уходом?";
+    pub const NOTHING_LEFT: &str = "Сохранять больше нечего";
+    pub const LEAVE_UNSAVED: &str = "Не сохранять";
+    pub const STAY: &str = "Остаться";
+
+    pub fn unsaved(what: &[&str]) -> String {
+        format!("Не сохранено: {}", what.join(", "))
+    }
+
+    pub const YOU: &str = "Ты";
+    pub const PROGRAM: &str = "Программа";
+    pub const GROUP: &str = "Группа";
+
+    pub fn tab(tab: Tab) -> &'static str {
+        match tab {
+            Tab::Me => "Профиль",
+            Tab::Safety => "Безопасность",
+            Tab::Look => "Внешний вид",
+            Tab::Sound => "Звук и голос",
+            Tab::Space => "Файлы и место",
+            Tab::Friends => "Друзья",
+            Tab::Ways => "Связь",
+            Tab::About => "О программе",
+        }
+    }
+
+    pub const ME_LEAD: &str = "Таким тебя видят друзья. Пробуй спокойно: им ничего не уйдёт, пока не нажмёшь «Сохранить».";
+    pub const SAFETY_LEAD: &str = "Что делать в плохой день и что можно решить о себе.";
+    pub const LOOK_LEAD: &str = "Меняется сразу и только у тебя.";
+    pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
+    pub const SPACE_LEAD: &str =
+        "Программа хранит у себя то, что ты открывал, и сама убирает старое.";
+    pub const WAYS_LEAD: &str = "Компьютеры друзей говорят друг с другом сами, без сервера.";
+    pub const ABOUT_LEAD: &str = "Мессенджер для своих, без сервера посередине.";
+
+    pub fn friends_lead(all: usize, online: usize) -> String {
+        let people = super::counted(all, ["человек", "человека", "человек"]);
+        format!("{all} {people}, в сети {online}.")
+    }
+
+    pub const LICENCE: &str = "Программа свободная, под лицензией GPL-3.0: её код можно читать, менять и отдавать дальше.";
+    pub const START: &str = "Запуск";
+}
+
 /// How friends see the person.
 pub mod me {
     use crate::guise::{Entrance, Frame};
 
     pub const HOW_SEEN: &str = "Как меня видят";
-    pub const ABOUT: &str =
-        "Так тебя видят друзья. Рамка, имя и появление едут к ним вместе с профилем.";
     pub const FRAME: &str = "Рамка";
-    pub const NAME: &str = "Имя";
+    pub const NAME_AND_STATUS: &str = "Имя и статус";
+    pub const NAMELESS: &str = "Без имени друзья тебя не узнают";
+    pub const PREPARING: &str = "Фотография ещё готовится";
+
+    /// `why` is a sentence.
+    pub fn not_saved(why: &str) -> String {
+        format!("Профиль не сохранён, друзья видят его прежним. {why}")
+    }
+
+    pub const PICTURE: &str = "Фотография";
+    pub const CHOOSE_PICTURE: &str = "Выбрать";
+    pub const DRAWN_PICTURE: &str = "Вернуть рисунок";
+    pub const TWO_COLOURS: &str = "Цвета имени и рамки";
     pub const OWN_NAME: &str = "Как тебя зовут";
     pub const PAIR: &str = "Готовые пары цветов";
     pub const PAIRS: [&str; 8] = [
@@ -775,7 +909,7 @@ pub mod me {
         "Сирень",
         "Персик",
     ];
-    pub const COLOURS: &str = "Два цвета имени и рамки";
+    pub const COLOURS: &str = "Свои цвета";
     pub const FIRST_COLOUR: &str = "Первый цвет";
     pub const SECOND_COLOUR: &str = "Второй цвет";
     pub const SHINES: &str = "Имя переливается";
@@ -785,6 +919,14 @@ pub mod me {
     pub const ENTRANCE_ABOUT: &str = "Нажми, и увидишь его на карточке выше.";
     pub const ENTRANCE_CALM: &str =
         "Движение в окне убавлено, поэтому здесь ничего не сыграет. Друзья всё увидят.";
+
+    pub const ITS_NAME: &str = "имя";
+    pub const ITS_PICTURE: &str = "фотография";
+    pub const ITS_FRAME: &str = "рамка";
+    pub const ITS_COLOURS: &str = "цвета";
+    pub const ITS_SHINE: &str = "переливание";
+    pub const ITS_STATUS: &str = "статус";
+    pub const ITS_ENTRANCE: &str = "появление";
 
     pub fn frame(frame: Frame) -> &'static str {
         match frame {
@@ -1020,6 +1162,7 @@ pub mod news {
     pub const CHANGING: &str = "Обновляю…";
     pub const IN_A_CALL: &str = "Ты сейчас в разговоре, он прервётся на несколько секунд.";
     pub const UNSENT: &str = "Есть сообщение, которое ещё не отправлено, оно пропадёт.";
+    pub const UNSAVED: &str = "Изменения в профиле не сохранены, они пропадут.";
     pub const LATER: &str = "Можно и потом: новая версия встанет сама при следующем запуске.";
     pub const TEAR_THE_CALL: &str = "Прервать разговор?";
     pub const RESTART_NOW: &str = "Перезапустить сейчас?";

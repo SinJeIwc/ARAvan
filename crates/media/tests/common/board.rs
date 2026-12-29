@@ -22,6 +22,9 @@ struct State {
     source: Option<Open>,
     encoders: usize,
     most_encoders: usize,
+    /// The card refuses to make more pictures in a second. The processor
+    /// takes them all the same, as it does on Windows.
+    most_fps: u32,
 }
 
 struct Open {
@@ -44,6 +47,7 @@ impl Board {
             source: None,
             encoders: 0,
             most_encoders: 0,
+            most_fps: u32::MAX,
         };
         Board {
             codecs: FakeBackend::new(codecs),
@@ -72,6 +76,11 @@ impl Board {
             open.events.push_back(ended);
             (open.wake)();
         }
+    }
+
+    #[allow(dead_code, reason = "not every test asks")]
+    pub fn card_makes_at_most(&self, fps: u32) {
+        self.state.lock().unwrap().most_fps = fps;
     }
 
     /// So many have been open at the same time.
@@ -236,6 +245,14 @@ impl VideoBackend for Board {
     }
 
     fn encoder(&self, c: EncoderConfig, w: Wake) -> Result<Box<dyn VideoEncoder>, VideoError> {
+        let mut c = c;
+        if c.implementation == ImplPreference::HardwareOnly {
+            if c.fps > self.state.lock().unwrap().most_fps {
+                return Err(VideoError::Unsupported("too many pictures".into()));
+            }
+            // The stand-in says that it is no card.
+            c.implementation = ImplPreference::PreferHardware;
+        }
         let encoder = self.codecs.encoder(c, w)?;
         let mut state = self.state.lock().unwrap();
         state.encoders += 1;

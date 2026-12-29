@@ -54,6 +54,11 @@ pub fn curtain() -> Hsla {
     black().opacity(0.95)
 }
 
+/// Under white words that lie on somebody's picture.
+pub fn plate() -> Hsla {
+    black().opacity(0.78)
+}
+
 /// Around a film that takes the whole monitor.
 pub fn darkness() -> Hsla {
     black()

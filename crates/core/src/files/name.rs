@@ -188,10 +188,35 @@ const ARCHIVES: &[&str] = &[
     "cab", "arj", "ace", "z",
 ];
 
+/// Whoever sees such a name does not expect anything bad.
+const MEDIA: &[&str] = &[
+    "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4",
+    "m4v", "mov", "mkv", "webm", "avi", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "pdf",
+];
+/// Without plain texts: an editor only shows them, and a text that begins like
+/// a script hides nothing.
+const PAPERS: &[&str] = &[
+    "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "fb2",
+];
+
+fn ending(name: &str) -> Option<String> {
+    let (_, ending) = trim(name).rsplit_once('.')?;
+    Some(ending.to_lowercase())
+}
+
+/// Whether the name hides what was found inside.
+pub fn pretends(name: &str, inside: Option<Danger>) -> bool {
+    let (Some(ending), Some(inside)) = (ending(name), inside) else {
+        return false;
+    };
+    let is_one_of = |endings: &[&str]| endings.contains(&&*ending);
+    // Papers with a password look like the old ones that can have macros.
+    is_one_of(MEDIA) || is_one_of(PAPERS) && inside == Danger::Program
+}
+
 /// What the ending of the name promises.
 pub fn danger_of_name(name: &str) -> Option<Danger> {
-    let (_, ending) = trim(name).rsplit_once('.')?;
-    let ending = ending.to_lowercase();
+    let ending = ending(name)?;
     let kinds = [
         (PROGRAMS, Danger::Program),
         (MACROS, Danger::Macros),
@@ -241,6 +266,33 @@ mod tests {
         assert!(clean.ends_with("ю.gz"), "{clean}");
         let endless = format!("a.{}", "я".repeat(120));
         assert!(clean_name(&endless).len() <= MAX_BYTES);
+    }
+
+    #[test]
+    fn ordinary_name_can_hide_something() {
+        use Danger::*;
+        for (name, inside, expected) in [
+            ("котик.jpg", Some(Program), true),
+            ("котик.JPG", Some(Archive), true),
+            ("игра.mp4", Some(Disk), true),
+            ("отчёт.pdf", Some(Macros), true),
+            ("отчёт.docx", Some(Program), true),
+            // With a password it looks like an old one, and those can have
+            // macros.
+            ("отчёт.docx", Some(Macros), false),
+            ("котик.jpg", None, false),
+            // A program with this name is only a text, and a text may begin
+            // like a script.
+            ("заметки.txt", Some(Program), false),
+            // These promise nothing good themselves.
+            ("котик.jpg.exe", Some(Program), false),
+            ("моды.zip", Some(Archive), false),
+            // Nobody has said that it is ordinary.
+            ("aravan", Some(Program), false),
+            ("сохранение.dat", Some(Archive), false),
+        ] {
+            assert_eq!(pretends(name, inside), expected, "{name} {inside:?}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@ mod common;
 
 use aravan_ui::link::{Command, News, Step, Update};
 use aravan_ui::words::news as say;
-use common::{Desk, ME, open, open_group, open_rooms, seat, voice};
+use common::{Desk, ME, open, open_group, open_rooms, seat, tab, voice};
 use gpui_kit::TestAppContext;
 
 fn news(step: Step) -> Update {
@@ -148,9 +148,20 @@ fn where_it_cannot_renew_itself_it_opens_the_page(cx: &mut TestAppContext) {
 fn version_can_be_told_to_whoever_repairs_it(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     desk.hear(Update::Version("0.1.0".into()));
-    desk.click("household");
-    desk.settle();
-    desk.click(("tab", 2usize));
-    desk.settle();
+    desk.open_tab(tab::ABOUT);
     assert!(desk.sees_label("ARAvan 0.1.0"));
+}
+
+/// It lives only in the window too.
+#[gpui_kit::test]
+fn unsaved_profile_is_not_lost_without_a_word(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(news(Step::Ready));
+    desk.open_tab(tab::ME);
+    desk.click("own-name");
+    desk.write("!");
+    desk.click("news");
+    desk.settle();
+    assert_eq!(orders(&mut desk), (0, 0, 0));
+    assert!(desk.sees_label(say::RESTART_NOW));
 }

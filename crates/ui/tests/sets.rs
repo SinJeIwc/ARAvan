@@ -6,14 +6,13 @@ use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, MOST_SETS, Set, Sheet, Talk, Taste, ready_sets};
 use aravan_ui::motion::Motion;
 use aravan_ui::scene::{Logo, Place};
-use common::{Desk, notices, open_group};
+use common::{Desk, notices, open_group, tab};
 use gpui_kit::{ElementId, TestAppContext};
 
-fn open_panel(cx: &mut TestAppContext) -> Desk<'_> {
+fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open_group(cx);
     desk.resize(1200., 1900.);
-    desk.click("tune");
-    desk.settle();
+    desk.open_tab(tab::LOOK);
     desk.orders();
     desk
 }
@@ -65,7 +64,7 @@ fn own(name: &str) -> Set {
 
 #[gpui_kit::test]
 fn own_set_is_kept_and_worn(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     let first = nth("set", ready_sets().len());
     assert!(desk.see(first.clone()).is_none());
     desk.at(|_, cx| look::change(cx, |taste| *taste = evening()));
@@ -101,7 +100,7 @@ fn own_set_is_kept_and_worn(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn set_with_the_same_name_is_replaced(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.hear(Update::Sets(vec![own("Вечер"), own("Утро")]));
     save(&mut desk, "Вечер");
     let sets = kept(&mut desk).unwrap();
@@ -114,7 +113,7 @@ fn set_with_the_same_name_is_replaced(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn set_is_deleted_after_a_question(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.hear(Update::Sets(vec![own("Вечер"), own("Утро")]));
     let before = taste(&mut desk);
     desk.click(nth("delete-set", 0));
@@ -136,7 +135,7 @@ fn set_is_deleted_after_a_question(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn ready_sets_cannot_be_deleted(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     let ready = ready_sets();
     for (number, set) in ready.iter().enumerate() {
         desk.click(nth("set", number));
@@ -151,7 +150,7 @@ fn ready_sets_cannot_be_deleted(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn there_are_not_too_many_sets(cx: &mut TestAppContext) {
-    let mut desk = open_panel(cx);
+    let mut desk = open_tab(cx);
     desk.resize(1200., 2600.);
     let many = (1..=MOST_SETS).map(|number| own(&format!("Вид {number}")));
     desk.hear(Update::Sets(many.collect()));

@@ -1,12 +1,13 @@
 //! What the window knows about files: where each of them is, and the pictures.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-use aravan_core::files::{Attached, Choice, FileState, MAX_AUTOMATIC};
+use aravan_core::files::{Attached, Automatic, Choice, FileState};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
-use aravan_ui::link::{Delivery, File, Shape, Space, Update};
+use aravan_ui::link::{self, Delivery, File, Shape, Space, Then, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
@@ -25,6 +26,12 @@ pub struct Cargo {
 struct Known {
     messages: Vec<EventId>,
     told: Delivery,
+}
+
+/// Has to end in the downloads, even if the window is closed meanwhile.
+pub struct Taken {
+    file: File,
+    is_expected: bool,
 }
 
 impl Worker {
@@ -54,8 +61,27 @@ impl Worker {
         self.tell(Update::Space(Space {
             taken: core.files_size(),
             limit: core.file_limit().await?,
+            automatic: match core.automatic().await? {
+                Automatic::Nothing => link::Automatic::Nothing,
+                Automatic::Pictures => link::Automatic::Pictures,
+                Automatic::Small => link::Automatic::Small,
+            },
         }));
         Ok(())
+    }
+
+    pub(super) async fn load_by_itself(
+        &self,
+        core: &Core,
+        what: link::Automatic,
+    ) -> Result<(), CoreError> {
+        let what = match what {
+            link::Automatic::Nothing => Automatic::Nothing,
+            link::Automatic::Pictures => Automatic::Pictures,
+            link::Automatic::Small => Automatic::Small,
+        };
+        core.set_automatic(what).await?;
+        self.tell_space(core).await
     }
 
     /// More of these files has come.
@@ -121,7 +147,55 @@ impl Worker {
     }
 
     pub(super) async fn fetch(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
-        core.choose_file(file, Choice::Keep).await
+        core.choose_file(file, Choice::Asked).await
+    }
+
+    pub(super) async fn take(&mut self, core: &Arc<Core>, file: File) -> Result<(), CoreError> {
+        core.choose_file(file.hash, Choice::Asked).await?;
+        let is_known =
+            |taken: &Taken| (taken.file.hash, &taken.file.name) == (file.hash, &file.name);
+        if !self.taken.iter().any(is_known) {
+            self.taken.push(Taken {
+                file,
+                is_expected: false,
+            });
+        }
+        self.put_away(core).await
+    }
+
+    pub(super) async fn stop_file(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
+        // It may have come while the person was pressing.
+        if core.file(file) == FileState::Here {
+            return Ok(());
+        }
+        self.taken.retain(|taken| taken.file.hash != file);
+        core.choose_file(file, Choice::Drop).await
+    }
+
+    /// Whatever has come of the taken files goes into the downloads.
+    pub(super) async fn put_away(&mut self, core: &Arc<Core>) -> Result<(), CoreError> {
+        for mut taken in std::mem::take(&mut self.taken) {
+            let hash = taken.file.hash;
+            match core.file(hash) {
+                FileState::Here => {
+                    let is_as_told =
+                        taken.file.danger.is_some() || core.danger_inside(hash).await?.is_none();
+                    if is_as_told {
+                        let file = named(hash, taken.file.name);
+                        let asker = self.asker();
+                        self.porter
+                            .save(core.clone(), file, None, Then::Stay, asker);
+                    }
+                }
+                // It was blocked, or its message is gone.
+                FileState::Absent if taken.is_expected => {}
+                state => {
+                    taken.is_expected |= state != FileState::Absent;
+                    self.taken.push(taken);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -135,6 +209,7 @@ pub(super) fn named(hash: BlobHash, name: String) -> Attached {
         preview: None,
         pixels: None,
         danger: None,
+        pretends: false,
         blocked: false,
     }
 }
@@ -142,12 +217,11 @@ pub(super) fn named(hash: BlobHash, name: String) -> Attached {
 /// What a notice says about a message.
 pub(super) fn in_words(message: &Said) -> String {
     let text = message.text.clone().unwrap_or_default();
-    match &message.files[..] {
-        files if files.is_empty() || !text.trim().is_empty() => text,
-        [file] if told(file.clone()).picture.is_some() => words::files::PICTURE.into(),
-        [file] => words::files::named(&file.name),
-        files => words::files::several(files.len()),
+    if message.files.is_empty() || !text.trim().is_empty() {
+        return text;
     }
+    let files: Vec<_> = message.files.iter().cloned().map(told).collect();
+    words::files::gist(&files)
 }
 
 fn delivery(core: &Core, file: BlobHash) -> Delivery {
@@ -160,19 +234,20 @@ fn delivery(core: &Core, file: BlobHash) -> Delivery {
 }
 
 pub(super) fn told(file: Attached) -> File {
-    let is_picture = PICTURES.contains(&&*file.mime) && file.danger.is_none() && !file.blocked;
-    // What does not come by itself would be an empty frame for ever.
-    let comes = file.size <= MAX_AUTOMATIC;
-    let preview = file.preview.or(comes.then_some(file.hash));
+    let plays = file.mime.starts_with("video/");
+    let is_seen = plays || PICTURES.contains(&&*file.mime);
+    let is_fit = is_seen && file.danger.is_none() && !file.blocked;
     File {
-        picture: preview
-            .zip(file.pixels)
-            .filter(|_| is_picture)
-            .map(|(preview, pixels)| Shape { preview, pixels }),
+        picture: is_fit.then_some(Shape {
+            preview: file.preview,
+            pixels: file.pixels,
+            plays,
+        }),
         hash: file.hash,
         name: file.name,
         size: file.size,
         danger: file.danger.map(danger),
+        pretends: file.pretends,
         blocked: file.blocked,
     }
 }

@@ -1,10 +1,10 @@
-//! The panel where the group is looked after.
+//! The tab where the group is looked after.
 
 mod common;
 
 use aravan_protocol::EventId;
 use aravan_ui::link::{Command, Decision, Group, Invite, Question, Update};
-use common::{BORYA, Desk, ME, VASYA, group, id, open, open_group, person, user};
+use common::{BORYA, Desk, ME, VASYA, group, id, open, open_group, person, tab, user};
 use gpui_kit::{ElementId, TestAppContext};
 
 const DAY: u64 = 24 * 3_600_000;
@@ -52,14 +52,10 @@ fn decision(n: u8, what: &str) -> Decision {
 #[gpui_kit::test]
 fn friend_opens_the_card(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
-    desk.click(friend(BORYA));
+    // Some click twice everywhere, and then there is a tab where the friend was.
+    desk.double_click(friend(BORYA));
     desk.settle();
-    assert!(desk.see("household-panel").is_some());
-    assert!(desk.see(card(BORYA)).is_some());
-    // The same friend once more closes nothing: they may have been clicked
-    // twice.
-    desk.click(friend(BORYA));
-    desk.settle();
+    assert!(desk.see("friends-tab").is_some());
     assert!(desk.see(card(BORYA)).is_some());
     desk.click(id("person", [ME; 32]));
     assert!(desk.see(card(BORYA)).is_none(), "one at a time");
@@ -68,11 +64,10 @@ fn friend_opens_the_card(cx: &mut TestAppContext) {
     assert!(desk.see(card(ME)).is_none());
     desk.press("escape");
     desk.settle();
-    assert!(desk.see("household-panel").is_none());
+    assert!(desk.see("friends-tab").is_none());
 
-    desk.click("household");
-    desk.settle();
-    assert!(desk.see("household-panel").is_some());
+    desk.open_tab(tab::FRIENDS);
+    assert!(desk.see("friends-tab").is_some());
     assert!(desk.see(card(BORYA)).is_none(), "nobody was asked about");
 }
 
@@ -116,7 +111,7 @@ fn admin_decides_about_a_friend(cx: &mut TestAppContext) {
         }]
     ));
 
-    desk.click(friend(BORYA));
+    desk.click(id("person", [BORYA; 32]));
     desk.settle();
     desk.orders();
     desk.click("make-admin");
@@ -149,7 +144,7 @@ fn buttons_are_there_only_if_they_work(cx: &mut TestAppContext) {
         person.is_under_us = false;
     }
     desk.hear(Update::Group(member));
-    desk.click(friend(VASYA));
+    desk.click(id("person", [VASYA; 32]));
     desk.settle();
     assert!(none(&mut desk));
     let why = desk.label("who-decides").unwrap();
@@ -173,7 +168,7 @@ fn card_follows_the_group(cx: &mut TestAppContext) {
     without.gone = vec![(user(VASYA), "Вася".into())];
     desk.hear(Update::Group(without));
     assert!(desk.see(card(VASYA)).is_none());
-    assert!(desk.see("household-panel").is_some());
+    assert!(desk.see("friends-tab").is_some());
 }
 
 #[gpui_kit::test]
@@ -189,8 +184,7 @@ fn invites_are_listed_and_cancelled(cx: &mut TestAppContext) {
         orders.iter().any(|o| matches!(o, Command::AskInvites))
     };
     assert!(!asked(&mut desk), "nobody is looking");
-    desk.click("household");
-    desk.settle();
+    desk.open_tab(tab::FRIENDS);
     assert!(asked(&mut desk));
     let invite = |n, by, left_ms| Invite {
         id: EventId([n; 32]),

@@ -6,50 +6,49 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, Context, FontWeight, Window, div, px};
+use gpui_kit::{AnyElement, App, Context, Entity, FontWeight, SharedString, Task, Window, div, px};
+use tokio::sync::mpsc::UnboundedSender;
 
-use super::people::Act;
-use super::{Household, Tab, id};
+use super::page::Page;
+use super::parts::{Act, acts, note, title};
+use crate::faces::Faces;
+use crate::group;
 use crate::guise::Layer;
-use crate::link::{Check, Command, Path, Space};
+use crate::link::{Check, Command, Group, Path, Update};
 use crate::look::{Ground, Look as _, dp};
-use crate::news::Version;
-use crate::tune::controls::Choice;
-use crate::tune::{note, title};
-use crate::words::{files::size, household as say, news as say_news};
+use crate::words::{household as say, options};
 
 const EVERY: Duration = Duration::from_secs(2);
 
-const GB: u64 = 1 << 30;
-/// How much of the disk may be given to files.
-const SPACES: [u64; 6] = [2 * GB, 5 * GB, 10 * GB, 25 * GB, 50 * GB, 100 * GB];
-
 /// Whether the network has been looked at.
-#[derive(Default)]
-pub(super) enum Checked {
-    #[default]
+enum Checked {
     Never,
     Now,
     Done(Check),
 }
 
-impl Household {
-    /// The ways change all the time, and so does the place that files take. They
-    /// are asked for again and again, but only while somebody looks.
-    pub(super) fn follow_the_ways(&mut self, cx: &mut Context<Self>) {
-        if !self.is_open || self.tab != Tab::Links {
-            self.asking = None;
-            return;
-        }
-        if self.asking.is_some() {
-            return;
-        }
+pub struct WaysPage {
+    commands: UnboundedSender<Command>,
+    faces: Entity<Faces>,
+    group: Group,
+    /// How everyone who is online is connected. `None` until the program has
+    /// told.
+    paths: Option<Vec<Path>>,
+    asking: Option<Task<()>>,
+    checked: Checked,
+}
+
+impl Page for WaysPage {
+    fn lead(&self) -> SharedString {
+        options::WAYS_LEAD.into()
+    }
+
+    /// The ways change all the time, so they are asked for again and again, but
+    /// only while somebody looks.
+    fn begin(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.asking = Some(cx.spawn(async move |this, cx| {
             while this
-                .update(cx, |this, _| {
-                    this.send(Command::AskPaths);
-                    this.send(Command::AskSpace);
-                })
+                .update(cx, |this, _| this.send(Command::AskPaths))
                 .is_ok()
             {
                 cx.background_executor().timer(EVERY).await;
@@ -57,95 +56,84 @@ impl Household {
         }));
     }
 
-    pub(super) fn links(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut all = vec![title(say::WAYS)];
-        match &self.paths {
+    fn end(&mut self, _: &mut Context<Self>) {
+        self.asking = None;
+    }
+
+    fn regroup(&mut self, group: &Group, cx: &mut Context<Self>) {
+        self.group = group.clone();
+        cx.notify();
+    }
+
+    fn hear(&mut self, update: &Update, _: &mut Window, cx: &mut Context<Self>) {
+        match update {
+            Update::Paths(paths) => self.paths = Some(paths.clone()),
+            Update::Network(check) => self.checked = Checked::Done(check.clone()),
+            _ => return,
+        }
+        cx.notify();
+    }
+}
+
+impl Render for WaysPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let ways = match &self.paths {
             Some(paths) if paths.is_empty() => {
                 let nobody = div().id("nobody").test_support();
-                all.push(nobody.child(note(say::NOBODY, cx)).into_any_element());
+                vec![nobody.child(note(say::NOBODY, cx)).into_any_element()]
             }
-            paths => all.extend(paths.iter().flatten().map(|path| self.way(path, cx))),
-        }
-
-        all.push(title(say::INTERNET));
-        if let Checked::Done(check) = &self.checked {
-            all.push(verdict(check, cx));
-        }
-        let is_busy = matches!(self.checked, Checked::Now);
+            paths => {
+                let paths = paths.iter().flatten();
+                paths.map(|path| self.way(path, cx)).collect()
+            }
+        };
+        let verdict = match &self.checked {
+            Checked::Done(check) => Some(verdict(check, cx)),
+            _ => None,
+        };
         let check = Act {
             id: "check-network",
             icon: IconName::Radar,
             title: say::CHECK,
-            about: if is_busy {
-                say::CHECKING
-            } else {
-                say::CHECK_ABOUT
+            about: match self.checked {
+                Checked::Now => say::CHECKING,
+                _ => say::CHECK_ABOUT,
             },
         };
-        let check = self.act(check, cx, |this, _, cx| {
-            if !matches!(this.checked, Checked::Now) {
-                this.checked = Checked::Now;
-                this.send(Command::CheckNetwork);
-                cx.notify();
-            }
-        });
+        let check = check.button(
+            cx,
+            cx.listener(|this, _, _, cx| {
+                if !matches!(this.checked, Checked::Now) {
+                    this.checked = Checked::Now;
+                    this.send(Command::CheckNetwork);
+                    cx.notify();
+                }
+            }),
+        );
+        v_flex()
+            .child(title(say::WAYS))
+            .children(ways)
+            .child(title(say::INTERNET))
+            .children(verdict)
+            .child(acts([check]))
+    }
+}
 
-        let save = Act {
-            id: "save-log",
-            icon: IconName::ScrollText,
-            title: say::SAVE_LOG,
-            about: say::SAVE_LOG_ABOUT,
-        };
-        let save = self.act(save, cx, |this, _, _| this.send(Command::SaveDiary));
-        let wide = |act| div().mx(dp(-12.)).child(act).into_any_element();
-        all.push(wide(check));
-        if let Some(space) = self.space {
-            all.extend(self.space(space, window, cx));
+impl WaysPage {
+    pub fn new(group: Group, commands: UnboundedSender<Command>, faces: Entity<Faces>) -> WaysPage {
+        WaysPage {
+            commands,
+            faces,
+            group,
+            paths: None,
+            asking: None,
+            checked: Checked::Never,
         }
-        all.extend([title(say::BROKEN), note(say::BROKEN_ABOUT, cx), wide(save)]);
-        all.extend(cx.try_global::<Version>().map(|Version(version)| {
-            let version = say_news::this_is(version);
-            div()
-                .id("version")
-                .test_support()
-                .aria_label(version.clone())
-                .pt(dp(16.))
-                .text_size(dp(13.))
-                .text_color(cx.theme().muted_foreground)
-                .child(version)
-                .into_any_element()
-        }));
-        all
     }
 
-    fn space(&self, space: Space, window: &mut Window, cx: &mut Context<Self>) -> [AnyElement; 4] {
-        let Space { taken, limit } = space;
-        let this = cx.weak_entity();
-        let choice = Choice::new(
-            "space",
-            say::SPACE,
-            limit,
-            SPACES,
-            size,
-            move |bytes, _, cx| {
-                let _ = this.update(cx, |this, _| this.send(Command::GiveSpace(bytes)));
-            },
-        );
-        let taken = say::taken(taken);
-        let taken = div()
-            .id("taken")
-            .test_support()
-            .aria_label(taken.clone())
-            .pt(dp(10.))
-            .text_size(dp(13.))
-            .text_color(cx.theme().muted_foreground)
-            .child(taken);
-        [
-            title(say::SPACE),
-            note(say::SPACE_ABOUT, cx),
-            choice.pills(window, cx),
-            taken.into_any_element(),
-        ]
+    fn send(&self, command: Command) {
+        // Without the engine the whole program is closing.
+        let _ = self.commands.send(command);
     }
 
     fn way(&self, path: &Path, cx: &App) -> AnyElement {
@@ -172,7 +160,7 @@ impl Household {
                     .child(how),
             );
         h_flex()
-            .id(id("way", path.user))
+            .id(group::id("way", &path.user.0))
             .test_support()
             .aria_label(label.join(", "))
             .min_h(dp(54.))

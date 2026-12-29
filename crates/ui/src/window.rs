@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::apply_system_reduce_motion;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -13,14 +14,15 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::{self, Faces};
-use crate::group::{self, Around, GroupScreen, Panel, Side};
+use crate::group::{self, Around, GroupScreen, Side};
 use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, News, Update};
 use crate::look::{self, BAR, GAP, dp};
 use crate::news::{self, Version};
+use crate::options::Tab;
 use crate::paper::{Done, Paper};
 use crate::room::{self, RoomView, Size, Stage, StageEvent};
-use crate::scene::{Badge, Hour, Landscape, Picture, Place};
+use crate::scene::{Badge, Hour, Landscape, Picture, Place, look_out};
 use crate::welcome::Welcome;
 use crate::words;
 
@@ -87,16 +89,14 @@ impl AppWindow {
         look::overlook(place, hour, cx);
         // The person may have changed it since the last window.
         apply_system_reduce_motion(cx);
-        cx.on_release(|this, cx| {
+        cx.on_release(|_, cx| {
             // It takes as much memory as all the rest, and the program may
             // stay for days without a window.
             drop(look::hang(None, cx));
-            if let Some(look) = this.faces.update(cx, |faces, _| faces.unsent()) {
-                let _ = this.commands.send(Command::Wear(look));
-            }
         })
         .detach();
         let landscape = cx.new(|cx| Landscape::new(place, hour, window, cx));
+        look_out(&landscape, cx);
         landscape.update(cx, |landscape, cx| {
             landscape.weather(taste.weather, cx);
             landscape.pace(taste.motion, cx);
@@ -106,6 +106,7 @@ impl AppWindow {
             let _ = this.commands.send(match event {
                 faces::Event::Look(look) => Command::Wear(look.clone()),
                 faces::Event::Name(name) => Command::SetName(name.clone()),
+                faces::Event::Picture(picture) => Command::Avatar(picture.clone()),
             });
         })
         .detach();
@@ -135,7 +136,9 @@ impl AppWindow {
                 room::Event::Moved => this.arrange(window, cx),
                 room::Event::Sound => {
                     if let Screen::Group(screen) = &this.screen {
-                        screen.update(cx, |screen, cx| screen.toggle(Panel::Sound, window, cx));
+                        screen.update(cx, |screen, cx| {
+                            screen.toggle_options(Some(Tab::Sound), window, cx)
+                        });
                     }
                 }
             }),
@@ -194,6 +197,12 @@ impl AppWindow {
                 cx.notify();
             }
             Update::Version(version) => cx.set_global(Version(version.into())),
+            Update::ProfileFailed(why) => {
+                self.faces.update(cx, |faces, cx| faces.refused(cx));
+                // One for the name, the look and the picture together.
+                let why = Notification::error(words::me::not_saved(&why)).id::<Faces>();
+                window.push_notification(why, cx);
+            }
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             Update::Film(film) => self.watch(film, window, cx),
@@ -219,9 +228,9 @@ impl AppWindow {
         }
         let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
         let faces = self.faces.clone();
-        let sound = self.room.read(cx).sound().clone();
+        let level = self.room.read(cx).level().clone();
         let screen =
-            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, sound, window, cx));
+            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
         cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
@@ -266,11 +275,14 @@ impl AppWindow {
         if finery.plays().is_playing(cx) {
             window.request_animation_frame();
         }
-        let mut layers = match &self.screen {
-            Screen::Group(group) if self.paper.is_none() => group.read(cx).finery(),
-            _ => vec![],
+        let (mut layers, is_viewing) = match &self.screen {
+            Screen::Group(group) if self.paper.is_none() => {
+                let group = group.read(cx);
+                (group.finery(cx), group.is_viewing())
+            }
+            _ => (vec![], false),
         };
-        if self.side(window, cx) != Side::None {
+        if self.side(window, cx) != Side::None && !is_viewing {
             layers.push(Layer::Room);
         }
         let landscape = self.landscape.read(cx);
@@ -493,10 +505,14 @@ impl Render for AppWindow {
                 // The landscape moves all the time, and the messages behind
                 // which it does need not be drawn anew.
                 let stage = self.large_stage(group.read(cx), window);
+                let is_viewing = group.read(cx).is_viewing();
                 let group = group.clone().cached(whole.clone());
                 let room = self.room_beside(window, cx);
-                let both = div().relative().size_full();
-                let both = both.children(stage).child(group).children(room);
+                let both = div().relative().size_full().children(stage);
+                let both = match is_viewing {
+                    true => both.children(room).child(group),
+                    false => both.child(group).children(room),
+                };
                 (Some(name), both.into_any_element())
             }
             (None, Screen::Broken(why)) => {
@@ -524,6 +540,7 @@ impl Render for AppWindow {
             let cost = move |cx: &App| news::Cost {
                 call: room.read(cx).own().is_some(),
                 words: group.as_ref().is_some_and(|it| it.read(cx).has_unsent(cx)),
+                profile: group.as_ref().is_some_and(|it| it.read(cx).has_unsaved(cx)),
             };
             news::sign(news, cost, &self.commands, cx)
         });
@@ -890,14 +907,20 @@ mod tests {
         };
         assert_eq!(names(cx), ["2"]);
 
-        // What the person tries on is on them everywhere, and at once.
+        // What the person tries on is only on the card in the settings until
+        // they save it, and then it is on them everywhere at once.
         root.update(cx, |root, cx| {
             root.faces.update(cx, |faces, cx| {
-                faces.try_on(|look| look.frame = Frame::Petals.number(), cx);
+                faces.try_on(|draft| draft.look.frame = Frame::Petals.number(), cx);
             });
         });
         cx.run_until_parked();
         let own = |frames: Vec<Frame>| frames.contains(&Frame::Petals);
+        assert!(!own(frames(cx, Layer::Group)) && !own(frames(cx, Layer::Room)));
+        root.update(cx, |root, cx| {
+            root.faces.update(cx, |faces, cx| faces.save(cx));
+        });
+        cx.run_until_parked();
         assert!(own(frames(cx, Layer::Group)) && own(frames(cx, Layer::Room)));
 
         cx.update(|cx| look::change(cx, |taste| taste.motion = Motion::Still));
@@ -963,7 +986,6 @@ mod tests {
     /// has to say so.
     #[gpui_kit::test]
     fn nothing_shines_through_what_lies_on_the_faces(cx: &mut TestAppContext) {
-        use crate::group::Panel;
         use crate::guise::Frame;
         use gpui_kit::{ExternalPaths, FileDropEvent, point};
         cx.update(look::init);
@@ -1023,23 +1045,23 @@ mod tests {
         let mut all = frames(cx);
         assert_eq!(all.len(), 4);
 
-        let toggle = |cx: &mut TestAppContext, panel| {
+        let toggle = |cx: &mut TestAppContext| {
             VisualTestContext::from_window(window.into(), cx).update(|window, cx| {
                 root.update(cx, |root, cx| {
                     let Screen::Group(group) = &root.screen else {
                         panic!("no group on the screen");
                     };
-                    group.update(cx, |group, cx| group.toggle(panel, window, cx));
+                    group.update(cx, |group, cx| group.toggle_search(window, cx));
                 });
             });
         };
         // In bubbles the own face is on the right.
-        toggle(cx, Panel::Sound);
+        toggle(cx);
         let beside = frames(cx);
         let count = |frames: &[Frame], of| frames.iter().filter(|frame| **frame == of).count();
         assert_eq!(count(&beside, Frame::Snow), 1, "it lies under the panel");
         assert_eq!(count(&beside, Frame::Fire), 2, "and this one does not");
-        toggle(cx, Panel::Sound);
+        toggle(cx);
         assert_eq!(frames(cx).len(), 4);
 
         let position = point(px(500.), px(400.));

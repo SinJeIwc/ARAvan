@@ -19,7 +19,7 @@ use super::dialogs::follow;
 use super::feed::local;
 use super::reactions::Choosing;
 use super::text::{free, links};
-use super::{GroupScreen, Panel, id};
+use super::{GroupScreen, id};
 use crate::guise::Layer;
 use crate::link::{Channel, Command, File, Message, Reply};
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
@@ -88,8 +88,8 @@ impl GroupScreen {
             .icon(IconName::Search)
             .size(dp(34.))
             .tooltip(words::search::FIND)
-            .selected(self.panel == Some(Panel::Search))
-            .on_click(cx.listener(|this, _, window, cx| this.toggle(Panel::Search, window, cx)))
+            .selected(self.searches)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)))
     }
 
     /// Whether the channel may disturb.
@@ -226,7 +226,7 @@ impl GroupScreen {
                 )
                 .children((!silent).then(|| self.text(&message, mine, cx)))
         });
-        let files = self.files(&message.files, mine, cx);
+        let files = self.files(&message, mine, cx);
         let reactions = self.reactions(&message, mine, cx);
         let body = match talk {
             Talk::Roomy => v_flex()
@@ -368,34 +368,29 @@ impl GroupScreen {
     }
 
     /// In bubbles a card is a bubble of its own.
-    fn files(&mut self, files: &[File], mine: bool, cx: &mut Context<Self>) -> Option<Div> {
-        if files.is_empty() {
+    fn files(&mut self, message: &Message, mine: bool, cx: &mut Context<Self>) -> Option<Div> {
+        if message.files.is_empty() {
             return None;
         }
-        let (mut pictures, mut cards) = (vec![], vec![]);
-        for (at, file) in files.iter().enumerate() {
-            // The same file may be there twice.
-            let place = div().id(("enclosure", at)).max_w_full();
-            let shape = file.picture;
-            match shape.and_then(|shape| self.picture(file, shape, cx)) {
-                Some(picture) => pictures.push(place.child(picture)),
-                None => cards.push(
-                    place
-                        .w_full()
-                        .flex()
-                        .when(mine, |line| line.justify_end())
-                        .child(self.card(file, mine, cx)),
-                ),
-            }
-        }
+        let files = message.files.iter().cloned();
+        let (pictures, others): (Vec<_>, Vec<_>) = files.partition(|file| self.is_picture(file));
         let pictures = (!pictures.is_empty()).then(|| {
             h_flex()
-                .flex_wrap()
-                .items_start()
-                .gap(dp(8.))
                 .when(mine, |line| line.justify_end())
-                .children(pictures)
+                .child(self.pack((message.id, message.author), &pictures, cx))
         });
+        let cards: Vec<_> = others
+            .iter()
+            .enumerate()
+            .map(|(at, file)| {
+                // The same file may be there twice.
+                h_flex()
+                    .id(("card", at))
+                    .w_full()
+                    .when(mine, |line| line.justify_end())
+                    .child(self.card(file, message.author, mine, cx))
+            })
+            .collect();
         let files = v_flex()
             .w_full()
             .min_w_0()
@@ -641,11 +636,9 @@ impl GroupScreen {
 
 /// What a message says, or what is in it if there are no words.
 pub fn in_words(text: &str, files: &[File]) -> String {
-    match files {
-        [file] if text.is_empty() && file.picture.is_some() => words::files::PICTURE.into(),
-        [file] if text.is_empty() => words::files::named(&file.name),
-        [_, _, ..] if text.is_empty() => words::files::several(files.len()),
-        _ => text.into(),
+    match text.is_empty() && !files.is_empty() {
+        true => words::files::gist(files),
+        false => text.into(),
     }
 }
 

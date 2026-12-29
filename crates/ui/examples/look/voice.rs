@@ -83,6 +83,7 @@ impl Hall {
                 hold_to_talk: false,
                 microphone: None,
                 speakers: Some("Наушники (AirPods)".into()),
+                fps: 60,
             },
             key: TalkKey::Named("Ё".into()),
             since: Instant::now(),

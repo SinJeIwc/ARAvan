@@ -18,6 +18,7 @@ use crate::link::{Command, Seat};
 use crate::look::face::face;
 use crate::look::{self, BAR, dp, gives_way};
 use crate::motion::{Motion, sprung};
+use crate::options::Tab;
 use crate::words::{self, room as say, screen};
 
 const COME: SpringConfig = SpringConfig::new(210., 19., 1.);
@@ -254,8 +255,8 @@ impl RoomView {
             .active(gives_way)
             .custom(air.button(cx))
             .icon(IconName::SlidersHorizontal)
-            .accessibility_label(words::sound::TITLE)
-            .tooltip(words::sound::TITLE)
+            .accessibility_label(words::options::tab(Tab::Sound))
+            .tooltip(words::options::tab(Tab::Sound))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::Sound)))
     }
 

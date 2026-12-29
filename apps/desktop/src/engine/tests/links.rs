@@ -1,6 +1,6 @@
 //! How friends are connected and what the program writes about itself.
 
-use aravan_ui::link::{Path, Space};
+use aravan_ui::link::{Automatic, Path, Space};
 
 use super::*;
 use crate::diary::Diary;
@@ -49,17 +49,26 @@ async fn place_for_files_is_told_and_changed() {
     let space = async |link: &mut Link, command| {
         order(link, command);
         let space = hear(link, |update| match update {
-            Update::Space(Space { taken, limit }) => Some((taken, limit)),
+            Update::Space(Space {
+                taken,
+                limit,
+                automatic,
+            }) => Some((taken, limit, automatic)),
             _ => None,
         });
         space.await
     };
     let told = space(&mut link, Command::AskSpace).await;
-    assert_eq!(told, (0, 10 << 30));
+    assert_eq!(told, (0, 10 << 30, Automatic::Nothing));
     let told = space(&mut link, Command::GiveSpace(5 << 30)).await;
-    assert_eq!(told, (0, 5 << 30));
+    assert_eq!(told, (0, 5 << 30, Automatic::Nothing));
+    for what in [Automatic::Pictures, Automatic::Small] {
+        let told = space(&mut link, Command::LoadByItself(what)).await;
+        assert_eq!(told, (0, 5 << 30, what));
+    }
     let told = space(&mut link, Command::AskSpace).await;
-    assert_eq!(told, (0, 5 << 30), "it is remembered");
+    let kept = (0, 5 << 30, Automatic::Small);
+    assert_eq!(told, kept, "it is remembered");
 }
 
 /// People send it to each other.

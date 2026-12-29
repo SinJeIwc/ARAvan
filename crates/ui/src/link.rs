@@ -80,6 +80,15 @@ pub enum Command {
     },
     /// Get this file from friends, however large or strange it is.
     Fetch(BlobHash),
+    /// Loads it and puts a copy into the downloads. Answered with
+    /// [`Update::Saved`], unless the file turns out to be dangerous and the
+    /// person has not been told so.
+    Take(File),
+    /// The person does not wait for this file any more. What has come of it
+    /// goes away.
+    Stop(BlobHash),
+    /// Is this what it is called? Answered with [`Update::Disguised`] if not.
+    LookInside(PathBuf),
     /// Answered with [`Update::Seen`] as soon as the picture is here.
     See(BlobHash),
     /// Makes a copy with a name, in the downloads if there is no folder.
@@ -140,6 +149,8 @@ pub enum Command {
     /// So many bytes are for files from now on. Answered with
     /// [`Update::Space`].
     GiveSpace(u64),
+    /// Answered with [`Update::Space`].
+    LoadByItself(Automatic),
     /// Puts what the program has been doing into the downloads and shows it
     /// there.
     SaveDiary,
@@ -156,6 +167,8 @@ pub enum Command {
         sharp: bool,
         /// No picture is higher than this.
         lines: u32,
+        /// So many in a second, if everything can keep up.
+        fps: u32,
         /// Together with what the computer plays.
         sound: bool,
     },
@@ -350,6 +363,11 @@ pub enum Update {
     Saved {
         folder: String,
     },
+    /// This file on the own disk is something else than its name says.
+    Disguised {
+        path: PathBuf,
+        danger: &'static str,
+    },
     Sent {
         draft: u64,
     },
@@ -357,6 +375,9 @@ pub enum Update {
         draft: Option<u64>,
         text: String,
     },
+    /// Why [`Command::SetName`], [`Command::Wear`] or [`Command::Avatar`] has
+    /// not worked.
+    ProfileFailed(String),
     Secret(Question, String),
     /// Those that somebody can still come in with.
     Invites(Vec<Invite>),
@@ -493,8 +514,19 @@ pub struct Check {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Space {
     pub taken: u64,
-    /// More than that is taken only by what the person has asked for.
+    /// More than that is taken only by one's own files and by those that were
+    /// asked for a moment ago.
     pub limit: u64,
+    pub automatic: Automatic,
+}
+
+/// Which files of the friends come without being asked for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Automatic {
+    Nothing,
+    Pictures,
+    /// Everything that is small and not dangerous.
+    Small,
 }
 
 /// Of an admin about somebody else, such as a removal.
@@ -567,6 +599,8 @@ pub struct Sound {
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
+    /// So many pictures of the own screen are shown in a second.
+    pub fps: u32,
 }
 
 /// Only what the person has touched: the settings that the window knows may be
@@ -580,6 +614,7 @@ pub enum SoundChange {
     HoldToTalk(bool),
     Microphone(Option<String>),
     Speakers(Option<String>),
+    Fps(u32),
 }
 
 impl Sound {
@@ -592,6 +627,7 @@ impl Sound {
             SoundChange::HoldToTalk(on) => self.hold_to_talk = on,
             SoundChange::Microphone(name) => self.microphone = name,
             SoundChange::Speakers(name) => self.speakers = name,
+            SoundChange::Fps(fps) => self.fps = fps,
         }
     }
 }
@@ -697,21 +733,25 @@ pub struct File {
     /// Safe to save it with.
     pub name: String,
     pub size: u64,
-    /// Only for what can be shown in the chat.
+    /// Only for pictures and films, whether they are here or not.
     pub picture: Option<Shape>,
     /// Why it has to be opened with care.
     pub danger: Option<&'static str>,
+    /// Its name hides the danger.
+    pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
 }
 
-/// A picture that is not here yet.
-#[derive(Clone, Copy, PartialEq)]
+/// What is known about a picture before it is here. All of it by the word of
+/// the sender.
+#[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Shape {
-    /// The smaller one, which comes by itself.
-    pub preview: BlobHash,
-    /// By the word of the sender.
-    pub pixels: (u32, u32),
+    /// The smaller one that comes together with it.
+    pub preview: Option<BlobHash>,
+    pub pixels: Option<(u32, u32)>,
+    /// It is a film.
+    pub plays: bool,
 }
 
 /// Where a file is right now.

@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use aravan_core::files::{Attached, Choice, Danger, FileState, MAX_AUTOMATIC};
+use aravan_core::files::{Attached, Automatic, Choice, Danger, FileState, MAX_AUTOMATIC};
 use image::{ImageFormat, RgbImage};
 
 use aravan_protocol::Ask;
@@ -57,11 +57,79 @@ fn stored(home: &Home) -> usize {
     folder.map_or(0, |folder| folder.count())
 }
 
+/// Anya, and Boris, who lets small files come by themselves.
+async fn easy_going(at_anya: &Home, at_borya: &Home) -> (Core, Core) {
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    for core in [&anya, &borya] {
+        core.set_automatic(Automatic::Small).await.unwrap();
+    }
+    (anya, borya)
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn files_come_with_the_message() {
+async fn nothing_comes_by_itself() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = dir.path().join("дача.png");
+    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
+    image.save_with_format(&photo, ImageFormat::Png).unwrap();
+    send(&anya, vec![photo]).await;
+    eventually("the message", || async { files(&borya).await.len() == 1 }).await;
+    let photo = files(&borya).await[0].clone();
+    let both = [photo.hash, photo.preview.unwrap()];
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(both.map(|file| borya.file(file)), [FileState::Absent; 2]);
+    assert_eq!(stored(&at_borya), 0);
+
+    let asked = borya.choose_file(photo.hash, Choice::Asked).await;
+    asked.unwrap();
+    for file in both {
+        arrives(&borya, file).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_here_stays_when_nothing_comes_by_itself() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
+    let dir = tempfile::tempdir().unwrap();
+    send(&anya, vec![write(dir.path(), "a.txt", b"a")]).await;
+    eventually("the message", || async { files(&borya).await.len() == 1 }).await;
+    let file = files(&borya).await[0].hash;
+    arrives(&borya, file).await;
+    borya.set_automatic(Automatic::Nothing).await.unwrap();
+    borya.stop().await;
+
+    let borya = at_borya.open(&[]).await;
+    assert_eq!(borya.automatic().await.unwrap(), Automatic::Nothing);
+    // It has looked through all of them by then.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(borya.file(file), FileState::Here);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asked_is_loaded_even_if_it_is_larger_than_the_place() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    borya.set_file_limit(100).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    send(&anya, vec![write(dir.path(), "a.bin", &noise(1000, 1))]).await;
+    eventually("the message", || async { files(&borya).await.len() == 1 }).await;
+    let file = files(&borya).await[0].hash;
+    borya.choose_file(file, Choice::Asked).await.unwrap();
+    arrives(&borya, file).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(borya.file(file), FileState::Here, "nor does it go at once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn files_come_with_the_message() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
     let dir = tempfile::tempdir().unwrap();
     let photo = dir.path().join("дача.png");
     let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
@@ -111,8 +179,7 @@ async fn files_come_with_the_message() {
 #[tokio::test(flavor = "multi_thread")]
 async fn large_and_dangerous_files_wait_for_the_person() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
-    let anya = at_anya.create().await;
-    let borya = at_borya.join(&anya, "Боря").await;
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
     let dir = tempfile::tempdir().unwrap();
     let paths = vec![
         write(
@@ -139,7 +206,7 @@ async fn large_and_dangerous_files_wait_for_the_person() {
     .await;
 
     let mut events = borya.subscribe();
-    borya.choose_file(all[0].hash, Choice::Keep).await.unwrap();
+    borya.choose_file(all[0].hash, Choice::Asked).await.unwrap();
     arrives(&borya, all[0].hash).await;
     for part in ["beginning", "end"] {
         let told = async { while events.recv().await != Ok(CoreEvent::File(all[0].hash)) {} };
@@ -166,11 +233,11 @@ async fn download_goes_on_with_another_friend() {
         eventually("the message", || async { files(core).await.len() == 1 }).await;
     }
     let film = files(&vika).await[0].hash;
-    borya.choose_file(film, Choice::Keep).await.unwrap();
+    borya.choose_file(film, Choice::Asked).await.unwrap();
     arrives(&borya, film).await;
     borya.stop().await;
 
-    vika.choose_file(film, Choice::Keep).await.unwrap();
+    vika.choose_file(film, Choice::Asked).await.unwrap();
     let mut had = 0;
     eventually("a part of it", || {
         if let FileState::Loading { come, size } = vika.file(film) {
@@ -204,8 +271,7 @@ async fn download_goes_on_with_another_friend() {
 #[tokio::test(flavor = "multi_thread")]
 async fn deleted_and_blocked_files_disappear() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
-    let anya = at_anya.create().await;
-    let borya = at_borya.join(&anya, "Боря").await;
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
     let dir = tempfile::tempdir().unwrap();
     let secret = write(dir.path(), "секрет.txt", b"secret");
     send(&borya, vec![secret]).await;
@@ -231,16 +297,17 @@ async fn deleted_and_blocked_files_disappear() {
     let channel = channel(&borya).await;
     let sent = borya.send_files(channel, "", None, vec![virus]).await;
     assert!(matches!(sent, Err(CoreError::FileBlocked)));
-    let asked = borya.choose_file(hash, Choice::Keep).await;
-    assert!(matches!(asked, Err(CoreError::FileBlocked)));
+    for choice in [Choice::Keep, Choice::Asked] {
+        let asked = borya.choose_file(hash, choice).await;
+        assert!(matches!(asked, Err(CoreError::FileBlocked)));
+    }
     eventually("nothing is left", || async { stored(&at_borya) == 0 }).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn old_files_make_room_for_new_ones() {
-    let home = Home::new();
-    let (anya, at_borya) = (home.create().await, Home::new());
-    let borya = at_borya.join(&anya, "Боря").await;
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
     borya.set_file_limit(2_500).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut hashes = vec![];
@@ -342,8 +409,7 @@ async fn files_stay_with_the_old_history() {
 #[tokio::test(flavor = "multi_thread")]
 async fn empty_file_comes_too() {
     let (at_anya, at_borya) = (Home::new(), Home::new());
-    let anya = at_anya.create().await;
-    let borya = at_borya.join(&anya, "Боря").await;
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
     let dir = tempfile::tempdir().unwrap();
     send(&anya, vec![write(dir.path(), "пусто.txt", b"")]).await;
     eventually("the message", || async { files(&borya).await.len() == 1 }).await;
@@ -384,14 +450,14 @@ async fn lost_film() -> (Vec<super::voice::Friend>, Stranger, BlobHash) {
     eventually("the message", || async { files(anya).await.len() == 1 }).await;
     let film = files(anya).await[0].hash;
     let borya = Stranger::instead_of(borya, anya).await;
-    anya.choose_file(film, Choice::Keep).await.unwrap();
+    anya.choose_file(film, Choice::Asked).await.unwrap();
     (all, borya, film)
 }
 
 /// She looks through all files again, and for a moment sees nothing else.
 async fn keep_busy(anya: &Core, film: BlobHash) {
     for _ in 0..2 {
-        anya.choose_file(film, Choice::Keep).await.unwrap();
+        anya.choose_file(film, Choice::Asked).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -424,4 +490,41 @@ async fn whoever_comes_when_the_others_had_nothing_is_asked() {
         borya = borya.calls_again(anya).await;
     }
     question(&borya).await;
+}
+
+/// The size of the film is only what a friend has said, and nobody knows
+/// whether it ever comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_files_stay_until_the_new_one_comes() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
+    let dir = tempfile::tempdir().unwrap();
+    send(&anya, vec![write(dir.path(), "old.txt", b"old")]).await;
+    eventually("the message", || async { files(&borya).await.len() == 1 }).await;
+    let old = files(&borya).await[0].hash;
+    arrives(&borya, old).await;
+    borya.set_automatic(Automatic::Nothing).await.unwrap();
+    borya.set_file_limit(MIB as u64).await.unwrap();
+    let film = write(dir.path(), "film.mkv", &noise(2 * MIB, 3));
+    send(&anya, vec![film]).await;
+    eventually("the film", || async {
+        files(&borya).await[0].name == "film.mkv"
+    })
+    .await;
+    let film = files(&borya).await[0].hash;
+    anya.stop().await;
+
+    borya.choose_file(film, Choice::Asked).await.unwrap();
+    eventually("the wait", || async {
+        borya.file(film) == FileState::Waiting
+    })
+    .await;
+    assert_eq!(borya.file(old), FileState::Here);
+
+    let _anya = at_anya.open(&[&borya]).await;
+    arrives(&borya, film).await;
+    eventually("the place", || async {
+        borya.file(old) == FileState::Absent
+    })
+    .await;
 }

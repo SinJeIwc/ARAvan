@@ -10,10 +10,11 @@ mod shelf;
 
 use aravan_protocol::BlobHash;
 
+pub use content::hidden;
 pub(crate) use content::look;
-pub(crate) use index::Wanted;
-pub use index::{DEFAULT_LIMIT, MAX_AUTOMATIC};
-pub use name::{clean_name, danger_of_name};
+pub use index::{Automatic, DEFAULT_LIMIT, MAX_AUTOMATIC};
+pub(crate) use index::{Lying, Wanted};
+pub use name::{clean_name, danger_of_name, pretends};
 pub use plan::Choice;
 pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};
 pub(crate) use save::save;
@@ -45,6 +46,8 @@ pub struct Attached {
     /// Width and height of a picture.
     pub pixels: Option<(u32, u32)>,
     pub danger: Option<Danger>,
+    /// Its name hides that. Only known when the file is here.
+    pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
 }

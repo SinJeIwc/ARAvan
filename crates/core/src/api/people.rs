@@ -36,15 +36,15 @@ impl Core {
         Ok(Ticket::new(group, invite, secret, peers)?.to_link())
     }
 
-    /// Invites of all admins that nobody has used yet.
+    /// Invites that nobody has used yet, whoever has made them.
     pub async fn invites(&self) -> Result<Vec<OpenInvite>, CoreError> {
         let now_ms = self.node.now_ms();
         self.read(move |journal| Ok(journal.open_invites(now_ms)))
             .await
     }
 
-    /// Nobody can come in with this link any more. Any admin may do it, also
-    /// with an invite of another one.
+    /// Nobody can come in with this link any more. An admin may do it with any
+    /// link, and whoever else may invite only with their own ones.
     pub async fn cancel_invite(&self, invite: EventId) -> Result<(), CoreError> {
         let invites = vec![(invite, None)];
         self.write(None, Body::InviteClose { invites }).await?;

@@ -101,7 +101,6 @@ impl Message {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OpenInvite {
     pub id: EventId,
-    /// The admin who has made it.
     pub author: UserId,
     pub issued_ms: u64,
     pub expires_ms: u64,

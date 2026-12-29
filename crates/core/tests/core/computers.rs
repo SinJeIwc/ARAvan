@@ -68,7 +68,6 @@ async fn second_computer_leaves_the_first_alone() {
     assert_eq!(anya.people().await.unwrap().len(), 2);
 }
 
-/// The old computer is stolen, and the thief is using it right now.
 /// The person knows what they are writing, wherever it is.
 #[tokio::test(flavor = "multi_thread")]
 async fn typing_belongs_to_the_person() {
@@ -93,6 +92,7 @@ async fn typing_belongs_to_the_person() {
     }
 }
 
+/// The old computer is stolen, and the thief is using it right now.
 #[tokio::test(flavor = "multi_thread")]
 async fn gone_computer_is_cut_off_at_once() {
     let (at_anya, stolen, new) = (Home::new(), Home::new(), Home::new());

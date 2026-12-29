@@ -346,7 +346,7 @@ impl Core {
         self.change(target, body).await
     }
 
-    /// Our own message, or any if we are an admin.
+    /// Our own message, or any if we may clean up after the others.
     pub async fn delete(&self, target: EventId) -> Result<(), CoreError> {
         self.change(target, Body::MessageDelete { target }).await
     }

@@ -511,7 +511,6 @@ pub mod reactions {
     }
 }
 
-/// How a person makes the window their own.
 /// How the icons, the colours and the places of the channels are called.
 pub mod signs {
     use crate::look::signs::nth;
@@ -570,6 +569,7 @@ pub mod signs {
     }
 }
 
+/// How a person makes the window their own.
 pub mod look {
     use crate::look::{Sheet, Talk};
     use crate::motion::Motion;

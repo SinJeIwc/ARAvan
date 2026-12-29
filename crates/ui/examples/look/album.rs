@@ -1,7 +1,9 @@
 //! What made-up friends have photographed. With `--fresh` nobody has made the
 //! album yet, and with `--tight` the disk is almost full. With `--batch` some
 //! photos have been chosen already when the person wants to add them. With
-//! `--strays` somebody else has made an album at the same moment.
+//! `--strays` somebody else has made an album at the same moment. With
+//! `--years` it all has happened again and again, and there are 5000 photos;
+//! with `--busy` a friend adds more, so the window hears about it all the time.
 
 use aravan_protocol::{StoryCard, Taken};
 use aravan_ui::link::{self, Adding, Album, Photo, Story, Where};
@@ -71,8 +73,26 @@ const BATCH: [Roll; 4] = [
     (None, 0, 3),
 ];
 
+/// How often everything has happened.
+fn times() -> usize {
+    if says("--years") { 64 } else { 1 }
+}
+
+/// Days between one time and the next.
+const APART: i32 = 17;
+
+fn says(word: &str) -> bool {
+    std::env::args().any(|arg| arg == word)
+}
+
+fn numbered(kind: u8, n: usize) -> EventId {
+    let mut id = [kind; 32];
+    id[1..3].copy_from_slice(&(n as u16).to_be_bytes());
+    EventId(id)
+}
+
 fn event_id(n: usize) -> EventId {
-    EventId([140 + n as u8; 32])
+    numbered(140, n)
 }
 
 /// Days since the first of January 1970.
@@ -91,6 +111,19 @@ struct Frame {
 }
 
 fn frames() -> Vec<Frame> {
+    let once = &once();
+    let again = (0..times()).flat_map(|time| {
+        once.iter().map(move |frame| Frame {
+            n: frame.n + time * once.len(),
+            event: frame.event.map(|event| event + time * EVENTS.len()),
+            day: frame.day.map(|day| day - time as i32 * APART),
+            turn: frame.turn,
+        })
+    });
+    again.collect()
+}
+
+fn once() -> Vec<Frame> {
     let events = EVENTS.iter().enumerate();
     let taken = events.flat_map(|(event, (.., days))| {
         let days = days.iter();
@@ -145,7 +178,8 @@ impl Frame {
     }
 
     fn photo(&self) -> Photo {
-        let who = self.event.map_or(&[1u8, 6][..], |event| EVENTS[event].3);
+        let event = self.event.map(|event| EVENTS[event % EVENTS.len()]);
+        let who = event.map_or(&[1u8, 6][..], |event| event.3);
         let author = user(who[(self.n * 3 + self.n / 4) % who.len()]);
         let name = self.name();
         let mut file = pictured(&name, self.pixels());
@@ -157,12 +191,10 @@ impl Frame {
             });
         }
         let second = 9 * 3_600 + (self.hour() * 13. * 3_600.) as i64;
-        let mut id = [240; 32];
-        id[1] = self.n as u8;
         Photo {
-            id: EventId(id),
+            id: numbered(240, self.n),
             author,
-            added_ms: now() - (400 - self.n as u64) * 3_600_000,
+            added_ms: now() - (10_000 - self.n as u64) * 3_600_000,
             story: self.event.map(event_id),
             file,
             taken: match self.day {
@@ -215,23 +247,27 @@ fn batch() -> Vec<(String, Taken, usize)> {
 }
 
 pub fn first() -> Option<Album> {
-    let says = |word: &str| std::env::args().any(|arg| arg == word);
     if says("--fresh") {
         return None;
     }
-    let events = EVENTS.iter().enumerate();
-    let stories = events.map(|(n, (name, place, hour, ..))| Story {
-        id: event_id(n),
-        author: user(EVENTS[n].3.first().copied().unwrap_or(ME)),
-        card: StoryCard {
-            name: (*name).into(),
-            // Nobody has taken anything there yet.
-            day: EVENTS[n].4.is_empty().then(|| day((2026, 11, 21))),
-            place: *place,
-            hour: *hour,
-        },
-        made_ms: now() - (500 - n as u64) * 3_600_000,
-    });
+    let events = EVENTS.iter().cycle().take(times() * EVENTS.len());
+    let stories = events
+        .enumerate()
+        .map(|(n, (name, place, hour, who, days))| {
+            let time = (n / EVENTS.len()) as i32;
+            Story {
+                id: event_id(n),
+                author: user(who.first().copied().unwrap_or(ME)),
+                card: StoryCard {
+                    name: (*name).into(),
+                    // Nobody has taken anything there yet.
+                    day: (days.is_empty()).then(|| day((2026, 11, 21)) - time * APART),
+                    place: *place,
+                    hour: *hour,
+                },
+                made_ms: now() - (11_000 - n as u64) * 3_600_000,
+            }
+        });
     let photos = frames().iter().map(Frame::photo).collect();
     Some(Album {
         stories: stories.collect(),
@@ -281,6 +317,17 @@ fn chosen() -> Vec<link::Shot> {
 }
 
 impl History {
+    /// A photo more, three times a second.
+    pub fn add_one(&mut self) {
+        if let Some(album) = self.album.as_mut().filter(|_| says("--busy")) {
+            let mut photo = album.photos[album.photos.len() / 2].clone();
+            photo.id = numbered(242, album.photos.len());
+            photo.file.hash = BlobHash(photo.id.0);
+            album.photos.push(photo);
+            self.tell_the_album();
+        }
+    }
+
     pub fn tell_the_album(&self) {
         self.tell(Update::Album(self.album.clone().map(Arc::new)));
     }
@@ -335,7 +382,7 @@ impl History {
                 });
                 return None;
             }
-            (Command::AskSpace, Some(_)) if std::env::args().any(|arg| arg == "--batch") => {
+            (Command::AskSpace, Some(_)) if says("--batch") => {
                 let updates = self.updates.clone();
                 std::thread::spawn(move || {
                     let _ = updates.send(Update::Shots {
@@ -376,10 +423,8 @@ impl History {
                 let all = shots.len();
                 let photos = shots.into_iter().filter_map(|shot| {
                     let (name, _, n) = names.get(shot.shot as usize)?;
-                    let mut id = [241; 32];
-                    id[1] = *n as u8;
                     Some(Photo {
-                        id: EventId(id),
+                        id: numbered(241, *n),
                         author: user(ME),
                         added_ms: now(),
                         story: match shot.to {

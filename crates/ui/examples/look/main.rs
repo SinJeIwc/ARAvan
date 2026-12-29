@@ -16,7 +16,7 @@ mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
@@ -287,6 +287,34 @@ fn reactions_of(talk: usize, message: usize) -> Vec<Reaction> {
             by: by.iter().copied().map(user).collect(),
         })
         .collect()
+}
+
+/// Many of them look the same, and drawing one takes longer than showing it.
+fn drawn(hash: BlobHash) -> Option<Arc<[u8]>> {
+    type Look = (u32, (u32, u32));
+    static KNOWN: LazyLock<HashMap<BlobHash, Look>> = LazyLock::new(|| {
+        let known = PHOTOS.into_iter().map(|(_, _, name, pixels, hour)| Shot {
+            name: name.into(),
+            pixels,
+            hour,
+        });
+        let packs = PACKS.into_iter().flat_map(shots);
+        let looks = known.chain(packs).chain(album::shots()).flat_map(|shot| {
+            let size = |high| (high * shot.pixels.0 / shot.pixels.1, high);
+            let look = |high| (shot.hour.to_bits(), size(high));
+            let whole = BlobHash::of(shot.name.as_bytes());
+            [(small(&shot.name), look(600)), (whole, look(1500))]
+        });
+        looks.collect()
+    });
+    static DRAWN: LazyLock<Mutex<HashMap<Look, Arc<[u8]>>>> = LazyLock::new(Mutex::default);
+    let look = *KNOWN.get(&hash)?;
+    if let Some(bytes) = DRAWN.lock().unwrap().get(&look) {
+        return Some(bytes.clone());
+    }
+    let bytes = photo(f32::from_bits(look.0), look.1);
+    DRAWN.lock().unwrap().insert(look, bytes.clone());
+    Some(bytes)
 }
 
 /// A valley with a lake, because there are no real photos to show.
@@ -672,20 +700,7 @@ impl History {
         }
         let updates = self.updates.clone();
         std::thread::spawn(move || {
-            let known = PHOTOS.into_iter().map(|(_, _, name, pixels, hour)| Shot {
-                name: name.into(),
-                pixels,
-                hour,
-            });
-            let packs = PACKS.into_iter().flat_map(shots);
-            let mut known = known.chain(packs).chain(album::shots());
-            let bytes = known.find_map(|shot| {
-                let is_small = hash == small(&shot.name);
-                let high = if is_small { 600 } else { 1500 };
-                let size = (high * shot.pixels.0 / shot.pixels.1, high);
-                let is_this = is_small || hash == BlobHash::of(shot.name.as_bytes());
-                is_this.then(|| photo(shot.hour, size))
-            });
+            let bytes = drawn(hash);
             let picture = hash;
             let _ = updates.send(Update::Seen { picture, bytes });
         });
@@ -974,7 +989,9 @@ fn main() {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(300));
-                road.lock().unwrap().carry();
+                let mut road = road.lock().unwrap();
+                road.carry();
+                road.add_one();
             }
         });
         while let Some(order) = orders.blocking_recv() {

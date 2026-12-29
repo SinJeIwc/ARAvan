@@ -67,6 +67,7 @@ impl Timeline {
             Body::ChannelCreate { .. }
             | Body::ProfileUpdate { .. }
             | Body::ProfileLook(_)
+            | Body::ProfileDevice { .. }
             | Body::FileBlock { .. } => false,
             _ => true,
         };
@@ -78,7 +79,9 @@ impl Timeline {
 
         let may = |right| self.rights_at(author, &place).has(right);
         let needed = match &body {
-            Body::ChannelCreate { .. } | Body::ChannelRename { .. } => Some(Right::MakePlaces),
+            Body::ChannelCreate { .. } | Body::ChannelRename { .. } | Body::ChannelLook(_) => {
+                Some(Right::MakePlaces)
+            }
             Body::ChannelDelete => Some(Right::DropPlaces),
             Body::FileBlock { .. } => Some(Right::BlockFiles),
             _ => None,
@@ -179,6 +182,13 @@ mod tests {
             (None, profile()),
             (None, Body::FileBlock { hash }),
             (None, Body::ProfileLook(Look::default())),
+            (CHANNEL, Body::ChannelLook(ChannelLook::default())),
+            (
+                None,
+                Body::ProfileDevice {
+                    name: "Windows".into(),
+                },
+            ),
         ]
     }
 
@@ -205,6 +215,27 @@ mod tests {
             let verdict = t.verdict(&ev, Some(&by(&anya)));
             assert_eq!(verdict, Verdict::Accept, "{}", ev.content.kind);
         }
+    }
+
+    /// The look of a channel goes with its name.
+    #[test]
+    fn channel_is_changed_by_those_who_may_make_channels() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let card = |rights| Body::RoleEdit {
+            role: None,
+            card: RoleCard {
+                rights: Rights::of(rights),
+                ..RoleCard::default()
+            },
+        };
+        events.push(anya.emit(g, None, card(&[Right::DropPlaces]), 4_000));
+        let before = borya.emit(g, CHANNEL, Body::ChannelLook(ChannelLook::default()), 5_000);
+        events.push(anya.emit(g, None, card(&[Right::MakePlaces]), 6_000));
+        let after = borya.emit(g, CHANNEL, Body::ChannelLook(ChannelLook::default()), 7_000);
+        let t = Timeline::build(g, &events);
+        let rejected = Verdict::Reject(Reject::NotAllowed);
+        assert_eq!(t.verdict(&before, None), rejected);
+        assert_eq!(t.verdict(&after, None), Verdict::Accept);
     }
 
     #[test]

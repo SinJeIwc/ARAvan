@@ -27,7 +27,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 25] = [
+pub const KINDS: [&str; 27] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -53,6 +53,8 @@ pub const KINDS: [&str; 25] = [
     "role.edit",
     "role.delete",
     "member.seen",
+    "channel.look",
+    "profile.device",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -140,6 +142,16 @@ pub struct Look {
     /// What the others see when this person enters a voice room.
     pub entrance: u16,
     pub status: String,
+}
+
+/// How a channel looks to everyone. The numbers are in docs/protocol; zero is as
+/// usual, and so is one that a program does not know.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct ChannelLook {
+    pub icon: u8,
+    pub colour: u8,
+    /// Outside the window while the channel is open.
+    pub place: u8,
 }
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
@@ -255,6 +267,12 @@ pub enum Body {
     MemberSeen {
         user: UserId,
         seen: Seen,
+    },
+    ChannelLook(ChannelLook),
+    /// What the person sees in the list of their computers. It is about the one
+    /// that writes it.
+    ProfileDevice {
+        name: String,
     },
     /// The text was deleted and is gone.
     Erased,
@@ -394,6 +412,7 @@ impl Body {
             Body::GroupCreate { name, .. }
             | Body::ChannelCreate { name, .. }
             | Body::ChannelRename { name }
+            | Body::ProfileDevice { name }
             | Body::ProfileUpdate { name, .. } => limit("name", name.len(), MAX_NAME_BYTES),
             Body::MessageCreate {
                 text,
@@ -432,6 +451,7 @@ impl Body {
             | Body::MemberAdd { .. }
             | Body::InviteCreate { .. }
             | Body::ChannelDelete
+            | Body::ChannelLook(_)
             | Body::MessageDelete { .. }
             | Body::FileBlock { .. }
             | Body::RoleDelete { .. }
@@ -549,6 +569,8 @@ mod tests {
                 "role.edit",
                 "role.delete",
                 "member.seen",
+                "channel.look",
+                "profile.device",
             ]
         );
     }
@@ -636,6 +658,9 @@ mod tests {
                 kind: ChannelKind::Text,
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ChannelRename {
+                name: "a".repeat(n),
+            }),
+            pair("name", MAX_NAME_BYTES, &|n| Body::ProfileDevice {
                 name: "a".repeat(n),
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ProfileUpdate {

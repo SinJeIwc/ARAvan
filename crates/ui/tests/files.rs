@@ -8,7 +8,7 @@ use std::sync::Arc;
 use aravan_protocol::BlobHash;
 use aravan_ui::link::{Command, Delivery, File, Message, Shape, Then, Update};
 use aravan_ui::look::{self, Talk};
-use common::{BORYA, Desk, FIRE, ME, channel_id, group, id, open_group, open_rooms, said};
+use common::{BORYA, Desk, FIRE, channel_id, group, id, open_group, open_rooms, said};
 use gpui_kit::{ElementId, TestAppContext, point, px};
 
 fn file(name: &str, size: u64) -> File {
@@ -289,7 +289,7 @@ fn blocked_file_offers_nothing(cx: &mut TestAppContext) {
     show(&mut desk, &bad, Delivery::Absent);
     assert_eq!(
         desk.label(card(&bad)).unwrap(),
-        "вирус.exe, админ запретил этот файл"
+        "вирус.exe, этот файл запрещён в группе"
     );
     for kind in ["file-fetch", "file-open", "file-show", "file-more"] {
         assert!(desk.see(button(kind, &bad)).is_none(), "{kind}");
@@ -307,9 +307,7 @@ fn only_admin_can_block_a_file(cx: &mut TestAppContext) {
     assert!(desk.sees_label("Проверить на VirusTotal"));
     assert!(!desk.sees_label("Запретить файл"));
     desk.press("escape");
-    let mut group = group();
-    group.people[usize::from(ME) - 1].admin = true;
-    desk.hear(Update::Group(group));
+    desk.hear(Update::Group(common::led_by_me()));
     desk.click(button("file-more", &bad));
     desk.click_label("Запретить файл");
     desk.settle();

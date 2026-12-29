@@ -18,9 +18,7 @@ fn nth(id: &'static str, n: usize) -> ElementId {
 fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     let mut desk = open(cx);
     desk.resize(1500., 1200.);
-    let mut group = group();
-    group.people[0].admin = true;
-    desk.hear(Update::Group(group));
+    desk.hear(Update::Group(common::led_by_me()));
     desk.page(1, vec![], true);
     desk.orders();
     desk.open_tab(tab::SAFETY);

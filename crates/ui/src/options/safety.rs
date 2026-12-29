@@ -13,7 +13,7 @@ use super::page::Page;
 use super::parts::{self, Act, acts, title, title_and};
 use crate::board::show;
 use crate::hint::hint;
-use crate::link::{Command, Decision, Deed, Group, Standing, Update};
+use crate::link::{Command, Decision, Deed, Group, Person, Standing, Update};
 use crate::look::dp;
 use crate::words::{household as say, options};
 
@@ -132,7 +132,7 @@ impl SafetyPage {
             title: say::LEAVE,
             about: say::LEAVE_ABOUT,
         };
-        let is_admin = me.is_some_and(|me| me.admin);
+        let is_admin = me.is_some_and(Person::is_admin);
         let step_down = is_admin.then_some((step_down, Deed::StepDown));
         let deeds = step_down
             .into_iter()

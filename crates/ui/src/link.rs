@@ -8,7 +8,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, UserId};
+use aravan_protocol::{
+    BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role, RoleCard,
+    RoleId, UserId,
+};
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -100,7 +103,7 @@ pub enum Command {
     },
     /// Opens a page that tells what antiviruses think of this file.
     Check(BlobHash),
-    /// Nobody in the group will keep this file. Only for admins.
+    /// Nobody in the group will keep this file.
     Block(BlobHash),
     /// Messages with all these words, answered with [`Update::Found`]. `None`
     /// is every channel, and `before` is the last one that is known already.
@@ -123,7 +126,7 @@ pub enum Command {
         channel: ChannelId,
         name: String,
     },
-    /// With everything that was said there. Only an admin may.
+    /// With everything that was said there.
     DeleteChannel(ChannelId),
     /// How the friends call us from now on.
     SetName(String),
@@ -442,9 +445,21 @@ pub struct Group {
     /// Those who were here once, and their names.
     pub gone: Vec<(UserId, String)>,
     pub standing: Standing,
+    /// What the person at this computer may do.
+    pub can: Rights,
+    /// Those that the group has made for itself, from the oldest.
+    pub roles: Vec<(RoleId, RoleCard)>,
+    /// What everybody may do.
+    pub everyone: Rights,
+    /// Whoever has created the group.
+    pub founder: Option<UserId>,
 }
 
 impl Group {
+    pub fn may(&self, right: Right) -> bool {
+        self.can.has(right)
+    }
+
     pub fn person(&self, id: UserId) -> Option<&Person> {
         self.people.iter().find(|person| person.id == id)
     }
@@ -691,7 +706,7 @@ impl Film {
 pub struct Person {
     pub id: UserId,
     pub name: String,
-    pub admin: bool,
+    pub role: Role,
     /// The person at this computer may decide about them.
     pub is_under_us: bool,
     pub suspended: bool,
@@ -700,6 +715,12 @@ pub struct Person {
     /// `None` until they choose something. It comes from a friend, so the
     /// numbers in it may be anything.
     pub look: Option<Look>,
+}
+
+impl Person {
+    pub fn is_admin(&self) -> bool {
+        self.role == Role::Admin
+    }
 }
 
 #[derive(Clone, PartialEq)]

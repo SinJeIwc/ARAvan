@@ -17,7 +17,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
+use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
     Automatic, Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite,
     Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread, Update,
@@ -466,7 +466,10 @@ fn group() -> Group {
             .map(|(n, (name, online))| Person {
                 id: user(n),
                 name: name.into(),
-                admin: n == 1 || n == ME && am_admin,
+                role: match n == 1 || n == ME && am_admin {
+                    true => Role::Admin,
+                    false => Role::Member,
+                },
                 is_under_us: am_admin && n != 1 && n != ME,
                 suspended: false,
                 online,
@@ -476,6 +479,13 @@ fn group() -> Group {
             .collect(),
         gone: household::gone(),
         standing: household::standing(),
+        can: match am_admin {
+            true => Rights::ALL,
+            false => Rights::OF_EVERYONE,
+        },
+        roles: vec![],
+        everyone: Rights::OF_EVERYONE,
+        founder: Some(user(1)),
     }
 }
 

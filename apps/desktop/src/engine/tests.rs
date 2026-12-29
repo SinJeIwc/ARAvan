@@ -357,7 +357,7 @@ async fn created_group_opens_and_is_there_after_a_restart() {
     assert_eq!(created.name, "Наши");
     assert_eq!(created.channels[0].name, "общий");
     let me = &created.people[0];
-    assert!(me.id == created.me && me.name == "Аня" && me.admin && me.online);
+    assert!(me.id == created.me && me.name == "Аня" && me.is_admin() && me.online);
     let channel = created.channels[0].id;
     send(&link, channel, "привет");
     assert_eq!(message(&mut link).await.text.unwrap(), "привет");

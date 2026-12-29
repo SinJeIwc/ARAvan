@@ -29,7 +29,7 @@ async fn admin_and<const N: usize>(
         let known = names
             .iter()
             .all(|name| group.people.iter().any(|person| person.name == *name));
-        me.is_some_and(|me| me.admin) && known
+        me.is_some_and(Person::is_admin) && known
     };
     until(&mut link, is_ready).await;
     let others = others.try_into().ok().unwrap();
@@ -61,7 +61,7 @@ async fn admin_manages_the_group() {
         },
     );
     let now = until(&mut link, |group| {
-        find(group, vasya).is_some_and(|v| v.admin)
+        find(group, vasya).is_some_and(Person::is_admin)
     })
     .await;
     assert_eq!(now.standing, Standing::Member);
@@ -76,7 +76,7 @@ async fn admin_manages_the_group() {
         },
     );
     until(&mut link, |group| {
-        find(group, vasya).is_some_and(|v| v.suspended && !v.admin)
+        find(group, vasya).is_some_and(|v| v.suspended && !v.is_admin())
     })
     .await;
     order(
@@ -152,7 +152,7 @@ async fn decision_is_undone() {
         },
     );
     until(&mut link, |group| {
-        find(group, thief).is_some_and(|v| v.admin)
+        find(group, thief).is_some_and(Person::is_admin)
     })
     .await;
     let is_admin = async || {

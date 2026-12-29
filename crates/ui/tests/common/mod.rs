@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, Rights, Role, UserId};
 use aravan_ui::link::{
     Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Standing, Unread, Update,
     Voice,
@@ -287,7 +287,7 @@ pub fn person(n: u8, name: &str) -> Person {
     Person {
         id: user(n),
         name: name.into(),
-        admin: false,
+        role: Role::Member,
         suspended: false,
         online: true,
         avatar: None,
@@ -310,7 +310,24 @@ pub fn group() -> Group {
         people: vec![person(ME, "Аня"), person(BORYA, "Боря")],
         standing: Standing::Member,
         gone: vec![],
+        can: Rights::OF_EVERYONE,
+        roles: vec![],
+        everyone: Rights::OF_EVERYONE,
+        founder: None,
     }
+}
+
+/// Anya becomes an admin.
+pub fn crown(group: &mut Group) {
+    group.people[0].role = Role::Admin;
+    group.can = Rights::ALL;
+}
+
+/// The same people, and Anya leads them.
+pub fn led_by_me() -> Group {
+    let mut group = group();
+    crown(&mut group);
+    group
 }
 
 /// Two voice rooms, and nobody is there yet.

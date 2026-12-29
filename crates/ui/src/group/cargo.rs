@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::f32::consts::TAU;
 
-use aravan_protocol::{BlobHash, EventId, UserId};
+use aravan_protocol::{BlobHash, EventId, Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -431,14 +431,15 @@ impl GroupScreen {
     }
 
     fn file_menu(&self, file: &File, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (screen, is_admin, file) = (cx.weak_entity(), self.am_admin(), file.clone());
+        let (screen, blocks) = (cx.weak_entity(), self.may(Right::BlockFiles));
+        let file = file.clone();
         Button::new(id("file-more", &file.hash.0))
             .active(gives_way)
             .ghost()
             .size(dp(24.))
             .icon(IconName::Ellipsis)
             .accessibility_label(say::MORE)
-            .dropdown_menu(move |menu, _, _| menu_of(menu, &file, is_admin, &screen))
+            .dropdown_menu(move |menu, _, _| menu_of(menu, &file, blocks, &screen))
     }
 
     pub fn save(&mut self, file: &File, then: Then) {
@@ -498,7 +499,7 @@ impl GroupScreen {
 fn menu_of(
     menu: PopupMenu,
     file: &File,
-    is_admin: bool,
+    blocks: bool,
     screen: &WeakEntity<GroupScreen>,
 ) -> PopupMenu {
     let item =
@@ -522,7 +523,7 @@ fn menu_of(
     // Nothing helps to start what pretends to be something else.
     menu.when(!file.pretends, |menu| menu.item(show).item(save))
         .item(check)
-        .when(is_admin, |menu| {
+        .when(blocks, |menu| {
             menu.separator()
                 .item(item(say::BLOCK, IconName::Ban, GroupScreen::ask_to_block).danger())
         })
@@ -532,7 +533,7 @@ fn menu_of(
 mod tests {
     use std::time::Duration;
 
-    use aravan_protocol::{ChannelId, Hlc};
+    use aravan_protocol::{ChannelId, Hlc, Rights};
     use gpui_kit::base::{Root, ScrollbarMotion, Theme};
     use gpui_kit::{
         AnyWindowHandle, Entity, StyleRefinement, TestAppContext, VisualTestContext, px, size,
@@ -585,6 +586,10 @@ mod tests {
                 people: vec![],
                 gone: vec![],
                 standing: Standing::Member,
+                can: Rights::OF_EVERYONE,
+                roles: vec![],
+                everyone: Rights::OF_EVERYONE,
+                founder: None,
             };
             let faces = cx.new(|_| Faces::default());
             let level = cx.new(|_| None);

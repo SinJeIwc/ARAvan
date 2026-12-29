@@ -196,7 +196,7 @@ fn node(error: &NodeError) -> String {
             Reject::UnknownInvite => "Такого приглашения нет.".into(),
             Reject::InviteExpired => "Приглашение уже устарело.".into(),
             Reject::BadInvite => {
-                "Это приглашение и так не действует: тот, кто его сделал, больше не админ.".into()
+                "Это приглашение и так не действует: тот, кто его сделал, больше не может приглашать.".into()
             }
             Reject::AlreadyMember => "Этот человек уже в группе.".into(),
             Reject::NotConfirmed => {

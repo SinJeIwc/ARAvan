@@ -79,7 +79,24 @@ pub mod group {
         "Вместе с ним у всех пропадёт и переписка. Вернуть её не получится.";
     pub const DELETE_ROOM_ABOUT: &str = "Те, кто сейчас в ней говорит, сразу из неё выйдут.";
     pub const NO_CHANNELS: &str = "Каналов не осталось";
-    pub const NO_CHANNELS_ABOUT: &str = "Создай новый в списке слева, и можно писать дальше.";
+
+    /// `makes` if the person may create one.
+    pub fn no_channels(makes: bool) -> &'static str {
+        match makes {
+            true => "Создай новый в списке слева, и можно писать дальше.",
+            false => "Новый может создать тот, кому это разрешили.",
+        }
+    }
+
+    pub fn delete_place(name: &str, is_room: bool) -> String {
+        let what = if is_room {
+            "комнату"
+        } else {
+            "канал"
+        };
+        format!("Удалить {what} «{name}»?")
+    }
+
     pub const INVITE: &str = "Позвать друга";
 
     pub const ONLINE: &str = "в сети";
@@ -336,7 +353,7 @@ pub mod files {
     pub const BLOCK_ABOUT: &str =
         "Он сотрётся у всех в группе, и прислать его снова никто не сможет.";
     pub const DO_BLOCK: &str = "Запретить";
-    pub const BLOCKED: &str = "админ запретил этот файл";
+    pub const BLOCKED: &str = "этот файл запрещён в группе";
     pub const WAITS: &str = "ждёт, когда друг будет в сети";
 
     /// `danger` is what the file is, in a few words.

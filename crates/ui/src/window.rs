@@ -577,7 +577,7 @@ impl Render for AppWindow {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, UserId};
+    use aravan_protocol::{ChannelId, DeviceId, EventId, Hlc, Rights, Role, UserId};
     use gpui_kit::component::Root;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use tokio::sync::mpsc::unbounded_channel;
@@ -648,7 +648,7 @@ mod tests {
         Person {
             id: UserId([n; 32]),
             name: format!("{n}"),
-            admin: false,
+            role: Role::Member,
             is_under_us: false,
             suspended: false,
             online,
@@ -666,6 +666,10 @@ mod tests {
             people,
             gone: vec![],
             standing: Standing::Member,
+            can: Rights::OF_EVERYONE,
+            roles: vec![],
+            everyone: Rights::OF_EVERYONE,
+            founder: None,
         }
     }
 

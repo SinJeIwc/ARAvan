@@ -1,5 +1,6 @@
 //! Channels, friends and the person themselves, right on the landscape.
 
+use aravan_protocol::Right;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -147,8 +148,10 @@ impl GroupScreen {
             .active(gives_way)
             .custom(air.button(cx))
             .on_click(cx.listener(|this, _, window, cx| this.make_a_place(false, window, cx)));
-        let new_channel = wide(new_channel, IconName::Plus, say::NEW_CHANNEL);
-        let invite = self.am_admin().then(|| {
+        let new_channel = self
+            .may(Right::MakePlaces)
+            .then(|| wide(new_channel, IconName::Plus, say::NEW_CHANNEL));
+        let invite = self.may(Right::Invite).then(|| {
             Button::new("invite")
                 .active(gives_way)
                 .custom(air.button(cx))
@@ -165,8 +168,8 @@ impl GroupScreen {
             .overflow_y_scroll()
             .gap(dp(BETWEEN))
             .child(channels)
-            .child(new_channel)
-            .child(self.rooms(cx))
+            .children(new_channel)
+            .children(self.rooms(cx))
             .child(heading(say::FRIENDS, invite, cx))
             .children(friends)
             .into_any_element()

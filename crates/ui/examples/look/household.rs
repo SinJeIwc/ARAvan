@@ -60,10 +60,12 @@ impl History {
 
     pub fn manage(&mut self, order: Command) {
         match order {
-            Command::SetAdmin { user, admin } => self.person(user, |person| person.admin = admin),
+            Command::SetAdmin { user, admin } => self.person(user, |person| {
+                person.role = if admin { Role::Admin } else { Role::Member };
+            }),
             Command::Suspend { user, suspended } => self.person(user, |person| {
                 person.suspended = suspended;
-                person.admin &= !suspended;
+                person.role = Role::Member;
             }),
             Command::Remove(user) => {
                 let people = &mut self.group.people;
@@ -116,7 +118,10 @@ impl History {
                 self.tell(Update::Sworn { trouble });
                 match deed {
                     _ if !is_long => {}
-                    Deed::StepDown => self.person(user(ME), |me| me.admin = false),
+                    Deed::StepDown => {
+                        self.group.can = self.group.everyone;
+                        self.person(user(ME), |me| me.role = Role::Member);
+                    }
                     Deed::Leave => self.stand(Standing::Out),
                     Deed::CutOffThisComputer => self.stand(Standing::CutOff),
                     Deed::Disown(id) => self.decisions.retain(|made| made.id != id),

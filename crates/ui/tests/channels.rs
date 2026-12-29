@@ -17,7 +17,9 @@ fn group_of(admin: bool) -> Group {
         name: "кино".into(),
         muted: false,
     });
-    group.people[0].admin = admin;
+    if admin {
+        common::crown(&mut group);
+    }
     group
 }
 

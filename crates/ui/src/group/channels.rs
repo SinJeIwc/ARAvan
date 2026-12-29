@@ -1,13 +1,13 @@
 //! What can be done with a channel or a voice room from its menu.
 
-use aravan_protocol::ChannelId;
+use aravan_protocol::{ChannelId, Right};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, WeakEntity, Window};
 
 use super::{Feed, GroupScreen};
-use crate::board::{Answer, Kind, Naming};
+use crate::board::{Answer, Ask, Kind, Naming};
 use crate::link::Command;
 use crate::words::{self, group as say};
 
@@ -52,22 +52,55 @@ impl Menu {
             })
         });
         menu.when_some(mute, PopupMenu::item)
-            .when(self.change, |menu| {
-                menu.item(item(say::CHANGE, IconName::Pencil, Menu::change))
+            .map(|menu| match (self.change, self.delete) {
+                // The rest of it is in the dialog.
+                (true, _) => menu.item(item(say::CHANGE, IconName::Pencil, Menu::change)),
+                (_, true) => {
+                    menu.item(item(say::DELETE, IconName::Trash, Menu::ask_to_delete).danger())
+                }
+                _ => menu,
             })
     }
 
-    fn change(&self, screen: &mut GroupScreen, window: &mut Window, cx: &mut Context<GroupScreen>) {
-        let (kind, about) = match self.muted {
-            Some(_) => (channel(), say::DELETE_CHANNEL_ABOUT),
-            None => (room(), say::DELETE_ROOM_ABOUT),
+    fn is_room(&self) -> bool {
+        self.muted.is_none()
+    }
+
+    fn consequences(&self) -> &'static str {
+        match self.is_room() {
+            true => say::DELETE_ROOM_ABOUT,
+            false => say::DELETE_CHANNEL_ABOUT,
+        }
+    }
+
+    fn ask_to_delete(
+        &self,
+        screen: &mut GroupScreen,
+        window: &mut Window,
+        cx: &mut Context<GroupScreen>,
+    ) {
+        let ask = Ask {
+            icon: IconName::Trash,
+            title: say::delete_place(&self.name, self.is_room()).into(),
+            about: self.consequences().into(),
+            yes: say::DELETE,
+            no: None,
+            bad: true,
         };
+        let (commands, channel) = (screen.commands.clone(), self.id);
+        let then = move |_: &mut Window, _: &mut App| {
+            let _ = commands.send(Command::DeleteChannel(channel));
+        };
+        ask.ask(then, window, cx);
+    }
+
+    fn change(&self, screen: &mut GroupScreen, window: &mut Window, cx: &mut Context<GroupScreen>) {
         let naming = Naming {
-            kinds: vec![kind],
+            kinds: vec![if self.is_room() { room() } else { channel() }],
             chosen: 0,
             name: Some(self.name.clone()),
             act: say::SAVE,
-            delete: self.delete.then_some(about),
+            delete: self.delete.then(|| self.consequences()),
         };
         let (commands, channel) = (screen.commands.clone(), self.id);
         let then = move |answer, _: &mut Window, _: &mut App| {
@@ -137,8 +170,8 @@ impl GroupScreen {
             id,
             name: name.into(),
             muted,
-            change: self.may_write(),
-            delete: self.may_write() && self.am_admin() && !is_needed,
+            change: self.may(Right::MakePlaces),
+            delete: self.may(Right::DropPlaces) && !is_needed,
             screen: cx.weak_entity(),
         }
     }

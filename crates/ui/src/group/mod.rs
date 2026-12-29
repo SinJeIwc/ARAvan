@@ -25,7 +25,7 @@ mod way;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use aravan_protocol::{ChannelId, UserId};
+use aravan_protocol::{ChannelId, Right, UserId};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{self, Escape};
@@ -421,8 +421,9 @@ impl GroupScreen {
         self.group.name_of(id)
     }
 
-    fn am_admin(&self) -> bool {
-        self.person(self.group.me).is_some_and(|me| me.admin)
+    /// Whoever is not heard by the others cannot do anything at all.
+    fn may(&self, right: Right) -> bool {
+        self.may_write() && self.group.may(right)
     }
 
     fn current(&self) -> Option<&Channel> {

@@ -21,7 +21,9 @@ fn open_as(cx: &mut TestAppContext, admin: bool) -> Desk<'_> {
     let mut desk = open_rooms(cx);
     desk.resize(1200., 900.);
     let mut group = with_rooms();
-    group.people[0].admin = admin;
+    if admin {
+        common::crown(&mut group);
+    }
     desk.hear(Update::Group(group));
     desk.orders();
     desk

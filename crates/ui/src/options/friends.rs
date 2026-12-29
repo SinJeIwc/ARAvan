@@ -1,7 +1,7 @@
 //! Who is in the group, what may be done about them and who can still come in.
 //! A click on a friend tells more about them.
 
-use aravan_protocol::{EventId, UserId};
+use aravan_protocol::{EventId, Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -113,13 +113,13 @@ impl FriendsPage {
         let _ = self.commands.send(command);
     }
 
-    fn am_admin(&self) -> bool {
-        self.group.person(self.group.me).is_some_and(|me| me.admin)
+    fn judges(&self) -> bool {
+        self.group.may(Right::Judge)
     }
 
     /// What may have changed since the last time.
     fn ask(&self) {
-        if self.am_admin() {
+        if self.group.may(Right::Invite) {
             self.send(Command::AskInvites);
         }
         if let (Some(whose), Some(_)) = (self.card, &self.decisions) {
@@ -146,7 +146,7 @@ impl FriendsPage {
         };
         let states = [
             (who.id == self.group.me).then_some(say::YOU),
-            who.admin.then_some(say::ADMIN),
+            who.is_admin().then_some(say::ADMIN),
             who.suspended.then_some(words::group::SUSPENDED),
             (who.id != self.group.me).then_some(presence),
         ];
@@ -298,17 +298,17 @@ impl FriendsPage {
         if who == self.group.me {
             return say::ABOUT_ONESELF.into();
         }
-        if self.am_admin() {
+        if self.judges() {
             return say::IS_SENIOR.into();
         }
-        let admins = self.group.people.iter().filter(|person| person.admin);
+        let admins = self.group.people.iter().filter(|person| person.is_admin());
         let admins: Vec<_> = admins.map(|person| &*person.name).collect();
         say::who_decides(&admins).into()
     }
 
     fn acts(&self, person: &Person, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (user, name) = (person.id, person.name.clone());
-        let (admin, suspended) = (person.admin, person.suspended);
+        let (admin, suspended) = (person.is_admin(), person.suspended);
         let mut all = vec![];
         // The group does not accept a suspended admin.
         if !suspended {
@@ -462,14 +462,17 @@ impl FriendsPage {
         let id = invite.id;
         let author = (invite.by != self.group.me).then(|| self.group.name_of(invite.by));
         let author = say::invited_by(author.as_deref());
-        let close = Button::new(("cancel-invite", number))
-            .active(gives_way)
-            .ghost()
-            .icon(IconName::X)
-            .tooltip(say::CANCEL_INVITE)
-            .on_click(cx.listener(move |this, _, _, _| this.send(Command::CancelInvite(id))));
+        let is_ours = invite.by == self.group.me || self.judges();
+        let close = is_ours.then(|| {
+            Button::new(("cancel-invite", number))
+                .active(gives_way)
+                .ghost()
+                .icon(IconName::X)
+                .tooltip(say::CANCEL_INVITE)
+                .on_click(cx.listener(move |this, _, _, _| this.send(Command::CancelInvite(id))))
+        });
         let left = say::works_for(invite.left_ms);
-        two_lines(("invite", number), author.into(), left.into(), cx).child(close)
+        two_lines(("invite", number), author.into(), left.into(), cx).children(close)
     }
 }
 
@@ -477,7 +480,13 @@ impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = self.group.me;
         let mut people: Vec<_> = self.group.people.iter().collect();
-        people.sort_by_key(|person| (person.id != me, !person.admin, person.name.to_lowercase()));
+        people.sort_by_key(|person| {
+            (
+                person.id != me,
+                !person.is_admin(),
+                person.name.to_lowercase(),
+            )
+        });
         let people: Vec<_> = people.iter().map(|person| person.id).collect();
         let people: Vec<_> = people
             .into_iter()
@@ -486,12 +495,11 @@ impl Render for FriendsPage {
         let all = v_flex()
             .pt(dp(18.))
             .child(v_flex().gap(dp(4.)).children(people));
-        if !self.am_admin() {
-            return all;
-        }
-        let all = all.child(title(say::INVITES)).child(self.open_invites(cx));
+        let all = all.when(self.group.may(Right::Invite), |all| {
+            all.child(title(say::INVITES)).child(self.open_invites(cx))
+        });
         let gone: Vec<_> = self.group.gone.iter().map(|(gone, _)| *gone).collect();
-        if gone.is_empty() {
+        if gone.is_empty() || !self.judges() {
             return all;
         }
         let gone: Vec<_> = gone

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, UserId};
+use aravan_protocol::{ChannelId, Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{TestSupportExt as _, Transition, transition};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -11,8 +11,8 @@ use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, FontWeight, Hsla, PathBuilder, Pixels, Window, canvas,
-    div, point, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, PathBuilder, Pixels, Window,
+    canvas, div, point, px,
 };
 
 use super::{Event, GroupScreen, id};
@@ -43,27 +43,38 @@ impl GroupScreen {
         people
     }
 
-    pub(super) fn rooms(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Nothing if there are none and the person cannot make the first one.
+    pub(super) fn rooms(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let makes = self.may(Right::MakePlaces);
+        if self.group.rooms.is_empty() && !makes {
+            return None;
+        }
         let air = look::air(cx);
         let rooms = self.group.rooms.iter();
         let rooms: Vec<_> = rooms.map(|room| self.room_row(room, cx)).collect();
         let ask = cx.listener(|this, _, window, cx| this.make_a_place(true, window, cx));
-        let new = Button::new("new-room")
-            .active(gives_way)
-            .custom(air.button(cx))
-            .on_click(ask);
+        let new = makes.then(|| {
+            Button::new("new-room")
+                .active(gives_way)
+                .custom(air.button(cx))
+                .on_click(ask)
+        });
         let (plus, first) = match rooms.is_empty() {
             true => (
                 None,
-                Some(super::sidebar::wide(new, IconName::Plus, say::NEW)),
+                new.map(|new| super::sidebar::wide(new, IconName::Plus, say::NEW)),
             ),
-            false => (Some(new.icon(IconName::Plus).tooltip(say::NEW)), None),
+            false => (
+                new.map(|new| new.icon(IconName::Plus).tooltip(say::NEW)),
+                None,
+            ),
         };
-        v_flex()
+        let all = v_flex()
             .flex_none()
             .child(super::sidebar::heading(say::ROOMS, plus, cx))
             .children(rooms)
-            .children(first)
+            .children(first);
+        Some(all)
     }
 
     fn room_row(&self, room: &Room, cx: &mut Context<Self>) -> impl IntoElement + use<> {

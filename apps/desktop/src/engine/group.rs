@@ -1,7 +1,7 @@
 //! Everything that a window shows when it comes.
 
 use aravan_core::{Core, CoreError};
-use aravan_protocol::{BlobHash, ChannelKind, Role, UserId};
+use aravan_protocol::{BlobHash, ChannelKind, UserId};
 use aravan_ui::link::{Avatar, Channel, Group, Person, Room, Update};
 use aravan_words::explain;
 
@@ -105,7 +105,7 @@ impl Worker {
             people.push(Person {
                 id: person.user,
                 name: person.name,
-                admin: person.role == Role::Admin,
+                role: person.role,
                 is_under_us: juniors.contains(&person.user),
                 suspended: person.suspended,
                 online: person.user == core.user() || online.contains(&person.user),
@@ -125,6 +125,7 @@ impl Worker {
                 ChannelKind::Voice => rooms.push(Room { id, name }),
             }
         }
+        let roles = core.roles().await?;
         Ok(Group {
             name: core.group_name().await?,
             me: core.user(),
@@ -133,6 +134,10 @@ impl Worker {
             people,
             gone: household::gone(core).await?,
             standing: self.standing(core).await?,
+            can: core.rights().await?,
+            roles: roles.own,
+            everyone: roles.everyone,
+            founder: roles.founder,
         })
     }
 

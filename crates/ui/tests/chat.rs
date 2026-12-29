@@ -224,9 +224,7 @@ fn other_people_cannot_be_edited(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn deleting_asks_first(cx: &mut TestAppContext) {
     let mut desk = open(cx);
-    let mut admin = group();
-    admin.people[0].admin = true;
-    desk.hear(Update::Group(admin));
+    desk.hear(Update::Group(common::led_by_me()));
     let theirs = said(BORYA, 0, "чужое");
     desk.page(1, vec![theirs.clone()], true);
     desk.orders();
@@ -470,9 +468,7 @@ fn channel_is_created_and_opened(cx: &mut TestAppContext) {
 fn invite_is_shown_only_to_the_admin(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     assert!(desk.see("invite").is_none());
-    let mut admin = group();
-    admin.people[0].admin = true;
-    desk.hear(Update::Group(admin));
+    desk.hear(Update::Group(common::led_by_me()));
     desk.orders();
     desk.click("invite");
     assert!(matches!(

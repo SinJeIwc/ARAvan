@@ -2,9 +2,9 @@
 
 mod common;
 
-use aravan_protocol::EventId;
+use aravan_protocol::{EventId, Rights, Role};
 use aravan_ui::link::{Command, Decision, Group, Invite, Question, Update};
-use common::{BORYA, Desk, ME, VASYA, group, id, open, open_group, person, tab, user};
+use common::{BORYA, Desk, ME, VASYA, id, led_by_me, open, open_group, person, tab, user};
 use gpui_kit::{ElementId, TestAppContext};
 
 const DAY: u64 = 24 * 3_600_000;
@@ -19,11 +19,22 @@ fn card(n: u8) -> ElementId {
 
 /// Anya and Borya are admins, and Anya has been one for longer.
 fn with_admins() -> Group {
-    let mut group = group();
+    let mut group = led_by_me();
+    group.people[1].role = Role::Admin;
     group.people.push(person(VASYA, "Вася"));
     for person in &mut group.people {
-        person.admin = person.id != user(VASYA);
         person.is_under_us = person.id != user(ME);
+    }
+    group
+}
+
+/// Somebody has taken it from Anya.
+fn without_my_crown() -> Group {
+    let mut group = with_admins();
+    group.people[0].role = Role::Member;
+    group.can = Rights::OF_EVERYONE;
+    for person in &mut group.people {
+        person.is_under_us = false;
     }
     group
 }
@@ -138,12 +149,7 @@ fn buttons_are_there_only_if_they_work(cx: &mut TestAppContext) {
         "it takes the words to decide about oneself"
     );
 
-    let mut member = with_admins();
-    member.people[0].admin = false;
-    for person in &mut member.people {
-        person.is_under_us = false;
-    }
-    desk.hear(Update::Group(member));
+    desk.hear(Update::Group(without_my_crown()));
     desk.click(id("person", [VASYA; 32]));
     desk.settle();
     assert!(none(&mut desk));
@@ -155,12 +161,7 @@ fn buttons_are_there_only_if_they_work(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn card_follows_the_group(cx: &mut TestAppContext) {
     let mut desk = open_card(cx, with_admins(), VASYA);
-    let mut demoted = with_admins();
-    demoted.people[0].admin = false;
-    for person in &mut demoted.people {
-        person.is_under_us = false;
-    }
-    desk.hear(Update::Group(demoted));
+    desk.hear(Update::Group(without_my_crown()));
     assert!(desk.see(card(VASYA)).is_some() && desk.see("remove").is_none());
 
     let mut without = with_admins();

@@ -14,7 +14,7 @@ mod signs;
 mod wall;
 pub mod when;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -82,9 +82,10 @@ pub struct Stories {
     /// With the photos of the open event.
     inside: Wall,
     deliveries: HashMap<BlobHash, Delivery>,
-    /// Who has these films, as far as those who are online know. `None` until
-    /// they have answered.
-    keepers: HashMap<BlobHash, Option<Vec<UserId>>>,
+    /// Who has these films, as far as those who are online know.
+    keepers: HashMap<BlobHash, Vec<UserId>>,
+    /// Those that they have been asked about.
+    asked: HashSet<BlobHash>,
     /// The dialog where photos are sorted, while it is open.
     sorting: WeakEntity<Sorting>,
     /// The batches that are on their way.
@@ -131,6 +132,7 @@ impl Stories {
             inside: Wall::default(),
             deliveries: HashMap::new(),
             keepers: HashMap::new(),
+            asked: HashSet::new(),
             sorting: WeakEntity::new_invalid(),
             adding: None,
             is_open: false,
@@ -140,6 +142,14 @@ impl Stories {
     }
 
     pub fn regroup(&mut self, group: Group, cx: &mut Context<Self>) {
+        let online = |group: &Group| -> Vec<UserId> {
+            let online = group.people.iter().filter(|person| person.online);
+            online.map(|person| person.id).collect()
+        };
+        if online(&self.group) != online(&group) {
+            // What the others have said is shown until they say it again.
+            self.asked.clear();
+        }
         self.group = group;
         cx.notify();
     }
@@ -275,6 +285,7 @@ impl Stories {
                     if old != Some(*delivery) && *delivery == Delivery::Here {
                         // We have it as well now.
                         self.keepers.remove(file);
+                        self.asked.remove(file);
                     }
                 }
             }
@@ -320,6 +331,7 @@ impl Stories {
         self.is_open = false;
         self.lively = false;
         self.keepers.clear();
+        self.asked.clear();
         self.pictures.update(cx, Pictures::forget_all);
         self.road.piles.forget(cx);
         self.landscape
@@ -426,12 +438,10 @@ impl Stories {
     /// Who of those that are online keeps this film. The first time they are
     /// asked, and the answer comes later.
     pub fn keepers(&mut self, film: BlobHash) -> Option<&[UserId]> {
-        let commands = &self.commands;
-        let known = self.keepers.entry(film).or_insert_with(|| {
-            let _ = commands.send(Command::AskKeepers(film));
-            None
-        });
-        known.as_deref()
+        if self.asked.insert(film) {
+            let _ = self.commands.send(Command::AskKeepers(film));
+        }
+        self.keepers.get(&film).map(Vec::as_slice)
     }
 
     /// The only one who has this film.

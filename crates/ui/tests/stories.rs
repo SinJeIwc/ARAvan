@@ -441,7 +441,17 @@ fn film_says_who_keeps_it(cx: &mut TestAppContext) {
     kept(&mut desk, &[BORYA]);
     assert!(desk.see(only.clone()).is_none());
     kept(&mut desk, &[]);
-    assert_eq!(desk.label(only).unwrap(), "хранишь только ты");
+    assert_eq!(desk.label(only.clone()).unwrap(), "хранишь только ты");
+
+    let mut alone = group();
+    alone.people[1].online = false;
+    for (people, times) in [(alone.clone(), 1), (alone, 0), (group(), 1)] {
+        desk.hear(Update::Group(people));
+        assert_eq!(asked(&mut desk), times, "somebody else may have it");
+        assert!(desk.see(only.clone()).is_some(), "the sign does not blink");
+    }
+    kept(&mut desk, &[BORYA]);
+    assert!(desk.see(only).is_none());
 }
 
 #[gpui_kit::test]

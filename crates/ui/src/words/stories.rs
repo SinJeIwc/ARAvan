@@ -193,20 +193,19 @@ pub const HOUR: &str = "В какое время дня";
 pub const DELETE_EVENT_ABOUT: &str =
     "Событие пропадёт у всех, а снимки останутся: они лягут в «Без события».";
 
-/// `absent` are those that have not come to this computer yet.
+/// `absent` are not on this computer. If it keeps only small copies, they do
+/// not come by themselves.
 pub fn saved(folder: &str, saved: usize, absent: usize) -> String {
     let files = counted(saved, ["файл", "файла", "файлов"]);
     let saved = format!("В папке «{folder}» теперь {saved} {files}.");
     if absent == 0 {
         return saved;
     }
-    let late = [
-        "файл ещё не приехал",
-        "файла ещё не приехали",
-        "файлов ещё не приехало",
-    ];
-    let late = counted(absent, late);
-    format!("{saved} Там нет всего: {absent} {late} на этот компьютер.")
+    let files = counted(absent, ["файла", "файлов", "файлов"]);
+    format!(
+        "{saved} Там не всё: на этом компьютере пока не хватает {absent} {files}. \
+         Открой их в альбоме, и они загрузятся."
+    )
 }
 
 // ---------- photos ----------
@@ -289,7 +288,8 @@ mod tests {
         assert_eq!(saved("Море", 24, 0), "В папке «Море» теперь 24 файла.");
         let words = saved("Море", 1, 5);
         assert!(words.contains("1 файл."), "{words}");
-        assert!(words.contains("5 файлов ещё не приехало"), "{words}");
+        assert!(words.contains("не хватает 5 файлов."), "{words}");
+        assert!(saved("Море", 1, 21).contains("не хватает 21 файла."));
     }
 
     #[test]

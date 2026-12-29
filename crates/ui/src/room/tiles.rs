@@ -598,8 +598,6 @@ impl RoomView {
     }
 }
 
-/// A button of this colour, as the landscape would shine through one of the
-/// kit.
 /// How large a face is on a tile of this height, and how far from its bottom
 /// it stays, so that the frame does not touch the name.
 fn over_the_name(high: f32) -> (f32, f32) {

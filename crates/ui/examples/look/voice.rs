@@ -44,7 +44,7 @@ pub fn rooms() -> Vec<Room> {
         .collect()
 }
 
-fn device(n: u8) -> DeviceId {
+pub fn device(n: u8) -> DeviceId {
     DeviceId([n; 32])
 }
 

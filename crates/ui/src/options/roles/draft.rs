@@ -320,6 +320,7 @@ mod tests {
             ],
             everyone: Rights::NONE,
             founder: Some(ANYA),
+            computers: vec![],
         }
     }
 

@@ -1,4 +1,4 @@
-//! The tab for a bad day: a stolen computer, a virus, leaving the group.
+//! What to do on a bad day: a stolen computer, a virus, leaving the group.
 
 mod common;
 
@@ -21,7 +21,7 @@ fn open_tab(cx: &mut TestAppContext) -> Desk<'_> {
     desk.hear(Update::Group(common::led_by_me()));
     desk.page(1, vec![], true);
     desk.orders();
-    desk.open_tab(tab::SAFETY);
+    desk.open_tab(tab::COMPUTERS);
     desk
 }
 
@@ -74,7 +74,7 @@ fn every_deed_has_its_own_button(cx: &mut TestAppContext) {
     let mut desk = open_tab(cx);
     for (button, expected) in [
         ("step-down", Deed::StepDown),
-        ("cut-off", Deed::CutOffThisComputer),
+        ("cut-off", Deed::CutOff(common::device(ME))),
         ("leave", Deed::Leave),
     ] {
         desk.click(button);
@@ -205,7 +205,7 @@ fn late_answer_closes_nothing_else(cx: &mut TestAppContext) {
         assert!(desk.see("name-field").is_some());
         desk.press("escape");
         desk.settle();
-        desk.open_tab(tab::SAFETY);
+        desk.open_tab(tab::COMPUTERS);
     }
 }
 
@@ -220,7 +220,7 @@ fn nothing_of_the_group_stays_on_the_first_screen(cx: &mut TestAppContext) {
     for way_out in [Update::Busy, outside] {
         desk.hear(Update::Group(group()));
         if desk.see("leave").is_none() {
-            desk.open_tab(tab::SAFETY);
+            desk.open_tab(tab::COMPUTERS);
         }
         desk.click("leave");
         desk.write(WORDS);

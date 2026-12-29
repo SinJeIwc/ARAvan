@@ -48,7 +48,7 @@ impl Worker {
         let done = match deed {
             Deed::StepDown => core.step_down(words).await,
             Deed::Leave => core.leave(words).await,
-            Deed::CutOffThisComputer => core.revoke(core.node().device(), Some(words)).await,
+            Deed::CutOff(computer) => core.revoke(computer, Some(words)).await,
             Deed::Disown(decision) => disown(core, core.user(), decision, Some(words)).await,
         };
         let trouble = done.err().map(|e| explain(&e));

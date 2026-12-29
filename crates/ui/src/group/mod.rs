@@ -42,6 +42,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::cargo::Cargo;
 use self::composer::Composer;
 use self::feed::Feed;
+pub use self::feed::local;
 use self::gallery::Gallery;
 use self::moments::Moment;
 use self::reactions::Choosing;
@@ -51,7 +52,7 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Channel, Command, Group, Person, Question, Unread, Voice};
+use crate::link::{Channel, Command, Group, Person, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::options::{self, Options, Tab};
@@ -172,7 +173,7 @@ impl GroupScreen {
             }),
             cx.observe(&options, |_, _, cx| cx.notify()),
             cx.subscribe_in(&options, window, |this, _, event, window, cx| match event {
-                options::Event::Invite => this.show_secret(Question::Invite, window, cx),
+                options::Event::Invite => this.invite(window, cx),
             }),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {

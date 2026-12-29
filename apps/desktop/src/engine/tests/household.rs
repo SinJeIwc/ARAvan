@@ -1,7 +1,7 @@
 //! What an admin does with the group.
 
 use aravan_protocol::{Right, Rights, RoleCard, RoleId};
-use aravan_ui::link::{Decision, Deed, Invite, RoleChange, Standing};
+use aravan_ui::link::{Decision, Deed, Invite, Others, RoleChange, Standing};
 
 use super::*;
 
@@ -335,14 +335,92 @@ async fn member_leaves_and_friends_hear() {
     assert!(new.me != me && new.standing == Standing::Member);
 }
 
+/// Anya already sits at one computer, and the program is the second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn second_computer_comes_in_and_cuts_the_first_off() {
+    let (at_borya, desk, home) = (Home::new(), Home::new(), Home::new());
+    let borya = Core::create(at_borya.config(&[]), "Наши", "Боря").await;
+    let borya = borya.unwrap();
+    let invite = borya.invite().await.unwrap();
+    let first = Core::join(desk.config(&[&borya]), &invite, "Аня").await;
+    let first = first.unwrap();
+    let phrase = first.phrase().unwrap().unwrap();
+    let program = start(&home, &[&borya, &first]);
+    let mut link = program.engine.attach();
+    let recover = Command::Recover {
+        phrase: phrase.clone(),
+        link: borya.device_link().await.unwrap(),
+        others: Others::Kept,
+    };
+    order(&link, recover);
+    let both = |group: &Group| {
+        group.computers.len() == 2 && group.computers.iter().all(|one| one.is_online)
+    };
+    let here = until(&mut link, both).await;
+    assert_eq!((here.me, here.standing), (first.user(), Standing::Member));
+    assert_eq!(here.people.len(), 2, "it is not one more friend");
+    let [this, other] = &here.computers[..] else {
+        unreachable!()
+    };
+    assert!(this.is_this && !other.is_this);
+    assert_eq!(this.name.as_deref(), Some("Windows"));
+
+    let other = Deed::CutOff(other.device);
+    assert!(swear(&mut link, other, "не те слова").await.is_some());
+    assert_eq!(swear(&mut link, other, &phrase).await, None);
+    let left = until(&mut link, |group| group.computers.len() == 1).await;
+    assert!(left.computers[0].is_this && left.standing == Standing::Member);
+}
+
+/// Borya sits at two computers.
+#[tokio::test(flavor = "multi_thread")]
+async fn friend_with_two_computers_is_one() {
+    let (home, bag) = (Home::new(), Home::new());
+    let (program, link, borya, _) = two_friends(&home).await;
+    let words = borya.phrase().unwrap().unwrap();
+    let way = borya.device_link().await.unwrap();
+    let others = aravan_core::Others::Kept;
+    let laptop = Core::recover(bag.config(&[&borya]), &words, &way, others);
+    let laptop = laptop.await.unwrap();
+    // Now Anya knows the way to both.
+    drop(link);
+    program.engine.stop();
+    let program = start(&home, &[&borya, &laptop]);
+    let mut link = program.engine.attach();
+    until_online(&laptop, 2).await;
+    until_online(&borya, 2).await;
+    order(&link, Command::AskPaths);
+    let paths = hear(&mut link, |update| match update {
+        Update::Paths(paths) => Some(paths.len()),
+        _ => None,
+    });
+    assert_eq!(paths.await, 1);
+
+    let friend = borya.user();
+    borya.stop().await;
+    until_online(&laptop, 1).await;
+    // A new window is told everything.
+    let mut link = program.engine.attach();
+    let now = group(&mut link).await;
+    assert!(now.people.len() == 2 && find(&now, friend).unwrap().online);
+}
+
+async fn until_online(core: &Core, count: usize) {
+    let wait = async {
+        while core.peers().await.unwrap().len() != count {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    timeout(PATIENCE, wait).await.expect("it has not changed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn cut_off_computer_comes_back_with_words() {
     let home = Home::new();
-    let (_program, mut link, borya, phrase, me) = newcomer(&home).await;
-    assert_eq!(
-        swear(&mut link, Deed::CutOffThisComputer, &phrase).await,
-        None
-    );
+    let (program, _, borya, phrase, me) = newcomer(&home).await;
+    let mut link = program.engine.attach();
+    let this = group(&mut link).await.computers[0].device;
+    assert_eq!(swear(&mut link, Deed::CutOff(this), &phrase).await, None);
     until(&mut link, |group| group.standing == Standing::CutOff).await;
     order(&link, Command::StartOver);
     outside(&mut link).await;
@@ -352,6 +430,7 @@ async fn cut_off_computer_comes_back_with_words() {
         Command::Recover {
             phrase,
             link: link_to_us,
+            others: Others::Gone,
         },
     );
     let back = until(&mut link, |group| group.standing == Standing::Member).await;

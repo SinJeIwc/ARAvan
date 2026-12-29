@@ -13,7 +13,9 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::board;
-use crate::link::Command;
+use crate::controls::Choice;
+use crate::hint::hint;
+use crate::link::{Command, Others};
 use crate::look::face::{drawn, face};
 use crate::look::{self, Look, dp, gives_way};
 use crate::scene::{Badge, Landscape};
@@ -34,6 +36,9 @@ pub struct Welcome {
     name: Entity<InputState>,
     link: Entity<InputState>,
     phrase: Entity<TextareaState>,
+    /// What has become of the old computer. Nobody but the person knows, so
+    /// nothing is chosen for them.
+    others: Option<Others>,
     autostart: bool,
     waiting: bool,
     /// There is a group on this computer, although the person has left its
@@ -75,6 +80,7 @@ impl Welcome {
             name,
             link,
             phrase,
+            others: None,
             autostart: true,
             waiting: false,
             has_group: false,
@@ -145,6 +151,7 @@ impl Welcome {
             Way::Recover => Command::Recover {
                 phrase: filled(self.phrase.read(cx).value())?,
                 link: field(&self.link)?,
+                others: self.others?,
             },
         })
     }
@@ -201,12 +208,31 @@ impl Welcome {
             )
     }
 
-    fn form(&self, way: Way, cx: &mut Context<Self>) -> Div {
+    fn others(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let choose = move |others, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                if !this.waiting {
+                    this.others = others;
+                    cx.notify();
+                }
+            });
+        };
+        let all = [Others::Kept, Others::Gone];
+        let name = |others: Option<Others>| others.map_or("", |others| say::others(others)[0]);
+        let items = all.map(Some);
+        let answers = Choice::new("others", say::OTHERS, self.others, items, name, choose);
+        let abouts = all.map(|others| say::others(others)[1]);
+        labelled(say::OTHERS, answers.answers(abouts, window, cx), cx).into_any_element()
+    }
+
+    fn form(&self, way: Way, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let (heading, about, go) = match way {
             Way::Create => (say::CREATE, say::CREATE_ABOUT, say::DO_CREATE),
             Way::Join => (say::JOIN, say::JOIN_ABOUT, say::DO_JOIN),
-            Way::Recover => (say::RECOVER, say::RECOVER_ABOUT, say::DO_RECOVER),
+            Way::Recover => (say::RECOVER, say::RECOVER_ABOUT, say::DO_JOIN),
         };
+        let others = (way == Way::Recover).then(|| self.others(window, cx));
         let waiting = self.waiting;
         let field = |id: &'static str, label: &'static str, state: &Entity<InputState>| {
             let input = Input::new(state)
@@ -224,6 +250,11 @@ impl Welcome {
                 .large();
             labelled(say::PHRASE, input, cx)
         };
+        // It stands on the line of the label.
+        let where_link = || {
+            let where_link = hint("where-link", say::WHERE_LINK, say::WHERE_LINK_ABOUT, cx);
+            div().absolute().top(dp(-5.)).right_0().child(where_link)
+        };
         let fields = v_flex().w_full().gap(dp(16.));
         let fields = match way {
             Way::Create => fields
@@ -234,7 +265,13 @@ impl Welcome {
                 .child(field("name", say::NAME, &self.name)),
             Way::Recover => fields
                 .child(phrase())
-                .child(field("link", say::LINK, &self.link)),
+                .child(
+                    div()
+                        .relative()
+                        .child(field("link", say::LINK, &self.link))
+                        .child(where_link()),
+                )
+                .children(others),
         };
         let faint = cx.theme().faint();
         let autostart = v_flex()
@@ -320,19 +357,21 @@ impl Welcome {
 }
 
 impl Render for Welcome {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let inside = match self.way {
-            Some(way) => self.form(way, cx),
+            Some(way) => self.form(way, window, cx),
             None => self.ways(cx),
         };
+        // The longest of the forms would not leave room for its button.
+        let badge = (self.way != Some(Way::Recover)).then(|| {
+            div()
+                .text_color(look::air(cx).text)
+                .child(self.badge.clone())
+        });
         v_flex()
             .items_center()
             .gap(dp(28.))
-            .child(
-                div()
-                    .text_color(look::air(cx).text)
-                    .child(self.badge.clone()),
-            )
+            .children(badge)
             .child(card(cx).child(inside.w_full()).children(self.trouble(cx)))
     }
 }

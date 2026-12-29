@@ -2,7 +2,7 @@
 
 use aravan_core::{Core, CoreError, Others};
 use aravan_protocol::ChannelKind;
-use aravan_ui::link::{Command, Question, Update};
+use aravan_ui::link::{self, Command, Question, Update};
 use aravan_ui::words;
 use aravan_words::explain;
 
@@ -280,8 +280,15 @@ impl Worker {
                 let open = async move { Core::open(config).await?.ok_or(CoreError::Unknown) };
                 self.entering.spawn(open);
             }
-            Command::Recover { phrase, link } => {
-                let others = Others::Gone;
+            Command::Recover {
+                phrase,
+                link,
+                others,
+            } => {
+                let others = match others {
+                    link::Others::Kept => Others::Kept,
+                    link::Others::Gone => Others::Gone,
+                };
                 let recover = async move { Core::recover(config, &phrase, &link, others).await };
                 self.entering.spawn(recover);
             }

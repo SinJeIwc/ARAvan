@@ -16,7 +16,7 @@ use crate::group;
 use crate::guise::Layer;
 use crate::link::{Check, Command, Group, Path, Update};
 use crate::look::{Ground, Look as _, dp};
-use crate::words::{household as say, options};
+use crate::words::{computers, household as say, options};
 
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -138,7 +138,10 @@ impl WaysPage {
 
     fn way(&self, path: &Path, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let name = self.group.name_of(path.user);
+        let name = match path.user == self.group.me {
+            true => computers::ANOTHER.into(),
+            false => self.group.name_of(path.user),
+        };
         let (how, icon, colour) = match path.direct {
             true => (say::DIRECT, IconName::Zap, theme.primary),
             false => (say::RELAYED, IconName::RadioTower, theme.faint()),

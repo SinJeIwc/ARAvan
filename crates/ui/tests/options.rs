@@ -12,7 +12,7 @@ use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point,
 /// What every tab is called inside.
 const TABS: [&str; 8] = [
     "me-tab",
-    "safety-tab",
+    "computers-tab",
     "look-tab",
     "sound-tab",
     "space-tab",
@@ -94,7 +94,7 @@ fn every_tab_begins_at_the_top(cx: &mut TestAppContext) {
         window.dispatch_event(wheel.to_platform_input(), cx);
     });
     assert_ne!(top(&mut desk), before);
-    desk.open_tab(tab::SAFETY);
+    desk.open_tab(tab::COMPUTERS);
     assert_eq!(top(&mut desk), before);
 }
 

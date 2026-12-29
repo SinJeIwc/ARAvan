@@ -192,6 +192,55 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .into_any_element()
     }
 
+    /// Answers to a question, one under another. Each says what follows from
+    /// it.
+    pub fn answers(
+        self,
+        abouts: impl IntoIterator<Item = &'static str>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (radius, back, hover) = (theme.radius, theme.muted, theme.accent);
+        let (on, off, faint) = (theme.primary, theme.border, theme.muted_foreground);
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(abouts);
+        let buttons = buttons.map(|(button, about)| {
+            let chosen = button.chosen;
+            let name = div()
+                .line_height(dp(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(button.name.clone());
+            let about = div()
+                .text_size(dp(13.))
+                .line_height(dp(18.))
+                .text_color(faint)
+                .child(about);
+            button.with(name).with(about).radio(|radio| {
+                radio
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .w_full()
+                    .px(dp(14.))
+                    .py(dp(10.))
+                    .rounded(radius)
+                    .border_1()
+                    .border_color(if chosen { on } else { off })
+                    .active(gives_way)
+                    .map(|radio| match chosen {
+                        true => radio.bg(on.opacity(0.16)),
+                        false => radio.bg(back).hover(|radio| radio.bg(hover)),
+                    })
+            })
+        });
+        self.group()
+            .flex()
+            .flex_col()
+            .gap(dp(8.))
+            .children(buttons)
+            .into_any_element()
+    }
+
     /// Beside each name there is its colour and how many there are of it. They
     /// stand one under another, or beside each other if the place is wide.
     pub fn counted(

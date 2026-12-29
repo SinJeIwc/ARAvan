@@ -3,6 +3,7 @@
 use aravan_protocol::{Right, RoleCard, RoleId};
 use aravan_ui::link::RoleChange;
 
+use super::voice::device;
 use super::*;
 
 const HOUR: u64 = 3_600_000;
@@ -44,6 +45,21 @@ pub fn role_of(n: u8, am_admin: bool) -> Role {
         ME if am_admin => Role::Admin,
         _ => Role::Member,
     }
+}
+
+pub fn computers() -> Vec<Computer> {
+    let computer = |n, name: &str, days: u64, is_online| Computer {
+        device: device(n),
+        name: Some(name.into()),
+        added_ms: now() - days * 24 * HOUR,
+        is_this: n == ME,
+        is_online,
+    };
+    vec![
+        computer(ME, "Windows", 31, true),
+        computer(61, "Mac", 2, true),
+        computer(62, "Windows", 90, false),
+    ]
 }
 
 pub fn gone() -> Vec<(UserId, String)> {
@@ -208,7 +224,14 @@ impl History {
                         self.person(user(ME), |me| me.role = Role::Member);
                     }
                     Deed::Leave => self.stand(Standing::Out),
-                    Deed::CutOffThisComputer => self.stand(Standing::CutOff),
+                    Deed::CutOff(computer) if computer == device(ME) => {
+                        self.stand(Standing::CutOff);
+                    }
+                    Deed::CutOff(computer) => {
+                        let mine = &mut self.group.computers;
+                        mine.retain(|other| other.device != computer);
+                        self.tell(Update::Group(self.group.clone()));
+                    }
                     Deed::Disown(id) => self.decisions.retain(|made| made.id != id),
                 }
             }

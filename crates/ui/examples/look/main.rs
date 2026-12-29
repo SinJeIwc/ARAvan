@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    Automatic, Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite,
-    Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread, Update,
+    Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure, File, Group,
+    Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread,
+    Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -484,6 +485,7 @@ fn group() -> Group {
         roles: household::roles(),
         everyone: Rights::OF_EVERYONE,
         founder: Some(user(1)),
+        computers: household::computers(),
     }
 }
 

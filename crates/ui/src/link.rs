@@ -39,6 +39,7 @@ pub enum Command {
     Recover {
         phrase: String,
         link: String,
+        others: Others,
     },
     /// The person sees the end of this channel right now.
     Look(Option<ChannelId>),
@@ -410,6 +411,9 @@ pub enum Update {
     },
     /// The 24 words, which are not written down yet.
     Words(String),
+    /// The person has sat down in a voice room at another computer, so this one
+    /// has left it.
+    RoomTakenOver,
     /// Something a person should know about, but can go on.
     Trouble(String),
     /// Whether the program starts together with the computer.
@@ -464,6 +468,8 @@ pub struct Group {
     pub everyone: Rights,
     /// Whoever has created the group.
     pub founder: Option<UserId>,
+    /// Those of the person: this one, then the others from the oldest.
+    pub computers: Vec<Computer>,
 }
 
 impl Group {
@@ -489,6 +495,25 @@ impl Group {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub struct Computer {
+    pub device: DeviceId,
+    /// `None` until it has said it.
+    pub name: Option<String>,
+    pub added_ms: u64,
+    pub is_this: bool,
+    pub is_online: bool,
+}
+
+/// What has become of the other computers of somebody who comes in with their
+/// 24 words.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Others {
+    Kept,
+    /// Stolen or broken, so nobody listens to them any more.
+    Gone,
+}
+
 /// What this computer is in the group.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Standing {
@@ -508,7 +533,8 @@ pub enum Standing {
 pub enum Deed {
     StepDown,
     Leave,
-    CutOffThisComputer,
+    /// One of the person's own computers.
+    CutOff(DeviceId),
     /// It was made in their name on another computer.
     Disown(EventId),
 }

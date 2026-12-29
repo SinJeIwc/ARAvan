@@ -3,6 +3,7 @@
 //! [`Tab`] and a [`Page`](page::Page).
 
 mod about;
+mod computers;
 mod friends;
 mod look;
 mod me;
@@ -10,7 +11,6 @@ mod oath;
 mod page;
 pub mod parts;
 mod roles;
-mod safety;
 mod sound;
 mod space;
 mod unsaved;
@@ -32,12 +32,12 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::about::AboutPage;
+use self::computers::ComputersPage;
 use self::friends::FriendsPage;
 use self::look::LookPage;
 use self::me::MePage;
 use self::page::Leaf;
 use self::roles::RolesPage;
-use self::safety::SafetyPage;
 use self::sound::SoundPage;
 use self::space::SpacePage;
 use self::unsaved::{ROOM, Unsaved};
@@ -58,7 +58,7 @@ const TURN: SpringConfig = SpringConfig::new(230., 26., 1.);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Me,
-    Safety,
+    Computers,
     Look,
     Sound,
     Space,
@@ -72,7 +72,7 @@ impl Tab {
     /// As they stand in the list.
     const ALL: [Tab; 9] = [
         Tab::Me,
-        Tab::Safety,
+        Tab::Computers,
         Tab::Look,
         Tab::Sound,
         Tab::Space,
@@ -90,7 +90,7 @@ impl Tab {
     fn id(self) -> &'static str {
         match self {
             Tab::Me => "me-tab",
-            Tab::Safety => "safety-tab",
+            Tab::Computers => "computers-tab",
             Tab::Look => "look-tab",
             Tab::Sound => "sound-tab",
             Tab::Space => "space-tab",
@@ -104,7 +104,7 @@ impl Tab {
     fn icon(self) -> IconName {
         match self {
             Tab::Me => IconName::UserRound,
-            Tab::Safety => IconName::ShieldCheck,
+            Tab::Computers => IconName::Laptop,
             Tab::Look => IconName::Palette,
             Tab::Sound => IconName::AudioLines,
             Tab::Space => IconName::HardDrive,
@@ -182,7 +182,7 @@ impl Options {
             cx.new(|_| FriendsPage::new(group, commands, faces))
         };
         let me = cx.new(|cx| MePage::new(faces.clone(), scroll.clone(), window, cx));
-        let safety = cx.new(|_| SafetyPage::new(group.clone(), commands.clone()));
+        let computers = cx.new(|_| ComputersPage::new(group.clone(), commands.clone()));
         let look = cx.new(|cx| LookPage::new(commands.clone(), window, cx));
         let sound = cx.new(|cx| SoundPage::new(commands.clone(), level, window, cx));
         let space = cx.new(|_| SpacePage::new(commands.clone()));
@@ -196,7 +196,7 @@ impl Options {
         let pages = Tab::ALL.map(|tab| -> (Tab, Box<dyn Leaf>) {
             let page: Box<dyn Leaf> = match tab {
                 Tab::Me => Box::new(me.clone()),
-                Tab::Safety => Box::new(safety.clone()),
+                Tab::Computers => Box::new(computers.clone()),
                 Tab::Look => Box::new(look.clone()),
                 Tab::Sound => Box::new(sound.clone()),
                 Tab::Space => Box::new(space.clone()),

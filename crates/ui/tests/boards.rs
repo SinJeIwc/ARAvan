@@ -412,8 +412,8 @@ fn openings() -> [Opening; 4] {
             desk.click("delete");
         }),
         ("swear", |desk| {
-            desk.open_tab(tab::SAFETY);
-            desk.click("leave");
+            desk.open_tab(tab::COMPUTERS);
+            desk.reach("leave");
         }),
         ("copy", |desk| {
             desk.click("invite");

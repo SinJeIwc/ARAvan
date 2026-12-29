@@ -591,6 +591,7 @@ mod tests {
                 roles: vec![],
                 everyone: Rights::OF_EVERYONE,
                 founder: None,
+                computers: vec![],
             };
             let faces = cx.new(|_| Faces::default());
             let level = cx.new(|_| None);

@@ -31,10 +31,10 @@ pub fn follow(link: &str, window: &mut Window, cx: &mut App) {
 }
 
 impl GroupScreen {
-    pub fn show_secret(&mut self, question: Question, window: &mut Window, cx: &mut Context<Self>) {
-        let secret = cx.new(|_| Secret::new(question));
+    pub fn invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let secret = cx.new(|_| Secret::default());
         self.secret = Some(secret.clone());
-        self.send(Command::Ask(question));
+        self.send(Command::Ask(Question::Invite));
         let screen = cx.weak_entity();
         let gone = move |cx: &mut App| {
             let _ = screen.update(cx, |screen, _| screen.secret = None);

@@ -14,32 +14,37 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::board::{Board, Sign, about, board, body, button, cancel, foot};
 use crate::link::{Command, Deed};
 use crate::look::dp;
-use crate::words::household as say;
+use crate::words::{computers, household as say};
 
 const WIDE: f32 = 480.;
 
 pub struct Oath {
     commands: UnboundedSender<Command>,
     deed: Deed,
+    /// The question.
+    name: SharedString,
     words: Entity<TextareaState>,
     waiting: bool,
     trouble: Option<SharedString>,
     _typing: Subscription,
 }
 
-/// The question, what follows from it and the button.
-fn wording(deed: Deed) -> [&'static str; 3] {
+/// What follows from it and the button.
+fn wording(deed: Deed) -> [&'static str; 2] {
     match deed {
-        Deed::StepDown => [say::STEP_DOWN, say::STEP_DOWN_DETAILS, say::DO_STEP_DOWN],
-        Deed::Leave => [say::LEAVE, say::LEAVE_DETAILS, say::DO_LEAVE],
-        Deed::CutOffThisComputer => [say::CUT_OFF, say::CUT_OFF_DETAILS, say::DO_CUT_OFF],
-        Deed::Disown(_) => [say::DISOWN_ASK, say::DISOWN_OWN_ABOUT, say::DO_DISOWN],
+        Deed::StepDown => [say::STEP_DOWN_DETAILS, say::DO_STEP_DOWN],
+        Deed::Leave => [say::LEAVE_DETAILS, say::DO_LEAVE],
+        Deed::CutOff(_) => [say::CUT_OFF_DETAILS, say::DO_CUT_OFF],
+        Deed::Disown(_) => [say::DISOWN_OWN_ABOUT, say::DO_DISOWN],
     }
 }
 
 impl Oath {
+    /// `other` is what a computer is called if it is not this one that is cut
+    /// off.
     pub fn new(
         deed: Deed,
+        other: Option<SharedString>,
         commands: UnboundedSender<Command>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -56,9 +61,17 @@ impl Oath {
             _ => {}
         });
         words.update(cx, |words, cx| words.focus(window, cx));
+        let name = match (deed, other) {
+            (Deed::CutOff(_), Some(other)) => computers::cut_off(&other).into(),
+            (Deed::CutOff(_), None) => say::CUT_OFF.into(),
+            (Deed::StepDown, _) => say::STEP_DOWN.into(),
+            (Deed::Leave, _) => say::LEAVE.into(),
+            (Deed::Disown(_), _) => say::DISOWN_ASK.into(),
+        };
         Oath {
             commands,
             deed,
+            name,
             words,
             waiting: false,
             trouble: None,
@@ -86,16 +99,16 @@ impl Oath {
 
 impl Board for Oath {
     fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        let [name, details, go] = wording(self.deed);
+        let [details, go] = wording(self.deed);
         let icon = match self.deed {
             Deed::StepDown => IconName::Crown,
             Deed::Leave => IconName::LogOut,
-            Deed::CutOffThisComputer => IconName::Unplug,
+            Deed::CutOff(_) => IconName::Unplug,
             Deed::Disown(_) => IconName::Undo2,
         };
         let sign = Sign {
             icon,
-            name: Some(name.into()),
+            name: Some(self.name.clone()),
             bad: true,
         };
         let trouble = self.trouble.clone().map(|trouble| {

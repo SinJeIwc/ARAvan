@@ -727,6 +727,7 @@ mod tests {
             roles: vec![],
             everyone: Rights::OF_EVERYONE,
             founder: None,
+            computers: vec![],
         }
     }
 

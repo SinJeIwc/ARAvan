@@ -47,6 +47,7 @@ impl Worker {
                     files.insert(file);
                 }
                 Ok(CoreEvent::Files) => all_files = true,
+                Ok(CoreEvent::RoomTakenOver) => self.tell(Update::RoomTakenOver),
                 Ok(CoreEvent::Failed(e)) => {
                     let why = trouble(&CoreEvent::Failed(e), "").unwrap_or_default();
                     drop(core);

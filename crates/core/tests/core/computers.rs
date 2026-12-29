@@ -69,6 +69,30 @@ async fn second_computer_leaves_the_first_alone() {
 }
 
 /// The old computer is stolen, and the thief is using it right now.
+/// The person knows what they are writing, wherever it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_belongs_to_the_person() {
+    let (at_anya, desk, laptop) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let first = desk.join(&anya, "Боря").await;
+    let second = another(&laptop, "Mac", &first, &anya, Others::Kept).await;
+    let place = channel(&first).await;
+    let writes = vec![(place, first.user())];
+    let types = async |core: &Core| core.who_types().await.unwrap();
+    // Anya hears both, and Borya hears Anya.
+    for _ in 0..3 {
+        first.typing(place);
+        second.typing(place);
+        anya.typing(place);
+        eventually("typing", || async { types(&anya).await == writes }).await;
+        eventually("Anya types", || async {
+            types(&first).await == [(place, anya.user())]
+                && types(&second).await == [(place, anya.user())]
+        })
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn gone_computer_is_cut_off_at_once() {
     let (at_anya, stolen, new) = (Home::new(), Home::new(), Home::new());

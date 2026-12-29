@@ -2,7 +2,7 @@
 
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, ChannelKind, UserId};
-use aravan_ui::link::{Avatar, Channel, Group, Person, Room, Update};
+use aravan_ui::link::{Avatar, Channel, Computer, Group, Person, Room, Update};
 use aravan_words::explain;
 
 use super::{State, Worker, household};
@@ -127,6 +127,14 @@ impl Worker {
             }
         }
         let roles = core.roles().await?;
+        let computers = core.computers().await?.into_iter();
+        let computers = computers.map(|computer| Computer {
+            device: computer.device,
+            name: computer.name,
+            added_ms: computer.added_ms,
+            is_this: computer.is_this,
+            is_online: computer.is_online,
+        });
         Ok(Group {
             name: core.group_name().await?,
             me: core.user(),
@@ -139,6 +147,7 @@ impl Worker {
             roles: roles.own,
             everyone: roles.everyone,
             founder: roles.founder,
+            computers: computers.collect(),
         })
     }
 

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use aravan_protocol::{ChannelId, ChannelLook, DeviceId, EventId, Hlc, Rights, Role, UserId};
 use aravan_ui::link::{
-    Channel, Command, Group, Link, Message, Part, Person, Room, Seat, Standing, Unread, Update,
-    Voice,
+    Channel, Command, Computer, Group, Link, Message, Part, Person, Room, Seat, Standing, Unread,
+    Update, Voice,
 };
 use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
@@ -26,7 +26,7 @@ pub const NOON: u64 = 1_798_200_000_000;
 /// The settings, one under another as they stand in the list.
 pub mod tab {
     pub const ME: usize = 0;
-    pub const SAFETY: usize = 1;
+    pub const COMPUTERS: usize = 1;
     pub const LOOK: usize = 2;
     pub const SOUND: usize = 3;
     pub const SPACE: usize = 4;
@@ -175,6 +175,28 @@ impl Desk<'_> {
         self.at(|window, cx| window.click(id, cx));
     }
 
+    /// Goes down the page of the settings until the whole of this is seen, and
+    /// presses it.
+    pub fn reach(&mut self, id: impl Into<ElementId>) {
+        let id = id.into();
+        for _ in 0..20 {
+            let end = self.see("options").unwrap().bounds().bottom();
+            let found = self.see(id.clone()).expect("it is not on this page");
+            if found.bounds().bottom() < end {
+                return self.click(id);
+            }
+            self.at(|window, cx| {
+                let wheel = ScrollEvent {
+                    position: window.find("options").bounds().center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(-150.))),
+                    ..Default::default()
+                };
+                window.dispatch_event(wheel.to_platform_input(), cx);
+            });
+        }
+        panic!("the page has no end: {id:?}");
+    }
+
     /// Opens the settings if they are not before the eyes yet.
     pub fn open_tab(&mut self, tab: usize) {
         if self.see("options").is_none() {
@@ -317,6 +339,22 @@ pub fn group() -> Group {
         roles: vec![],
         everyone: Rights::OF_EVERYONE,
         founder: None,
+        computers: vec![Computer {
+            is_this: true,
+            is_online: true,
+            ..computer(ME, "Windows")
+        }],
+    }
+}
+
+/// It is not here, and it is not online.
+pub fn computer(n: u8, name: &str) -> Computer {
+    Computer {
+        device: device(n),
+        name: Some(name.into()),
+        added_ms: NOON,
+        is_this: false,
+        is_online: false,
     }
 }
 

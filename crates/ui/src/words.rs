@@ -8,19 +8,24 @@ use crate::link::Quality;
 pub const APP: &str = "ARAvan";
 
 pub mod welcome {
+    use crate::link::Others;
+
     pub const HELLO: &str = "Собирай своих";
     pub const ABOUT: &str = "Сервера у ARAvan нет: компьютеры друзей связываются напрямую, \
          и переписка хранится только у вас.";
     pub const CREATE: &str = "Создать группу";
     pub const JOIN: &str = "У меня есть ссылка";
-    pub const RECOVER: &str = "Вернуться по 24 словам";
+    pub const RECOVER: &str = "Я уже в группе";
     pub const BACK: &str = "Назад";
 
     pub const CREATE_ABOUT: &str = "Дальше ты сможешь позвать друзей ссылкой.";
     pub const JOIN_ABOUT: &str = "Ссылку присылает тот, кто создал группу. Пока ты входишь, \
          кто-нибудь из друзей должен быть в сети.";
-    pub const RECOVER_ABOUT: &str = "Попроси друга из группы прислать ссылку для твоего \
-         устройства и введи свои 24 слова.";
+    pub const RECOVER_ABOUT: &str = "Введи свои 24 слова и вставь ссылку для нового \
+         компьютера.";
+    pub const WHERE_LINK: &str = "Где взять ссылку";
+    pub const WHERE_LINK_ABOUT: &str = "На старом компьютере, в настройках, на вкладке «Мои \
+         компьютеры». Если его под рукой нет, такую же ссылку у себя скопирует любой друг.";
 
     pub const GROUP: &str = "Название группы";
     pub const GROUP_EXAMPLE: &str = "Наши";
@@ -33,7 +38,22 @@ pub mod welcome {
 
     pub const DO_CREATE: &str = "Создать";
     pub const DO_JOIN: &str = "Войти";
-    pub const DO_RECOVER: &str = "Вернуться";
+    pub const OTHERS: &str = "Что стало со старым компьютером?";
+
+    /// The answer, and what follows from it.
+    pub fn others(others: Others) -> [&'static str; 2] {
+        match others {
+            Others::Kept => [
+                "Он у меня",
+                "Останется в группе, и сидеть можно будет с обоих.",
+            ],
+            Others::Gone => [
+                "Его украли или он сломан",
+                "Отключится от группы сразу, как только войдёшь здесь.",
+            ],
+        }
+    }
+
     pub const SEARCHING: &str = "Ищу, кто сейчас в сети…";
     pub const GO_BACK: &str = "Назад к группе";
     pub const GIVES_UP: &str = "Вернуться в прежнюю группу после этого можно будет только по 24 \
@@ -146,16 +166,15 @@ pub mod group {
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
-    pub const DEVICE: &str = "Войти на другом компьютере";
 
     pub const INVITE_ABOUT: &str = "Отправь эту ссылку другу лично. По ней войдёт один человек, \
          и живёт она семь дней.";
-    pub const DEVICE_ABOUT: &str = "Открой ARAvan на том компьютере, выбери «Вернуться по 24 \
-         словам» и вставь туда эту ссылку.";
+
     pub const COPIED: &str = "Скопировано";
 }
 
 pub mod room {
+    pub const TAKEN_OVER: &str = "Теперь ты в комнате с другого своего компьютера.";
     pub const ROOMS: &str = "Комнаты";
     pub const NEW: &str = "Новая комната";
     pub const NAME: &str = "Название комнаты";
@@ -812,13 +831,14 @@ pub mod household {
     }
 
     pub const STOLEN: &str = "Компьютер украли или он потерялся";
-    pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Вернуться по 24 словам» и введи свои \
-                                    слова. Старый сразу отключится от группы, а переписка \
+    pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Я уже в группе», введи свои 24 слова \
+                                    и скажи, что старый украли. Он сразу отключится, а переписка \
                                     приедет от друзей.";
     pub const INFECTED: &str = "Здесь завёлся вирус";
     pub const INFECTED_ABOUT: &str = "Не вводи слова на этом компьютере, вирус их подсмотрит. \
-                                      Вернись по ним с чистого, и этот отключится сам. Пока \
-                                      чистого нет, попроси админа приостановить тебя.";
+                                      Войди по ним с чистого и скажи, что старый сломан, тогда \
+                                      этот отключится сам. Пока чистого нет, попроси админа \
+                                      приостановить тебя.";
     pub const OWN_DECISIONS: &str = "Решения с других твоих компьютеров";
     pub const OWN_DECISIONS_MORE: &str = "Что с ними делать";
     pub const OWN_DECISIONS_ABOUT: &str = "Если чего-то ты не решал, отмени самое первое такое.";
@@ -833,8 +853,8 @@ pub mod household {
 
     pub const STEP_DOWN_DETAILS: &str = "Звать друзей и решать о них ты больше не сможешь. Вернуть \
                                          права сможет только другой админ.";
-    pub const CUT_OFF_DETAILS: &str = "Писать и говорить отсюда больше не получится. Вернуться \
-                                       можно по 24 словам, с этого компьютера или с другого.";
+    pub const CUT_OFF_DETAILS: &str = "Писать и говорить с него больше не получится, пока там \
+                                       снова не введут 24 слова.";
     pub const LEAVE_DETAILS: &str = "Твои сообщения останутся у друзей, а новых ты не увидишь. \
                                      Вернуться можно по новой ссылке.";
     pub const DISOWN_OWN_ABOUT: &str = "Пропадёт и всё, что потом написано с того компьютера, а \
@@ -855,7 +875,7 @@ pub mod household {
     pub const COME_BACK: &str = "Вернуться";
     pub const START_OVER: &str = "Начать заново";
 
-    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Безопасность».";
+    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Мои компьютеры».";
     pub const IS_SENIOR: &str =
         "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
 
@@ -920,7 +940,7 @@ pub mod options {
     pub fn tab(tab: Tab) -> &'static str {
         match tab {
             Tab::Me => "Профиль",
-            Tab::Safety => "Безопасность",
+            Tab::Computers => "Мои компьютеры",
             Tab::Look => "Внешний вид",
             Tab::Sound => "Звук и голос",
             Tab::Space => "Файлы и место",
@@ -932,7 +952,8 @@ pub mod options {
     }
 
     pub const ME_LEAD: &str = "Таким тебя видят друзья. Пробуй спокойно: им ничего не уйдёт, пока не нажмёшь «Сохранить».";
-    pub const SAFETY_LEAD: &str = "Что делать в плохой день и что можно решить о себе.";
+    pub const COMPUTERS_LEAD: &str = "Можно сидеть сразу с нескольких. Переписка и профиль у них \
+                                      общие, а внешний вид и звук у каждого свои.";
     pub const LOOK_LEAD: &str = "Меняется сразу и только у тебя.";
     pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
     pub const SPACE_LEAD: &str =
@@ -949,6 +970,50 @@ pub mod options {
 
     pub const LICENCE: &str = "Программа свободная, под лицензией GPL-3.0: её код можно читать, менять и отдавать дальше.";
     pub const START: &str = "Запуск";
+}
+
+/// Those that belong to the person.
+pub mod computers {
+    use gpui_kit::SharedString;
+    use jiff::civil::Date;
+
+    pub const COME_IN: &str = "Войти на другом компьютере";
+    pub const THIS: &str = "Этот компьютер";
+    pub const ANOTHER: &str = "Другой твой компьютер";
+    /// It has not said it yet.
+    pub const NAMELESS: &str = "Компьютер без имени";
+
+    pub fn online(is_online: bool) -> &'static str {
+        match is_online {
+            true => "в сети",
+            false => "не в сети",
+        }
+    }
+
+    pub fn added(day: Date, today: Date) -> String {
+        format!("добавлен {}", super::day(day, today).to_lowercase())
+    }
+
+    pub fn called(name: Option<&str>) -> SharedString {
+        name.unwrap_or(NAMELESS).to_string().into()
+    }
+
+    pub fn cut_off(name: &str) -> String {
+        format!("Отключить «{name}»?")
+    }
+
+    pub const ONE_MORE: &str = "Добавить ещё один";
+    pub const ONE_MORE_ABOUT: &str = "Поставь ARAvan на другой компьютер, выбери «Я уже в \
+                                      группе», вставь ссылку и введи свои 24 слова. Там же \
+                                      спросят, что стало со старым: остаётся у тебя или его \
+                                      украли. Украденный отключится сразу.";
+    pub const COPY_LINK: &str = "Скопировать ссылку";
+    pub const WHY_WORDS: &str = "Почему нужны 24 слова";
+    pub const WHY_WORDS_ABOUT: &str = "Они доказывают, что это ты, а не кто-то с твоей ссылкой. \
+                                       С компьютера они стираются, как только записаны, поэтому \
+                                       украсть их вместе с ним нельзя. Отключить свой компьютер \
+                                       тоже можно только с ними.";
+    pub const BAD_DAY: &str = "Если случилась беда";
 }
 
 /// Who may do what.

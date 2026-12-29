@@ -14,7 +14,7 @@ use gpui_kit::{
 
 use super::{GroupScreen, id};
 use crate::guise::{Guise, Layer};
-use crate::link::{Channel, Person, Question, Unread};
+use crate::link::{Channel, Person, Unread};
 use crate::look::face::face;
 use crate::look::signs::Emblem;
 use crate::look::{self, Ground, dp, gives_way};
@@ -159,7 +159,7 @@ impl GroupScreen {
                 .icon(IconName::UserPlus)
                 .tooltip(say::INVITE)
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.show_secret(Question::Invite, window, cx);
+                    this.invite(window, cx);
                 }))
         });
         v_flex()
@@ -420,12 +420,16 @@ impl GroupScreen {
                 let show_me = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     this.open_options(Tab::Me, window, cx);
                 };
+                let show_computers =
+                    |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                        this.open_options(Tab::Computers, window, cx);
+                    };
                 menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, show_me))
                     .separator()
                     .item(item(
-                        say::DEVICE,
+                        words::computers::COME_IN,
                         IconName::MonitorSmartphone,
-                        |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
+                        show_computers,
                     ))
             });
         h_flex()

@@ -1,5 +1,4 @@
-//! An invite or a link for another computer. The view forgets the secret as soon
-//! as it is closed.
+//! A link for a friend. The view forgets it as soon as it is closed.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -11,12 +10,12 @@ use gpui_kit::prelude::*;
 use gpui_kit::{ClipboardItem, Context, SharedString, Window, div};
 
 use crate::board::{Board, Sign, about, board, body, button, foot};
-use crate::link::Question;
+
 use crate::look::dp;
 use crate::words::group as say;
 
+#[derive(Default)]
 pub struct Secret {
-    pub question: Question,
     answer: Option<SharedString>,
     copied: bool,
 }
@@ -24,14 +23,6 @@ pub struct Secret {
 const WIDE: f32 = 480.;
 
 impl Secret {
-    pub fn new(question: Question) -> Secret {
-        Secret {
-            question,
-            answer: None,
-            copied: false,
-        }
-    }
-
     pub fn answer(&mut self, answer: String, cx: &mut Context<Self>) {
         self.answer = Some(answer.into());
         cx.notify();
@@ -48,13 +39,9 @@ impl Secret {
 
 impl Board for Secret {
     fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        let (icon, name, words) = match self.question {
-            Question::Invite => (IconName::UserPlus, say::INVITE, say::INVITE_ABOUT),
-            Question::DeviceLink => (IconName::MonitorSmartphone, say::DEVICE, say::DEVICE_ABOUT),
-        };
         let sign = Sign {
-            icon,
-            name: Some(name.into()),
+            icon: IconName::UserPlus,
+            name: Some(say::INVITE.into()),
             bad: false,
         };
         let theme = cx.theme();
@@ -91,7 +78,7 @@ impl Board for Secret {
             .disabled(self.answer.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.copy(cx)));
         board(dialog, WIDE, sign, window, cx)
-            .child(body().child(about(words, cx)).child(link))
+            .child(body().child(about(say::INVITE_ABOUT, cx)).child(link))
             .footer(foot().child(copy))
     }
 }

@@ -12,6 +12,7 @@ icon_assets!(
         AppWindow,
         AtSign,
         AudioLines,
+        BadgeCheck,
         Ban,
         Bell,
         BellOff,

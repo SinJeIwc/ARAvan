@@ -5,15 +5,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Radio, RadioGroup};
+use gpui_kit::base::{Radio, RadioGroup, Toggle};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::slider::{Slider, SliderState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, Entity, Fill, FontWeight, Hsla, Pixels, SharedString, Window,
-    div, px, relative,
+    AnyElement, App, Div, ElementId, Entity, Fill, FocusHandle, FontWeight, Hsla, Pixels,
+    SharedString, Window, div, px, relative,
 };
 
 use crate::look::{self, dp, gives_way};
@@ -67,15 +67,11 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
     /// Buttons that are yet to be given a look. `round` is that of the ring
     /// around the one that has the focus.
     fn buttons(&self, round: Pixels, window: &mut Window, cx: &mut App) -> Vec<Button<T>> {
-        let ring = cx.theme().ring;
         let items = self.items.iter().enumerate();
         items
             .map(|(number, (item, name))| {
                 let id: ElementId = (self.kind, number).into();
-                let own = ElementId::NamedChild(Arc::new(id.clone()), "focus".into());
-                let focus = window.use_keyed_state(own, cx, |_, cx| cx.focus_handle());
-                let focus = focus.read(cx).clone();
-                let by_keys = focus.is_focused(window) && window.last_input_was_keyboard();
+                let (focus, ring) = focus(&id, round, window, cx);
                 let (act, item) = (self.act.clone(), *item);
                 let chosen = item == self.chosen;
                 // The kit does not tell about a click on the chosen one.
@@ -96,14 +92,7 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
                     item,
                     name: name.clone(),
                     chosen,
-                    ring: by_keys.then(|| {
-                        let ring = div()
-                            .absolute()
-                            .inset(px(-3.))
-                            .border_2()
-                            .border_color(ring);
-                        ring.rounded(round + px(3.))
-                    }),
+                    ring,
                 }
             })
             .collect()
@@ -200,6 +189,57 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
             .flex_none()
             .child(mark)
             .children(all)
+            .into_any_element()
+    }
+
+    /// Beside each name there is its colour and how many there are of it. They
+    /// stand one under another, or beside each other if the place is wide.
+    pub fn counted(
+        self,
+        rows: impl IntoIterator<Item = (Hsla, Option<usize>)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let (radius, hover) = (theme.radius, theme.muted);
+        let (on, off) = (theme.foreground, theme.muted_foreground);
+        let buttons = self.buttons(radius, window, cx).into_iter().zip(rows);
+        let buttons = buttons.map(|(button, (paint, count))| {
+            let (chosen, name) = (button.chosen, button.name.clone());
+            let dot = div().flex_none().size(dp(15.)).rounded_full().bg(paint);
+            let count = count.map(|count| {
+                let count = div().flex_none().child(count.to_string());
+                count.font_weight(FontWeight::NORMAL).text_color(off)
+            });
+            let row = h_flex()
+                .size_full()
+                .gap(dp(11.))
+                .child(dot)
+                .child(div().flex_1().min_w_0().truncate().child(name))
+                .children(count);
+            button.with(row).radio(|radio| {
+                radio
+                    .flex_grow_1()
+                    .flex_basis(dp(200.))
+                    .min_w_0()
+                    .max_w(dp(226.))
+                    .h(dp(46.))
+                    .px(dp(13.))
+                    .rounded(radius)
+                    .text_color(if chosen { on } else { off })
+                    .active(gives_way)
+                    .map(|radio| match chosen {
+                        true => radio.bg(paint.opacity(0.21)),
+                        false => radio.hover(|radio| radio.bg(hover)),
+                    })
+            })
+        });
+        self.group()
+            .flex()
+            .flex_wrap()
+            .gap(dp(4.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .children(buttons)
             .into_any_element()
     }
 
@@ -521,6 +561,83 @@ impl<T: Copy + PartialEq + 'static> Choice<T> {
     }
 }
 
+/// The focus of something with this name, and the ring around it while the
+/// person is using the keys. `round` is that of what is inside.
+fn focus(
+    id: &ElementId,
+    round: Pixels,
+    window: &mut Window,
+    cx: &mut App,
+) -> (FocusHandle, Option<Div>) {
+    let own = ElementId::NamedChild(Arc::new(id.clone()), "focus".into());
+    let focus = window.use_keyed_state(own, cx, |_, cx| cx.focus_handle());
+    let focus = focus.read(cx).clone();
+    let by_keys = focus.is_focused(window) && window.last_input_was_keyboard();
+    let ring = by_keys.then(|| {
+        let ring = div().absolute().inset(px(-3.)).border_2();
+        ring.border_color(cx.theme().ring).rounded(round + px(3.))
+    });
+    (focus, ring)
+}
+
+/// One of several things that may all be on. `paint` is what it lies on then.
+/// Without `act` it stays as it is.
+pub struct Chip {
+    pub id: ElementId,
+    pub name: SharedString,
+    pub picture: AnyElement,
+    pub is_on: bool,
+    pub paint: Hsla,
+}
+
+impl Chip {
+    pub fn draw(
+        self,
+        act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        const HIGH: f32 = 38.;
+        let round = dp(HIGH / 2.);
+        let (focus, ring) = focus(&self.id, round.to_pixels(window.rem_size()), window, cx);
+        let theme = cx.theme();
+        let (back, hover) = (theme.muted, theme.accent);
+        let (on, off) = (theme.foreground, theme.muted_foreground);
+        let name = div().max_w(dp(170.)).truncate().child(self.name.clone());
+        Toggle::new(self.id)
+            .track_focus(&focus)
+            .accessibility_label(self.name)
+            .pressed(self.is_on)
+            .disabled(act.is_none())
+            .relative()
+            .flex_none()
+            .h(dp(HIGH))
+            .gap(dp(8.))
+            .pl(dp(5.))
+            .pr(dp(13.))
+            .rounded(round)
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(dp(20.))
+            .text_color(if self.is_on { on } else { off })
+            .bg(if self.is_on {
+                self.paint.opacity(0.25)
+            } else {
+                back
+            })
+            .when(act.is_some(), |chip| {
+                let chip = chip.cursor_pointer().active(gives_way);
+                chip.when(!self.is_on, |chip| chip.hover(|chip| chip.bg(hover)))
+            })
+            .when_some(act, |chip, act| {
+                chip.on_change(move |on, _, window, cx| act(on, window, cx))
+            })
+            .child(self.picture)
+            .child(name)
+            .children(ring)
+            .into_any_element()
+    }
+}
+
 struct Button<T> {
     radio: Radio,
     item: T,
@@ -620,6 +737,52 @@ pub fn toggle(
     act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
     cx: &App,
 ) -> AnyElement {
+    let words = Words {
+        label,
+        about: None,
+        more,
+    };
+    switch(id, words, on, act, cx)
+}
+
+/// The same with a line below that says what it is about.
+pub fn toggle_about(
+    id: &'static str,
+    label: &'static str,
+    about: &'static str,
+    on: bool,
+    act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
+    cx: &App,
+) -> AnyElement {
+    let words = Words {
+        label,
+        about: Some(about),
+        more: None,
+    };
+    switch(id, words, on, act, cx)
+}
+
+struct Words {
+    label: &'static str,
+    about: Option<&'static str>,
+    more: Option<Popover>,
+}
+
+fn switch(
+    id: &'static str,
+    Words { label, about, more }: Words,
+    on: bool,
+    act: Option<impl Fn(bool, &mut Window, &mut App) + 'static>,
+    cx: &App,
+) -> AnyElement {
+    let about = about.map(|about| {
+        div()
+            .pb(dp(4.))
+            .text_size(dp(13.))
+            .line_height(dp(18.))
+            .text_color(cx.theme().muted_foreground)
+            .child(about)
+    });
     let words = match act {
         Some(_) => cx.theme().foreground,
         None => cx.theme().muted_foreground,
@@ -637,8 +800,10 @@ pub fn toggle(
     let words = div()
         .id(ElementId::NamedChild(Arc::new(id.into()), "words".into()))
         .when(more.is_none(), |words| words.flex_1())
+        .min_w_0()
         .text_color(words)
         .child(label)
+        .children(about)
         .when_some(act, |words, act| {
             words
                 .cursor_pointer()
@@ -647,7 +812,14 @@ pub fn toggle(
     h_flex()
         .min_h(dp(42.))
         .gap(dp(12.))
-        .child(h_flex().flex_1().gap(dp(4.)).child(words).children(more))
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(dp(4.))
+                .child(words)
+                .children(more),
+        )
         .child(switch)
         .into_any_element()
 }

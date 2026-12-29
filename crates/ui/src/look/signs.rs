@@ -1,5 +1,5 @@
-//! What the numbers in the look of a channel mean. They are listed in
-//! `docs/protocol/events.md`, and one that is not there is as good as zero.
+//! What the numbers in the look of a channel or a role mean. They are listed
+//! in `docs/protocol/events.md`, and one that is not there is as good as zero.
 
 use std::ops::RangeInclusive;
 
@@ -68,6 +68,19 @@ pub fn icon(number: u8, for_voice: bool) -> IconName {
 /// As it is on a button that chooses it. Words on it are another matter.
 pub fn tone(number: u8) -> Option<Hsla> {
     nth(&TONES, number).map(|tone| rgb(tone).into())
+}
+
+/// That of a role. Every one of them has a colour.
+pub fn role_tone(number: u8) -> Hsla {
+    rgb(nth(&TONES, number).unwrap_or(TONES[0])).into()
+}
+
+/// The number that is the rarest among those that are taken. If there are
+/// several, it is the next one from `first` on.
+pub fn rarest(first: u8, all: RangeInclusive<u8>, taken: &[u8]) -> u8 {
+    let around = (first..=*all.end()).chain(*all.start()..first);
+    let count = |number: &u8| taken.iter().filter(|it| *it == number).count();
+    around.min_by_key(count).unwrap_or(first)
 }
 
 /// The same, but it is seen on this ground as well as words are.

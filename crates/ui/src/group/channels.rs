@@ -1,7 +1,5 @@
 //! What can be done with a channel or a voice room from its menu.
 
-use std::ops::RangeInclusive;
-
 use aravan_protocol::{ChannelId, ChannelLook, Right};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -153,14 +151,6 @@ fn room() -> Kind {
     }
 }
 
-/// The number that is the rarest among those that are taken. If there are
-/// several, it is the next one from `first` on.
-fn rarest(first: u8, all: RangeInclusive<u8>, taken: &[u8]) -> u8 {
-    let around = (first..=*all.end()).chain(*all.start()..first);
-    let count = |number: &u8| taken.iter().filter(|it| *it == number).count();
-    around.min_by_key(count).unwrap_or(first)
-}
-
 impl GroupScreen {
     /// A new channel, or a room to talk in: whoever has pressed the wrong plus
     /// does not have to begin again.
@@ -201,8 +191,8 @@ impl GroupScreen {
         let places: Vec<_> = places.map(Place::number).collect();
         let look = ChannelLook {
             icon: 0,
-            colour: rarest(5, signs::tones(), &colours),
-            place: rarest(Place::Sea.number(), signs::places(), &places),
+            colour: signs::rarest(5, signs::tones(), &colours),
+            place: signs::rarest(Place::Sea.number(), signs::places(), &places),
         };
         Dress {
             look,

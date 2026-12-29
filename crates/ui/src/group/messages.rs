@@ -451,7 +451,12 @@ impl GroupScreen {
         let place = (Layer::Group, Ground::Sheet);
         let (faces, seen) = (self.faces.read(cx), self.presence(message.id, cx));
         let nick = faces.nick((message.author, name.clone()), place, seen, cx);
+        // In a script the names are in a narrow column.
+        let has_room = look::taste(cx).talk != Talk::Dense;
+        let badge = faces.badge(message.author).filter(|_| has_room);
+        let badge = badge.map(|badge| badge.draw(message.author, Ground::Sheet, cx));
         h_flex()
+            .max_w_full()
             .items_baseline()
             .gap(dp(8.))
             .child(
@@ -464,6 +469,7 @@ impl GroupScreen {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(nick),
             )
+            .children(badge)
             .child(
                 div()
                     .flex_none()

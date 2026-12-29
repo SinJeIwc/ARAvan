@@ -9,6 +9,7 @@ mod me;
 mod oath;
 mod page;
 pub mod parts;
+mod roles;
 mod safety;
 mod sound;
 mod space;
@@ -18,7 +19,7 @@ mod ways;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use aravan_protocol::UserId;
+use aravan_protocol::{Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -35,6 +36,7 @@ use self::friends::FriendsPage;
 use self::look::LookPage;
 use self::me::MePage;
 use self::page::Leaf;
+use self::roles::RolesPage;
 use self::safety::SafetyPage;
 use self::sound::SoundPage;
 use self::space::SpacePage;
@@ -61,22 +63,29 @@ pub enum Tab {
     Sound,
     Space,
     Friends,
+    Roles,
     Ways,
     About,
 }
 
 impl Tab {
     /// As they stand in the list.
-    const ALL: [Tab; 8] = [
+    const ALL: [Tab; 9] = [
         Tab::Me,
         Tab::Safety,
         Tab::Look,
         Tab::Sound,
         Tab::Space,
         Tab::Friends,
+        Tab::Roles,
         Tab::Ways,
         Tab::About,
     ];
+
+    /// Whether it is there for somebody who has these rights.
+    fn is_for(self, group: &Group) -> bool {
+        self != Tab::Roles || group.may(Right::Judge)
+    }
 
     fn id(self) -> &'static str {
         match self {
@@ -86,6 +95,7 @@ impl Tab {
             Tab::Sound => "sound-tab",
             Tab::Space => "space-tab",
             Tab::Friends => "friends-tab",
+            Tab::Roles => "roles-tab",
             Tab::Ways => "ways-tab",
             Tab::About => "about-tab",
         }
@@ -99,6 +109,7 @@ impl Tab {
             Tab::Sound => IconName::AudioLines,
             Tab::Space => IconName::HardDrive,
             Tab::Friends => IconName::UsersRound,
+            Tab::Roles => IconName::BadgeCheck,
             Tab::Ways => IconName::Waypoints,
             Tab::About => IconName::Info,
         }
@@ -115,6 +126,11 @@ impl Tab {
         };
         Some((42., caption(words, cx).into_any_element()))
     }
+}
+
+fn tabs(group: &Group) -> Vec<Tab> {
+    let all = Tab::ALL.into_iter();
+    all.filter(|tab| tab.is_for(group)).collect()
 }
 
 pub enum Event {
@@ -134,6 +150,8 @@ pub struct Options {
     me: Entity<MePage>,
     friends: Entity<FriendsPage>,
     faces: Entity<Faces>,
+    /// Those that the person may open.
+    tabs: Vec<Tab>,
     is_open: bool,
     /// The same one is there next time.
     tab: Tab,
@@ -168,6 +186,11 @@ impl Options {
         let look = cx.new(|cx| LookPage::new(commands.clone(), window, cx));
         let sound = cx.new(|cx| SoundPage::new(commands.clone(), level, window, cx));
         let space = cx.new(|_| SpacePage::new(commands.clone()));
+        let roles = {
+            let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
+            cx.new(|cx| RolesPage::new(group, commands, faces, window, cx))
+        };
+        let tabs = tabs(&group);
         let ways = cx.new(|_| WaysPage::new(group, commands.clone(), faces.clone()));
         let about = cx.new(|_| AboutPage::new(commands));
         let pages = Tab::ALL.map(|tab| -> (Tab, Box<dyn Leaf>) {
@@ -178,6 +201,7 @@ impl Options {
                 Tab::Sound => Box::new(sound.clone()),
                 Tab::Space => Box::new(space.clone()),
                 Tab::Friends => Box::new(friends.clone()),
+                Tab::Roles => Box::new(roles.clone()),
                 Tab::Ways => Box::new(ways.clone()),
                 Tab::About => Box::new(about.clone()),
             };
@@ -194,6 +218,7 @@ impl Options {
             me,
             friends,
             faces,
+            tabs,
             is_open: false,
             tab: Tab::Me,
             moments: Moments::default(),
@@ -285,9 +310,16 @@ impl Options {
         self.is_open && self.page().keeps_keys(cx)
     }
 
-    pub fn regroup(&self, group: &Group, cx: &mut Context<Self>) {
+    pub fn regroup(&mut self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
         for (_, page) in &self.pages {
             page.regroup(group, cx);
+        }
+        self.tabs = tabs(group);
+        if !self.tabs.contains(&self.tab) {
+            match self.is_open {
+                true => self.show(Some(Tab::Friends), window, cx),
+                false => self.tab = Tab::Friends,
+            }
         }
         cx.notify();
     }
@@ -305,9 +337,11 @@ impl Options {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let chosen = options.read(cx).tab;
-        let tabs = Choice::new("tab", say::TITLE, chosen, Tab::ALL, say::tab, turn);
-        let rows = Tab::ALL.map(|tab| (tab.icon(), tab.above(cx)));
+        let Options { tab, tabs, .. } = options.read(cx);
+        let (chosen, tabs) = (*tab, tabs.clone());
+        let rows = tabs.iter().map(|tab| (tab.icon(), tab.above(cx)));
+        let rows: Vec<_> = rows.collect();
+        let tabs = Choice::new("tab", say::TITLE, chosen, tabs, say::tab, turn);
         tabs.list(rows, window, cx)
     }
 

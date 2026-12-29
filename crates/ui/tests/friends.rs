@@ -8,6 +8,9 @@ use common::{BORYA, Desk, ME, VASYA, id, led_by_me, open, open_group, person, ta
 use gpui_kit::{ElementId, TestAppContext};
 
 const DAY: u64 = 24 * 3_600_000;
+/// On the card of a friend, in a group without roles of its own.
+const NO_ROLE: (&str, usize) = ("friend-role", 0);
+const ADMIN: (&str, usize) = ("friend-role", 1);
 
 fn friend(n: u8) -> ElementId {
     id("friend", [n; 32])
@@ -85,10 +88,6 @@ fn friend_opens_the_card(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn admin_decides_about_a_friend(cx: &mut TestAppContext) {
     let mut desk = open_card(cx, with_admins(), VASYA);
-    desk.click("make-admin");
-    let orders = desk.orders();
-    let made = |user, admin| matches!(orders[..], [Command::SetAdmin { user: u, admin: a }] if (u, a) == (user, admin));
-    assert!(made(user(VASYA), true));
     desk.click("suspend");
     let orders = desk.orders();
     assert!(
@@ -108,10 +107,9 @@ fn admin_decides_about_a_friend(cx: &mut TestAppContext) {
     suspended.people[2].suspended = true;
     desk.hear(Update::Group(suspended));
     desk.orders();
-    assert!(
-        desk.see("make-admin").is_none(),
-        "the group would not accept it"
-    );
+    // There is nothing but having no role.
+    assert!(desk.see(NO_ROLE).is_some());
+    assert!(desk.see(ADMIN).is_none(), "the group would not accept it");
     desk.click("suspend");
     let orders = desk.orders();
     assert!(matches!(
@@ -125,20 +123,23 @@ fn admin_decides_about_a_friend(cx: &mut TestAppContext) {
     desk.click(id("person", [BORYA; 32]));
     desk.settle();
     desk.orders();
-    desk.click("make-admin");
+    assert_eq!(desk.is_chosen(ADMIN), Some(true));
+    desk.click(NO_ROLE);
     let orders = desk.orders();
-    assert!(
-        matches!(orders[..], [Command::SetAdmin { user: u, admin: false }] if u == user(BORYA))
-    );
+    let is_given = matches!(orders[..], [Command::GiveRole { user: u, role: Role::Member }] if u == user(BORYA));
+    assert!(is_given);
 }
 
 #[gpui_kit::test]
 fn buttons_are_there_only_if_they_work(cx: &mut TestAppContext) {
-    const BUTTONS: [&str; 4] = ["make-admin", "suspend", "remove", "ask-decisions"];
+    const BUTTONS: [&str; 3] = ["suspend", "remove", "ask-decisions"];
     let mut elder = with_admins();
     elder.people[1].is_under_us = false;
     let mut desk = open_card(cx, elder, BORYA);
-    let none = |desk: &mut Desk| BUTTONS.iter().all(|button| desk.see(*button).is_none());
+    let none = |desk: &mut Desk| {
+        let has_no_buttons = BUTTONS.iter().all(|button| desk.see(*button).is_none());
+        has_no_buttons && desk.see(NO_ROLE).is_none()
+    };
     assert!(none(&mut desk), "Borya has been an admin for longer");
     let why = desk.label("who-decides").unwrap();
     assert!(why.contains("раньше"), "{why}");

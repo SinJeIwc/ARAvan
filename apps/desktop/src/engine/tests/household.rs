@@ -1,6 +1,7 @@
 //! What an admin does with the group.
 
-use aravan_ui::link::{Decision, Deed, Invite, Standing};
+use aravan_protocol::{Right, Rights, RoleCard, RoleId};
+use aravan_ui::link::{Decision, Deed, Invite, RoleChange, Standing};
 
 use super::*;
 
@@ -55,9 +56,9 @@ async fn admin_manages_the_group() {
     let (borya, vasya) = (borya.user(), vasya.user());
     order(
         &link,
-        Command::SetAdmin {
+        Command::GiveRole {
             user: vasya,
-            admin: true,
+            role: Role::Admin,
         },
     );
     let now = until(&mut link, |group| {
@@ -100,6 +101,76 @@ async fn admin_manages_the_group() {
     order(&link, Command::Remove(vasya));
     let now = until(&mut link, |group| find(group, vasya).is_none()).await;
     assert_eq!(now.gone, [(vasya, "Вася".to_string())]);
+}
+
+/// Whether the change was accepted, and the group that was told before that.
+async fn answer(link: &mut Link) -> (Option<Group>, Result<(), String>) {
+    let mut last = None;
+    let answer = hear(link, |update| match update {
+        Update::Group(group) => {
+            last = Some(group);
+            None
+        }
+        Update::RolesSaved => Some(Ok(())),
+        Update::RolesFailed(why) => Some(Err(why)),
+        _ => None,
+    });
+    let answer = answer.await;
+    (last, answer)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn admin_makes_a_role_and_gives_it() {
+    let home = Home::new();
+    let (_program, mut link, borya, [vasya]) = admin_and(&home, ["Вася"]).await;
+    let (borya, vasya) = (borya.user(), vasya.user());
+    let guide = RoleCard {
+        name: "Проводник".into(),
+        colour: 1,
+        rights: Rights::of(&[Right::Invite]),
+    };
+    let create = RoleChange::Create {
+        card: guide.clone(),
+        holders: vec![vasya],
+    };
+    order(&link, Command::ChangeRoles(vec![create]));
+    let (group, answer_) = answer(&mut link).await;
+    assert_eq!(answer_, Ok(()));
+    let group = group.expect("the group comes first, the answer after it");
+    let [(role, card)] = &group.roles[..] else {
+        panic!("there must be one: {:?}", group.roles);
+    };
+    assert_eq!(*card, guide);
+    assert_eq!(find(&group, vasya).unwrap().role, Role::Own(*role));
+
+    // Borya has made her an admin, so she decides nothing about him.
+    let give = RoleChange::Give {
+        user: borya,
+        role: Role::Own(*role),
+    };
+    order(
+        &link,
+        Command::ChangeRoles(vec![RoleChange::Delete(*role), give]),
+    );
+    let (_, answer_) = answer(&mut link).await;
+    assert!(answer_.is_err());
+    // All of it or nothing.
+    let unknown = RoleChange::Delete(RoleId(EventId([9; 32])));
+    order(&link, Command::ChangeRoles(vec![unknown]));
+    let (_, answer_) = answer(&mut link).await;
+    assert!(answer_.is_err());
+    order(
+        &link,
+        Command::GiveRole {
+            user: vasya,
+            role: Role::Member,
+        },
+    );
+    let now = until(&mut link, |group| {
+        find(group, vasya).is_some_and(|vasya| vasya.role == Role::Member)
+    })
+    .await;
+    assert_eq!(now.roles.len(), 1, "the refused change has done nothing");
 }
 
 async fn invites(link: &mut Link) -> Vec<Invite> {
@@ -146,9 +217,9 @@ async fn decision_is_undone() {
     let (thief, galya) = (vasya.user(), galya.user());
     order(
         &link,
-        Command::SetAdmin {
+        Command::GiveRole {
             user: thief,
-            admin: true,
+            role: Role::Admin,
         },
     );
     until(&mut link, |group| {

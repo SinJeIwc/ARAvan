@@ -217,6 +217,20 @@ pub fn written(colour: Hsla, on: Ground, cx: &App) -> Hsla {
     legible(colour, hardest, MUTED + MARGIN)
 }
 
+/// What a small label of this colour lies on, and the ink on it. The sheet
+/// shines through a little. On the landscape there may be anything behind, so
+/// nothing does.
+pub fn label(colour: Hsla, on: Ground, cx: &App) -> (Hsla, Hsla) {
+    match on {
+        Ground::Sheet => {
+            let paper = colour.opacity(0.24);
+            let under = over(paper, cx.global::<Wardrobe>().hardest);
+            (paper, legible(colour, under, MUTED + MARGIN))
+        }
+        Ground::Air => with_words(colour),
+    }
+}
+
 /// The wall and the floor of a tile in a voice room, made of the colour that is
 /// the person's own. White words are read on both.
 pub fn tile(own: Hsla) -> (Hsla, Hsla) {
@@ -709,6 +723,14 @@ mod tests {
             }
             let (paint, ink) = with_words(crate::look::signs::tone(number).unwrap());
             assert!(contrast(ink, paint) >= 4.5, "{whose}: sign {number}");
+            for (ground, papers) in [(Ground::Sheet, &papers[..]), (Ground::Air, &air)] {
+                let tone = crate::look::signs::role_tone(number);
+                let (paint, ink) = label(tone, ground, cx);
+                for paper in papers {
+                    let read = contrast(ink, over(paint, *paper));
+                    assert!(read >= 4.5, "{whose}: role {number} {ground:?} {read}");
+                }
+            }
         }
         for (n, from) in paints.into_iter().enumerate() {
             for to in paints[n..].iter().copied() {

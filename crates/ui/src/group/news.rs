@@ -16,7 +16,7 @@ use crate::words;
 impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.options
-            .update(cx, |options, cx| options.regroup(&group, cx));
+            .update(cx, |options, cx| options.regroup(&group, window, cx));
         let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
         let is_there = !self.searches && !self.around.covered && !self.is_tuned(cx);

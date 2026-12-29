@@ -1,5 +1,8 @@
 //! What an admin may do with friends who do not exist.
 
+use aravan_protocol::{Right, RoleCard, RoleId};
+use aravan_ui::link::RoleChange;
+
 use super::*;
 
 const HOUR: u64 = 3_600_000;
@@ -13,6 +16,33 @@ pub fn standing() -> Standing {
         Some("out") => Standing::Out,
         Some("unwelcome") => Standing::Unwelcome,
         _ => Standing::Member,
+    }
+}
+
+fn own(n: u8) -> RoleId {
+    RoleId(EventId([n; 32]))
+}
+
+pub fn roles() -> Vec<(RoleId, RoleCard)> {
+    let guide = [Right::DropPlaces, Right::Invite];
+    let role = |name: &str, colour, rights| RoleCard {
+        name: name.into(),
+        colour,
+        rights: Rights::of(rights),
+    };
+    vec![
+        (own(231), role("Проводник", 1, &guide)),
+        (own(232), role("Летописец", 6, &[])),
+    ]
+}
+
+pub fn role_of(n: u8, am_admin: bool) -> Role {
+    match n {
+        1 => Role::Admin,
+        2 => Role::Own(own(231)),
+        7 => Role::Own(own(232)),
+        ME if am_admin => Role::Admin,
+        _ => Role::Member,
     }
 }
 
@@ -58,14 +88,55 @@ impl History {
         self.tell(Update::Group(self.group.clone()));
     }
 
+    fn give(&mut self, role: Role, holders: &[UserId]) {
+        for person in &mut self.group.people {
+            if holders.contains(&person.id) {
+                person.role = role;
+            }
+        }
+    }
+
+    fn change_role(&mut self, change: RoleChange) {
+        let roles = &mut self.group.roles;
+        match change {
+            RoleChange::Create { card, holders } => {
+                let role = own(233 + roles.len() as u8);
+                roles.push((role, card));
+                self.give(Role::Own(role), &holders);
+            }
+            RoleChange::Edit { role: None, card } => self.group.everyone = card.rights,
+            RoleChange::Edit { role, card } => {
+                let found = roles.iter_mut().find(|(own, _)| Some(*own) == role);
+                if let Some((_, old)) = found {
+                    *old = card;
+                }
+            }
+            RoleChange::Delete(role) => {
+                roles.retain(|(own, _)| *own != role);
+                let people = self.group.people.iter();
+                let had = people.filter(|person| person.role == Role::Own(role));
+                let had: Vec<_> = had.map(|person| person.id).collect();
+                self.give(Role::Member, &had);
+            }
+            RoleChange::Give { user, role } => self.give(role, &[user]),
+        }
+    }
+
     pub fn manage(&mut self, order: Command) {
         match order {
-            Command::SetAdmin { user, admin } => self.person(user, |person| {
-                person.role = if admin { Role::Admin } else { Role::Member };
-            }),
+            Command::GiveRole { user, role } => self.person(user, |person| person.role = role),
+            Command::ChangeRoles(changes) => {
+                for change in changes {
+                    self.change_role(change);
+                }
+                self.tell(Update::Group(self.group.clone()));
+                self.tell(Update::RolesSaved);
+            }
             Command::Suspend { user, suspended } => self.person(user, |person| {
                 person.suspended = suspended;
-                person.role = Role::Member;
+                if person.is_admin() {
+                    person.role = Role::Member;
+                }
             }),
             Command::Remove(user) => {
                 let people = &mut self.group.people;

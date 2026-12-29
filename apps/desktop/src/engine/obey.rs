@@ -1,7 +1,7 @@
 //! What the person has asked for.
 
 use aravan_core::{Core, CoreError, Others};
-use aravan_protocol::{ChannelKind, Role};
+use aravan_protocol::ChannelKind;
 use aravan_ui::link::{Command, Question, Update};
 use aravan_ui::words;
 use aravan_words::explain;
@@ -48,6 +48,7 @@ impl Worker {
             command,
             Command::SetName(_) | Command::Wear(_) | Command::Avatar(_)
         );
+        let is_about_roles = matches!(command, Command::ChangeRoles(_));
         match self.carry_out(command).await {
             Ok(()) => {
                 if let Some(draft) = draft {
@@ -55,6 +56,7 @@ impl Worker {
                 }
             }
             Err(e) if is_profile => self.tell(Update::ProfileFailed(explain(&e))),
+            Err(e) if is_about_roles => self.tell(Update::RolesFailed(explain(&e))),
             Err(e) => self.tell(Update::Failed {
                 draft,
                 text: explain(&e),
@@ -206,9 +208,13 @@ impl Worker {
             Command::WatchVolume(volume) => self.set_film_volume(volume),
             Command::Avatar(picture) => core.set_avatar(picture).await?,
             Command::Wear(look) => core.set_look(look).await?,
-            Command::SetAdmin { user, admin } => {
-                let role = if admin { Role::Admin } else { Role::Member };
-                core.set_role(user, role).await?;
+            Command::GiveRole { user, role } => core.set_role(user, role).await?,
+            Command::ChangeRoles(changes) => {
+                let changes = changes.into_iter().map(household::role_change);
+                core.change_roles(changes.collect()).await?;
+                // The window compares what it has asked for with the group.
+                self.tell_group().await;
+                self.tell(Update::RolesSaved);
             }
             Command::Suspend { user, suspended } => core.suspend(user, suspended).await?,
             Command::Remove(user) => core.remove(user).await?,

@@ -31,6 +31,8 @@ pub mod tab {
     pub const SOUND: usize = 3;
     pub const SPACE: usize = 4;
     pub const FRIENDS: usize = 5;
+    /// Only admins have it, and for them the next ones are further down.
+    pub const ROLES: usize = 6;
     pub const WAYS: usize = 6;
     pub const ABOUT: usize = 7;
 }

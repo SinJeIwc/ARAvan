@@ -706,12 +706,7 @@ pub mod household {
     use crate::link::Automatic;
 
     pub const YOU: &str = "это ты";
-    pub const ADMIN: &str = "админ";
 
-    pub const MAKE_ADMIN: &str = "Сделать админом";
-    pub const MAKE_ADMIN_ABOUT: &str = "Сможет звать друзей и решать о них";
-    pub const UNMAKE_ADMIN: &str = "Больше не админ";
-    pub const UNMAKE_ADMIN_ABOUT: &str = "Останется в группе, как все";
     pub const SUSPEND: &str = "Приостановить";
     pub const SUSPEND_ABOUT: &str = "Читать сможет, писать и говорить нет";
     pub const RETURN: &str = "Вернуть";
@@ -930,6 +925,7 @@ pub mod options {
             Tab::Sound => "Звук и голос",
             Tab::Space => "Файлы и место",
             Tab::Friends => "Друзья",
+            Tab::Roles => "Роли",
             Tab::Ways => "Связь",
             Tab::About => "О программе",
         }
@@ -941,6 +937,8 @@ pub mod options {
     pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
     pub const SPACE_LEAD: &str =
         "Программа хранит у себя то, что ты открывал, и сама убирает старое.";
+    pub const ROLES_LEAD: &str =
+        "Роль даёт права и подпись возле имени. У каждого друга одна роль.";
     pub const WAYS_LEAD: &str = "Компьютеры друзей говорят друг с другом сами, без сервера.";
     pub const ABOUT_LEAD: &str = "Мессенджер для своих, без сервера посередине.";
 
@@ -951,6 +949,99 @@ pub mod options {
 
     pub const LICENCE: &str = "Программа свободная, под лицензией GPL-3.0: её код можно читать, менять и отдавать дальше.";
     pub const START: &str = "Запуск";
+}
+
+/// Who may do what.
+pub mod roles {
+    use aravan_protocol::Right;
+
+    pub const ROLES: &str = "Роли";
+    pub const FOUNDER: &str = "Создатель";
+    pub const ADMIN: &str = "Админ";
+    pub const EVERYONE: &str = "Все друзья";
+    /// On the card of a friend.
+    pub const NONE: &str = "Без роли";
+    pub const ROLE_OF_FRIEND: &str = "Роль, меняется сразу";
+
+    pub const NEW: &str = "Новая роль";
+    pub const NAME: &str = "Имя роли";
+    pub const COLOUR: &str = "Цвет роли";
+    pub const HOLDERS: &str = "У кого она";
+    pub const NO_HOLDERS: &str = "Дать её пока некому.";
+    pub const DELETE: &str = "Удалить роль";
+
+    pub const FOUNDER_ABOUT: &str = "Тот, кто создал группу. Может всё, и убрать его не может \
+                                     никто. Второго создателя не бывает.";
+    pub const ADMIN_ABOUT: &str = "Может всё. Не может убрать только создателя и тех, кто стал \
+                                   админом раньше.";
+    pub const EVERYONE_ABOUT: &str = "То, что можно каждому, и новичку тоже. Писать, говорить и \
+                                      слать файлы можно и так.";
+
+    pub const PLACES: &str = "Каналы и комнаты";
+    pub const PEOPLE: &str = "Люди";
+    pub const ORDER: &str = "Порядок";
+
+    pub const NOT_ALL: &str = "Почему не всё можно включить";
+    pub const NOT_ALL_ABOUT: &str = "Убирать людей и раздавать роли может только админ. Так вор, \
+                                     который сел за компьютер друга, не выгонит всех остальных. \
+                                     Поэтому в своих ролях этих прав нет.";
+    pub const FOR_ALL: &str = "Это и так можно каждому.";
+
+    /// What it is called, and what it means.
+    pub fn right(right: Right) -> [&'static str; 2] {
+        match right {
+            Right::MakePlaces => ["Создавать и менять", "Имя, иконка, цвет и место за окном."],
+            Right::DropPlaces => [
+                "Удалять",
+                "Вместе с каналом у всех пропадает его переписка.",
+            ],
+            Right::Invite => [
+                "Приглашать друзей",
+                "Создавать ссылки и отменять свои. Одна ссылка пускает одного человека.",
+            ],
+            Right::Judge => [
+                "Решать о людях и ролях",
+                "Приостанавливать, убирать и раздавать роли всем, кроме тех, кто стал админом \
+                 раньше.",
+            ],
+            Right::Clean => [
+                "Удалять чужие сообщения",
+                "На их месте останется пометка, что сообщение удалено.",
+            ],
+            Right::BlockFiles => ["Запрещать файлы", "Запрещённый файл стирается у всех."],
+            Right::MakeStories => [
+                "Создавать и менять события",
+                "Добавлять свои снимки может каждый и без этого.",
+            ],
+        }
+    }
+
+    pub const UNSAVED: &str = "Роли изменены, у друзей пока всё по-старому";
+    pub const NAMELESS: &str = "Роли нужно имя";
+    pub const SAVING: &str = "Сохраняю…";
+    pub const SAVED: &str = "Новые права уже действуют";
+
+    /// `why` is a sentence.
+    pub fn not_saved(why: &str) -> String {
+        format!("Роли не сохранены. {why}")
+    }
+
+    pub fn delete(name: &str) -> String {
+        format!("{DELETE} «{name}»?")
+    }
+
+    pub const DELETE_ABOUT: &str = "Все, у кого она была, останутся в группе без роли. Для друзей \
+                                    это случится, когда сохранишь.";
+
+    pub const DO_MAKE_ADMIN: &str = "Сделать админом";
+
+    pub fn make_admin(name: &str) -> String {
+        format!("{DO_MAKE_ADMIN}: {name}?")
+    }
+
+    pub const MAKE_ADMIN_ABOUT: &str = "Сможет всё: приглашать и убирать людей, раздавать роли, \
+                                        удалять каналы и чужие сообщения. Забрать права потом \
+                                        сможешь ты и те, кто стал админом раньше тебя.";
 }
 
 /// How friends see the person.

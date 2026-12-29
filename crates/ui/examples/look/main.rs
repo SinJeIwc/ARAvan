@@ -467,10 +467,7 @@ fn group() -> Group {
             .map(|(n, (name, online))| Person {
                 id: user(n),
                 name: name.into(),
-                role: match n == 1 || n == ME && am_admin {
-                    true => Role::Admin,
-                    false => Role::Member,
-                },
+                role: household::role_of(n, am_admin),
                 is_under_us: am_admin && n != 1 && n != ME,
                 suspended: false,
                 online,
@@ -484,7 +481,7 @@ fn group() -> Group {
             true => Rights::ALL,
             false => Rights::OF_EVERYONE,
         },
-        roles: vec![],
+        roles: household::roles(),
         everyone: Rights::OF_EVERYONE,
         founder: Some(user(1)),
     }

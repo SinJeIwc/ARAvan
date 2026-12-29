@@ -267,6 +267,10 @@ impl MePage {
         let end = Rc::<Cell<Pixels>>::default();
         let who = faces.trial().map(|trial| {
             let place = (Layer::Panel, Ground::Air);
+            let badge = faces.me().and_then(|(me, _)| {
+                let badge = faces.badge(me)?;
+                Some(badge.draw(me, Ground::Air, cx))
+            });
             let (name, status) = (trial.name.trim().to_string(), trial.guise.status.clone());
             let nick = faces
                 .finery()
@@ -283,15 +287,21 @@ impl MePage {
                 .gap(dp(2.))
                 .child(ends.absolute().inset_0())
                 .child(
-                    div()
-                        .id("card-name")
-                        .test_support()
-                        .aria_label(name)
-                        .truncate()
-                        .text_size(dp(26.))
-                        .line_height(dp(34.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(nick),
+                    h_flex()
+                        .gap(dp(10.))
+                        .child(
+                            div()
+                                .id("card-name")
+                                .test_support()
+                                .aria_label(name)
+                                .min_w_0()
+                                .truncate()
+                                .text_size(dp(26.))
+                                .line_height(dp(34.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(nick),
+                        )
+                        .children(badge),
                 )
                 .child(
                     div()

@@ -196,10 +196,12 @@ pub enum Command {
     Avatar(Option<Vec<u8>>),
     /// What friends see besides the picture.
     Wear(Look),
-    SetAdmin {
+    GiveRole {
         user: UserId,
-        admin: bool,
+        role: Role,
     },
+    /// All of them or none.
+    ChangeRoles(Vec<RoleChange>),
     Suspend {
         user: UserId,
         suspended: bool,
@@ -386,6 +388,10 @@ pub enum Update {
     /// Why [`Command::SetName`], [`Command::Wear`] or [`Command::Avatar`] has
     /// not worked.
     ProfileFailed(String),
+    /// [`Command::ChangeRoles`] has worked, and the group has been told.
+    RolesSaved,
+    /// Or why it has not.
+    RolesFailed(String),
     Secret(Question, String),
     /// Those that somebody can still come in with.
     Invites(Vec<Invite>),
@@ -467,6 +473,11 @@ impl Group {
 
     pub fn person(&self, id: UserId) -> Option<&Person> {
         self.people.iter().find(|person| person.id == id)
+    }
+
+    pub fn card(&self, role: RoleId) -> Option<&RoleCard> {
+        let mut roles = self.roles.iter();
+        roles.find(|(own, _)| *own == role).map(|(_, card)| card)
     }
 
     /// Also of those who are not here any more.
@@ -729,6 +740,25 @@ impl Person {
     pub fn is_admin(&self) -> bool {
         self.role == Role::Admin
     }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum RoleChange {
+    Create {
+        card: RoleCard,
+        holders: Vec<UserId>,
+    },
+    Edit {
+        /// `None` is what everybody may do. Only the rights count then.
+        role: Option<RoleId>,
+        card: RoleCard,
+    },
+    /// Whoever had it becomes a plain friend.
+    Delete(RoleId),
+    Give {
+        user: UserId,
+        role: Role,
+    },
 }
 
 #[derive(Clone, PartialEq)]

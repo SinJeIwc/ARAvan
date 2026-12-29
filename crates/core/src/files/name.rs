@@ -193,8 +193,10 @@ const MEDIA: &[&str] = &[
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "heic", "avif", "tif", "tiff", "mp4",
     "m4v", "mov", "mkv", "webm", "avi", "mp3", "m4a", "aac", "ogg", "opus", "wav", "flac", "pdf",
 ];
+/// Without plain texts: an editor only shows them, and a text that begins like
+/// a script hides nothing.
 const PAPERS: &[&str] = &[
-    "txt", "md", "rtf", "csv", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "fb2",
+    "rtf", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "fb2",
 ];
 
 fn ending(name: &str) -> Option<String> {
@@ -279,6 +281,9 @@ mod tests {
             // macros.
             ("отчёт.docx", Some(Macros), false),
             ("котик.jpg", None, false),
+            // A program with this name is only a text, and a text may begin
+            // like a script.
+            ("заметки.txt", Some(Program), false),
             // These promise nothing good themselves.
             ("котик.jpg.exe", Some(Program), false),
             ("моды.zip", Some(Archive), false),

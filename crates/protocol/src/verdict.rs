@@ -84,24 +84,28 @@ impl Timeline {
             }
             Body::ChannelDelete => Some(Right::DropPlaces),
             Body::FileBlock { .. } => Some(Right::BlockFiles),
+            Body::StoryCreate(_) => Some(Right::MakeStories),
             _ => None,
         };
         if needed.is_some_and(|right| !may(right)) {
             return Err(Reject::NotAllowed);
         }
+        // The text of an edit may be gone. Whom it is about is still known.
+        let about_target = |for_others: Option<Right>| match (event.content.target, target) {
+            (Some(id), None) => Ok(Verdict::NeedTarget(id)),
+            (Some(_), Some(target)) if target.author == *author => Ok(Verdict::Accept),
+            (Some(_), Some(_)) if for_others.is_some_and(may) => Ok(Verdict::Accept),
+            (Some(_), Some(_)) => Err(Reject::NotAuthor),
+            (None, _) => Ok(Verdict::Accept),
+        };
         match body {
-            Body::MessageDelete { target: id } => match target {
-                None => Ok(Verdict::NeedTarget(id)),
-                Some(target) if target.author == *author => Ok(Verdict::Accept),
-                Some(_) if may(Right::Clean) => Ok(Verdict::Accept),
-                Some(_) => Err(Reject::NotAuthor),
-            },
-            // The text of an edit may be gone. Whom it is about is still known.
-            Body::MessageEdit { .. } | Body::Erased => match (event.content.target, target) {
-                (Some(id), None) => Ok(Verdict::NeedTarget(id)),
-                (Some(_), Some(target)) if target.author != *author => Err(Reject::NotAuthor),
-                _ => Ok(Verdict::Accept),
-            },
+            Body::MessageEdit { .. } | Body::Erased => about_target(None),
+            Body::MessageDelete { .. } | Body::PhotoDelete { .. } => {
+                about_target(Some(Right::Clean))
+            }
+            Body::StoryEdit { .. } | Body::StoryDelete { .. } | Body::PhotoEdit { .. } => {
+                about_target(Some(Right::MakeStories))
+            }
             _ => Ok(Verdict::Accept),
         }
     }
@@ -110,7 +114,7 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::{Actor, two_member_group};
+    use crate::testkit::{Actor, sample_bodies, two_member_group};
     use crate::*;
 
     const CHANNEL: Option<ChannelId> = Some(ChannelId(EventId([7; 32])));
@@ -136,6 +140,29 @@ mod tests {
         Body::MessageDelete { target: TARGET }
     }
 
+    fn photo() -> Body {
+        let photo = sample_bodies().into_iter();
+        let mut photo = photo.filter(|body| matches!(body, Body::PhotoAdd { .. }));
+        photo.next().expect("a photo among the samples")
+    }
+
+    /// Everything that changes what is in the album already.
+    fn album_changes() -> [Body; 4] {
+        [
+            Body::StoryEdit {
+                target: TARGET,
+                card: StoryCard::default(),
+            },
+            Body::StoryDelete { target: TARGET },
+            Body::PhotoEdit {
+                target: TARGET,
+                story: None,
+                taken: Taken::Unknown,
+            },
+            Body::PhotoDelete { target: TARGET },
+        ]
+    }
+
     fn profile() -> Body {
         Body::ProfileUpdate {
             name: "Боря".into(),
@@ -147,7 +174,10 @@ mod tests {
     fn content_events() -> Vec<(Option<ChannelId>, Body)> {
         let (hash, emoji) = (BlobHash([4; 32]), String::from("🔥"));
         let reaction = emoji.clone();
-        vec![
+        let mut album = vec![Body::StoryCreate(StoryCard::default()), photo()];
+        album.extend(album_changes());
+        let album = album.into_iter().map(|body| (CHANNEL, body));
+        let others = vec![
             (CHANNEL, message()),
             (CHANNEL, edit()),
             (CHANNEL, delete()),
@@ -189,7 +219,8 @@ mod tests {
                     name: "Windows".into(),
                 },
             ),
-        ]
+        ];
+        others.into_iter().chain(album).collect()
     }
 
     fn by(author: &Actor) -> TargetInfo {
@@ -351,6 +382,58 @@ mod tests {
         assert_eq!(t.verdict(&by_borya, Some(&by(&anya))), rejected);
     }
 
+    /// Anybody may add a photo and tidy up their own. Whoever makes events may
+    /// tidy up after the others, and only a cleaner throws their photos away.
+    #[test]
+    fn stories_are_judged_by_rights() {
+        let accept = Verdict::Accept;
+        let foreign = Verdict::Reject(Reject::NotAuthor);
+        for (rights, makes, own, others) in [
+            (
+                vec![],
+                Verdict::Reject(Reject::NotAllowed),
+                accept,
+                [foreign; 4],
+            ),
+            (
+                vec![Right::MakeStories],
+                accept,
+                accept,
+                [accept, accept, accept, foreign],
+            ),
+            (
+                vec![Right::Clean],
+                Verdict::Reject(Reject::NotAllowed),
+                accept,
+                [foreign, foreign, foreign, accept],
+            ),
+        ] {
+            let (g, mut anya, mut borya, mut events) = two_member_group();
+            let card = RoleCard {
+                rights: Rights::of(&rights),
+                ..RoleCard::default()
+            };
+            events.push(anya.emit(g, None, Body::RoleEdit { role: None, card }, 4_000));
+            let t = Timeline::build(g, &events);
+            let mut judge = |body, author: Option<TargetInfo>| {
+                let event = borya.emit(g, CHANNEL, body, 5_000);
+                t.verdict(&event, author.as_ref())
+            };
+            let me = TargetInfo {
+                author: UserKey::from_seed([2; 32]).id(),
+            };
+            assert_eq!(judge(photo(), None), accept, "{rights:?}");
+            let story = Body::StoryCreate(StoryCard::default());
+            assert_eq!(judge(story, None), makes, "{rights:?}");
+            for (body, others) in album_changes().into_iter().zip(others) {
+                let kind = format!("{body:?} with {rights:?}");
+                assert_eq!(judge(body.clone(), Some(me)), own, "{kind}");
+                assert_eq!(judge(body.clone(), Some(by(&anya))), others, "{kind}");
+                assert_eq!(judge(body, None), Verdict::NeedTarget(TARGET), "{kind}");
+            }
+        }
+    }
+
     #[test]
     fn edit_with_unknown_target_waits() {
         let (g, _, mut borya, events) = two_member_group();
@@ -448,11 +531,13 @@ mod tests {
             borya.emit(g, CHANNEL, said.clone(), 4_000),
             borya.emit(g, None, said.clone(), 4_000),
             borya.emit(g, CHANNEL, edited.clone(), 4_000),
+            borya.emit(g, CHANNEL, photo(), 4_000),
+            borya.emit(g, None, photo(), 4_000),
             anya.emit(g, CHANNEL, edited, 4_000),
             vasya.emit(g, CHANNEL, said, 4_000),
         ];
         // Those who have erased it do not know that it made no sense.
-        let by_borya = all[..3].iter();
+        let by_borya = all[..5].iter();
         let broken = by_borya.map(|event| borya.alter(event, |_, body| body.truncate(18)));
         let broken: Vec<_> = broken.collect();
         let mut verdicts = vec![];

@@ -32,6 +32,23 @@ fn lines() -> Vec<String> {
         owner_sig: None,
     };
     add("role.own", &own_role.seal([8; SALT_BYTES]).unwrap().bytes);
+    let undated = Body::PhotoEdit {
+        target: EventId([3; 32]),
+        story: Some(EventId([4; 32])),
+        taken: Taken::Unknown,
+    };
+    add(
+        "photo.undated",
+        &undated.seal([8; SALT_BYTES]).unwrap().bytes,
+    );
+    let album = Body::ChannelCreate {
+        name: String::new(),
+        kind: ChannelKind::Stories,
+    };
+    add(
+        "channel.stories",
+        &album.seal([8; SALT_BYTES]).unwrap().bytes,
+    );
 
     let mut actor = Actor::new(1, 2);
     actor.head = Some(Head {
@@ -135,6 +152,7 @@ fn lines() -> Vec<String> {
                 fps: 144,
             },
         ),
+        ("ask.keeps", Ask::Keeps(file)),
     ] {
         add(name, &ask.encode());
     }

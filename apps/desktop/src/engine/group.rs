@@ -124,6 +124,7 @@ impl Worker {
                     muted: channel.muted,
                 }),
                 ChannelKind::Voice => rooms.push(Room { id, name, look }),
+                ChannelKind::Stories => {}
             }
         }
         let roles = core.roles().await?;

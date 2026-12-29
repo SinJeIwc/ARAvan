@@ -32,7 +32,13 @@ pub enum Ask {
         /// asks does not know. More of them would be work for nothing.
         fps: u16,
     },
+    /// Whether the peer has the whole file and is not going to erase it. The
+    /// answer is [`KEPT`].
+    Keeps(BlobHash),
 }
+
+/// The answer to [`Ask::Keeps`], unless it is "no".
+pub const KEPT: [u8; 1] = [1];
 
 /// What a peer has of a file: maybe not all of it yet.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -125,6 +131,9 @@ mod tests {
         let (take, codecs, fps) = (300, Codecs::H264, 144);
         let ask = Ask::Screen { take, codecs, fps };
         assert_eq!(ask.encode(), [4, 0xAC, 2, 1, 0x90, 1]);
+        assert_eq!(Ask::decode(&ask.encode()), Some(ask));
+        let ask = Ask::Keeps(hash);
+        assert_eq!(ask.encode(), [&[5][..], &hash.0].concat());
         assert_eq!(Ask::decode(&ask.encode()), Some(ask));
         assert_eq!(Ask::decode(&[]), None);
         assert_eq!(Ask::decode(&[9; 40]), None);

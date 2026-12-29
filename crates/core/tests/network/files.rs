@@ -11,7 +11,7 @@ use super::*;
 /// Answers questions about files like a peer that has these pieces.
 fn serve(connection: Connection, stock: Stock, hashes: Vec<u8>, pieces: HashMap<u64, Vec<u8>>) {
     let answer = move |question| match question {
-        Ask::Picture(_) | Ask::Screen { .. } => vec![],
+        Ask::Picture(_) | Ask::Keeps(_) | Ask::Screen { .. } => vec![],
         Ask::Stock(_) => stock.encode(),
         Ask::Hashes(_) => hashes.clone(),
         Ask::Piece { number, .. } => pieces.get(&number).cloned().unwrap_or_default(),
@@ -239,7 +239,7 @@ fn trickle(connection: Connection, stock: Stock, hashes: Vec<u8>, there: HashMap
                 Ask::Stock(_) => stock.encode(),
                 Ask::Hashes(_) => hashes.clone(),
                 Ask::Piece { number, .. } if there.contains_key(&number) => there[&number].clone(),
-                Ask::Picture(_) | Ask::Piece { .. } | Ask::Screen { .. } => {
+                _ => {
                     tokio::spawn(async move {
                         let len = (200 * 1024u32).to_le_bytes();
                         let _ = send.write_all(&len).await;

@@ -5,7 +5,7 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aravan_protocol::{Ask, BlobHash, DeviceId, MAX_ASK_BYTES, Pieces, Stock};
+use aravan_protocol::{Ask, BlobHash, DeviceId, KEPT, MAX_ASK_BYTES, Pieces, Stock};
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::timeout;
@@ -106,6 +106,7 @@ async fn give(hub: &Hub, question: Ask, mut send: SendStream) -> Option<()> {
             let _ = send.set_priority(FILE_PRIORITY);
             piece(hub, file, number).await
         }
+        Ask::Keeps(file) => hub.files.shelf.size(&file).map(|_| KEPT.to_vec()),
         // It is not one answer, but a whole conversation.
         Ask::Screen { .. } => return None,
     };

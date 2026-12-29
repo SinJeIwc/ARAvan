@@ -244,6 +244,8 @@ impl RoomView {
             .children(emblem)
             .child(
                 div()
+                    .id("room-name")
+                    .test_support()
                     .min_w_0()
                     .truncate()
                     .text_size(dp(19.))
@@ -253,10 +255,10 @@ impl RoomView {
             .child(
                 div()
                     .flex_1()
-                    .whitespace_nowrap()
                     .text_size(dp(14.))
                     .text_color(air.muted)
-                    .child(words::seated(self.people())),
+                    // There is no room for words beside the name.
+                    .children((self.people() > 0).then(|| self.people().to_string())),
             )
             .child(self.tuner(cx).size(dp(32.)))
             .children(self.cross(cx).map(|cross| cross.size(dp(32.))))

@@ -519,3 +519,18 @@ fn friend_can_be_made_quieter(cx: &mut TestAppContext) {
     assert!((0.4..=0.6).contains(&volume), "{volume}");
     assert!((volume * 20.).fract().abs() < 0.001, "{volume}");
 }
+
+#[gpui_kit::test]
+fn number_of_friends_does_not_push_the_name_away(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.resize(1180., 760.);
+    desk.click(row(FIRE));
+    let wide = |desk: &mut Desk| {
+        let name = desk.see("room-name").expect("no name");
+        f32::from(name.bounds().size.width)
+    };
+    let alone = wide(&mut desk);
+    let seats = [BORYA, VASYA].map(|who| seat(FIRE, who));
+    desk.hear(Update::Voice(voice(seats.into())));
+    assert_eq!(wide(&mut desk), alone);
+}

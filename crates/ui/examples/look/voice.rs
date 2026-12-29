@@ -5,8 +5,8 @@ use std::time::{Duration, Instant};
 
 use aravan_protocol::{ChannelId, ChannelLook, DeviceId};
 use aravan_ui::link::{
-    Command, Devices, Exhibit, Film, Quality, Room, Seat, Shows, Sound, TalkKey, Update, Viewer,
-    Voice,
+    Command, Devices, Exhibit, Film, Quality, Room, Seat, Shows, Sound, TalkKey, Trial, Update,
+    Viewer, Voice,
 };
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
@@ -16,6 +16,10 @@ use super::{ME, channel, photo, user};
 pub const ROOMS: [&str; 3] = ["Костёр", "Игры", "Тихая"];
 /// Rooms have other numbers than channels.
 const FIRST: usize = 100;
+
+/// How long the trial of the microphone takes to wake a headset and to listen.
+const WAKES: Duration = Duration::from_millis(600);
+const SPEAK: Duration = Duration::from_millis(5600);
 
 /// In which room, who, whether they are silent, deaf, and show their screen.
 type Guest = (usize, u8, bool, bool, bool);
@@ -56,6 +60,10 @@ pub struct Hall {
     since: Instant,
     /// What was told about loudness the last time.
     loud: Vec<(DeviceId, f32)>,
+    level: Option<f32>,
+    trial: Trial,
+    /// Since when the person tries their microphone.
+    tried: Option<Instant>,
     viewers: usize,
     /// They come later than the others.
     late: Option<Seat>,
@@ -86,6 +94,8 @@ impl Hall {
                 gain: true,
                 music: false,
                 hold_to_talk: false,
+                volume: 100,
+                threshold: 0,
                 microphone: None,
                 speakers: Some("Наушники (AirPods)".into()),
                 fps: 60,
@@ -93,6 +103,9 @@ impl Hall {
             key: TalkKey::Named("Ё".into()),
             since: Instant::now(),
             loud: vec![],
+            level: None,
+            trial: Trial::Off,
+            tried: None,
             viewers: 0,
             late: late.map(|who| Seat {
                 room: channel(FIRST),
@@ -161,6 +174,10 @@ impl Hall {
                 self.sound.change(change);
                 self.tell_the_sound();
             }
+            Command::BeginTrial => self.tried = Some(Instant::now()),
+            // As if everything had been said.
+            Command::ListenToTrial => self.tried = Instant::now().checked_sub(SPEAK),
+            Command::EndTrial => self.tried = None,
             Command::AskDevices => self.tell(Update::Devices(Devices {
                 microphones: vec![
                     "Микрофон (Realtek Audio)".into(),
@@ -235,9 +252,40 @@ impl Hall {
             (seat.device, (loud * 50.).round() / 50.)
         });
         let loud: Vec<_> = loud.collect();
+        let me = self.voice.device;
+        let own = loud.iter().find(|(who, _)| *who == me);
+        let own = own.map(|(_, loud)| *loud);
         if loud != self.loud {
             self.loud.clone_from(&loud);
             self.tell(Update::Loud(loud));
+        }
+        self.try_it(time, own);
+    }
+
+    fn try_it(&mut self, time: f32, own: Option<f32>) {
+        let trial = match self.tried.map(|since| since.elapsed()) {
+            None => Trial::Off,
+            Some(past) if past < WAKES => Trial::Waking,
+            Some(past) if past < SPEAK => Trial::Speak((SPEAK - past).as_secs_f32().ceil() as u8),
+            Some(past) if past < SPEAK * 2 => Trial::Listen,
+            Some(_) => {
+                self.tried = None;
+                Trial::Off
+            }
+        };
+        if trial != self.trial {
+            self.trial = trial;
+            self.tell(Update::Trial(trial));
+        }
+        let word = (time * 9.).sin().abs() * (time * 23.).cos().abs();
+        let level = match trial {
+            Trial::Off | Trial::Unheard => own,
+            Trial::Waking => Some(0.),
+            Trial::Speak(_) | Trial::Listen => Some(((0.2 + 0.7 * word) * 50.).round() / 50.),
+        };
+        if level != self.level {
+            self.level = level;
+            self.tell(Update::Level(level));
         }
     }
 }

@@ -118,6 +118,8 @@ fn sound_opens_from_the_voice_room(cx: &mut TestAppContext) {
         gain: false,
         music: false,
         hold_to_talk: true,
+        volume: 100,
+        threshold: 0,
         microphone: None,
         speakers: None,
         fps: 60,

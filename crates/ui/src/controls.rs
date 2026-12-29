@@ -756,12 +756,46 @@ pub fn slider(
     state: &Entity<SliderState>,
     cx: &App,
 ) -> AnyElement {
+    scale(label, None, value, state, true, cx)
+}
+
+/// With a sign beside the words. Unless it `is_free`, nobody can move it now.
+pub fn slider_and(
+    label: &'static str,
+    more: Popover,
+    value: String,
+    state: &Entity<SliderState>,
+    is_free: bool,
+    cx: &App,
+) -> AnyElement {
+    scale(label, Some(more), value, state, is_free, cx)
+}
+
+fn scale(
+    label: &'static str,
+    more: Option<Popover>,
+    value: String,
+    state: &Entity<SliderState>,
+    is_free: bool,
+    cx: &App,
+) -> AnyElement {
     let (paint, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+    let label_and_more = h_flex()
+        // The sign is taller than the words, and the next slider has none.
+        .h(dp(20.))
+        .gap(dp(4.))
+        .child(div().text_color(muted).child(label))
+        .children(more);
     let words = h_flex()
         .justify_between()
         .text_size(dp(14.))
-        .child(div().text_color(muted).child(label))
-        .child(div().font_weight(FontWeight::SEMIBOLD).child(value));
+        .child(label_and_more)
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .when(!is_free, |value| value.text_color(muted))
+                .child(value),
+        );
     v_flex()
         .flex_1()
         .min_w(dp(200.))
@@ -770,6 +804,7 @@ pub fn slider(
         .child(
             Slider::new(state)
                 .accessibility_label(label)
+                .disabled(!is_free)
                 .bg(paint)
                 .text_color(paint),
         )

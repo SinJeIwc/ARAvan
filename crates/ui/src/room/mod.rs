@@ -4,7 +4,7 @@
 
 mod guests;
 mod hold;
-mod meter;
+pub mod meter;
 mod picker;
 mod stage;
 mod tiles;
@@ -96,8 +96,6 @@ pub struct RoomView {
     /// That screen, when it is small.
     stage: Option<Entity<Stage>>,
     chosen: Option<Sound>,
-    /// How loud the person is while they are in a room.
-    level: Entity<Option<f32>>,
     /// The button to talk is held.
     talks: bool,
     focus: FocusHandle,
@@ -160,7 +158,6 @@ impl RoomView {
             watched: None,
             stage: None,
             chosen: None,
-            level: cx.new(|_| None),
             talks: false,
             focus,
             moments: Moments::default(),
@@ -210,10 +207,6 @@ impl RoomView {
     ) {
         (self.watched, self.stage) = (watched, small);
         cx.notify();
-    }
-
-    pub fn level(&self) -> &Entity<Option<f32>> {
-        &self.level
     }
 
     // ---------- news ----------
@@ -281,7 +274,6 @@ impl RoomView {
         let heard: Vec<_> = ours.map(|seat| seat.device).collect();
         self.meters.retain(|device, _| heard.contains(device));
         self.let_go(cx);
-        self.show_level(cx);
         self.tell_the_caravan(cx);
     }
 
@@ -290,17 +282,6 @@ impl RoomView {
         if !self.has_to_hold() {
             self.talk(false, cx);
         }
-    }
-
-    fn show_level(&self, cx: &mut Context<Self>) {
-        let own = self.voice.as_ref().filter(|voice| voice.own().is_some());
-        let level = own.map(|voice| self.loudness(voice.device));
-        self.level.update(cx, |old, cx| {
-            if *old != level {
-                *old = level;
-                cx.notify();
-            }
-        });
     }
 
     /// Where friends are already.
@@ -419,9 +400,8 @@ impl RoomView {
                 meter.arrive();
             }
         }
-        match still {
-            true => self.show_level(cx),
-            false => self.wake(cx),
+        if !still {
+            self.wake(cx);
         }
     }
 
@@ -468,7 +448,6 @@ impl RoomView {
         for meter in self.meters.values_mut() {
             meter.step(passed);
         }
-        self.show_level(cx);
         self.tell_the_caravan(cx);
         if self.open.is_some() && self.open == self.own() {
             cx.notify();

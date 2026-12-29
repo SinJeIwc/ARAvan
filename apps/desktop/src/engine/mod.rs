@@ -321,7 +321,7 @@ impl Worker {
                     self.typing = vec![];
                     self.gallery.forget_shots();
                     self.warned.clear();
-                    self.booth.change_window(self.core().as_deref());
+                    self.booth.change_window(self.core());
                     self.cinema.change_window();
                     self.window = Some(window);
                     self.tell(Update::Version(env!("CARGO_PKG_VERSION").into()));
@@ -345,7 +345,7 @@ impl Worker {
                     self.seen = None;
                     self.gallery.forget_shots();
                     self.set_in_front(false).await;
-                    self.booth.change_window(self.core().as_deref());
+                    self.booth.change_window(self.core());
                     self.cinema.change_window();
                 }
                 Next::Attention => self.look_for_the_person().await,

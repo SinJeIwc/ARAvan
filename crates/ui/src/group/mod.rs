@@ -156,13 +156,11 @@ pub struct GroupScreen {
 }
 
 impl GroupScreen {
-    /// `level` is how loud the person is while they are in a voice room.
     pub fn new(
         group: Group,
         commands: UnboundedSender<Command>,
         faces: Entity<Faces>,
         landscape: Entity<Landscape>,
-        level: Entity<Option<f32>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> GroupScreen {
@@ -175,7 +173,7 @@ impl GroupScreen {
         let composer = Composer::new(window, cx);
         let options = {
             let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
-            cx.new(|cx| Options::new(group, commands, faces, level, window, cx))
+            cx.new(|cx| Options::new(group, commands, faces, window, cx))
         };
         let stories = {
             let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());

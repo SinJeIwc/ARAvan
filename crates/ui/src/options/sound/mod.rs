@@ -4,24 +4,24 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, Role, SharedString, Subscription, Window, div,
-};
+use gpui_kit::{Anchor, AnyElement, App, Context, Entity, SharedString, Subscription, Window, div};
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::level::Level;
 use super::page::Page;
 use super::parts::{note, title, title_and};
-use crate::controls::{Choice, toggle};
+use crate::controls::{Choice, slider, slider_and, toggle};
 use crate::hint::hint;
-use crate::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
+use crate::link::{Command, Devices, Sound, SoundChange, TalkKey, Trial, Update};
 use crate::look::{dp, gives_way};
 use crate::room::FPS;
 use crate::words::{options, screen, sound as say};
 
-/// Of the bar that shows the voice.
-const TICKS: usize = 48;
+mod level;
+mod trial;
 
 pub struct SoundPage {
     commands: UnboundedSender<Command>,
@@ -29,9 +29,13 @@ pub struct SoundPage {
     chosen: Option<Sound>,
     key: TalkKey,
     devices: Devices,
-    /// How loud the person is, while they are in a room.
-    level: Entity<Option<f32>>,
-    _watching: [Subscription; 2],
+    level: Entity<Level>,
+    volume: Entity<SliderState>,
+    threshold: Entity<SliderState>,
+    trial: Trial,
+    /// There the microphone is busy.
+    is_in_a_room: bool,
+    _watching: [Subscription; 3],
 }
 
 /// What a part of the sound comes from or goes to.
@@ -46,21 +50,31 @@ impl Page for SoundPage {
         options::SOUND_LEAD.into()
     }
 
-    fn begin(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    fn begin(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         // Something may have been plugged in since the last time.
         self.send(Command::AskDevices);
+        self.level.update(cx, |level, cx| level.show(true, cx));
     }
 
-    fn end(&mut self, _: &mut Context<Self>) {
+    fn end(&mut self, cx: &mut Context<Self>) {
         self.stop_asking();
+        self.stop_the_trial();
+        self.level.update(cx, |level, cx| level.show(false, cx));
     }
 
-    fn hear(&mut self, update: &Update, _: &mut Window, cx: &mut Context<Self>) {
+    fn hear(&mut self, update: &Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             Update::Sound { chosen, key } => {
                 (self.chosen, self.key) = (Some(chosen.clone()), key.clone());
+                self.follow(window, cx);
             }
             Update::Devices(devices) => self.devices.clone_from(devices),
+            Update::Voice(voice) => self.is_in_a_room = voice.own().is_some(),
+            Update::Trial(trial) => self.trial = *trial,
+            Update::Level(level) => {
+                let level = level.unwrap_or(0.);
+                return self.level.update(cx, |bar, cx| bar.hear(level, cx));
+            }
             _ => return,
         }
         cx.notify();
@@ -81,12 +95,18 @@ impl Render for SoundPage {
 impl SoundPage {
     pub fn new(
         commands: UnboundedSender<Command>,
-        level: Entity<Option<f32>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> SoundPage {
+        let (least, most) = (Sound::VOLUMES.start(), Sound::VOLUMES.end());
+        let volume = cx.new(|_| {
+            let slider = SliderState::new().min(*least as f32).max(*most as f32);
+            slider.step(10.)
+        });
+        let threshold = cx.new(|_| SliderState::new().min(0.).max(100.).step(5.));
         let watching = [
-            cx.observe(&level, |_, _, cx| cx.notify()),
+            Self::turn(&volume, SoundChange::Volume, cx),
+            Self::turn(&threshold, SoundChange::Threshold, cx),
             cx.observe_window_activation(window, |this, window, _| {
                 if !window.is_window_active() {
                     this.stop_asking();
@@ -98,9 +118,46 @@ impl SoundPage {
             chosen: None,
             key: TalkKey::Unset,
             devices: Devices::default(),
-            level,
+            level: cx.new(|cx| Level::new(cx)),
+            volume,
+            threshold,
+            trial: Trial::Off,
+            is_in_a_room: false,
             _watching: watching,
         }
+    }
+
+    fn turn(
+        slider: &Entity<SliderState>,
+        set: fn(u32) -> SoundChange,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(slider, move |this, _, event: &SliderEvent, cx| {
+            if let SliderEvent::Change(value) = event {
+                this.change(set(value.end().round() as u32), cx);
+            }
+        })
+    }
+
+    /// The settings may be changed by something else.
+    fn follow(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sound) = &self.chosen else { return };
+        for (slider, value) in [
+            (&self.volume, sound.volume),
+            (&self.threshold, sound.threshold),
+        ] {
+            let value = value as f32;
+            if slider.read(cx).value().end() != value {
+                slider.update(cx, |slider, cx| slider.set_value(value, window, cx));
+            }
+        }
+        self.mark(cx);
+    }
+
+    fn mark(&self, cx: &mut Context<Self>) {
+        let sound = self.chosen.as_ref().filter(|sound| !sound.music);
+        let threshold = sound.map_or(0., |sound| sound.threshold as f32 / 100.);
+        self.level.update(cx, |level, cx| level.mark(threshold, cx));
     }
 
     fn send(&self, command: Command) {
@@ -125,6 +182,7 @@ impl SoundPage {
         if let Some(chosen) = &mut self.chosen {
             chosen.change(change.clone());
             self.send(Command::Sound(change));
+            self.mark(cx);
             cx.notify();
         }
     }
@@ -199,28 +257,39 @@ impl SoundPage {
             .into_any_element()
     }
 
-    fn level(&self, cx: &App) -> AnyElement {
-        let Some(level) = *self.level.read(cx) else {
-            return note(say::NO_LEVEL, cx);
+    /// How loud the person is and from where on friends hear them.
+    fn scales(&self, sound: &Sound, cx: &App) -> AnyElement {
+        let is_free = !sound.music;
+        let threshold = match sound.threshold {
+            0 => say::NO_THRESHOLD.into(),
+            _ if !is_free => say::NO_THRESHOLD.into(),
+            percent => say::percent(percent),
         };
-        let (on, off) = (cx.theme().primary, cx.theme().muted);
-        let ticks = (0..TICKS).map(|n| {
-            let is_lit = n as f32 / (TICKS as f32) < level;
-            let tick = div().flex_1().h_full().rounded_full();
-            tick.bg(if is_lit { on } else { off })
-        });
+        let more = hint(
+            "about-threshold",
+            say::THRESHOLD_MORE,
+            say::THRESHOLD_ABOUT,
+            cx,
+        );
         h_flex()
-            .id("level")
-            .role(Role::Meter)
-            .test_support()
-            .aria_label(say::LEVEL)
-            .aria_min_numeric_value(0.)
-            .aria_max_numeric_value(100.)
-            .aria_numeric_value(f64::from((level * 100.).round()))
-            .h(dp(14.))
-            .w_full()
-            .gap(dp(4.))
-            .children(ticks)
+            .pt(dp(6.))
+            .pb(dp(8.))
+            .flex_wrap()
+            .gap(dp(24.))
+            .child(slider(
+                say::VOLUME,
+                say::percent(sound.volume),
+                &self.volume,
+                cx,
+            ))
+            .child(slider_and(
+                say::THRESHOLD,
+                more,
+                threshold,
+                &self.threshold,
+                is_free,
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -326,11 +395,16 @@ impl SoundPage {
             title(say::MICROPHONE),
             self.device(Way::In, &sound, cx),
             gap(),
-            self.level(cx),
+            self.level.clone().into_any_element(),
+            gap(),
+        ];
+        all.extend(self.try_it(cx));
+        all.extend([
+            self.scales(&sound, cx),
             title(say::SPEAKERS),
             self.device(Way::Out, &sound, cx),
             title(say::WHEN),
-        ];
+        ]);
         all.extend(self.talking(&sound, window, cx));
         all.extend([
             title(say::VOICE),

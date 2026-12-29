@@ -75,6 +75,8 @@ fn remembered(fps: u32) -> Update {
         gain: true,
         music: false,
         hold_to_talk: false,
+        volume: 100,
+        threshold: 0,
         microphone: None,
         speakers: None,
         fps,

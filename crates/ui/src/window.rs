@@ -243,9 +243,7 @@ impl AppWindow {
         }
         let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
         let faces = self.faces.clone();
-        let level = self.room.read(cx).level().clone();
-        let screen =
-            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
+        let screen = cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
         cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {

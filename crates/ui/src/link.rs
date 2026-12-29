@@ -4,7 +4,7 @@
 //! and the recovery phrase, and those must not end up in a log.
 
 use std::collections::HashMap;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -197,6 +197,13 @@ pub enum Command {
     },
     /// How voices are taken and played. Answered with [`Update::Sound`].
     Sound(SoundChange),
+    /// The microphone listens for a few seconds, and then the person hears
+    /// themselves the way friends would. Answered with [`Update::Trial`]. In a
+    /// room nothing happens: the microphone is busy.
+    BeginTrial,
+    /// They have said enough.
+    ListenToTrial,
+    EndTrial,
     /// Answered with [`Update::Devices`].
     AskDevices,
     /// Answered with [`Update::Paths`].
@@ -421,6 +428,11 @@ pub enum Update {
     /// How loud everyone in our room speaks, from 0 to 1. Comes many times in a
     /// second, but only while something changes.
     Loud(Vec<(DeviceId, f32)>),
+    /// How strong our own voice is, from 0 to 1, also when it is below
+    /// [`Sound::threshold`] and nobody hears it. `None` if the microphone is not
+    /// open. Comes like [`Update::Loud`].
+    Level(Option<f32>),
+    Trial(Trial),
     Sound {
         chosen: Sound,
         key: TalkKey,
@@ -843,6 +855,20 @@ pub struct Shows {
     pub sound: bool,
 }
 
+/// The person listens to themselves.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trial {
+    #[default]
+    Off,
+    /// The microphone is not open yet: a headset takes a while.
+    Waking,
+    /// So many seconds are left.
+    Speak(u8),
+    Listen,
+    /// It is over, and friends would not have heard anything.
+    Unheard,
+}
+
 #[derive(Clone, PartialEq)]
 pub struct Sound {
     /// Remove what the speakers play from the microphone.
@@ -854,6 +880,12 @@ pub struct Sound {
     pub music: bool,
     /// The microphone works only while a key or the button is held.
     pub hold_to_talk: bool,
+    /// How loud friends hear the microphone, in percent. One of
+    /// [`Sound::VOLUMES`].
+    pub volume: u32,
+    /// Nobody hears what is quieter than this, in percent of the whole
+    /// [`Update::Level`]. Does nothing to [`Sound::music`].
+    pub threshold: u32,
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
@@ -870,12 +902,17 @@ pub enum SoundChange {
     Gain(bool),
     Music(bool),
     HoldToTalk(bool),
+    Volume(u32),
+    Threshold(u32),
     Microphone(Option<String>),
     Speakers(Option<String>),
     Fps(u32),
 }
 
 impl Sound {
+    /// At nothing nobody would hear the person.
+    pub const VOLUMES: RangeInclusive<u32> = 10..=200;
+
     pub fn change(&mut self, change: SoundChange) {
         match change {
             SoundChange::Echo(on) => self.echo = on,
@@ -883,6 +920,8 @@ impl Sound {
             SoundChange::Gain(on) => self.gain = on,
             SoundChange::Music(on) => self.music = on,
             SoundChange::HoldToTalk(on) => self.hold_to_talk = on,
+            SoundChange::Volume(percent) => self.volume = percent,
+            SoundChange::Threshold(percent) => self.threshold = percent,
             SoundChange::Microphone(name) => self.microphone = name,
             SoundChange::Speakers(name) => self.speakers = name,
             SoundChange::Fps(fps) => self.fps = fps,

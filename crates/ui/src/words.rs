@@ -217,7 +217,35 @@ pub mod sound {
     pub const NO_MICROPHONE: &str = "не подключён";
     pub const NO_SPEAKERS: &str = "не подключены";
     pub const LEVEL: &str = "Громкость голоса";
-    pub const NO_LEVEL: &str = "Зайди в комнату, и здесь будет видно, как тебя слышно.";
+    pub const LEVEL_BELOW: &str = "Громкость голоса, тише порога";
+
+    pub const TRY: &str = "Проверить микрофон";
+    pub const TRY_ABOUT: &str = "Скажи что-нибудь и услышишь себя так, как тебя слышат друзья. \
+                                 Запись никуда не уходит.";
+    pub const TRY_WAKING: &str = "Включаю микрофон…";
+    pub const TRY_ENOUGH: &str = "Если уже всё сказано, нажми ещё раз.";
+    pub const TRY_LISTEN: &str = "Так тебя слышат друзья";
+    pub const TRY_STOP: &str = "Нажми, если хватит.";
+    pub const TRY_UNHEARD: &str = "Тебя не слышно. Посмотри, тот ли микрофон выбран и не слишком \
+                                   ли высоко стоит порог.";
+    pub const TRY_LATER: &str = "Полоска показывает, как тебя слышно в комнате. Послушать себя \
+                                 можно, когда выйдешь из неё.";
+
+    pub fn try_speak(seconds: u8) -> String {
+        format!("Говори, ещё {seconds} с")
+    }
+
+    pub const VOLUME: &str = "Громкость микрофона";
+    pub const THRESHOLD: &str = "Порог";
+    pub const NO_THRESHOLD: &str = "выключен";
+    pub const THRESHOLD_MORE: &str = "Как его поставить";
+    pub const THRESHOLD_ABOUT: &str = "Всё, что тише порога, друзья не слышат. Помолчи, посмотри, \
+                                       докуда полоска доходит от клавиатуры, и поставь порог чуть \
+                                       выше. На «Чистый звук» он не действует.";
+
+    pub fn percent(percent: u32) -> String {
+        format!("{percent} %")
+    }
 
     pub const VOICE: &str = "Обработка голоса";
     pub const ECHO: &str = "Убирать эхо";

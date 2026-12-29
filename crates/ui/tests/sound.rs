@@ -2,8 +2,8 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Devices, Sound, SoundChange, TalkKey, Update};
-use common::{BORYA, Desk, FIRE, GAMES, ME, device, open_rooms, seat, tab, voice};
+use aravan_ui::link::{Command, Devices, Sound, SoundChange, TalkKey, Trial, Update};
+use common::{BORYA, Desk, FIRE, ME, open_rooms, seat, tab, voice};
 use gpui_kit::test::TestQueryExt as _;
 use gpui_kit::{
     InputEvent as _, KeyDownEvent, KeyUpEvent, Keystroke, MouseButton, MouseDownEvent,
@@ -17,6 +17,8 @@ fn usual() -> Sound {
         gain: false,
         music: false,
         hold_to_talk: false,
+        volume: 100,
+        threshold: 0,
         microphone: None,
         speakers: None,
         fps: 60,
@@ -176,26 +178,154 @@ fn no_key_where_the_system_does_not_let(cx: &mut TestAppContext) {
     assert!(desk.see("no-talk-key").is_some(), "and it says why");
 }
 
-#[gpui_kit::test]
-fn level_is_seen_only_in_a_room(cx: &mut TestAppContext) {
-    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
-    assert!(desk.see("level").is_none());
-    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
-    let before = desk.see("level").expect("not drawn");
-    assert_eq!(before.numeric_value(), Some(0.));
-    desk.hear(Update::Loud(vec![(device(ME), 0.8)]));
-    desk.wait(600);
-    let now = desk.see("level").expect("not drawn").numeric_value();
-    assert!(now.is_some_and(|now| now > 60.), "{now:?}");
+fn level(desk: &mut Desk) -> f64 {
+    let level = desk.see("level").expect("not drawn");
+    level.numeric_value().expect("it is not a meter")
+}
 
-    // They hear themselves in another room than the one before their eyes.
+#[gpui_kit::test]
+fn level_follows_the_microphone(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    assert_eq!(level(&mut desk), 0.);
+    desk.hear(Update::Level(Some(0.8)));
+    desk.wait(600);
+    assert!(level(&mut desk) > 75.);
+
+    // It is where it should be when the person comes again, and does not run
+    // while nobody looks.
     desk.click("close-options");
-    desk.click(common::id("room", [GAMES; 32]));
+    desk.hear(Update::Level(Some(0.3)));
+    assert_eq!(desk.wait(600), 0);
     desk.open_tab(tab::SOUND);
-    desk.hear(Update::Loud(vec![(device(ME), 0.)]));
+    assert_eq!(level(&mut desk), 30.);
+    desk.hear(Update::Level(None));
     desk.wait(1500);
-    let now = desk.see("level").expect("not drawn").numeric_value();
-    assert_eq!(now, Some(0.));
+    assert_eq!(level(&mut desk), 0.);
+}
+
+#[gpui_kit::test]
+fn level_shows_what_friends_do_not_hear(cx: &mut TestAppContext) {
+    let sound = Sound {
+        threshold: 40,
+        ..usual()
+    };
+    let mut desk = open_sound(cx, sound.clone(), TalkKey::Unset);
+    let speak = |desk: &mut Desk, loud| {
+        desk.hear(Update::Level(Some(loud)));
+        desk.wait(1000);
+        desk.label("level").expect("not drawn")
+    };
+    assert_eq!(speak(&mut desk, 0.3), "Громкость голоса, тише порога");
+    assert_eq!(speak(&mut desk, 0.6), "Громкость голоса");
+    let clean = Sound {
+        music: true,
+        ..sound
+    };
+    desk.hear(told(clean, TalkKey::Unset));
+    assert_eq!(speak(&mut desk, 0.3), "Громкость голоса");
+}
+
+#[gpui_kit::test]
+fn microphone_is_made_louder(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    let value = |desk: &mut Desk, label: &str| {
+        desk.at(|window, _| window.find_by_label(label).numeric_value())
+    };
+    let volume = "Громкость микрофона";
+    assert_eq!(value(&mut desk, volume), Some(100.));
+    desk.click_label(volume);
+    desk.press("end");
+    desk.press("left");
+    let last = changes(&mut desk).pop();
+    assert!(last == Some(SoundChange::Volume(190)));
+    desk.press("home");
+    assert!(changes(&mut desk) == [SoundChange::Volume(10)]);
+
+    desk.click_label("Порог");
+    desk.press("home");
+    desk.press("right");
+    assert!(changes(&mut desk).pop() == Some(SoundChange::Threshold(5)));
+
+    // It was changed in another program.
+    let sound = Sound {
+        volume: 150,
+        threshold: 30,
+        ..usual()
+    };
+    desk.hear(told(sound.clone(), TalkKey::Unset));
+    assert_eq!(value(&mut desk, volume), Some(150.));
+    assert_eq!(value(&mut desk, "Порог"), Some(30.));
+    assert!(changes(&mut desk).is_empty(), "nobody has touched it");
+    let clean = Sound {
+        music: true,
+        ..sound
+    };
+    desk.hear(told(clean, TalkKey::Unset));
+    assert!(is_off_limits(&mut desk, "Порог"));
+    assert!(!is_off_limits(&mut desk, volume));
+}
+
+/// What the button for the trial says and what it does.
+fn try_it(desk: &mut Desk, trial: Trial) -> (String, Option<Command>) {
+    desk.hear(Update::Trial(trial));
+    let label = desk.label("trial").expect("not drawn");
+    desk.orders();
+    desk.click("trial");
+    (label, desk.orders().pop())
+}
+
+#[gpui_kit::test]
+fn person_listens_to_themselves(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    let (label, order) = try_it(&mut desk, Trial::Off);
+    assert_eq!(label, "Проверить микрофон");
+    assert!(matches!(order, Some(Command::BeginTrial)));
+    let (label, order) = try_it(&mut desk, Trial::Waking);
+    assert_eq!(label, "Включаю микрофон…");
+    assert!(matches!(order, Some(Command::EndTrial)));
+    let (label, order) = try_it(&mut desk, Trial::Speak(4));
+    assert_eq!(label, "Говори, ещё 4 с");
+    assert!(matches!(order, Some(Command::ListenToTrial)));
+    let (label, order) = try_it(&mut desk, Trial::Listen);
+    assert_eq!(label, "Так тебя слышат друзья");
+    assert!(matches!(order, Some(Command::EndTrial)));
+    let (label, order) = try_it(&mut desk, Trial::Unheard);
+    assert_eq!(label, "Проверить микрофон");
+    assert!(matches!(order, Some(Command::BeginTrial)));
+    assert!(desk.see("unheard").is_some(), "and it says so");
+}
+
+/// Nobody leaves the microphone open by accident.
+#[gpui_kit::test]
+fn trial_ends_when_nobody_looks(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    let is_ended = |desk: &mut Desk, trial| {
+        desk.open_tab(tab::SOUND);
+        desk.hear(Update::Trial(trial));
+        desk.orders();
+        desk.click("close-options");
+        let orders = desk.orders();
+        orders.iter().any(|it| matches!(it, Command::EndTrial))
+    };
+    desk.click("close-options");
+    assert!(is_ended(&mut desk, Trial::Waking));
+    assert!(is_ended(&mut desk, Trial::Speak(3)));
+    assert!(is_ended(&mut desk, Trial::Listen));
+    assert!(
+        is_ended(&mut desk, Trial::Unheard),
+        "nobody needs it any more"
+    );
+    assert!(!is_ended(&mut desk, Trial::Off));
+}
+
+#[gpui_kit::test]
+fn nobody_tries_a_microphone_that_is_busy(cx: &mut TestAppContext) {
+    let mut desk = open_sound(cx, usual(), TalkKey::Unset);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, BORYA)])));
+    assert!(desk.see("trial").is_some());
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    assert!(desk.see("trial").is_none());
+    assert!(desk.see("level").is_some());
 }
 
 #[gpui_kit::test]

@@ -59,6 +59,11 @@ impl Worker {
                     self.state = State::Broken(why);
                     return self.tell_everything().await;
                 }
+                Ok(event @ CoreEvent::SoundTrouble(_)) => {
+                    // The person would wait for nothing.
+                    self.end_trial(core.clone());
+                    self.warn(&core, &event).await;
+                }
                 Ok(event) => self.warn(&core, &event).await,
                 Err(RecvError::Lagged(_)) => everything = true,
                 Err(RecvError::Closed) => return,

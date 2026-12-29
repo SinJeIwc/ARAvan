@@ -38,6 +38,88 @@ pub const DELETE_ASK: &str = "Удалить «Истории»?";
 pub const DELETE_ABOUT: &str =
     "Вместе с ними у всех пропадут события и все снимки. Вернуть их не получится.";
 
+// ---------- adding photos ----------
+
+pub const ADD_ABOUT: &str = "Хоть один, хоть сразу сотню. По событиям программа разложит их сама.";
+pub const SORTED: &str =
+    "Программа разложила их по датам. Снимки можно перетащить в другое событие, а событие сменить.";
+pub const CHOOSE_FILES: &str = "Выбрать фотографии и видео";
+pub const DROP_HERE: &str = "Перетащи сюда фотографии и видео";
+pub const OR_CHOOSE: &str = "или нажми, чтобы выбрать";
+pub const DROP_TO_ADD: &str = "Отпусти, и снимки пойдут в «Истории»";
+pub const MORE_FILES: &str = "Ещё снимки";
+pub const WHOLE_FOLDER: &str = "Целая папка";
+pub const SHOW_ALL: &str = "Показать все";
+pub const SEND_TO: &str = "Куда";
+pub const SET_DATE: &str = "Поставить дату";
+pub const LEAVE_OUT: &str = "Не добавлять";
+pub const UNDATED: &str = "без даты";
+
+pub const WHY_NO_DATE: &str = "Снимок без даты";
+pub const WHY_NO_DATE_ABOUT: &str = "Дату камера записывает внутрь снимка, но мессенджеры при \
+     пересылке её стирают. Поэтому лучше добавлять снимки прямо с телефона или камеры. А ещё дату \
+     можно поставить самому: нажми на снимок.";
+
+pub const WASH: &str = "Убрать место съёмки";
+pub const WASH_ABOUT: &str = "Телефон записывает в снимок точные координаты. Программа их \
+     вырежет, чтобы вместе с фотографией не разошёлся чей-нибудь адрес. Сама картинка не меняется.";
+
+pub const SHIFT: &str = "Сдвинуть время";
+pub const SHIFT_ABOUT: &str = "Если часы на камере спешили или отставали, поправь время сразу у \
+     всей пачки. Иначе снимки друзей встанут вперемешку неправильно.";
+pub const EARLIER_BY: [&str; 3] = ["На день раньше", "На час раньше", "На минуту раньше"];
+pub const LATER_BY: [&str; 3] = ["На день позже", "На час позже", "На минуту позже"];
+
+/// `part` is days, hours or minutes.
+pub fn shifted(part: usize, by: i64) -> String {
+    let sign = match by {
+        0 => "",
+        1.. => "+",
+        _ => "−",
+    };
+    format!("{sign}{} {}", by.abs(), ["дн.", "ч", "мин"][part])
+}
+
+/// `usual` is the name it gets if the person writes nothing.
+pub fn name_it(usual: &str) -> String {
+    format!("Как назвать? Иначе будет «{usual}»")
+}
+
+pub fn first_is_now(when: &str) -> String {
+    format!("Первый снимок теперь: {when}")
+}
+
+pub fn all_go_into(event: &str) -> String {
+    format!("Всё ляжет в «{event}» рядом с чужими снимками, по времени съёмки.")
+}
+
+pub fn add(photos: usize, films: usize) -> String {
+    format!("Добавить {}", count(photos, films))
+}
+
+pub fn chosen(shots: usize) -> String {
+    format!("Выбрано: {shots}")
+}
+
+pub fn still_looking(left: usize) -> String {
+    let files = counted(left, ["файл", "файла", "файлов"]);
+    format!("Смотрю ещё {left} {files}")
+}
+
+pub fn and_more_files(files: usize) -> String {
+    let such = counted(files, ["такой файл", "таких файла", "таких файлов"]);
+    format!("И ещё {files} {such}.")
+}
+
+pub fn on_the_way(done: usize, all: usize) -> String {
+    format!("Добавляю: {done} из {all}")
+}
+
+pub fn not_added(failed: usize, why: &[String]) -> String {
+    let shots = counted(failed, ["снимок", "снимка", "снимков"]);
+    format!("Не получилось добавить {failed} {shots}. {}", why.join(" "))
+}
+
 // ---------- the road ----------
 
 pub const VIEW: &str = "Как показать";

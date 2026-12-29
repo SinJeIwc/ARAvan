@@ -1,8 +1,9 @@
 //! What made-up friends have photographed. With `--fresh` nobody has made the
-//! album yet, and with `--tight` the disk is almost full.
+//! album yet, and with `--tight` the disk is almost full. With `--batch` some
+//! photos have been chosen already when the person wants to add them.
 
 use aravan_protocol::{StoryCard, Taken};
-use aravan_ui::link::{Album, Photo, Story};
+use aravan_ui::link::{self, Adding, Album, Photo, Story, Where};
 use jiff::civil::date;
 
 use super::*;
@@ -58,6 +59,16 @@ const EVENTS: [Event; 7] = [
 const ALONE: usize = 3;
 /// Every so many of them is a film.
 const FILMS: usize = 13;
+/// The day, the first hour and how many there are.
+type Roll = (Option<(i16, i8, i8)>, i64, usize);
+
+/// What `--batch` has.
+const BATCH: [Roll; 4] = [
+    (Some((2026, 9, 13)), 9, 6),
+    (Some((2026, 12, 19)), 15, 22),
+    (Some((2026, 12, 20)), 11, 12),
+    (None, 0, 3),
+];
 
 fn event_id(n: usize) -> EventId {
     EventId([140 + n as u8; 32])
@@ -164,11 +175,42 @@ impl Frame {
 
 /// What is drawn in them.
 pub fn shots() -> impl Iterator<Item = Shot> {
-    frames().into_iter().map(|frame| Shot {
+    let added = batch().into_iter().map(|(name, _, n)| Shot {
+        name,
+        pixels: BATCHED,
+        hour: hour_of(n),
+    });
+    let shown = frames().into_iter().map(|frame| Shot {
         name: frame.name(),
         pixels: frame.pixels(),
         hour: frame.hour(),
+    });
+    shown.chain(added)
+}
+
+const BATCHED: (u32, u32) = (4000, 3000);
+
+fn hour_of(n: usize) -> f32 {
+    n as f32 * 0.37 % 1.
+}
+
+/// Their names, when they were taken, and their numbers.
+fn batch() -> Vec<(String, Taken, usize)> {
+    let days = BATCH.into_iter().flat_map(|(date, hour, count)| {
+        (0..count as i64).map(move |turn| match date {
+            Some(date) => {
+                let second = (hour * 60 + turn * 17) * 60;
+                Taken::Moment(i64::from(day(date)) * DAY + second)
+            }
+            None => Taken::Unknown,
+        })
+    });
+    let all = days.enumerate();
+    all.map(|(n, taken)| match taken {
+        Taken::Unknown => (format!("photo_{n}@telegram.jpg"), taken, n),
+        _ => (format!("DSC_{:04}.jpg", 7_000 + n), taken, n),
     })
+    .collect()
 }
 
 pub fn first() -> Option<Album> {
@@ -208,6 +250,32 @@ fn empty() -> Album {
         strays: 0,
         is_tight: false,
     }
+}
+
+fn chosen() -> Vec<link::Shot> {
+    let shots = batch().into_iter().map(|(name, taken, n)| link::Shot {
+        id: n as u64,
+        name,
+        trouble: None,
+        taken,
+        seconds: (n == 9).then_some(24),
+        plays: n == 9,
+        preview: Some(photo(hour_of(n), (240, 180))),
+        pixels: Some(BATCHED),
+    });
+    let words = link::Shot {
+        id: 1_000,
+        name: "список покупок.txt".into(),
+        trouble: Some(
+            "«список покупок.txt» — не снимок и не видео, а в «Историях» только они.".into(),
+        ),
+        taken: Taken::Unknown,
+        seconds: None,
+        plays: false,
+        preview: None,
+        pixels: None,
+    };
+    shots.chain([words]).collect()
 }
 
 impl History {
@@ -264,6 +332,63 @@ impl History {
                     by: vec![user(5)],
                 });
                 return None;
+            }
+            (Command::AskSpace, Some(_)) if std::env::args().any(|arg| arg == "--batch") => {
+                let updates = self.updates.clone();
+                std::thread::spawn(move || {
+                    let _ = updates.send(Update::Shots {
+                        shots: chosen(),
+                        left: 0,
+                    });
+                });
+                return Some(Command::AskSpace);
+            }
+            (Command::AddShots { stories, shots, .. }, Some(album)) => {
+                let new: Vec<_> = (0..stories.len())
+                    .map(|n| event_id(EVENTS.len() + album.stories.len() + n))
+                    .collect();
+                let cards = new.iter().zip(stories);
+                album.stories.extend(cards.map(|(id, card)| Story {
+                    id: *id,
+                    author: user(ME),
+                    card,
+                    made_ms: now(),
+                }));
+                let names = batch();
+                let all = shots.len();
+                let photos = shots.into_iter().filter_map(|shot| {
+                    let (name, _, n) = names.get(shot.shot as usize)?;
+                    let mut id = [241; 32];
+                    id[1] = *n as u8;
+                    Some(Photo {
+                        id: EventId(id),
+                        author: user(ME),
+                        added_ms: now(),
+                        story: match shot.to {
+                            Where::Story(story) => Some(story),
+                            Where::New(n) => new.get(n).copied(),
+                            Where::Nowhere => None,
+                        },
+                        file: pictured(name, BATCHED),
+                        taken: shot.taken,
+                        seconds: None,
+                    })
+                });
+                album.photos.extend(photos);
+                let files = album.photos.iter().map(|photo| photo.file.clone());
+                let small = files.filter_map(|file| file.picture?.preview);
+                self.here.extend(small);
+                let updates = self.updates.clone();
+                std::thread::spawn(move || {
+                    for done in 0..=all {
+                        let _ = updates.send(Update::Adding(Adding {
+                            all,
+                            done,
+                            ..Adding::default()
+                        }));
+                        std::thread::sleep(Duration::from_millis(180));
+                    }
+                });
             }
             (Command::Keep(file), _) => return Some(Command::Fetch(file)),
             (Command::SaveStory { folder, .. }, _) => {

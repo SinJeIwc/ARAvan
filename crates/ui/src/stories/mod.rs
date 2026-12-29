@@ -1,6 +1,8 @@
 //! The shared album. Every event is a stop on the road of the caravan, so it
 //! lies right on the landscape.
 
+mod adding;
+mod arrange;
 mod card;
 mod days;
 mod event;
@@ -12,6 +14,7 @@ mod wall;
 pub mod when;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, ChannelId, EventId, Right, UserId};
@@ -21,20 +24,22 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FontWeight, Pixels, RenderImage,
-    SharedString, Size, Subscription, Window, canvas, div, px,
+    AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, ExternalPaths, FontWeight, Pixels,
+    RenderImage, SharedString, Size, Subscription, WeakEntity, Window, canvas, div, px,
 };
 use jiff::ZonedDateTime;
 use jiff::civil::Date;
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::adding::{Known, Sorting};
 use self::fix::Fixing;
 use self::road::Road;
 use self::wall::{About, Link, Part, Wall};
 use crate::board::Ask;
 use crate::controls::Choice;
 use crate::faces::Faces;
-use crate::link::{Album, Command, Delivery, File, Group, Photo, Update};
+use crate::group::drop_here;
+use crate::link::{Adding, Album, Command, Delivery, File, Group, Photo, Update};
 use crate::look::{self, Look as _, dp, gives_way, solid};
 use crate::pictures::{Pictures, small_of};
 use crate::scene::{Garland, Hour, Landscape, Place};
@@ -79,6 +84,10 @@ pub struct Stories {
     /// Who has these films, as far as those who are online know. `None` until
     /// they have answered.
     keepers: HashMap<BlobHash, Option<Vec<UserId>>>,
+    /// The dialog where photos are sorted, while it is open.
+    sorting: WeakEntity<Sorting>,
+    /// The batches that are on their way.
+    adding: Option<Adding>,
     /// They are in the middle of the window, unless the settings lie there.
     is_open: bool,
     /// Something is drawn that moves together with the landscape.
@@ -121,6 +130,8 @@ impl Stories {
             inside: Wall::default(),
             deliveries: HashMap::new(),
             keepers: HashMap::new(),
+            sorting: WeakEntity::new_invalid(),
+            adding: None,
             is_open: false,
             lively: false,
             _watching: watching,
@@ -132,7 +143,7 @@ impl Stories {
         cx.notify();
     }
 
-    pub fn tell(&mut self, album: Option<Arc<Album>>, cx: &mut Context<Self>) {
+    pub fn tell(&mut self, album: Option<Arc<Album>>, window: &mut Window, cx: &mut Context<Self>) {
         self.album = album;
         if self.album.is_none() {
             self.close(cx);
@@ -143,6 +154,10 @@ impl Stories {
             self.view = self.home;
         }
         self.fill();
+        let places = self.places(None);
+        let _ = self.sorting.update(cx, |sorting, cx| {
+            sorting.retell(places, window, cx);
+        });
         cx.notify();
     }
 
@@ -238,8 +253,21 @@ impl Stories {
         here.unwrap_or((Place::Dunes, None, 0))
     }
 
-    pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
+    pub fn hear(&mut self, update: &Update, window: &mut Window, cx: &mut Context<Self>) {
         match update {
+            Update::Shots { shots, left } => {
+                let _ = self.sorting.update(cx, |sorting, cx| {
+                    sorting.come(shots, *left, window, cx);
+                });
+                return;
+            }
+            Update::Space(space) => {
+                let _ = { &self.sorting }.update(cx, |it, cx| it.washes(space.washes, cx));
+                return;
+            }
+            Update::Adding(adding) => {
+                self.adding = Some(adding.clone()).filter(|adding| !adding.is_over());
+            }
             Update::Files(files) => {
                 for (file, delivery) in files {
                     let old = self.deliveries.insert(*file, *delivery);
@@ -300,6 +328,82 @@ impl Stories {
 
     fn may_make(&self) -> bool {
         self.group.is_heard() && self.group.may(Right::MakeStories)
+    }
+
+    // ---------- adding ----------
+
+    /// Where photos may go.
+    fn places(&self, into: Option<EventId>) -> adding::Album {
+        let Some(album) = &self.album else {
+            return adding::Album::default();
+        };
+        let known = self.road.stops().map(|stop| Known {
+            id: stop.id,
+            name: album.stories[stop.story].card.name.clone().into(),
+            days: stop.days,
+        });
+        adding::Album {
+            stories: known.collect(),
+            may_make: self.may_make(),
+            into,
+        }
+    }
+
+    /// Asks where they go. Without files it asks for them first.
+    pub fn add_photos(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.group.is_heard() || self.album.is_none() {
+            return;
+        }
+        let into = match self.view {
+            View::Event(story) => story,
+            _ => None,
+        };
+        let sorting = Sorting::ask(self.commands.clone(), self.places(into), window, cx);
+        self.sorting = sorting.downgrade();
+        if !files.is_empty() {
+            sorting.update(cx, |sorting, cx| sorting.examine(files, cx));
+        }
+    }
+
+    /// How far the photos of this person have come.
+    fn on_the_way(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        const WIDE: f32 = 190.;
+        let adding = self.adding.as_ref()?;
+        let air = look::air(cx);
+        let done = adding.done + adding.failed;
+        let words = SharedString::from(say::on_the_way(done, adding.all));
+        let part = done as f32 / adding.all.max(1) as f32;
+        let line = div()
+            .w(dp(WIDE))
+            .h(dp(5.))
+            .rounded_full()
+            .bg(air.hover)
+            .child(
+                div()
+                    .h_full()
+                    .w(dp(WIDE * part))
+                    .rounded_full()
+                    .bg(air.accent),
+            );
+        // Above the line of months.
+        let below = if self.view() == View::Road { 86. } else { 18. };
+        let sign = v_flex()
+            .id("on-the-way")
+            .test_support()
+            .aria_label(words.clone())
+            .absolute()
+            .right(dp(18.))
+            .bottom(dp(below))
+            .gap(dp(9.))
+            .px(dp(16.))
+            .py(dp(12.))
+            .rounded(cx.theme().radius_lg)
+            .bg(look::plate())
+            .shadow_lg()
+            .text_color(air.text)
+            .child(words)
+            .child(line);
+        Some(sign.into_any_element())
     }
 
     // ---------- photos ----------
@@ -471,9 +575,11 @@ impl Stories {
             .then(|| worded(button, say::EVENT, is_short))
     }
 
-    fn add(&self, is_short: bool, cx: &App) -> Option<Button> {
+    fn add(&self, is_short: bool, cx: &Context<Self>) -> Option<Button> {
         let air = look::air(cx);
-        let button = solid("add-photos", (air.accent, air.on_accent), cx).icon(IconName::ImagePlus);
+        let button = solid("add-photos", (air.accent, air.on_accent), cx)
+            .icon(IconName::ImagePlus)
+            .on_click(cx.listener(|this, _, window, cx| this.add_photos(vec![], window, cx)));
         self.group
             .is_heard()
             .then(|| worded(button, say::ADD, is_short))
@@ -671,13 +777,30 @@ impl Render for Stories {
         self.pictures.update(cx, |all, _| all.begin_frame(window));
         let is_empty = album.stories.is_empty() && album.photos.is_empty();
         self.lively = is_empty;
+        let is_heard = self.group.is_heard();
+        let sign = (IconName::ImagePlus, say::DROP_TO_ADD);
+        let drop_here = is_heard.then(|| {
+            let finery = self.faces.read(cx).finery();
+            drop_here("album", sign, finery, cx)
+        });
+        let all = v_flex()
+            .id("album")
+            .test_support()
+            .aria_label(say::STORIES)
+            .group("album")
+            .relative()
+            .size_full()
+            .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| {
+                this.add_photos(files.paths().to_vec(), window, cx);
+            }));
+        let on_the_way = self.on_the_way(cx);
         if let View::Event(story) = self.view {
             // Nothing is written right on the landscape here.
             self.landscape
                 .update(cx, |landscape, cx| landscape.title(None, cx));
             let event = self.event(story, &album, window, cx);
-            let album = div().id("album").test_support().aria_label(say::STORIES);
-            return div().size_full().child(album.size_full().child(event));
+            let all = all.child(event).children(on_the_way).children(drop_here);
+            return div().size_full().child(all);
         }
         let room = self.room.unwrap_or_else(|| window.viewport_size());
         let inside = match (is_empty, self.view()) {
@@ -697,15 +820,12 @@ impl Render for Stories {
             }
         };
         div().size_full().child(
-            v_flex()
-                .id("album")
-                .test_support()
-                .aria_label(say::STORIES)
-                .size_full()
-                .text_color(look::air(cx).text)
+            all.text_color(look::air(cx).text)
                 .child(self.see_the_room(cx))
                 .child(self.head(&album, room, window, cx))
-                .child(inside),
+                .child(inside)
+                .children(on_the_way)
+                .children(drop_here),
         )
     }
 }

@@ -50,6 +50,7 @@ icon_assets!(
         Maximize,
         MessagesSquare,
         Mic,
+        Minus,
         MicOff,
         Minimize,
         Monitor,

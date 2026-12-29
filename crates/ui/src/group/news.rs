@@ -52,7 +52,7 @@ impl GroupScreen {
         self.options
             .update(cx, |options, cx| options.hear(&update, window, cx));
         self.stories
-            .update(cx, |stories, cx| stories.hear(&update, cx));
+            .update(cx, |stories, cx| stories.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
             Update::Stale => self.reload(cx),
@@ -103,6 +103,10 @@ impl GroupScreen {
             }
             Update::Album(album) => self.tell_stories(album, window, cx),
             Update::ShowStory(story) => self.show_story(story, window, cx),
+            Update::Adding(adding) if adding.is_over() && adding.failed > 0 => {
+                let words = words::stories::not_added(adding.failed, &adding.troubles);
+                window.push_notification(Notification::error(words), cx);
+            }
             Update::StorySaved {
                 folder,
                 saved,
@@ -162,7 +166,7 @@ impl GroupScreen {
     ) {
         let were_open = self.stories.read(cx).shown().is_some();
         self.stories
-            .update(cx, |stories, cx| stories.tell(album, cx));
+            .update(cx, |stories, cx| stories.tell(album, window, cx));
         self.look_at_the_album_again(window, cx);
         // An admin may have deleted them.
         if were_open && self.stories.read(cx).shown().is_none() {

@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use aravan_protocol::{ChannelId, EventId, Right, UserId};
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{self, Escape};
@@ -41,6 +42,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use self::cargo::Cargo;
 use self::composer::Composer;
+pub use self::enclose::drop_here;
 use self::feed::Feed;
 pub use self::feed::local;
 
@@ -701,7 +703,9 @@ impl GroupScreen {
             .child(self.aside(cx))
             .child(self.below(cx))
             .when(self.may_write(), |chat| {
-                chat.child(enclose::drop_here(self.faces.read(cx).finery(), cx))
+                let sign = (IconName::Paperclip, crate::words::files::DROP);
+                let finery = self.faces.read(cx).finery();
+                chat.child(enclose::drop_here("chat", sign, finery, cx))
             })
             .into_any_element()
     }

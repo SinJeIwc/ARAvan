@@ -79,8 +79,13 @@ impl Attachment {
     }
 }
 
-/// Lies over the talk while files are being held above it.
-pub fn drop_here(finery: &Finery, cx: &App) -> impl IntoElement + use<> {
+/// Lies over everything in this group while files are being held above it.
+pub fn drop_here(
+    over: &'static str,
+    (icon, words): (IconName, &'static str),
+    finery: &Finery,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let accent = cx.theme().primary;
     let sign = v_flex()
         .absolute()
@@ -90,7 +95,7 @@ pub fn drop_here(finery: &Finery, cx: &App) -> impl IntoElement + use<> {
         // Only what may be under the mouse is told about the files, and a
         // group may.
         .group("sign")
-        .group_drag_over::<ExternalPaths>("chat", |style| style.visible())
+        .group_drag_over::<ExternalPaths>(over, |style| style.visible())
         .child(finery.cover(Layer::Group))
         .child(
             v_flex()
@@ -105,12 +110,8 @@ pub fn drop_here(finery: &Finery, cx: &App) -> impl IntoElement + use<> {
                 .bg(cx.theme().popover.opacity(0.94))
                 .text_size(dp(17.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(
-                    Icon::new(IconName::Paperclip)
-                        .size(dp(30.))
-                        .text_color(accent),
-                )
-                .child(say::DROP),
+                .child(Icon::new(icon).size(dp(30.)).text_color(accent))
+                .child(words),
         );
     div()
         .absolute()

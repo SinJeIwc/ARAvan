@@ -3,6 +3,7 @@
 
 pub mod album;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, ChannelLook, DeviceId, EventId, Hlc, Rights, Role, UserId};
@@ -14,9 +15,9 @@ use aravan_ui::{AppWindow, look};
 use gpui_kit::base::{Root, ScrollbarMotion, Theme};
 use gpui_kit::test::{ElementSnapshot, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, ElementId, InputEvent as _, Modifiers, MouseButton,
-    MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, Window, point, px, size,
+    AnyWindowHandle, App, AppContext as _, ElementId, ExternalPaths, FileDropEvent,
+    InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, point, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -274,6 +275,40 @@ impl Desk<'_> {
         }
         window.simulate_mouse_up(to, left, modifiers);
         self.at(|_, _| ());
+    }
+
+    /// Presses one thing and lets it go over another.
+    pub fn carry(&mut self, what: impl Into<ElementId>, there: impl Into<ElementId>) {
+        let place = |desk: &mut Self, id| desk.see(id).expect("not drawn").bounds().center();
+        let from = place(self, what.into());
+        let to = place(self, there.into());
+        let (left, modifiers) = (MouseButton::Left, Modifiers::default());
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_mouse_down(from, left, modifiers);
+        for part in [0.3, 0.7, 1.] {
+            let on_the_way = point(
+                from.x + (to.x - from.x) * part,
+                from.y + (to.y - from.y) * part,
+            );
+            window.simulate_mouse_move(on_the_way, left, modifiers);
+        }
+        window.simulate_mouse_up(to, left, modifiers);
+        self.at(|_, _| ());
+    }
+
+    /// Drops files from another program on it.
+    pub fn drop_files(&mut self, id: impl Into<ElementId>, files: &[&str]) {
+        let position = self.see(id).expect("not drawn").bounds().center();
+        let paths = ExternalPaths(files.iter().map(PathBuf::from).collect());
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_event(FileDropEvent::Entered { position, paths });
+        window.simulate_event(FileDropEvent::Submit { position });
+        self.at(|_, _| ());
+    }
+
+    /// Whether it cannot be pressed now.
+    pub fn is_off(&mut self, id: impl Into<ElementId>) -> Option<bool> {
+        Some(self.see(id)?.disabled().unwrap_or(false))
     }
 
     /// Clicks a menu item or a field by what is written on it.

@@ -270,7 +270,8 @@ impl Stories {
             .icon(IconName::ImagePlus)
             .label(say::ADD)
             .h(dp(BUTTON))
-            .px(dp(16.));
+            .px(dp(16.))
+            .on_click(cx.listener(|this, _, window, cx| this.add_photos(vec![], window, cx)));
         let add = (self.group.is_heard() && is_seen).then_some(add);
         let has_photos = self.wall_here().photos().next().is_some();
         let mut deeds = vec![back.into_any_element(), div().flex_1().into_any_element()];

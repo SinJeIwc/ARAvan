@@ -85,6 +85,7 @@ pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
 const IN_CHAT: [u32; 2] = [800, 640];
 /// Of a picture over the field for messages.
 const SMALL: u32 = 68;
+const IN_TILE: u32 = 132;
 /// Of a picture over the whole window.
 const IN_VIEW: u32 = 2560;
 /// All that moves in one GIF.
@@ -112,6 +113,11 @@ pub(crate) fn in_chat(bytes: &[u8], [tall, wide]: [f32; 2]) -> Option<Arc<Render
 /// A picture that the person is about to send.
 pub(crate) fn small(file: &[u8]) -> Result<Arc<RenderImage>, Unfit> {
     Ok(shown(square(open(file)?, SMALL)))
+}
+
+/// Of a picture among many others, sharp on a dense monitor as well.
+pub(crate) fn tile(file: &[u8]) -> Option<Arc<RenderImage>> {
+    Some(shown(square(open(file).ok()?, IN_TILE)))
 }
 
 /// Makes a PNG of what was copied to the clipboard, and a small picture of it.

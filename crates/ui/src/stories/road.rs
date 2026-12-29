@@ -102,6 +102,10 @@ impl Road {
         self.stops.is_empty()
     }
 
+    pub fn stops(&self) -> impl Iterator<Item = &Stop> {
+        self.stops.iter()
+    }
+
     /// The last event.
     pub fn go_to_the_end(&mut self) {
         self.here = self.stops.len().saturating_sub(1);
@@ -424,10 +428,10 @@ impl Stories {
             .flex_none()
             .items_center()
             .cursor_pointer()
-            // A click goes to the upper one of two that lie one over another.
-            .block_mouse_except_scroll()
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::take))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // Two of them may lie one over another. They do not block the
+                // mouse, or files could not be dropped here.
+                cx.stop_propagation();
                 match (this.road.was_pulled, n == this.road.here) {
                     (true, _) => {}
                     (false, true) => {
@@ -471,7 +475,10 @@ impl Stories {
             .child(Icon::from(icon).size(dp(22.)))
             .accessibility_label(what)
             .tooltip(what)
-            .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.step(forward, cx);
+            }));
         let place = v_flex()
             .absolute()
             .top_0()
@@ -481,8 +488,7 @@ impl Stories {
                 true => place.right(dp(ASIDE)),
                 false => place.left(dp(ASIDE)),
             });
-        // Or the event under it would be pressed as well.
-        let button = div().block_mouse_except_scroll().child(button);
+
         is_there.then(|| place.child(button).into_any_element())
     }
 

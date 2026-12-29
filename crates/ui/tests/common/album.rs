@@ -112,7 +112,9 @@ pub fn with_rights(rights: &[Right]) -> Update {
 pub fn august(words: &str) -> String {
     match jiff::ZonedDateTime::now().year() {
         2026 => words.into(),
-        _ => words.replace("августа", "августа 2026"),
+        _ => { ["августа", "сентября"].iter() }.fold(words.into(), |words: String, month| {
+            words.replace(month, &format!("{month} 2026"))
+        }),
     }
 }
 

@@ -214,6 +214,9 @@ impl Download {
                 Ok::<_, io::Error>(part)
             };
             *part = Some(blocking(begin).await?);
+            if !self.file.has_place {
+                self.hub.files.look_again();
+            }
             self.piece_has_come();
         }
         Ok(part.clone())

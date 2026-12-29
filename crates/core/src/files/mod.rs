@@ -12,8 +12,8 @@ use aravan_protocol::BlobHash;
 
 pub use content::hidden;
 pub(crate) use content::look;
-pub(crate) use index::Wanted;
 pub use index::{Automatic, DEFAULT_LIMIT, MAX_AUTOMATIC};
+pub(crate) use index::{Lying, Wanted};
 pub use name::{clean_name, danger_of_name, pretends};
 pub use plan::Choice;
 pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};

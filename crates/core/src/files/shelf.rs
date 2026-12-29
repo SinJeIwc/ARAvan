@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use aravan_protocol::{BlobHash, MAX_FILE_BYTES, PIECE_BYTES, PieceHasher, Pieces, Stock};
 
+use super::Lying;
+
 /// What is added to the name of a file that is not whole yet.
 const PART: &str = ".part";
 /// The hashes of the pieces. A file of one piece does without them.
@@ -28,9 +30,7 @@ pub(crate) struct Shelf {
 struct State {
     /// Whole files and their sizes.
     here: HashMap<BlobHash, u64>,
-    /// Files that have come in part, `None` if nobody has gone on with them
-    /// since the start of the program.
-    begun: HashMap<BlobHash, Option<Arc<Part>>>,
+    begun: HashMap<BlobHash, Begun>,
     /// How many [`Held`] there are.
     held: HashMap<BlobHash, usize>,
     /// Those that were let go since the list of wanted files was asked for.
@@ -39,6 +39,13 @@ struct State {
     /// The file that was given to someone last. Its pieces are asked for one
     /// after another.
     recent: Option<Arc<Pieces>>,
+}
+
+struct Begun {
+    /// How much the disk keeps free for it.
+    size: u64,
+    /// `None` if nobody has gone on with it since the start of the program.
+    part: Option<Arc<Part>>,
 }
 
 /// A file that has come in part.
@@ -76,9 +83,10 @@ impl Shelf {
             let Some((file, ending)) = parse(&name) else {
                 continue;
             };
+            let size = entry.metadata()?.len();
             match ending {
-                "" => drop(state.here.insert(file, entry.metadata()?.len())),
-                PART => drop(state.begun.insert(file, None)),
+                "" => drop(state.here.insert(file, size)),
+                PART => drop(state.begun.insert(file, Begun { size, part: None })),
                 PIECES => hashes.push(file),
                 _ => {}
             }
@@ -177,6 +185,15 @@ impl Shelf {
         self.state.lock().unwrap().here.clone()
     }
 
+    pub fn lying(&self) -> Lying {
+        let state = self.state.lock().unwrap();
+        let begun = state.begun.iter().map(|(file, begun)| (*file, begun.size));
+        Lying {
+            whole: state.here.clone(),
+            begun: begun.collect(),
+        }
+    }
+
     /// How many bytes all of them take.
     pub fn all(&self) -> u64 {
         self.state.lock().unwrap().here.values().sum()
@@ -189,7 +206,7 @@ impl Shelf {
 
     /// The download that is going on, if there is one.
     pub fn part(&self, file: &BlobHash) -> Option<Arc<Part>> {
-        self.state.lock().unwrap().begun.get(file)?.clone()
+        self.state.lock().unwrap().begun.get(file)?.part.clone()
     }
 
     pub fn read(&self, file: &BlobHash) -> io::Result<File> {
@@ -283,10 +300,10 @@ impl Shelf {
     fn damaged(&self, file: &BlobHash) {
         tracing::warn!(?file, "a file on the disk is damaged");
         let mut state = self.state.lock().unwrap();
-        if state.here.remove(file).is_some() {
+        if let Some(size) = state.here.remove(file) {
             state.recent = None;
             if std::fs::rename(self.path(file, ""), self.path(file, PART)).is_ok() {
-                state.begun.insert(*file, None);
+                state.begun.insert(*file, Begun { size, part: None });
             }
         }
     }
@@ -296,7 +313,9 @@ impl Shelf {
     pub fn resume(&self, file: &BlobHash) -> io::Result<Option<Arc<Part>>> {
         match self.state.lock().unwrap().begun.get(file) {
             None => return Ok(None),
-            Some(Some(part)) if !part.left.lock().unwrap().is_empty() => {
+            Some(Begun {
+                part: Some(part), ..
+            }) if !part.left.lock().unwrap().is_empty() => {
                 return Ok(Some(part.clone()));
             }
             _ => {}
@@ -329,7 +348,7 @@ impl Shelf {
             disk: Mutex::new(disk),
             left: Mutex::new(left),
         });
-        state.begun.insert(*file, Some(part.clone()));
+        state.begun.insert(*file, Begun::with(&part));
         drop(state);
         if is_whole {
             self.finish(&part)?;
@@ -353,7 +372,7 @@ impl Shelf {
             pieces: Arc::new(pieces),
         });
         let mut state = self.state.lock().unwrap();
-        state.begun.insert(file, Some(part.clone()));
+        state.begun.insert(file, Begun::with(&part));
         Ok(part)
     }
 
@@ -384,7 +403,7 @@ impl Shelf {
         let file = part.pieces.file();
         let mut state = self.state.lock().unwrap();
         // It may have been deleted in the meantime.
-        let begun = state.begun.get(&file).and_then(Option::as_ref);
+        let begun = state.begun.get(&file).and_then(|it| it.part.as_ref());
         if begun.is_some_and(|begun| Arc::ptr_eq(begun, part)) {
             std::fs::rename(self.path(&file, PART), self.path(&file, ""))?;
             state.begun.remove(&file);
@@ -415,6 +434,15 @@ impl Shelf {
             }
         }
         unwanted
+    }
+}
+
+impl Begun {
+    fn with(part: &Arc<Part>) -> Begun {
+        Begun {
+            size: part.pieces.size(),
+            part: Some(part.clone()),
+        }
     }
 }
 
@@ -582,6 +610,9 @@ mod tests {
         assert_eq!(first.size(&hash), None, "it is not whole");
         let come = 3 * PIECE_BYTES as u64 - 5;
         assert_eq!((part.come(), part.left()), (come, 2));
+        let begun = |shelf: &Shelf| shelf.lying().begun;
+        let whole = HashMap::from([(hash, file.len() as u64)]);
+        assert_eq!(begun(&first), whole, "there has to be place for all of it");
         // Others can take what we have already.
         assert_eq!(first.stock(&hash).unwrap().pieces, [(0, 0), (3, 4)]);
         assert_eq!(
@@ -594,6 +625,7 @@ mod tests {
 
         damage(&dir, &format!("{}.part", name(&hash)), 3 * PIECE_BYTES + 9);
         let second = shelf(&dir);
+        assert_eq!(begun(&second), whole);
         let part = second.resume(&hash).unwrap().unwrap();
         assert_eq!(left(&part), [1, 2, 3], "the damaged one is asked for again");
         put(&second, &part, &file, &[3, 1, 2]);

@@ -110,9 +110,11 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         changed.mark_unchanged();
         let calm = Instant::now() + CALM;
         hub.files.shelf.before_the_list();
-        let mut here = hub.files.shelf.here();
+        let mut here = hub.files.shelf.lying();
         // The last byte of these may be here, but nobody has looked inside.
-        here.retain(|file, _| !running.contains_key(file));
+        for file in running.keys() {
+            here.begun.extend(here.whole.remove_entry(file));
+        }
         let now_ms = hub.now_ms();
         let wanted = hub.try_journal(move |journal| journal.wanted_files(&here, now_ms));
         let Ok(wanted) = wanted.await else {

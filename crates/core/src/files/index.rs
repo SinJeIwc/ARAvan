@@ -37,6 +37,22 @@ pub(crate) struct Wanted {
     pub hash: BlobHash,
     /// For a preview, the most that it may take.
     pub size: u64,
+    /// Otherwise old files make room for it when it begins to come.
+    pub has_place: bool,
+}
+
+/// What lies on this computer, and how large it is.
+#[derive(Clone, Default)]
+pub(crate) struct Lying {
+    pub whole: HashMap<BlobHash, u64>,
+    /// As large as they will be, however much of them has come.
+    pub begun: HashMap<BlobHash, u64>,
+}
+
+impl Lying {
+    fn size(&self, file: &BlobHash) -> Option<u64> {
+        self.whole.get(file).or(self.begun.get(file)).copied()
+    }
 }
 
 /// What this computer remembers about a file. The others do not know it.
@@ -119,10 +135,9 @@ impl Store {
 
 impl Journal {
     /// The files to have on this computer, the first ones are needed first.
-    /// `here` is what it has now, and how large that is.
     pub(crate) fn wanted_files(
         &self,
-        here: &HashMap<BlobHash, u64>,
+        here: &Lying,
         now_ms: u64,
     ) -> Result<Vec<Wanted>, JournalError> {
         let sql = "SELECT file.hash, file.preview, file.size, file.name, message.pos,
@@ -165,7 +180,12 @@ impl Journal {
             candidates.push(file);
         }
         let planned = plan(candidates, self.file_limit()?).into_iter();
-        let mut wanted: Vec<_> = planned.map(|(hash, size)| Wanted { hash, size }).collect();
+        let planned = planned.map(|file| Wanted {
+            hash: file.hash,
+            size: file.size,
+            has_place: file.takes >= file.size,
+        });
+        let mut wanted: Vec<_> = planned.collect();
         for file in &wanted {
             asked.remove(&file.hash);
         }
@@ -343,7 +363,7 @@ fn is_picture(name: &str) -> bool {
 /// What decides about a file besides the history.
 struct Circumstances<'a> {
     automatic: Automatic,
-    here: &'a HashMap<BlobHash, u64>,
+    here: &'a Lying,
     now_ms: u64,
 }
 
@@ -365,7 +385,7 @@ impl Mentioned {
         let choice = choice(row.get(5)?);
         let chosen_ms = u64::try_from(row.get::<_, i64>(6)?).unwrap_or(0);
 
-        let is_here = |file: &BlobHash| now.here.contains_key(file);
+        let is_here = |file: &BlobHash| now.here.whole.contains_key(file);
         let place_if = |is_good| if is_good { Need::Place } else { Need::Unasked };
         let is_fresh = now.now_ms.saturating_sub(chosen_ms) < DAY_MS;
         let need = match choice {
@@ -376,24 +396,26 @@ impl Mentioned {
             Choice::Asked => Need::Place,
             Choice::Nothing => place_if(is_here(&hash) || now.automatic.brings(&name, claimed)),
         };
-        let used_ms = sent_ms.max(chosen_ms);
-        let file = Candidate {
+        let candidate = |hash: BlobHash, claimed, need| Candidate {
             hash,
-            size: now.here.get(&hash).copied().unwrap_or(claimed),
-            used_ms,
+            size: now.here.whole.get(&hash).copied().unwrap_or(claimed),
+            takes: match (now.here.size(&hash), need) {
+                (Some(size), _) => size,
+                (None, Need::Always) => 0,
+                (None, _) => claimed,
+            },
+            used_ms: sent_ms.max(chosen_ms),
             need,
         };
-        let preview = preview.map(|preview| Candidate {
-            hash: preview,
-            size: MAX_PREVIEW_BYTES as u64,
-            used_ms,
-            need: match choice {
+        let preview = preview.map(|preview| {
+            let need = match choice {
                 Choice::Keep | Choice::Asked => need,
                 _ => place_if(is_here(&preview) || now.automatic.brings_preview(&name)),
-            },
+            };
+            candidate(preview, MAX_PREVIEW_BYTES as u64, need)
         });
         Ok(Mentioned {
-            file,
+            file: candidate(hash, claimed, need),
             preview,
             choice,
         })
@@ -433,9 +455,21 @@ mod tests {
     }
 
     /// With these files on the disk.
-    fn wanted_with(chat: &Chat, here: &[(u8, u64)]) -> Vec<u8> {
-        let here = here.iter().map(|(n, size)| (BlobHash([*n; 32]), *size));
-        let wanted = chat.journal.wanted_files(&here.collect(), chat.now);
+    fn wanted_with(chat: &Chat, whole: &[(u8, u64)]) -> Vec<u8> {
+        wanted_beside(chat, whole, &[])
+    }
+
+    /// Of the last ones only a part has come.
+    fn wanted_beside(chat: &Chat, whole: &[(u8, u64)], begun: &[(u8, u64)]) -> Vec<u8> {
+        let sizes = |files: &[(u8, u64)]| {
+            let files = files.iter().map(|(n, size)| (BlobHash([*n; 32]), *size));
+            files.collect()
+        };
+        let here = Lying {
+            whole: sizes(whole),
+            begun: sizes(begun),
+        };
+        let wanted = chat.journal.wanted_files(&here, chat.now);
         let wanted = wanted.unwrap().into_iter();
         wanted.map(|file| file.hash.0[0]).collect()
     }
@@ -556,6 +590,37 @@ mod tests {
         assert_eq!(wanted_with(&chat, &[(1, 40), (2, 40)]), [1, 2]);
     }
 
+    /// The film that somebody promises may never come, or be smaller.
+    #[test]
+    fn asked_takes_place_when_it_begins_to_come() {
+        let mut chat = Chat::new();
+        let general = channel(&mut chat);
+        for (n, size) in [(1, 40), (2, 40), (3, u64::MAX)] {
+            chat.emit(false, Some(general), with(vec![file(n, "a.png", size)]));
+        }
+        chat.journal.set_file_limit(100).unwrap();
+        choose(&chat, 3, Choice::Asked);
+        let here = [(1, 40), (2, 40)];
+        assert_eq!(wanted_with(&chat, &here), [3, 2, 1]);
+        assert_eq!(wanted_beside(&chat, &here, &[(3, 50)]), [3, 2]);
+        assert_eq!(wanted_beside(&chat, &here, &[(3, 90)]), [3]);
+    }
+
+    /// Or it would come, go for lack of place, and come again.
+    #[test]
+    fn what_comes_by_itself_needs_place_first() {
+        let mut chat = easy_chat();
+        let general = channel(&mut chat);
+        chat.emit(false, Some(general), with(vec![file(1, "a.png", 90)]));
+        chat.emit(false, Some(general), with(vec![file(2, "b.png", 40)]));
+        chat.journal.set_file_limit(100).unwrap();
+        assert_eq!(wanted_with(&chat, &[(2, 40)]), [2]);
+        chat.journal
+            .file_used(&BlobHash([1; 32]), chat.now + 1)
+            .unwrap();
+        assert_eq!(wanted_with(&chat, &[(2, 40)]), [1]);
+    }
+
     #[test]
     fn own_file_does_not_become_an_asked_one() {
         let mut chat = Chat::new();
@@ -578,7 +643,7 @@ mod tests {
         let two = with(vec![second, file(4, "c.png", 30)]);
         let target = chat.emit(true, Some(general), two);
         assert_eq!(wanted(&chat)[..], [3, 2, 4, 1], "previews go first");
-        let sizes = chat.journal.wanted_files(&HashMap::new(), chat.now);
+        let sizes = chat.journal.wanted_files(&Lying::default(), chat.now);
         let sizes = sizes.unwrap();
         assert_eq!((sizes[0].size, sizes[1].size), (100 * 1024, 20));
 

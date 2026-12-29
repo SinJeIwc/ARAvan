@@ -491,3 +491,40 @@ async fn whoever_comes_when_the_others_had_nothing_is_asked() {
     }
     question(&borya).await;
 }
+
+/// The size of the film is only what a friend has said, and nobody knows
+/// whether it ever comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_files_stay_until_the_new_one_comes() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let (anya, borya) = easy_going(&at_anya, &at_borya).await;
+    let dir = tempfile::tempdir().unwrap();
+    send(&anya, vec![write(dir.path(), "old.txt", b"old")]).await;
+    eventually("the message", || async { files(&borya).await.len() == 1 }).await;
+    let old = files(&borya).await[0].hash;
+    arrives(&borya, old).await;
+    borya.set_automatic(Automatic::Nothing).await.unwrap();
+    borya.set_file_limit(MIB as u64).await.unwrap();
+    let film = write(dir.path(), "film.mkv", &noise(2 * MIB, 3));
+    send(&anya, vec![film]).await;
+    eventually("the film", || async {
+        files(&borya).await[0].name == "film.mkv"
+    })
+    .await;
+    let film = files(&borya).await[0].hash;
+    anya.stop().await;
+
+    borya.choose_file(film, Choice::Asked).await.unwrap();
+    eventually("the wait", || async {
+        borya.file(film) == FileState::Waiting
+    })
+    .await;
+    assert_eq!(borya.file(old), FileState::Here);
+
+    let _anya = at_anya.open(&[&borya]).await;
+    arrives(&borya, film).await;
+    eventually("the place", || async {
+        borya.file(old) == FileState::Absent
+    })
+    .await;
+}

@@ -1,7 +1,12 @@
 //! One person, several computers.
 
+use aravan_core::Computer;
+use aravan_protocol::{DeviceId, Own, ReadMark, Seat, SyncMsg};
+use tokio::sync::broadcast::Receiver;
+
+use super::board::Board;
+use super::voice::{Booth, Friend, Stranger, friends, room};
 use super::*;
-use aravan_core::{Computer, Others};
 
 /// Nobody explains it to a computer that was cut off: friends stop talking to it.
 async fn is_refused(events: &mut Receiver<CoreEvent>) {
@@ -155,4 +160,341 @@ async fn name_is_written_once_after_an_update() {
         assert_eq!(events_of(&anya).await, before + 1);
         anya.stop().await;
     }
+}
+
+async fn unread(core: &Core) -> usize {
+    let unread = core.unread().await.unwrap();
+    unread.values().map(|unread| unread.messages).sum()
+}
+
+async fn has(core: &Core, count: usize) {
+    eventually("the messages", || async {
+        texts(core).await.len() == count
+    })
+    .await;
+}
+
+async fn has_unread(core: &Core, count: usize) {
+    eventually("the number of unread messages", || async {
+        unread(core).await == count
+    })
+    .await;
+}
+
+/// Long enough for a message that must not come.
+async fn a_moment() {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// Borya at two computers, who has seen everything, and Anya.
+struct Two {
+    anya: Core,
+    first: Core,
+    second: Core,
+    at_anya: Home,
+    desk: Home,
+    laptop: Home,
+}
+
+impl Two {
+    async fn new() -> Two {
+        let (at_anya, desk, laptop) = (Home::new(), Home::new(), Home::new());
+        let anya = at_anya.create().await;
+        let first = desk.join(&anya, "Боря").await;
+        let second = another(&laptop, "Mac", &first, &anya, Others::Kept).await;
+        for core in [&anya, &first, &second] {
+            eventually("connections", || async {
+                core.node().connected().len() == 2
+            })
+            .await;
+        }
+        Two {
+            anya,
+            first,
+            second,
+            at_anya,
+            desk,
+            laptop,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn read_here_is_read_there() {
+    let two = Two::new().await;
+    let mut events = two.second.subscribe();
+    for text in ["раз", "два"] {
+        say(&two.anya, text).await;
+    }
+    say(&two.first, "вижу").await;
+    for core in [&two.first, &two.second] {
+        has(core, 3).await;
+        assert_eq!(unread(core).await, 2);
+    }
+    let place = channel(&two.first).await;
+    two.first.mark_read(place).await.unwrap();
+    has_unread(&two.second, 0).await;
+    let is_told = async { while !matches!(events.recv().await, Ok(CoreEvent::Read)) {} };
+    let limit = Duration::from_secs(10);
+    tokio::time::timeout(limit, is_told).await.expect("told");
+
+    say(&two.anya, "три").await;
+    has_unread(&two.first, 1).await;
+    has_unread(&two.second, 1).await;
+    two.second.mark_read(place).await.unwrap();
+    has_unread(&two.first, 0).await;
+    assert_eq!(unread(&two.anya).await, 1, "Anya reads for herself");
+}
+
+/// Vera has written it in a train, and it comes hours later.
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_does_not_hide_what_nobody_has_read() {
+    let two = Two::new().await;
+    let at_vera = Home::new();
+    let vera = at_vera.join(&two.anya, "Вера").await;
+    has(&vera, 0).await;
+    vera.stop().await;
+    let vera = at_vera.open(&[]).await;
+    say(&vera, "еду домой").await;
+    vera.stop().await;
+
+    say(&two.anya, "где Вера?").await;
+    has_unread(&two.first, 1).await;
+    has_unread(&two.second, 1).await;
+    let place = channel(&two.first).await;
+    two.first.mark_read(place).await.unwrap();
+    has_unread(&two.second, 0).await;
+
+    // Only the laptop is on when it comes.
+    two.first.stop().await;
+    let _vera = at_vera.open(&[&two.anya, &two.second]).await;
+    has_unread(&two.second, 1).await;
+    let first = two.desk.open(&[&two.anya, &two.second]).await;
+    has_unread(&first, 1).await;
+    a_moment().await;
+    assert_eq!((unread(&first).await, unread(&two.second).await), (1, 1));
+    first.mark_read(place).await.unwrap();
+    has_unread(&two.second, 0).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mark_waits_for_the_messages() {
+    let two = Two::new().await;
+    two.second.stop().await;
+    for text in ["раз", "два", "три"] {
+        say(&two.anya, text).await;
+    }
+    has(&two.first, 3).await;
+    let place = channel(&two.first).await;
+    two.first.mark_read(place).await.unwrap();
+    let second = two.laptop.open(&[&two.anya, &two.first]).await;
+    has(&second, 3).await;
+    has_unread(&second, 0).await;
+}
+
+/// Everything about reading that has come within a moment.
+async fn marks(stranger: &mut Stranger) -> Vec<ReadMark> {
+    let mut marks = vec![];
+    let wait = Duration::from_millis(300);
+    while let Ok(message) = tokio::time::timeout(wait, stranger.hear()).await {
+        if let SyncMsg::Own(own) = message {
+            marks.extend(own.read);
+        }
+    }
+    marks
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_do_not_go_round_in_circles() {
+    let two = Two::new().await;
+    say(&two.anya, "раз").await;
+    has(&two.first, 1).await;
+    let place = channel(&two.first).await;
+    let mut second = Stranger::at(two.second, &two.laptop, &two.first).await;
+    marks(&mut second).await;
+    two.first.mark_read(place).await.unwrap();
+    let told = marks(&mut second).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].channel, place);
+    let read = told;
+    let is_used = false;
+    second.say(&SyncMsg::Own(Own { is_used, read })).await;
+    assert_eq!(marks(&mut second).await, []);
+    two.first.mark_read(place).await.unwrap();
+    assert_eq!(marks(&mut second).await, [], "nothing new");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_are_only_for_the_own_computers() {
+    let two = Two::new().await;
+    say(&two.second, "раз").await;
+    say(&two.anya, "два").await;
+    has(&two.first, 2).await;
+    let place = channel(&two.first).await;
+    let last = messages(&two.first).await.pop().unwrap();
+    let mut anya = Stranger::at(two.anya, &two.at_anya, &two.first).await;
+    let read = vec![ReadMark {
+        channel: place,
+        until: (last.at, last.id),
+    }];
+    let is_used = true;
+    anya.say(&SyncMsg::Own(Own { is_used, read })).await;
+    assert_eq!(marks(&mut anya).await, []);
+    assert_eq!(unread(&two.first).await, 1, "Anya has said she read it");
+    assert!(!two.first.is_used_elsewhere());
+    two.first.mark_read(place).await.unwrap();
+    two.first.set_used(true);
+    assert_eq!(marks(&mut anya).await, []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn other_computer_knows_which_one_is_used() {
+    let two = Two::new().await;
+    assert!(!two.second.is_used_elsewhere());
+    two.first.set_used(true);
+    eventually("the news", || async { two.second.is_used_elsewhere() }).await;
+    assert!(!two.first.is_used_elsewhere());
+    assert!(!two.anya.is_used_elsewhere());
+    two.first.set_used(false);
+    eventually("the end of it", || async {
+        !two.second.is_used_elsewhere()
+    })
+    .await;
+    two.first.set_used(true);
+    eventually("the news", || async { two.second.is_used_elsewhere() }).await;
+    two.first.stop().await;
+    eventually("the first one is off", || async {
+        !two.second.is_used_elsewhere()
+    })
+    .await;
+}
+
+/// Borya goes to another computer with this clock.
+async fn at_another(friends: &[Friend], clock: fn() -> u64) -> Friend {
+    let (home, booth, board) = (Home::new(), Booth::default(), Board::new(640, 360));
+    let known: Vec<_> = friends.iter().map(|friend| &friend.core).collect();
+    let mut config = voice::config(&home, &booth, &board, &known);
+    config.net.now_ms = clock;
+    let borya = &friends[1].core;
+    let (link, words) = (borya.device_link().await.unwrap(), phrase(borya));
+    let core = Core::recover(config, &words, &link, Others::Kept);
+    let core = core.await.unwrap();
+    eventually("connections", || async {
+        core.node().connected().len() == friends.len()
+    })
+    .await;
+    Friend {
+        core,
+        booth,
+        board,
+        home,
+    }
+}
+
+async fn only_seat_is_at(who: &Friend, device: DeviceId) {
+    eventually("one seat", || async {
+        let seated = who.core.rooms().await.unwrap();
+        let devices: Vec<_> = seated.iter().map(|seated| seated.device).collect();
+        devices == [device]
+    })
+    .await;
+}
+
+async fn is_taken_over(events: &mut Receiver<CoreEvent>) {
+    let taken = |event: &CoreEvent| matches!(event, CoreEvent::RoomTakenOver).then_some(());
+    voice::heard(events, taken).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_computer_takes_the_seat() {
+    let all = friends(&["Аня", "Боря"]).await;
+    let room = room(&all).await;
+    let second = at_another(&all, || real() - 30_000).await;
+    let [anya, first] = &all[..] else {
+        unreachable!()
+    };
+    let mut events = first.core.subscribe();
+    first.core.join_room(room).await.unwrap();
+    screen::show(first, false).await;
+    only_seat_is_at(anya, first.core.node().device()).await;
+
+    second.core.join_room(room).await.unwrap();
+    is_taken_over(&mut events).await;
+    for friend in [anya, first, &second] {
+        only_seat_is_at(friend, second.core.node().device()).await;
+    }
+    assert_eq!(first.booth.open.load(SeqCst), 0);
+    a_moment().await;
+    only_seat_is_at(anya, second.core.node().device()).await;
+
+    // And back again.
+    let mut events = second.core.subscribe();
+    first.core.join_room(room).await.unwrap();
+    is_taken_over(&mut events).await;
+    for friend in [anya, first, &second] {
+        only_seat_is_at(friend, first.core.node().device()).await;
+    }
+}
+
+/// Where the friend says they are now.
+async fn seat_of(stranger: &mut Stranger) -> Option<Seat> {
+    let mut seat = None;
+    let wait = Duration::from_millis(300);
+    while let Ok(message) = tokio::time::timeout(wait, stranger.hear()).await {
+        if let SyncMsg::Presence(presence) = message {
+            seat = presence.room;
+        }
+    }
+    seat
+}
+
+/// They did not see each other while Borya was sitting down.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_own_computers_meet_and_one_leaves_the_room() {
+    let all = friends(&["Аня", "Боря"]).await;
+    let (room, other) = (room(&all).await, room(&all).await);
+    let second = at_another(&all, real).await;
+    let [_, first] = &all[..] else { unreachable!() };
+    let (own, theirs) = (first.core.node().device(), second.core.node().device());
+    let mut second = Stranger::instead_of(second, &first.core).await;
+    let start = real();
+    first.core.join_room(room).await.unwrap();
+    let mut events = first.core.subscribe();
+
+    second.sit_since(room, start - 1).await;
+    let is_in = async || {
+        let seated = first.core.rooms().await.unwrap();
+        seated.iter().any(|seated| seated.device == own)
+    };
+    assert!(is_in().await, "the other one was there earlier");
+    second.sit_since(other, real() + 1).await;
+    is_taken_over(&mut events).await;
+    assert!(!is_in().await);
+
+    // Whoever comes last is later in any case, and at the same moment the
+    // number of the device decides.
+    first.core.join_room(room).await.unwrap();
+    assert!(is_in().await);
+    let seat = seat_of(&mut second).await.unwrap();
+    second.sit_since(room, seat.since_ms).await;
+    assert_eq!(is_in().await, own > theirs);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_microphone_does_not_take_the_seat_back() {
+    let all = friends(&["Аня", "Боря"]).await;
+    let room = room(&all).await;
+    let second = at_another(&all, real).await;
+    let first = &all[1];
+    let mut second = Stranger::instead_of(second, &first.core).await;
+    first.core.join_room(room).await.unwrap();
+    let before = seat_of(&mut second).await.unwrap();
+    let mut settings = first.core.voice_settings().await.unwrap();
+    settings.microphone = Some("Старый микрофон".into());
+    first.core.set_voice_settings(settings).await.unwrap();
+    let after = seat_of(&mut second).await.unwrap();
+    assert_ne!(after.take, before.take);
+    assert_eq!(after.since_ms, before.since_ms);
+    second.sit_since(room, after.since_ms + 1).await;
+    assert_eq!(seat_of(&mut second).await, None);
 }

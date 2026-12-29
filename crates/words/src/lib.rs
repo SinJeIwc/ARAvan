@@ -280,12 +280,14 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
             format!("Колонки не работают, поэтому ничего не слышно. Причина: {e}")
         }
         CoreEvent::ScreenEnded => "Показ закончился: этого окна больше нет.".into(),
+        CoreEvent::RoomTakenOver => "Теперь ты в комнате с другого своего компьютера.".into(),
         CoreEvent::Message(_)
         | CoreEvent::MessageChanged(_)
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files
         | CoreEvent::GroupChanged
+        | CoreEvent::Read
         | CoreEvent::Presence
         | CoreEvent::Viewers
         | CoreEvent::PeerConnected(_)

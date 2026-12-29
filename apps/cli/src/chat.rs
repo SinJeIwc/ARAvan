@@ -503,11 +503,12 @@ impl Chat<'_> {
             CoreEvent::Presence => self.show_seats().await?,
             CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
-            CoreEvent::Notice(_) => {}
+            CoreEvent::Notice(_) | CoreEvent::Read => {}
             CoreEvent::NotWelcome(_)
             | CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
             | CoreEvent::SoundTrouble(_)
+            | CoreEvent::RoomTakenOver
             | CoreEvent::ScreenEnded => self.warn(&event, ""),
         }
         Ok(())

@@ -38,6 +38,17 @@ pub fn system_name() -> &'static str {
 }
 
 impl Core {
+    /// Whether the person is sitting at this computer right now. Only their
+    /// other computers get to know it.
+    pub fn set_used(&self, is_used: bool) {
+        self.node.hub().set_used(is_used);
+    }
+
+    /// As far as we are connected with the other ones.
+    pub fn is_used_elsewhere(&self) -> bool {
+        self.node.hub().is_used_elsewhere()
+    }
+
     /// Our own computers without those that were cut off: this one, then the
     /// others from the oldest.
     pub async fn computers(&self) -> Result<Vec<Computer>, CoreError> {

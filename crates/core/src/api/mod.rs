@@ -238,14 +238,19 @@ impl Core {
 
     /// The person is looking at the last message of this channel.
     pub async fn mark_read(&self, channel: ChannelId) -> Result<(), CoreError> {
-        self.read(move |journal| journal.mark_read(&channel)).await
+        self.read(move |journal| journal.mark_read(&channel))
+            .await?;
+        self.node.hub().tell_own();
+        Ok(())
     }
 
     /// The person has seen this message, but perhaps not those that came after
     /// it.
     pub async fn mark_read_up_to(&self, message: EventId) -> Result<(), CoreError> {
         self.read(move |journal| journal.mark_read_up_to(&message))
-            .await
+            .await?;
+        self.node.hub().tell_own();
+        Ok(())
     }
 
     /// See [`Journal::mute`].

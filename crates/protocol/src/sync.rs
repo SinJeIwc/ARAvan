@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::event::{Head, SignedEvent, VerifiedEvent};
+use crate::event::{Head, OrderKey, SignedEvent, VerifiedEvent};
 use crate::ids::{ChannelId, DeviceId, GroupId, UserId};
 use crate::version::ProtocolVersion;
 
@@ -15,6 +15,8 @@ pub const MAX_WANT_RANGES: usize = 1024;
 /// Limit on the devices in all parts of `Have` together.
 pub const MAX_KNOWN_DEVICES: usize = 64 * 1024;
 pub const MAX_APP_BYTES: usize = 64;
+/// Limit on the channels in one [`Own`].
+pub const MAX_READ_MARKS: usize = 1024;
 
 /// More than the message number and the event count take.
 const EVENTS_HEADER_BYTES: usize = 16;
@@ -83,6 +85,24 @@ pub enum SyncMsg {
     /// The signatures are not checked yet: see [`SignedEvent::verify`].
     Events(Vec<SignedEvent>),
     Presence(Presence),
+    /// Only between the computers of one person.
+    Own(Own),
+}
+
+/// What the computers of one person tell each other. Friends never get it.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct Own {
+    /// The person is sitting at this one now.
+    pub is_used: bool,
+    /// Only the channels where something has changed.
+    pub read: Vec<ReadMark>,
+}
+
+/// Up to this place in the channel nothing is new.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ReadMark {
+    pub channel: ChannelId,
+    pub until: OrderKey,
 }
 
 /// What the person is doing at this device right now. Every message tells all
@@ -105,6 +125,9 @@ pub struct Seat {
     /// Does not hear the others.
     pub deaf: bool,
     pub screen: Option<Screen>,
+    /// When the person came in, by the clock of the device. Of two computers
+    /// of one person the one with the later seat stays.
+    pub since_ms: u64,
 }
 
 /// The person shows their screen to whoever asks with [`crate::Ask::Screen`].
@@ -301,6 +324,7 @@ impl SyncMsg {
                 ranges.len() > MAX_WANT_RANGES
             }
             SyncMsg::Events(events) => events.len() > MAX_EVENTS_PER_BATCH,
+            SyncMsg::Own(own) => own.read.len() > MAX_READ_MARKS,
         };
         if too_many {
             return Err(SyncError::TooMany);
@@ -362,6 +386,18 @@ mod tests {
             known,
             is_last: true,
         }
+    }
+
+    fn own(marks: usize) -> SyncMsg {
+        let id = EventId([1; 32]);
+        let mark = ReadMark {
+            channel: ChannelId(id),
+            until: (Hlc { ms: 5, c: 0 }, id),
+        };
+        SyncMsg::Own(Own {
+            is_used: false,
+            read: vec![mark; marks],
+        })
     }
 
     fn range(from: u64, to: u64) -> SeqRange {
@@ -541,6 +577,11 @@ mod tests {
             (
                 SyncMsg::Events(vec![event.clone(); MAX_EVENTS_PER_BATCH]),
                 SyncMsg::Events(vec![event; MAX_EVENTS_PER_BATCH + 1]),
+                SyncError::TooMany,
+            ),
+            (
+                own(MAX_READ_MARKS),
+                own(MAX_READ_MARKS + 1),
                 SyncError::TooMany,
             ),
         ] {

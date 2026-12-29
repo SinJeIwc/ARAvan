@@ -35,6 +35,9 @@ pub(crate) struct Hub {
     pub shows: Shows,
     /// What our person is doing, for the friends.
     pub presence: watch::Sender<Presence>,
+    /// Whether our person is at this computer. Also changes when they have
+    /// read something.
+    pub own: watch::Sender<bool>,
     pub identity: Identity,
     pub config: NetConfig,
     pub events: broadcast::Sender<CoreEvent>,
@@ -74,6 +77,8 @@ struct Live {
     guest: Option<Guest>,
     /// What the friend is doing. `None` until they have told it.
     presence: Option<Presence>,
+    /// This is another computer of our person, and they are sitting at it.
+    is_used: bool,
 }
 
 /// Someone who can be asked for files.
@@ -117,6 +122,7 @@ impl Hub {
             voices: Voices::new(sound),
             shows: Shows::new(screens),
             presence: watch::Sender::default(),
+            own: watch::Sender::default(),
             suspended: Arc::new(Mutex::new(journal.suspended_devices())),
             desk: Desk::new(journal),
             identity,
@@ -289,6 +295,8 @@ impl Hub {
         }
         if news.members {
             self.look_who_is_suspended().await;
+            // A computer of ours may have come in.
+            self.tell_own();
         }
         if news.group {
             self.people.send_modify(|count| *count += 1);
@@ -401,6 +409,7 @@ impl Hub {
         if was_in == presence {
             return;
         }
+        self.leave_lost_room().await;
         let room = |presence: &Presence| presence.room.as_ref().map(|seat| seat.channel);
         let ours = self.voices.room();
         if room(&presence) != room(&was_in) {
@@ -412,6 +421,20 @@ impl Hub {
             }
         }
         self.emit(CoreEvent::Presence);
+    }
+
+    pub fn see_used(&self, device: DeviceId, session: u64, is_used: bool) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let live = sessions.get_mut(&device);
+        if let Some(live) = live.filter(|live| live.session == session) {
+            live.is_used = is_used;
+        }
+    }
+
+    /// Whether our person is sitting at another computer.
+    pub fn is_used_elsewhere(&self) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.values().any(|live| live.is_used)
     }
 
     pub fn seat(&self, device: &DeviceId) -> Option<Seat> {
@@ -572,6 +595,7 @@ impl Hub {
                     pieces: Arc::new(Semaphore::new(LANES)),
                     guest,
                     presence,
+                    is_used: false,
                 },
             )
             .is_none();

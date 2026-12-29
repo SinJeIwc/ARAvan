@@ -556,6 +556,12 @@ pub(crate) fn pos((hlc, id): &OrderKey) -> Vec<u8> {
     [&hlc.ms.to_be_bytes()[..], &hlc.c.to_be_bytes(), &id.0].concat()
 }
 
+/// The other way round from [`pos`].
+pub(crate) fn key_of(pos: &[u8; 44]) -> OrderKey {
+    let id = pos.last_chunk().expect("32 bytes");
+    (time_of(pos), EventId(*id))
+}
+
 fn time_of(pos: &[u8; 44]) -> Hlc {
     let (ms, rest) = pos.split_first_chunk().expect("44 bytes");
     let (c, _) = rest.split_first_chunk().expect("36 bytes");

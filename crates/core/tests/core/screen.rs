@@ -36,7 +36,7 @@ async fn hears_of_screen(friend: &Friend, of: &Friend, old: Option<Screen>) {
     .await;
 }
 
-async fn show(friend: &Friend, sound: bool) {
+pub async fn show(friend: &Friend, sound: bool) {
     let board = friend.core.screens().await.unwrap().remove(0);
     let has_sound = friend
         .core

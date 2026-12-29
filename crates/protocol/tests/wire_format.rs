@@ -78,6 +78,15 @@ fn lines() -> Vec<String> {
             take: 300,
             sound: true,
         }),
+        since_ms: 1_800_000_000_000,
+    };
+    let read = ReadMark {
+        channel: ChannelId(event.id),
+        until: (hlc, event.id),
+    };
+    let own = Own {
+        is_used: true,
+        read: vec![read],
     };
     let presence = Presence {
         typing: None,
@@ -104,6 +113,7 @@ fn lines() -> Vec<String> {
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
         ("sync.presence", SyncMsg::Presence(presence)),
+        ("sync.own", SyncMsg::Own(own)),
     ] {
         add(name, &msg.encode().unwrap());
     }

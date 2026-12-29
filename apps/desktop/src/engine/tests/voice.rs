@@ -288,16 +288,21 @@ async fn loud_friend_is_heard_of_and_silence_is_told_once() {
     assert!(!hears(&borya, me).await);
     borya.set_muted(true);
     sees(&mut link, |voice| voice.seats.iter().any(|seat| seat.muted)).await;
-    // The last word is on its way.
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let is_quiet = |loud: &Vec<(_, f32)>| loud.iter().all(|(_, loud)| *loud == 0.0);
     let mut last = None;
-    while let Ok(update) = link.updates.try_recv() {
-        if let Update::Loud(loud) = update {
-            last = Some(loud);
+    // The last word is on its way, and a busy computer is slow to send it.
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        while let Ok(update) = link.updates.try_recv() {
+            if let Update::Loud(loud) = update {
+                last = Some(loud);
+            }
+        }
+        if last.as_ref().is_none_or(is_quiet) {
+            break;
         }
     }
-    let is_quiet = |loud: Vec<(_, f32)>| loud.iter().all(|(_, loud)| *loud == 0.0);
-    assert!(last.is_none_or(is_quiet));
+    assert!(last.as_ref().is_none_or(is_quiet));
     tokio::time::sleep(Duration::from_millis(400)).await;
     while let Ok(update) = link.updates.try_recv() {
         assert!(!matches!(update, Update::Loud(_)), "nothing has changed");

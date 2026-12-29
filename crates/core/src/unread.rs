@@ -49,7 +49,27 @@ impl Store {
         let mark = "SELECT COALESCE((SELECT seen FROM reads WHERE channel = ?1),
                                     (SELECT rowid FROM events WHERE id = ?1), 0)";
         let mut query = self.db.prepare_cached(mark)?;
-        Ok(query.query_row([&channel.0.0[..]], |row| row.get(0))?)
+        let seen: i64 = query.query_row([&channel.0.0[..]], |row| row.get(0))?;
+        Ok(seen.max(self.came()?))
+    }
+
+    /// The last thing that was here when the person came in. It is kept apart
+    /// from `reads`: that it is old does not mean that anybody has read it, and
+    /// the other computers of the person would believe that.
+    fn came(&self) -> Result<i64, StoreError> {
+        let sql = "SELECT value FROM meta WHERE key = 'came'";
+        let mut query = self.db.prepare_cached(sql)?;
+        let came = query.query_row([], |row| row.get(0)).optional()?;
+        Ok(came.map_or(0, i64::from_be_bytes))
+    }
+
+    fn come_now(&self) -> Result<(), StoreError> {
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM events";
+        let last: i64 = self.db.query_row(last, [], |row| row.get(0))?;
+        let sql = "INSERT INTO meta (key, value) VALUES ('came', ?1)
+                   ON CONFLICT (key) DO UPDATE SET value = ?1";
+        self.db.execute(sql, [last.to_be_bytes()])?;
+        Ok(())
     }
 
     /// One value about [`NEW`] messages.
@@ -156,10 +176,10 @@ impl Store {
     }
 
     fn is_read(&self, channel: &ChannelId, message: &EventId) -> Result<bool, StoreError> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM reads, events
-                   WHERE reads.channel = ?1 AND events.id = ?2 AND events.rowid <= reads.seen)";
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE id = ?1 AND rowid <= ?2)";
         let mut query = self.db.prepare_cached(sql)?;
-        Ok(query.query_row([&channel.0.0[..], &message.0[..]], |row| row.get(0))?)
+        let seen = self.seen(channel)?;
+        Ok(query.query_row(params![&message.0[..], seen], |row| row.get(0))?)
     }
 
     pub(crate) fn is_muted(&self, channel: &ChannelId) -> Result<bool, StoreError> {
@@ -227,11 +247,8 @@ impl Journal {
     }
 
     /// For someone who has just come: what was said before them is not news.
-    pub fn mark_all_read(&self) -> Result<(), JournalError> {
-        for channel in self.channels()? {
-            self.mark_read(&channel.id)?;
-        }
-        Ok(())
+    pub fn begin_from_here(&self) -> Result<(), JournalError> {
+        Ok(self.store().come_now()?)
     }
 
     /// Only mentions are told about in a muted channel. It is a choice of this

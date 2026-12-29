@@ -226,8 +226,8 @@ impl Core {
             return Err(e.into());
         }
         // We are in, so an error here must not look as if we were not.
-        if let Err(e) = node.journal(|journal| journal.mark_all_read()).await? {
-            tracing::warn!("cannot mark the messages as read: {e}");
+        if let Err(e) = node.journal(|journal| journal.begin_from_here()).await? {
+            tracing::warn!("cannot mark the old messages: {e}");
         }
         introduce(&node, &config.computer).await;
         Ok(node)

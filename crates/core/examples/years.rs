@@ -185,7 +185,7 @@ async fn main() -> Result<(), Failure> {
     time("unread, nothing was ever read", 3, || {
         journal.unread(&me.user())
     })?;
-    journal.mark_all_read()?;
+    journal.begin_from_here()?;
     time("unread, everything was read", 3, || {
         journal.unread(&me.user())
     })?;

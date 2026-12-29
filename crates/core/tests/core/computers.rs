@@ -270,6 +270,35 @@ async fn read_here_is_read_there() {
     assert_eq!(unread(&two.anya).await, 1, "Anya reads for herself");
 }
 
+/// To a computer that has just come nothing old is news, but that does not mean
+/// that the person has read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn coming_in_on_another_computer_reads_nothing() {
+    let (at_anya, desk, laptop) = (Home::new(), Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let first = desk.join(&anya, "Боря").await;
+    for text in ["раз", "два", "три"] {
+        say(&anya, text).await;
+    }
+    has_unread(&first, 3).await;
+    let second = another(&laptop, "Mac", &first, &anya, Others::Kept).await;
+    assert_eq!(unread(&second).await, 0);
+    a_moment().await;
+    assert_eq!(unread(&first).await, 3);
+    // It remembers that later as well.
+    second.stop().await;
+    let second = laptop.open(&[&anya, &first]).await;
+    eventually("the connection", || async {
+        second.node().connected().len() == 2
+    })
+    .await;
+    a_moment().await;
+    assert_eq!((unread(&first).await, unread(&second).await), (3, 0));
+
+    second.mark_read(channel(&second).await).await.unwrap();
+    has_unread(&first, 0).await;
+}
+
 /// Vera has written it in a train, and it comes hours later.
 #[tokio::test(flavor = "multi_thread")]
 async fn mark_does_not_hide_what_nobody_has_read() {

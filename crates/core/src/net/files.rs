@@ -113,6 +113,8 @@ pub(super) async fn tend(hub: Arc<Hub>) {
     let mut running = Running::new();
     // Until when not to try again.
     let mut paused: HashMap<BlobHash, Instant> = HashMap::new();
+    // How often in a row nobody had it.
+    let mut missed: HashMap<BlobHash, u32> = HashMap::new();
     // Until when not to look how much place there is.
     let mut tight: Option<Instant> = None;
     loop {
@@ -151,6 +153,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
             stays
         });
         paused.retain(|hash, _| all.contains(hash));
+        missed.retain(|hash, _| all.contains(hash));
         let shelf = hub.files.shelf.clone();
         let (deleted, here) = blocking(move || (shelf.keep_only(&all), shelf.here())).await;
         let mut queue = wanted;
@@ -214,7 +217,11 @@ pub(super) async fn tend(hub: Arc<Hub>) {
                         Ok(End::Nobody(asked)) if !reachable(&hub, &file).is_subset(&asked) => {
                             Some(Duration::ZERO)
                         }
-                        Ok(End::Nobody(_)) => Some(patience * 60),
+                        Ok(End::Nobody(_)) => {
+                            let missed = missed.entry(file.hash).or_default();
+                            *missed += 1;
+                            Some(until_again(patience, *missed))
+                        }
                         // The disk is full, for example.
                         Err(e) => {
                             tracing::warn!("cannot keep a file: {e}");
@@ -234,6 +241,7 @@ pub(super) async fn tend(hub: Arc<Hub>) {
                     if !online.is_subset(&before.0) || !idle.is_subset(&before.1) {
                         // The new one may have everything.
                         paused.clear();
+                        missed.clear();
                     }
                 }
                 () = sleep_until(wake.unwrap_or(calm)), if wake.is_some() => {
@@ -246,6 +254,13 @@ pub(super) async fn tend(hub: Arc<Hub>) {
         }
         sleep_until(calm).await;
     }
+}
+
+/// A friend who hears about a file with us may have it a moment later, so we
+/// ask soon at first and then less and less often.
+fn until_again(patience: Duration, missed: u32) -> Duration {
+    let doubled = 2_u32.saturating_pow(missed.saturating_sub(1));
+    (patience / 2).saturating_mul(doubled).min(patience * 60)
 }
 
 /// Begins everything that may be in the way of something else.
@@ -307,6 +322,13 @@ mod tests {
     use super::*;
 
     /// Its last byte is here, but nobody has looked inside yet.
+    #[test]
+    fn friends_are_asked_less_and_less_often() {
+        let patience = Duration::from_secs(10);
+        let pauses = [1, 2, 3, 7, 8, 9, u32::MAX].map(|n| until_again(patience, n).as_secs());
+        assert_eq!(pauses, [5, 10, 20, 320, 600, 600, 600]);
+    }
+
     #[test]
     fn file_is_here_when_it_is_known_what_it_is() {
         let folder = tempfile::tempdir().unwrap();

@@ -227,6 +227,31 @@ async fn film_comes_when_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn friend_in_between_may_be_late() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut all = anya().await;
+    // Nothing comes to Borya by itself, not even the beginning.
+    join(&mut all, |net| net.free_space = u64::MAX).await;
+    let borya = &all[1].core;
+    let link = all[0].core.invite().await.unwrap();
+    // Vasya never meets Anya.
+    let home = Home::new();
+    let config = config(&home, &[borya], |net| {
+        net.patience = Duration::from_millis(500);
+    });
+    let vasya = Core::join(config, &link, "Вася").await.unwrap();
+    let photo = photo(&all, &dir, "а.png").await;
+    small_copy_arrives(&vasya, &photo).await;
+    let original = photo.file.hash;
+    tokio::time::sleep(WHILE).await;
+    assert_ne!(vasya.file(original), FileState::Here, "Borya has none");
+    borya.choose_file(original, Choice::Asked).await.unwrap();
+    arrives(borya, original).await;
+    arrives(&vasya, original).await;
+    assert_eq!(vasya.node().connected().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn loading_stops_when_the_disk_is_full() {
     let dir = tempfile::tempdir().unwrap();
     let mut all = anya().await;

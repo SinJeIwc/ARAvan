@@ -3,13 +3,13 @@
 use aravan_protocol::DeviceId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, PathBuilder,
-    Pixels, SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, FontWeight, Hsla, PathBuilder, Pixels,
+    SharedString, SpringConfig, StyleRefinement, Window, canvas, div, point, px,
 };
 
 use super::{Event, Moment, RoomView, Tile, id};
@@ -17,7 +17,7 @@ use crate::guise::{Arena, Layer, REACH};
 use crate::link::{Command, Room, Seat};
 use crate::look::face::face;
 use crate::look::signs::Emblem;
-use crate::look::{self, BAR, Ground, dp, gives_way};
+use crate::look::{self, BAR, Ground, dp, gives_way, solid};
 use crate::motion::{Motion, sprung};
 use crate::options::Tab;
 use crate::words::{self, room as say, screen};
@@ -600,20 +600,6 @@ impl RoomView {
 
 /// A button of this colour, as the landscape would shine through one of the
 /// kit.
-fn solid(id: impl Into<ElementId>, (back, ink): (Hsla, Hsla), cx: &App) -> Button {
-    let paint = ButtonCustomVariant::new(cx)
-        .color(back)
-        .foreground(ink)
-        .hover_foreground(ink)
-        .hover(back.opacity(back.a * 0.88))
-        .active(back.opacity(back.a * 0.76));
-    Button::new(id)
-        .active(gives_way)
-        .custom(paint)
-        .bg(back)
-        .rounded(cx.theme().radius + px(2.))
-}
-
 /// How large a face is on a tile of this height, and how far from its bottom
 /// it stays, so that the frame does not touch the name.
 fn over_the_name(high: f32) -> (f32, f32) {

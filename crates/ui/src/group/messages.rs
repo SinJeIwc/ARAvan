@@ -387,7 +387,8 @@ impl GroupScreen {
             return None;
         }
         let files = message.files.iter().cloned();
-        let (pictures, others): (Vec<_>, Vec<_>) = files.partition(|file| self.is_picture(file));
+        let (pictures, others): (Vec<_>, Vec<_>) =
+            files.partition(|file| self.is_picture(file, cx));
         let pictures = (!pictures.is_empty()).then(|| {
             h_flex()
                 .when(mine, |line| line.justify_end())

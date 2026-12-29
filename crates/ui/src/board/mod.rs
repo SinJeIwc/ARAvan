@@ -20,7 +20,7 @@ use crate::scene::{Landscape, Vista, round_corners};
 use crate::words::group::{CANCEL, CLOSE};
 
 pub use asks::{Ask, question};
-pub use naming::{Answer, Dress, Kind, Naming, fits};
+pub use naming::{Answer, Dress, Kind, Naming, Special, fits};
 
 /// What stands on the landscape.
 pub struct Sign {
@@ -68,6 +68,8 @@ struct Scenery {
     paint: Option<Hsla>,
     /// What is on the sign, for those who cannot see it.
     worn: String,
+    /// Lies on the landscape.
+    over: Option<AnyElement>,
 }
 
 /// `wide` is in points, as everything else is.
@@ -95,7 +97,8 @@ fn board_with(
         .title(view(sign, own, window, cx))
 }
 
-fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyElement {
+fn view(sign: Sign, mut own: Option<Scenery>, window: &Window, cx: &App) -> AnyElement {
+    let over = own.as_mut().and_then(|own| own.over.take());
     let theme = cx.theme();
     // In a low window the words matter more.
     let high = dp(HIGH).to_pixels(window.rem_size());
@@ -167,6 +170,7 @@ fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyEleme
                 .bg(theme.muted)
                 .overflow_hidden()
                 .children(outside)
+                .children(over.map(|over| div().absolute().inset_0().child(over)))
                 .child(round_corners(round, theme.background)),
         )
         .child(

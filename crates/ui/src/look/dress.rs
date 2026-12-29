@@ -5,13 +5,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
-use gpui_kit::component::button::ButtonCustomVariant;
-use gpui_kit::component::{Theme, ThemeConfig};
-use gpui_kit::{App, Global, Hsla, Rgba, WindowAppearance, black, rgb, transparent_black, white};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeConfig};
+use gpui_kit::prelude::*;
+use gpui_kit::{
+    App, ElementId, Global, Hsla, Rgba, WindowAppearance, black, px, rgb, transparent_black, white,
+};
 use serde_json::json;
 
 use super::contrast::{brightness, contrast, legible, over};
-use super::{Sheet, Taste, taste};
+use super::{Sheet, Taste, gives_way, taste};
 use crate::motion::Motion;
 use crate::scene::{Backdrop, Hour, Picture, Place, Scene};
 
@@ -59,6 +62,11 @@ pub fn plate() -> Hsla {
     black().opacity(0.78)
 }
 
+/// The frame of a photo that has been printed. It is white under any light.
+pub fn paper() -> Hsla {
+    white().opacity(0.97)
+}
+
 /// Around a film that takes the whole monitor.
 pub fn darkness() -> Hsla {
     black()
@@ -88,6 +96,21 @@ impl Air {
             on_danger,
         }
     }
+}
+
+/// A button that is seen on anything, because nothing shines through it.
+pub fn solid(id: impl Into<ElementId>, (back, ink): (Hsla, Hsla), cx: &App) -> Button {
+    let paint = ButtonCustomVariant::new(cx)
+        .color(back)
+        .foreground(ink)
+        .hover_foreground(ink)
+        .hover(back.opacity(back.a * 0.88))
+        .active(back.opacity(back.a * 0.76));
+    Button::new(id)
+        .active(gives_way)
+        .custom(paint)
+        .bg(back)
+        .rounded(cx.theme().radius + px(2.))
 }
 
 struct Wardrobe {

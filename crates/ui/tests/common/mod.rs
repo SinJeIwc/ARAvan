@@ -1,6 +1,8 @@
 //! A window without the rest of the program: the test plays the engine.
 #![allow(dead_code)]
 
+pub mod album;
+
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, ChannelLook, DeviceId, EventId, Hlc, Rights, Role, UserId};

@@ -13,10 +13,8 @@ use crate::look::{Look as _, dp, gives_way};
 use crate::words::household as say;
 
 impl GroupScreen {
-    /// Whoever is refused by their friends may still be in the group: the news
-    /// about them has not reached everyone.
     pub fn may_write(&self) -> bool {
-        matches!(self.group.standing, Standing::Member | Standing::Unwelcome)
+        self.group.is_heard()
     }
 
     /// The field, or what is there instead of it.

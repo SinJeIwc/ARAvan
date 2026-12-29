@@ -207,6 +207,7 @@ fn new_role_begins_with_nothing_but_a_name(cx: &mut TestAppContext) {
         "may-invite",
         "may-clean",
         "may-block",
+        "may-make-stories",
     ] {
         assert!(!is_on(&mut desk, switch), "{switch}");
     }

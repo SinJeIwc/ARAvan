@@ -578,6 +578,12 @@ impl Group {
         self.can.has(right)
     }
 
+    /// Whoever is refused by their friends may still be in the group: the news
+    /// about them has not reached everyone.
+    pub fn is_heard(&self) -> bool {
+        matches!(self.standing, Standing::Member | Standing::Unwelcome)
+    }
+
     pub fn person(&self, id: UserId) -> Option<&Person> {
         self.people.iter().find(|person| person.id == id)
     }
@@ -1015,6 +1021,12 @@ pub struct File {
     pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
+}
+
+impl File {
+    pub fn plays(&self) -> bool {
+        self.picture.is_some_and(|shape| shape.plays)
+    }
 }
 
 /// What is known about a picture before it is here. All of it by the word of

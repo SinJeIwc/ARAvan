@@ -1,6 +1,6 @@
 //! Channels, friends and the person themselves, right on the landscape.
 
-use aravan_protocol::Right;
+use aravan_protocol::{ChannelId, Right};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -8,19 +8,20 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Bounds, Context, Div, ExternalPaths, FontWeight, Pixels, SharedString,
-    Window, canvas, div,
+    Anchor, AnyElement, App, Bounds, Context, Div, ExternalPaths, FontWeight, ObjectFit, Pixels,
+    SharedString, Window, canvas, div, img,
 };
 
 use super::{GroupScreen, id};
 use crate::guise::{Guise, Layer};
-use crate::link::{Channel, Person, Unread};
+use crate::link::{Album, Channel, Person, Unread};
 use crate::look::face::face;
-use crate::look::signs::Emblem;
+use crate::look::signs::{self, Emblem};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::options::{Options, Tab};
+use crate::pictures::small_of;
 use crate::rows::{BETWEEN, ROW, caption, mark};
-use crate::words::{self, group as say};
+use crate::words::{self, group as say, stories as album_words};
 
 /// A button as wide as the list.
 pub(super) fn wide(button: Button, icon: IconName, words: &'static str) -> Button {
@@ -128,7 +129,8 @@ impl GroupScreen {
         let channels: Vec<_> = channels
             .map(|channel| self.channel_row(channel, cx))
             .collect();
-        let open = self.open_channel();
+        let is_read = self.stories.read(cx).shown().is_none();
+        let open = self.open_channel().filter(|_| is_read);
         let mark = open.map(|(_, at)| mark("mark", at as f32, window, cx));
         let channels = v_flex()
             .relative()
@@ -168,6 +170,7 @@ impl GroupScreen {
             .min_h_0()
             .overflow_y_scroll()
             .gap(dp(BETWEEN))
+            .children(self.stories_row(cx))
             .child(channels)
             .children(new_channel)
             .children(self.rooms(cx))
@@ -193,11 +196,179 @@ impl GroupScreen {
             .w_full()
     }
 
-    fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let open = self.channel == Some(channel.id);
+    fn unread_in(&self, channel: ChannelId) -> Unread {
         let unread = self.unread.as_ref();
-        let unread = unread.and_then(|unread| unread.get(&channel.id));
-        let Unread { messages, mentions } = unread.copied().unwrap_or_default();
+        let unread = unread.and_then(|unread| unread.get(&channel));
+        unread.copied().unwrap_or_default()
+    }
+
+    /// Nobody is told about what comes there.
+    fn quiet(&self, channel: ChannelId, cx: &App) -> impl IntoElement + use<> {
+        div()
+            .id(id("muted", &channel.0.0))
+            .test_support()
+            .aria_label(say::IS_MUTED)
+            .flex_none()
+            .text_color(look::air(cx).faint)
+            .child(Icon::from(IconName::BellOff).size(dp(14.)))
+    }
+
+    /// How much has come there since the person has seen it.
+    fn count_in(
+        &self,
+        channel: ChannelId,
+        muted: bool,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        let count = match self.unread_in(channel).messages {
+            0 => return None,
+            100.. => "99+".into(),
+            few => few.to_string(),
+        };
+        let (air, size) = (look::air(cx), self.size_of_count(channel, cx));
+        let count = h_flex()
+            .id(id("unread", &channel.0.0))
+            .test_support()
+            .aria_label(count.clone())
+            .flex_none()
+            .justify_center()
+            .h(dp(20. * size))
+            .min_w(dp(20. * size))
+            .px(dp(6. * size))
+            .rounded_full()
+            .map(|count| match muted {
+                true => count.bg(air.hover).text_color(air.text),
+                false => count.bg(air.accent).text_color(air.on_accent),
+            })
+            .text_size(dp(13. * size))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(count);
+        // It takes the same room whatever its size is.
+        let place = h_flex().flex_none().justify_center().size(dp(20.));
+        Some(place.child(count))
+    }
+
+    /// The album of the group, if there is one.
+    fn stories_row(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        const HIGH: f32 = 58.;
+        let stories = self.stories.read(cx);
+        let (album, open) = (stories.album()?.clone(), stories.shown().is_some());
+        let (muted, air) = (album.muted, look::air(cx));
+        let films = album.photos.iter().filter(|photo| photo.file.plays());
+        let films = films.count();
+        let about = match album.photos.len() {
+            0 => album_words::NOTHING_YET.into(),
+            all => album_words::count(all - films, films),
+        };
+        let is_new = self.unread_in(album.channel).messages > 0 && !muted;
+        let bright = open || is_new;
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .truncate()
+                    .line_height(dp(20.))
+                    .font_weight(match bright {
+                        true => FontWeight::SEMIBOLD,
+                        false => FontWeight::MEDIUM,
+                    })
+                    .text_color(if bright { air.text } else { air.muted })
+                    .child(album_words::STORIES),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(dp(12.5))
+                    .line_height(dp(16.))
+                    .text_color(air.faint)
+                    .child(about.clone()),
+            );
+        let quiet = muted.then(|| self.quiet(album.channel, cx));
+        let count = self.count_in(album.channel, muted, cx);
+        let menu = self.menu_of_stories(&album, cx);
+        let pile = self.pile(&album, cx);
+        let row = h_flex()
+            .id("stories")
+            .test_support()
+            .aria_label(format!("{}, {about}", album_words::STORIES))
+            .aria_selected(open)
+            .h(dp(HIGH))
+            .mb(dp(6.))
+            .flex_none()
+            .px(dp(14.))
+            .gap(dp(11.))
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(air.hover.opacity(if open { 1. } else { 0. }))
+            .bg(look::mark().opacity(if open { 1. } else { 0.55 }))
+            .cursor_pointer()
+            .when(!open, |row| row.hover(|row| row.bg(look::mark())))
+            .active(gives_way)
+            .on_click(cx.listener(|this, _, window, cx| this.open_stories(window, cx)))
+            .child(pile)
+            .child(words)
+            .children(quiet)
+            .children(count)
+            .context_menu(move |shown, _, _| menu.clone().show(shown));
+        Some(row)
+    }
+
+    /// The last few photos, one over another.
+    fn pile(&self, album: &Album, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const SIDE: f32 = 25.;
+        const STEP: f32 = 6.5;
+        let last = album.photos.iter().rev();
+        let last = last.filter_map(|photo| small_of(&photo.file)).take(3);
+        let last: Vec<_> = last.collect();
+        let shown = self.pictures.update(cx, |all, _| {
+            let shown = last.into_iter().map(|small| all.show(small).image());
+            shown.collect::<Vec<_>>()
+        });
+        let empty = cx.theme().muted;
+        // The newest one lies above the others.
+        let all = shown.len();
+        let photos = shown.into_iter().enumerate().rev().map(move |(at, image)| {
+            let aside = STEP * (all - 1 - at) as f32;
+            let image = image.map(|image| img(image).object_fit(ObjectFit::Cover).size_full());
+            div()
+                .absolute()
+                .left(dp(aside))
+                .top(dp(aside))
+                .size(dp(SIDE))
+                .p(dp(2.))
+                .rounded(dp(4.))
+                .bg(look::paper())
+                .shadow_sm()
+                .child(
+                    div()
+                        .size_full()
+                        .bg(empty)
+                        .overflow_hidden()
+                        .children(image),
+                )
+        });
+        let photos: Vec<_> = photos.collect();
+        let icon = photos.is_empty().then(|| {
+            let gold = signs::colour(8, Ground::Air, cx).unwrap_or(look::air(cx).muted);
+            Icon::from(IconName::Camera).size(dp(22.)).text_color(gold)
+        });
+        let whole = SIDE + STEP * all.saturating_sub(1) as f32;
+        div()
+            .relative()
+            .flex_none()
+            .size(dp(38.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(icon)
+            .child(div().relative().size(dp(whole)).children(photos))
+    }
+
+    fn channel_row(&self, channel: &Channel, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let is_read = self.stories.read(cx).shown().is_none();
+        let open = is_read && self.channel == Some(channel.id);
+        let Unread { messages, mentions } = self.unread_in(channel.id);
         let unread = messages;
         let muted = channel.muted;
         let (air, theme) = (look::air(cx), cx.theme());
@@ -214,46 +385,8 @@ impl GroupScreen {
                 .flex_none()
                 .child(sign)
         });
-        let quiet = muted.then(|| {
-            div()
-                .id(id("muted", &channel.id.0.0))
-                .test_support()
-                .aria_label(say::IS_MUTED)
-                .flex_none()
-                .text_color(air.faint)
-                .child(Icon::from(IconName::BellOff).size(dp(14.)))
-        });
-        let count = (unread > 0).then(|| {
-            let count = if unread > 99 {
-                "99+".into()
-            } else {
-                unread.to_string()
-            };
-            let size = self.size_of_count(channel.id, cx);
-            let count = h_flex()
-                .id(id("unread", &channel.id.0.0))
-                .test_support()
-                .aria_label(count.clone())
-                .flex_none()
-                .justify_center()
-                .h(dp(20. * size))
-                .min_w(dp(20. * size))
-                .px(dp(6. * size))
-                .rounded_full()
-                .map(|count| match muted {
-                    true => count.bg(air.hover).text_color(air.text),
-                    false => count.bg(air.accent).text_color(air.on_accent),
-                })
-                .text_size(dp(13. * size))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(count);
-            // It takes the same room whatever its size is.
-            h_flex()
-                .flex_none()
-                .justify_center()
-                .size(dp(20.))
-                .child(count)
-        });
+        let quiet = muted.then(|| self.quiet(channel.id, cx));
+        let count = self.count_in(channel.id, muted, cx);
         let bright = open || mentions > 0 || unread > 0 && !muted;
         let channel_id = channel.id;
         let menu = self.menu_for((channel.id, &channel.name, channel.look), Some(muted), cx);

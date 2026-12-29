@@ -455,7 +455,7 @@ impl AppWindow {
     /// Every channel is another place on the road, and so is every room.
     fn look_around(&mut self, cx: &mut Context<Self>) {
         let stop = match &self.screen {
-            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).outside(),
+            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).outside(cx),
             _ => None,
         };
         let taste = look::taste(cx).clone();

@@ -42,6 +42,8 @@ pub struct Landscape {
     road: Option<Bounds<Pixels>>,
     /// Where the name of the voice room is.
     hall: Option<Bounds<Pixels>>,
+    /// And that of what is in the middle of the window, if it lies right here.
+    title: Option<Bounds<Pixels>>,
     /// Which way the camels look, from -1 to 1.
     facing: f32,
     motion: Motion,
@@ -67,6 +69,7 @@ impl Landscape {
             caravan: Caravan::default(),
             road: None,
             hall: None,
+            title: None,
             facing: 1.,
             motion: Motion::default(),
             time: 0.,
@@ -158,7 +161,7 @@ impl Landscape {
     /// There is no group on the screen, and nobody walks here.
     pub fn empty(&mut self, cx: &mut Context<Self>) {
         self.caravan = Caravan::default();
-        (self.road, self.hall) = (None, None);
+        (self.road, self.hall, self.title) = (None, None, None);
         cx.notify();
         self.changed(cx);
     }
@@ -166,6 +169,13 @@ impl Landscape {
     pub fn hall(&mut self, hall: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
         if self.hall != hall {
             self.hall = hall;
+            cx.notify();
+        }
+    }
+
+    pub fn title(&mut self, title: Option<Bounds<Pixels>>, cx: &mut Context<Self>) {
+        if self.title != title {
+            self.title = title;
             cx.notify();
         }
     }
@@ -182,14 +192,16 @@ impl Landscape {
     fn words(&self, rem: Pixels, easel: &Easel) -> Option<Words> {
         let road = self.road?;
         let heights = |pixels: Pixels| easel.pixels(pixels.into());
+        let names = [self.title, self.hall].into_iter().flatten();
         Some(Words {
             bar: heights(BAR.to_pixels(rem)),
             column: heights(road.right() + GAP.to_pixels(rem)),
             road: [road.top(), road.bottom()].map(heights),
-            fade: 0.,
-            hall: self.hall.map(|hall| {
-                let left = hall.left() - GAP.to_pixels(rem);
-                [left, hall.bottom()].map(heights)
+            // Without a sheet nothing hides the edge.
+            fade: self.title.map_or(0., |_| 0.16),
+            hall: names.reduce(|one, other| one.union(&other)).map(|names| {
+                let left = names.left() - GAP.to_pixels(rem);
+                [left, names.bottom()].map(heights)
             }),
         })
     }

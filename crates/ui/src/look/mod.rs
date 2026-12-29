@@ -17,7 +17,8 @@ use gpui_kit::{
 
 pub use dress::{
     Air, Ground, Swatch, air, called, curtain, darkness, hang, label, lit, mark, mine, outside,
-    overlook, painted, picture, plate, swatch, system_is, tile, with_words, worn_picture, written,
+    overlook, painted, paper, picture, plate, solid, swatch, system_is, tile, with_words,
+    worn_picture, written,
 };
 pub use icons::Icons;
 pub use sets::{

@@ -10,7 +10,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight, KeyDownEvent,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight, KeyDownEvent,
     RenderImage, SharedString, SpringConfig, Subscription, Task, Window, canvas, div, px,
 };
 use jiff::ZonedDateTime;
@@ -64,7 +64,7 @@ impl GroupScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = self.pictures_of(message);
+        let files = self.pictures_of(message, cx);
         let Some(at) = files.iter().position(|it| it.hash == file) else {
             return;
         };
@@ -92,10 +92,10 @@ impl GroupScreen {
         self.look_at(at, window, cx);
     }
 
-    fn pictures_of(&self, message: EventId) -> Vec<File> {
+    fn pictures_of(&self, message: EventId, cx: &App) -> Vec<File> {
         let files = self.feed.get(message).map(|message| &message.files[..]);
         let files = files.unwrap_or_default().iter().cloned();
-        files.filter(|file| self.is_picture(file)).collect()
+        files.filter(|file| self.is_picture(file, cx)).collect()
     }
 
     fn look_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,11 +110,11 @@ impl GroupScreen {
             // Otherwise it would stay in the memory of the video card.
             let _ = window.drop_image(old);
         }
-        let small = self.image_of(&file);
+        let small = self.image_of(&file, cx);
         if let Some(viewer) = &mut self.viewer {
             viewer.image = small;
         }
-        if !file.picture.is_some_and(|shape| shape.plays) {
+        if !file.plays() {
             // The answer comes when the file is here, even if that is much
             // later.
             self.send(Command::See(file.hash));
@@ -139,7 +139,7 @@ impl GroupScreen {
 
     /// Something is known about the files now that was not known before.
     pub fn look_again(&mut self, message: EventId, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.pictures_of(message);
+        let files = self.pictures_of(message, cx);
         let viewer = self.viewer.as_mut();
         let Some(viewer) = viewer.filter(|viewer| viewer.message == message) else {
             return;
@@ -213,7 +213,7 @@ impl GroupScreen {
     pub fn viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let viewer = self.viewer.as_ref()?;
         let file = viewer.file();
-        let plays = file.picture.is_some_and(|shape| shape.plays);
+        let plays = file.plays();
         let air = look::air(cx);
         let icon = |id: &'static str, icon, what| {
             Button::new(id)
@@ -314,7 +314,7 @@ impl GroupScreen {
         let told = file.picture.and_then(|shape| shape.pixels);
         let pixels = match (&image, told) {
             // There is nothing to see in it, only something to press.
-            _ if plays => (720, 405),
+            (None, _) if plays => (720, 405),
             (Some(image), None) => of_image(image),
             (Some(image), _) if viewer.is_whole => of_image(image),
             (_, Some(told)) => told,
@@ -322,7 +322,18 @@ impl GroupScreen {
         };
         let [width, height] = [pixels.0, pixels.1].map(|side| side.max(1) as f32);
         let part = (wide / width).min(high / height).min(1.);
-        let empty = image.is_none().then(|| {
+        let play = (plays && self.delivery(file) == Delivery::Here).then(|| {
+            let played = file.clone();
+            words("viewer-play", IconName::Play, say::PLAY)
+                .on_click(cx.listener(move |this, _, _, _| this.save(&played, Then::Open)))
+        });
+        // There may be anything on its cover.
+        let play = play.map(|play| match image.is_some() {
+            true => play.bg(look::plate()),
+            false => play,
+        });
+        let covered = image.is_some();
+        let empty = (!covered).then(|| {
             let icon = if plays {
                 IconName::Film
             } else {
@@ -330,22 +341,25 @@ impl GroupScreen {
             };
             let icon = Icon::from(icon).size(dp(54.)).text_color(air.faint);
             let name = div().max_w_full().truncate().child(file.name.clone());
-            let played = file.clone();
-            let play = (plays && self.delivery(file) == Delivery::Here).then(|| {
-                words("viewer-play", IconName::Play, say::PLAY)
-                    .on_click(cx.listener(move |this, _, _, _| this.save(&played, Then::Open)))
-            });
             v_flex()
-                .size_full()
+                .max_w_full()
+                .items_center()
+                .gap(dp(14.))
+                .child(icon)
+                .child(name)
+        });
+        let over = (plays || !covered).then(|| {
+            v_flex()
+                .absolute()
+                .inset_0()
                 .items_center()
                 .justify_center()
                 .gap(dp(14.))
                 .p(dp(14.))
                 .rounded(dp(14.))
-                .bg(look::darkness())
+                .when(!covered, |it| it.bg(look::darkness()))
                 .text_color(air.muted)
-                .child(icon)
-                .child(name)
+                .children(empty)
                 .children(play)
         });
         let picture = canvas(
@@ -373,8 +387,8 @@ impl GroupScreen {
             .w(px((width * part).max(1.)))
             .h(px((height * part).max(1.)))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .children(empty)
-            .child(div().absolute().inset_0().child(picture));
+            .child(div().absolute().inset_0().child(picture))
+            .children(over);
         let arrow = |forward: bool| {
             let (id, icon, what) = match forward {
                 true => ("viewer-next", IconName::ChevronRight, say::NEXT),

@@ -4,10 +4,12 @@
 //! sees it, with `--words` there are 24 words to write down, and with
 //! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window, and
-//! with `--long` the first channel has a long history. With `--come 7` the
+//! with `--long` the first channel has a long history. What the friends have
+//! photographed is in `album.rs`. With `--come 7` the
 //! friend with that number enters the first room three seconds later. With
 //! `--news` there is a new version, see `news.rs`.
 
+mod album;
 mod household;
 mod news;
 mod voice;
@@ -19,9 +21,9 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    AlbumSpace, Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure,
-    File, Group, Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space,
-    Standing, Unread, Update,
+    Album, AlbumSpace, Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery,
+    Enclosure, File, Group, Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape,
+    Space, Standing, Unread, Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -524,6 +526,7 @@ struct History {
     invites: Vec<Invite>,
     decisions: Vec<Decision>,
     space: Space,
+    album: Option<Album>,
 }
 
 fn own_sets() -> Vec<look::Set> {
@@ -560,6 +563,7 @@ impl History {
             coming: HashMap::new(),
             here: HashSet::new(),
             awaited: HashSet::new(),
+            album: album::first(),
             invites: household::invites(),
             decisions: household::decisions(),
             space: Space {
@@ -600,15 +604,21 @@ impl History {
                 "маршрут.gpx" => Delivery::Waiting,
                 "за_окном.jpg" | "1_0.jpg" | "котик.jpg" => Delivery::Here,
                 name if name.starts_with("2_") => Delivery::Here,
+                // Nobody has pressed this film yet.
+                "MVI_2144.mp4" => Delivery::Absent,
+                name if name.starts_with("IMG_") || name.starts_with("MVI_") => Delivery::Here,
                 _ if file.danger.is_some() || file.picture.is_some() => Delivery::Absent,
                 _ => Delivery::Here,
             };
+            if state == Delivery::Here || file.name.starts_with("MVI_") {
+                history.arrives(small(&file.name));
+            }
             if state == Delivery::Here {
                 history.arrives(file.hash);
-                history.arrives(small(&file.name));
             }
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
+        history.tell_the_album();
         history.tell(Update::Unread(history.unread.clone()));
         history.tell(Update::Sets(own_sets()));
         history
@@ -616,7 +626,9 @@ impl History {
 
     fn files(&self) -> impl Iterator<Item = &File> {
         let messages = self.talks.iter().flatten();
-        messages.flat_map(|message| &message.files)
+        let photos = self.album.iter().flat_map(|album| &album.photos);
+        let sent = messages.flat_map(|message| &message.files);
+        sent.chain(photos.map(|photo| &photo.file))
     }
 
     /// Everything that is on its way comes a little closer.
@@ -665,7 +677,8 @@ impl History {
                 pixels,
                 hour,
             });
-            let mut known = known.chain(PACKS.into_iter().flat_map(shots));
+            let packs = PACKS.into_iter().flat_map(shots);
+            let mut known = known.chain(packs).chain(album::shots());
             let bytes = known.find_map(|shot| {
                 let is_small = hash == small(&shot.name);
                 let high = if is_small { 600 } else { 1500 };
@@ -723,6 +736,9 @@ impl History {
     }
 
     fn obey(&mut self, order: Command) {
+        let Some(order) = self.keep_stories(order) else {
+            return;
+        };
         match order {
             Command::Look(Some(channel)) if self.unread.remove(&channel).is_some() => {
                 self.tell(Update::Unread(self.unread.clone()));

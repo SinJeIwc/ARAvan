@@ -55,6 +55,7 @@ impl Home {
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
             screens: Screens::none(),
+            computer: "Windows".into(),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),

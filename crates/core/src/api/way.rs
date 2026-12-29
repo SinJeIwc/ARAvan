@@ -204,6 +204,7 @@ mod tests {
                     keys: Arc::new(MemoryKeyStore::default()),
                     sound: Arc::new(NoSound),
                     screens: Screens::none(),
+                    computer: "Windows".into(),
                     net: NetConfig::default(),
                 };
                 let found = |name| {

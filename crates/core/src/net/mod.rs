@@ -297,7 +297,7 @@ impl Node {
         write: impl FnOnce(&mut Journal, &Identity, u64) -> Result<Vec<VerifiedEvent>, JournalError>
         + Send
         + 'static,
-    ) -> Result<(), NodeError> {
+    ) -> Result<Vec<VerifiedEvent>, NodeError> {
         self.hub.write_with(write).await
     }
 

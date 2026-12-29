@@ -1,5 +1,7 @@
 //! What the window and the terminal use.
 
+mod channels;
+mod computers;
 mod enter;
 mod files;
 mod people;
@@ -15,12 +17,13 @@ use std::sync::Arc;
 use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Attachment, BlobHash, Body, ChannelId, ChannelKind, DeviceId, EventId, InviteError, Look,
-    MAX_ATTACHMENTS, MAX_AVATAR_BYTES, MAX_MENTIONS, OrderKey, UserId, has_phrase,
+    Attachment, BlobHash, Body, ChannelId, DeviceId, EventId, InviteError, Look, MAX_ATTACHMENTS,
+    MAX_AVATAR_BYTES, MAX_MENTIONS, OrderKey, UserId, has_phrase,
 };
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
+pub use self::computers::{Computer, Others, system_name};
 pub use self::people::Standing;
 use crate::CoreEvent;
 use crate::identity::{Identity, IdentityError, KeyStore, Keys};
@@ -28,7 +31,7 @@ use crate::journal::{Journal, JournalError};
 use crate::net::{JoinError, NetConfig, Node, NodeError, Stopped, Surroundings};
 use crate::store::StoreError;
 use crate::unread::{Unread, mentioned};
-use crate::view::{Channel, Message, Person, clean_line};
+use crate::view::{Message, Person, clean_line};
 
 pub struct Config {
     /// One folder is one person in one group.
@@ -38,6 +41,8 @@ pub struct Config {
     pub sound: Arc<dyn Sound>,
     /// What can be shown to friends, and the codecs for it.
     pub screens: Screens,
+    /// What the person sees in the list of their computers. See [`system_name`].
+    pub computer: String,
     pub net: NetConfig,
 }
 
@@ -169,10 +174,6 @@ impl Core {
 
     pub async fn group_name(&self) -> Result<String, CoreError> {
         self.read(|journal| journal.group_name()).await
-    }
-
-    pub async fn channels(&self) -> Result<Vec<Channel>, CoreError> {
-        self.read(|journal| journal.channels()).await
     }
 
     pub async fn people(&self) -> Result<Vec<Person>, CoreError> {
@@ -396,25 +397,6 @@ impl Core {
         if !worn.filter_map(|me| me.look).any(|worn| worn == look) {
             self.write(None, Body::ProfileLook(look)).await?;
         }
-        Ok(())
-    }
-
-    pub async fn add_channel(&self, name: &str, kind: ChannelKind) -> Result<ChannelId, CoreError> {
-        let name = name.into();
-        let created = self.write(None, Body::ChannelCreate { name, kind }).await?;
-        Ok(ChannelId(created))
-    }
-
-    pub async fn rename_channel(&self, channel: ChannelId, name: &str) -> Result<(), CoreError> {
-        let name = named(name)?;
-        self.write(Some(channel), Body::ChannelRename { name })
-            .await?;
-        Ok(())
-    }
-
-    /// With everything that was said there.
-    pub async fn delete_channel(&self, channel: ChannelId) -> Result<(), CoreError> {
-        self.write(Some(channel), Body::ChannelDelete).await?;
         Ok(())
     }
 }

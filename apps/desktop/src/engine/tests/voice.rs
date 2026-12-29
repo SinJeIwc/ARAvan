@@ -1,7 +1,7 @@
 //! Voice rooms, as the window sees them.
 
 use aravan_core::sound::{Choice, Devices, Line};
-use aravan_protocol::DeviceId;
+use aravan_protocol::{ChannelLook, DeviceId};
 use aravan_ui::link::{Seat, Sound, SoundChange, TalkKey, Voice};
 
 use super::*;
@@ -32,7 +32,7 @@ pub fn seat_of<'a>(voice: &'a Voice, friend: &Core) -> Option<&'a Seat> {
 
 /// Borya has made a voice room, and Anya knows about it.
 pub async fn room(link: &mut Link, borya: &Core) -> ChannelId {
-    let room = borya.add_channel("болталка", ChannelKind::Voice);
+    let room = borya.add_channel("болталка", ChannelKind::Voice, ChannelLook::default());
     let room = room.await.unwrap();
     while !group(link).await.rooms.iter().any(|known| known.id == room) {}
     room

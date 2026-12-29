@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use aravan_core::CoreError;
 use aravan_core::room::{Seated, VoiceSettings};
 use aravan_core::view::Channel;
-use aravan_protocol::{ChannelKind, UserId};
+use aravan_protocol::{ChannelKind, ChannelLook, UserId};
 
 use crate::chat::Chat;
 
@@ -16,7 +16,10 @@ impl Chat<'_> {
         let what = what.trim();
         match command {
             "/room" if !what.is_empty() => {
-                self.core.add_channel(what, ChannelKind::Voice).await?;
+                let usual = ChannelLook::default();
+                self.core
+                    .add_channel(what, ChannelKind::Voice, usual)
+                    .await?;
                 println!("Комната «{what}» создана.");
             }
             "/rooms" => self.show_rooms().await?,

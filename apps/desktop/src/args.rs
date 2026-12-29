@@ -5,7 +5,7 @@ use std::sync::Arc;
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::sound::{NoSound, Sound};
-use aravan_core::{Config, local};
+use aravan_core::{Config, local, system_name};
 use clap::Parser;
 
 use crate::autostart::Autostart;
@@ -108,6 +108,7 @@ impl Args {
             sound,
             // Nobody sees them until the person shows one.
             screens: aravan_media::screen::Screens::system(),
+            computer: system_name().into(),
             net: NetConfig {
                 network: match self.local {
                     true => Network::Local,

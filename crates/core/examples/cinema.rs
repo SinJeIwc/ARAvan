@@ -17,7 +17,7 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::{Painted, Picture, Plan, Screens, Watching};
 use aravan_core::{Config, Core};
-use aravan_protocol::ChannelKind;
+use aravan_protocol::{ChannelKind, ChannelLook};
 use common::{Beeper, forget, report};
 use film::Film;
 use iroh::{RelayMap, RelayUrl};
@@ -339,6 +339,7 @@ async fn main() -> Result<(), Failure> {
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(sound.clone()),
         screens,
+        computer: "Windows".into(),
         net: NetConfig {
             network: network(),
             known: known.iter().map(|core| core.node().addr()).collect(),
@@ -347,7 +348,9 @@ async fn main() -> Result<(), Failure> {
     };
     let anya = config("a", &mouth, Screens::over(Arc::new(cinema)), &[]);
     let anya = Core::create(anya, "Друзья", "Аня").await?;
-    let room = anya.add_channel("болталка", ChannelKind::Voice).await?;
+    let room = anya
+        .add_channel("болталка", ChannelKind::Voice, ChannelLook::default())
+        .await?;
     let link = loop {
         // The address of the relay is not known at once.
         if !anya.node().addr().is_empty() {

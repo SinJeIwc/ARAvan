@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use aravan_protocol::{Body, BodyError, DeviceLink, MAX_NAME_BYTES, Ticket, UserKey};
 
+use super::computers::{Others, introduce};
 use super::way::{FILES, HISTORY, Way, group_here, has_history, set_aside, settle};
 use super::{Config, Core, CoreError};
 use crate::identity::{Founding, Identity, IdentityError, KeyStore, Keys};
@@ -40,6 +41,8 @@ impl Core {
         };
         journal.forget_old_pictures()?;
         let node = start(&config, journal, &identity).await?;
+        // Before 0.2.0 nobody said it, and a folder may move to another computer.
+        introduce(&node, &config.computer).await;
         Ok(Some(Core::run(node, identity, config.keys, lock)))
     }
 
@@ -96,6 +99,7 @@ impl Core {
         match begin.await {
             Ok(node) => {
                 Way::end(&config, &founding.keys);
+                introduce(&node, &config.computer).await;
                 Ok(Core::run(node, founding.keys.identity, config.keys, lock))
             }
             Err(e) => {
@@ -163,9 +167,14 @@ impl Core {
         }
     }
 
-    /// Restores a member on a new computer. The old one is revoked. If it was
-    /// found again, it does not know that, and this brings it back too.
-    pub async fn recover(config: Config, phrase: &str, link: &str) -> Result<Core, CoreError> {
+    /// Brings a member in on one more computer. If the old one was revoked and
+    /// is found again, it does not know that, and this brings it back too.
+    pub async fn recover(
+        config: Config,
+        phrase: &str,
+        link: &str,
+        others: Others,
+    ) -> Result<Core, CoreError> {
         let link = DeviceLink::from_link(link)?;
         let lock = lock(&config.data_dir)?;
         settle(&config).await?;
@@ -178,7 +187,10 @@ impl Core {
         }
         let keys = Keys::of_member(&user, link.group)?;
         let way = Way::begin(&config, &keys, true)?;
-        let how = How::Recovery(user);
+        let how = match others {
+            Others::Gone => How::Recovery(user),
+            Others::Kept => How::Another,
+        };
         match Core::enter(&config, &way, &keys.identity, link, how, None).await {
             Ok(node) => {
                 Way::end(&config, &keys);
@@ -217,6 +229,7 @@ impl Core {
         if let Err(e) = node.journal(|journal| journal.mark_all_read()).await? {
             tracing::warn!("cannot mark the messages as read: {e}");
         }
+        introduce(&node, &config.computer).await;
         Ok(node)
     }
 

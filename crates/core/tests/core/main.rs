@@ -3,6 +3,7 @@
 #[path = "../../../media/tests/common/board.rs"]
 mod board;
 mod channels;
+mod computers;
 mod files;
 mod roles;
 mod screen;
@@ -21,11 +22,11 @@ use aravan_core::sound::NoSound;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
 use aravan_core::view::{Decision, Message};
-use aravan_core::{Config, Core, CoreError, CoreEvent, Standing};
+use aravan_core::{Config, Core, CoreError, CoreEvent, Others, Standing};
 use aravan_protocol::{
-    Admission, BlobHash, Body, ChannelId, ChannelKind, DeviceKey, DeviceLink, EventContent,
-    EventId, GroupId, Hlc, JoinRefusal, Look, MAX_AVATAR_BYTES, Reject, Role, SALT_BYTES,
-    SignedEvent, Ticket, UserId, UserKey, VersionVector,
+    Admission, BlobHash, Body, ChannelId, ChannelKind, ChannelLook, DeviceKey, DeviceLink,
+    EventContent, EventId, GroupId, Hlc, JoinRefusal, Look, MAX_AVATAR_BYTES, Reject, Role,
+    SALT_BYTES, SignedEvent, Ticket, UserId, UserKey, VerifiedEvent, VersionVector,
 };
 use iroh::{EndpointAddr, RelayMap, RelayUrl};
 use iroh_relay::server::testing::self_signed_tls_certs_and_config;
@@ -52,6 +53,7 @@ impl Home {
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
             screens: Screens::none(),
+            computer: "Windows".into(),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
@@ -389,9 +391,9 @@ async fn person_comes_back_with_the_phrase() {
 
     let link = anya.device_link().await.unwrap();
     let wrong = "abandon ".repeat(24);
-    let bad = Core::recover(new_home.config(&[&anya]), &wrong, &link).await;
+    let bad = Core::recover(new_home.config(&[&anya]), &wrong, &link, Others::Gone).await;
     assert!(matches!(bad, Err(CoreError::Identity(_))));
-    let borya = Core::recover(new_home.config(&[&anya]), &phrase, &link)
+    let borya = Core::recover(new_home.config(&[&anya]), &phrase, &link, Others::Gone)
         .await
         .unwrap();
     assert_eq!(texts(&borya).await, ["запомните меня"]);
@@ -555,7 +557,9 @@ async fn owner_undoes_what_the_thief_has_decided() {
 
     let link = borya.device_link().await.unwrap();
     let config = homes[4].config(&[&borya]);
-    let anya = Core::recover(config, &words, &link).await.unwrap();
+    let anya = Core::recover(config, &words, &link, Others::Gone)
+        .await
+        .unwrap();
     // Nobody can tell what the thief has done, so all of that is still there.
     assert_eq!(anya.people().await.unwrap().len(), 3);
     let decisions = anya.decisions_of(anya.user()).await.unwrap();
@@ -930,7 +934,10 @@ async fn admin_actions_work() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     let user = borya.user();
-    let games = anya.add_channel("игры", ChannelKind::Text).await.unwrap();
+    let games = anya
+        .add_channel("игры", ChannelKind::Text, ChannelLook::default())
+        .await
+        .unwrap();
     eventually("the channel", || async {
         borya.channels().await.unwrap().len() == 2
     })
@@ -1216,7 +1223,9 @@ async fn interrupted_recovery_can_be_repeated() {
     let unfinished = Keys::of_member(&user, group).unwrap();
     unfinished.save(&*new_home.keys).unwrap();
     let config = new_home.config(&[&anya]);
-    let again = Core::recover(config, &phrase, &link).await.unwrap();
+    let again = Core::recover(config, &phrase, &link, Others::Gone)
+        .await
+        .unwrap();
     assert_eq!(again.user(), anya.user());
     // The person has just typed them.
     assert_eq!(again.phrase().unwrap(), None);
@@ -1225,7 +1234,7 @@ async fn interrupted_recovery_can_be_repeated() {
 
     // A profile that is in use stays what it is.
     let other = UserKey::from_seed([9; 32]).to_phrase();
-    let other = Core::recover(new_home.config(&[&anya]), &other, &link).await;
+    let other = Core::recover(new_home.config(&[&anya]), &other, &link, Others::Gone).await;
     assert!(matches!(other, Err(CoreError::AlreadyInGroup)));
     assert!(Core::open(new_home.config(&[])).await.unwrap().is_some());
 }
@@ -1242,10 +1251,10 @@ async fn found_computer_comes_back_with_the_words() {
     let (words, lost) = (phrase(&borya), borya.node().device());
     borya.stop().await;
     let link = anya.device_link().await.unwrap();
-    let new = Core::recover(elsewhere.config(&[&anya]), &words, &link);
+    let new = Core::recover(elsewhere.config(&[&anya]), &words, &link, Others::Gone);
     let second = new.await.unwrap().node().device();
 
-    let found = Core::recover(at_borya.config(&[&anya]), &words, &link);
+    let found = Core::recover(at_borya.config(&[&anya]), &words, &link, Others::Gone);
     let found = found.await.unwrap();
     assert_eq!(texts(&found).await, ["привет"]);
     say(&found, "нашёлся").await;
@@ -1274,7 +1283,9 @@ async fn profile_of_an_older_version_stays_what_it_is() {
         Core::open(config()).await.map(drop),
         Core::create(config(), "Друзья", "Боря").await.map(drop),
         Core::join(config(), &invite, "Боря").await.map(drop),
-        Core::recover(config(), &words, &device).await.map(drop),
+        Core::recover(config(), &words, &device, Others::Gone)
+            .await
+            .map(drop),
     ];
     for attempt in attempts {
         let text = attempt.unwrap_err().to_string();
@@ -1305,7 +1316,7 @@ async fn failed_recovery_leaves_the_keys_as_they_were() {
         }
         let mut config = home.config(&[]);
         config.net.patience = Duration::from_millis(200);
-        let failed = Core::recover(config, &words, &link.to_link()).await;
+        let failed = Core::recover(config, &words, &link.to_link(), Others::Gone).await;
         assert!(matches!(
             failed,
             Err(CoreError::Join(JoinError::Unreachable))
@@ -1329,7 +1340,7 @@ async fn words_help_when_the_keys_are_damaged() {
         Err(CoreError::Identity(IdentityError::Damaged))
     ));
     let link = anya.device_link().await.unwrap();
-    let borya = Core::recover(at_borya.config(&[&anya]), &words, &link);
+    let borya = Core::recover(at_borya.config(&[&anya]), &words, &link, Others::Gone);
     assert_eq!(borya.await.unwrap().user(), user);
 }
 
@@ -1403,7 +1414,7 @@ async fn history_outlives_lost_keys() {
     // The phrase brings the person back to the same history.
     at_anya.keys = Arc::default();
     let link = borya.device_link().await.unwrap();
-    let anya = Core::recover(at_anya.config(&[&borya]), &phrase, &link)
+    let anya = Core::recover(at_anya.config(&[&borya]), &phrase, &link, Others::Gone)
         .await
         .unwrap();
     assert_eq!(texts(&anya).await, ["единственная копия"]);

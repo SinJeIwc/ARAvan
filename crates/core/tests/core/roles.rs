@@ -107,26 +107,30 @@ async fn lost_right_closes_the_link_at_everyone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn channels_are_renamed_by_those_who_may() {
+    let usual = ChannelLook::default();
     let at_borya = Home::new();
     let anya = Home::new().create().await;
     let borya = at_borya.join(&anya, "Боря").await;
-    let games = anya.add_channel("ирги", ChannelKind::Text).await.unwrap();
+    let games = anya
+        .add_channel("ирги", ChannelKind::Text, usual)
+        .await
+        .unwrap();
     let names = async |core: &Core| {
         let channels = core.channels().await.unwrap().into_iter();
         channels.map(|channel| channel.name).collect::<Vec<_>>()
     };
     eventually("the channel", || async { names(&borya).await.len() == 2 }).await;
-    let refused = borya.rename_channel(games, "игры").await;
+    let refused = borya.change_channel(games, "игры", usual).await;
     assert!(matches!(refused, Err(e) if is(&e, Reject::NotAllowed)));
     let places = everyone(&[Right::MakePlaces]);
     anya.change_roles(vec![places]).await.unwrap();
     eventually("the right", || may(&borya, Right::MakePlaces)).await;
-    borya.rename_channel(games, " игры ").await.unwrap();
+    borya.change_channel(games, " игры ", usual).await.unwrap();
     eventually("the name", || async {
         names(&anya).await == ["общий", "игры"]
     })
     .await;
-    let nameless = anya.rename_channel(games, " ").await;
+    let nameless = anya.change_channel(games, " ", usual).await;
     assert!(matches!(nameless, Err(CoreError::NoName)));
     let refused = borya.delete_channel(games).await;
     assert!(matches!(refused, Err(e) if is(&e, Reject::NotAllowed)));

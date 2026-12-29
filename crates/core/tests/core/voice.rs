@@ -141,6 +141,7 @@ fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Config 
     Config {
         sound: Arc::new(booth.clone()),
         screens: Screens::over(Arc::new(board.clone())),
+        computer: "Windows".into(),
         ..home.config(known)
     }
 }
@@ -182,7 +183,9 @@ pub async fn friends(names: &[&str]) -> Vec<Friend> {
 }
 
 pub async fn room(friends: &[Friend]) -> ChannelId {
-    let id = friends[0].core.add_channel("болталка", ChannelKind::Voice);
+    let id = friends[0]
+        .core
+        .add_channel("болталка", ChannelKind::Voice, ChannelLook::default());
     let id = id.await.unwrap();
     for friend in friends {
         eventually("the room", || async {

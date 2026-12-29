@@ -211,25 +211,27 @@ impl Hub {
             let bodies = decisions(journal);
             journal.write_all(identity, owner.as_ref(), None, bodies, now_ms)
         };
-        self.write_with(decide).await
+        self.write_with(decide).await?;
+        Ok(())
     }
 
-    /// The same for decisions that the journal puts together itself.
+    /// The same for events that the journal puts together itself. Returns them.
     pub async fn write_with(
         &self,
         write: impl FnOnce(&mut Journal, &Identity, u64) -> Result<Vec<VerifiedEvent>, JournalError>
         + Send
         + 'static,
-    ) -> Result<(), NodeError> {
+    ) -> Result<Vec<VerifiedEvent>, NodeError> {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
-            let mut events = write(journal, &identity, now_ms)?;
+            let written = write(journal, &identity, now_ms)?;
+            let mut events = written.clone();
             events.extend(journal.confirm_guests(&identity, now_ms)?);
-            News::of_own(journal, &events)
+            Ok((written, News::of_own(journal, &events)?))
         };
-        let news = self.try_journal(write).await?;
+        let (written, news) = self.try_journal(write).await?;
         self.announce(news).await;
-        Ok(())
+        Ok(written)
     }
 
     /// If we are an admin: from now on whoever has a link that was used cannot

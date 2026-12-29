@@ -18,7 +18,7 @@ pub mod view;
 
 use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
-pub use api::{Config, Core, CoreError, Peer, Standing};
+pub use api::{Computer, Config, Core, CoreError, Others, Peer, Standing, system_name};
 pub use aravan_media::sound;
 
 /// What the interface may want to react to.

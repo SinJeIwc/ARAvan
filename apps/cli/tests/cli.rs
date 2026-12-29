@@ -330,6 +330,28 @@ fn person_comes_back_with_the_phrase() {
 }
 
 #[test]
+fn person_sits_at_two_computers() {
+    let (at_home, laptop) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut first = Terminal::open(at_home.path(), &["create", "Друзья", "--name", "Аня"]);
+    let address = first.wait_for("Адрес: ").replace("Адрес: ", "");
+    first.enter("/phrase");
+    let phrase = first.words();
+    first.enter("/computers");
+    first.wait_for("этот компьютер");
+    first.enter("/device");
+    let device = link(&first.wait_for("aravan://device/"));
+    let args = ["--known", &address, "recover", &device, "--keep"];
+    let mut second = Terminal::open(laptop.path(), &args);
+    second.enter(&phrase);
+    second.wait_for("Ты в группе");
+    second.enter("пишу из кафе");
+    first.wait_for("пишу из кафе");
+    first.enter("пишу из дома");
+    second.wait_for("пишу из дома");
+    second.asks_until("/computers", ", в сети");
+}
+
+#[test]
 fn bad_link_is_explained() {
     let dir = tempfile::tempdir().unwrap();
     let output = run(

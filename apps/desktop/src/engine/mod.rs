@@ -17,8 +17,10 @@ use std::thread::JoinHandle;
 
 use aravan_core::unread::names;
 use aravan_core::view::{self, Message as Said};
-use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, UserId};
+use aravan_core::{Config, Core, CoreError, CoreEvent, Others};
+use aravan_protocol::{
+    BlobHash, ChannelId, ChannelKind, ChannelLook, DeviceId, EventId, Role, UserId,
+};
 use aravan_ui::link::{
     Avatar, Channel, Command, Group, Link, Message, Person, Question, Reaction, Reply, Room,
     Unread, Update,
@@ -670,15 +672,22 @@ impl Worker {
             Command::Check(file) => self.porter.check(core, file, self.asker()),
             Command::Block(file) => core.block_file(file).await?,
             Command::AddChannel(name) => {
-                let channel = core.add_channel(&name, ChannelKind::Text).await?;
+                let usual = ChannelLook::default();
+                let channel = core.add_channel(&name, ChannelKind::Text, usual).await?;
                 self.tell_group().await;
                 self.tell(Update::Show(channel));
             }
             Command::AddRoom(name) => {
-                core.add_channel(&name, ChannelKind::Voice).await?;
+                let usual = ChannelLook::default();
+                core.add_channel(&name, ChannelKind::Voice, usual).await?;
                 self.tell_group().await;
             }
-            Command::RenameChannel { channel, name } => core.rename_channel(channel, &name).await?,
+            Command::RenameChannel { channel, name } => {
+                let mut known = core.channels().await?.into_iter();
+                let known = known.find(|known| known.id == channel);
+                let look = known.map(|known| known.look).unwrap_or_default();
+                core.change_channel(channel, &name, look).await?;
+            }
             Command::DeleteChannel(channel) => core.delete_channel(channel).await?,
             Command::SetName(name) => core.set_name(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
@@ -791,7 +800,8 @@ impl Worker {
                 self.entering.spawn(open);
             }
             Command::Recover { phrase, link } => {
-                let recover = async move { Core::recover(config, &phrase, &link).await };
+                let others = Others::Gone;
+                let recover = async move { Core::recover(config, &phrase, &link, others).await };
                 self.entering.spawn(recover);
             }
             _ => return,
@@ -1082,6 +1092,7 @@ fn copy(config: &Config) -> Config {
         keys: config.keys.clone(),
         sound: config.sound.clone(),
         screens: config.screens.clone(),
+        computer: config.computer.clone(),
         net: config.net.clone(),
     }
 }

@@ -7,14 +7,15 @@ mod waiting;
 use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
-    Admission, Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Head,
-    Hlc, HlcClock, MAX_CLOCK_SKEW_MS, MAX_DEVICES, PROTOCOL_VERSION, Reject, Rejudge, Role,
-    SALT_BYTES, Seen, SeqRange, SignedEvent, TargetInfo, Timeline, UserId, UserKey, Verdict,
-    VerifiedEvent, VersionVector, is_control_kind,
+    Admission, Advance, Body, BodyError, ChannelId, ChannelKind, ChannelLook, DeviceId,
+    EventContent, EventId, GroupId, Head, Hlc, HlcClock, MAX_CLOCK_SKEW_MS, MAX_DEVICES,
+    PROTOCOL_VERSION, Reject, Rejudge, Role, SALT_BYTES, Seen, SeqRange, SignedEvent, TargetInfo,
+    Timeline, UserId, UserKey, Verdict, VerifiedEvent, VersionVector, is_control_kind,
 };
 
 use crate::identity::{Founding, Identity, IdentityError, random};
 use crate::store::{Store, StoreError, Stored};
+use crate::view::clean_line;
 pub use roles::{RoleChange, Roles};
 use waiting::WaitingRoom;
 pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
@@ -131,7 +132,7 @@ impl Journal {
         journal.save(vec![create])?;
         let general = Body::ChannelCreate {
             name: "общий".into(),
-            kind: aravan_protocol::ChannelKind::Text,
+            kind: ChannelKind::Text,
         };
         let begin = vec![roles::of_a_new_group(), general];
         journal.write_all(identity, None, None, begin, at.ms)?;
@@ -241,6 +242,18 @@ impl Journal {
         })
     }
 
+    /// When this device has come into the group.
+    pub(crate) fn added_ms(&self, user: &UserId, device: &DeviceId) -> Option<u64> {
+        let first = self.control.iter().filter(|event| {
+            let kind = event.content.kind.as_str();
+            let EventContent { author, .. } = event.content;
+            (author, event.content.device) == (*user, *device)
+                && matches!(kind, "group.create" | "device.add")
+                && self.timeline.control_verdict(&event.id) == Some(Ok(()))
+        });
+        first.map(|event| event.content.hlc.ms).max()
+    }
+
     /// The number of the last event that we have from this device.
     pub fn last_seq(&self, user: &UserId, device: &DeviceId) -> u64 {
         self.have.head(user, device).map_or(0, |head| head.seq)
@@ -337,6 +350,40 @@ impl Journal {
             self.put(&mut draft, body)?;
         }
         self.save_own(draft.events)
+    }
+
+    /// A new channel that looks like this from the beginning.
+    pub fn add_channel(
+        &mut self,
+        identity: &Identity,
+        name: String,
+        kind: ChannelKind,
+        look: ChannelLook,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let mut draft = self.draft(identity, None, None, now_ms);
+        let created = self.put(&mut draft, Body::ChannelCreate { name, kind })?;
+        if look != ChannelLook::default() {
+            draft.channel = Some(ChannelId(created));
+            self.put(&mut draft, Body::ChannelLook(look))?;
+        }
+        self.save_own(draft.events)
+    }
+
+    /// Says what this computer is called, unless it has said so already.
+    pub fn name_computer(
+        &mut self,
+        identity: &Identity,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let name = clean_line(name);
+        let known = self.names_of_computers(&identity.user())?;
+        if name.is_empty() || known.get(&self.own) == Some(&name) {
+            return Ok(vec![]);
+        }
+        let named = Body::ProfileDevice { name };
+        self.write_all(identity, None, None, vec![named], now_ms)
     }
 
     /// If we are an admin, says who has come in with the invites, unless we have

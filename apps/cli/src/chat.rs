@@ -41,6 +41,7 @@ const HELP: &str = "\
   /stop    перестать показывать
   /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
+  /computers твои компьютеры
   /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
   /stolen  что решали с других твоих компьютеров, если какой-то украли
            а если украли у друга, админ наберёт /stolen Боря
@@ -206,6 +207,19 @@ impl Chat<'_> {
             "/device" => {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
+            }
+            "/computers" => {
+                for computer in self.core.computers().await? {
+                    let state = match (computer.is_this, computer.is_online) {
+                        (true, _) => ", этот компьютер",
+                        (_, true) => ", в сети",
+                        _ => "",
+                    };
+                    println!(
+                        "  {}{state}",
+                        computer.name.as_deref().unwrap_or("Без имени")
+                    );
+                }
             }
             "/phrase" => match self.core.phrase()? {
                 Some(words) => {

@@ -169,7 +169,8 @@ impl Core {
         let change = move |journal: &mut Journal, identity: &Identity, now_ms| {
             journal.change_roles(identity, changes, now_ms)
         };
-        Ok(self.node.write_with(change).await?)
+        self.node.write_with(change).await?;
+        Ok(())
     }
 
     /// Removes a person. Those who have left can be removed too: that puts an end

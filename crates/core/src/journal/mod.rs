@@ -61,6 +61,22 @@ pub struct Received {
     again: Rejudge,
     /// Messages about which there is something new.
     touched: BTreeSet<EventId>,
+    /// Channels that are deleted since now.
+    dropped: BTreeSet<ChannelId>,
+}
+
+impl Received {
+    /// An edit or a deletion changes what a message says, and a channel takes
+    /// its messages along.
+    fn look_at_what_it_erases(&mut self, event: &VerifiedEvent, status: Stored) {
+        match event.content.kind.as_str() {
+            "message.edit" | "message.delete" => self.touched.extend(event.content.target),
+            "channel.delete" if status == Stored::Accepted => {
+                self.dropped.extend(event.content.channel);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Our own events that are signed one after another and saved together.
@@ -562,12 +578,12 @@ impl Journal {
     /// Saves an event with what it is worth in the group as we know it now, and
     /// looks again at those that have been waiting for it.
     fn keep(&mut self, event: &VerifiedEvent, out: &mut Received) -> Result<(), JournalError> {
-        self.store.insert(event, self.stored(event)?)?;
-        match event.content.kind.as_str() {
-            "message.create" => out.touched.extend([event.id]),
-            "message.edit" | "message.delete" => out.touched.extend(event.content.target),
-            _ => {}
+        let status = self.stored(event)?;
+        self.store.insert(event, status)?;
+        if event.content.kind == "message.create" {
+            out.touched.insert(event.id);
         }
+        out.look_at_what_it_erases(event, status);
         let mut changes = vec![];
         for waiting in self.store.waiting_for(&event.id)? {
             changes.push((waiting.id, self.stored(&waiting)?));
@@ -648,8 +664,11 @@ impl Journal {
         self.files_changed |= out.group_changed;
         let mut kinds = out.new.iter().map(|event| event.content.kind.as_str());
         self.files_changed |= kinds.any(|kind| matches!(kind, "channel.delete" | "file.block"));
-        self.judge(&out.again, &mut out.touched)?;
+        self.judge(out)?;
         let mut erased = BTreeSet::new();
+        for channel in &out.dropped {
+            erased.extend(self.store.erase_channel(channel)?);
+        }
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);
             if let Some((event, _)) = self.store.event(message)? {
@@ -670,22 +689,14 @@ impl Journal {
     }
 
     /// A change in the group may change what older events are worth.
-    fn judge(
-        &mut self,
-        again: &Rejudge,
-        touched: &mut BTreeSet<EventId>,
-    ) -> Result<(), JournalError> {
+    fn judge(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        let again = std::mem::take(&mut out.again);
         let mut changes = vec![];
         let mut look = |event: VerifiedEvent, old| {
             let new = self.stored(&event)?;
             if new != old {
                 changes.push((event.id, new));
-                if matches!(
-                    event.content.kind.as_str(),
-                    "message.edit" | "message.delete"
-                ) {
-                    touched.extend(event.content.target);
-                }
+                out.look_at_what_it_erases(&event, new);
             }
             Ok::<_, JournalError>(())
         };
@@ -716,6 +727,9 @@ impl Journal {
         };
         self.store.begin()?;
         self.store.set_judged_by(PROTOCOL_VERSION)?;
+        self.judge(&mut out)?;
+        // Before protocol 4 the texts of a deleted channel stayed.
+        out.dropped.extend(self.store.deleted_channels()?);
         self.finish(&mut out)
     }
 

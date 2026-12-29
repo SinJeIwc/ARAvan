@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use aravan_protocol::{
-    BlobHash, DeviceId, EventId, GroupId, Head, Hlc, KINDS, OrderKey, ProtocolVersion, SeqRange,
-    SignedEvent, UserId, VerifiedEvent, VersionVector, is_control_kind,
+    BlobHash, ChannelId, DeviceId, EventId, GroupId, Head, Hlc, KINDS, OrderKey, ProtocolVersion,
+    SeqRange, SignedEvent, UserId, VerifiedEvent, VersionVector, is_control_kind,
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -161,13 +161,19 @@ impl Store {
     }
 
     /// Takes the text away from a message and its edits, if the message is
-    /// deleted. Returns the events that had it.
+    /// deleted or its channel is. Returns the events that had it.
     pub fn erase_deleted(&mut self, message: &EventId) -> Result<Vec<EventId>, StoreError> {
         let is_deleted = "SELECT EXISTS (
-                              SELECT 1 FROM events
-                              WHERE target = ?1 AND kind = 'message.delete' AND status = ?2
-                          ) AND EXISTS (
-                              SELECT 1 FROM events WHERE id = ?1 AND kind = 'message.create'
+                              SELECT 1 FROM events AS message
+                              WHERE id = ?1 AND kind = 'message.create' AND (EXISTS (
+                                  SELECT 1 FROM events
+                                  WHERE target = ?1 AND kind = 'message.delete' AND status = ?2
+                              ) OR EXISTS (
+                                  SELECT 1 FROM events AS change INDEXED BY events_rare
+                                  WHERE change.kind <> 'message.create' AND change.target IS NULL
+                                  AND change.kind = 'channel.delete' AND change.status = ?2
+                                  AND change.channel = message.channel
+                              ))
                           )";
         let mut query = self.db.prepare_cached(is_deleted)?;
         let accepted = Stored::Accepted as i64;
@@ -179,6 +185,52 @@ impl Store {
         let mut query = self.db.prepare_cached(erase)?;
         let erased = query.query_map([&message.0[..]], |row| row.get(0).map(EventId))?;
         Ok(erased.collect::<Result<_, _>>()?)
+    }
+
+    /// Takes away everything that was written in this channel. Returns the
+    /// events that had something.
+    pub fn erase_channel(&mut self, channel: &ChannelId) -> Result<Vec<EventId>, StoreError> {
+        let messages = "channel = ?1 AND kind = 'message.create'";
+        // Taking so many words out of the search one by one is slow, and writing
+        // the rest of it anew gets rid of them as well.
+        self.batch("INSERT INTO words (words, rank) VALUES ('secure-delete', 0)")?;
+        for notes in [
+            "words WHERE rowid",
+            "mentions WHERE message",
+            "attachments WHERE message",
+        ] {
+            let forget =
+                format!("DELETE FROM {notes} IN (SELECT rowid FROM events WHERE {messages})");
+            self.db.execute(&forget, [&channel.0.0[..]])?;
+        }
+        self.batch(
+            "INSERT INTO words (words) VALUES ('optimize');
+             INSERT INTO words (words, rank) VALUES ('secure-delete', 1)",
+        )?;
+        let mut erased = vec![];
+        for texts in [
+            format!("events SET body = NULL WHERE {messages}"),
+            "events INDEXED BY events_target SET body = NULL
+             WHERE target IS NOT NULL AND channel = ?1 AND kind = 'message.edit'"
+                .into(),
+        ] {
+            let erase = format!("UPDATE {texts} AND body IS NOT NULL RETURNING id");
+            let mut query = self.db.prepare(&erase)?;
+            let found = query.query_map([&channel.0.0[..]], |row| row.get(0).map(EventId))?;
+            for id in found {
+                erased.push(id?);
+            }
+        }
+        Ok(erased)
+    }
+
+    /// Channels with a deletion that counts.
+    pub fn deleted_channels(&self) -> Result<Vec<ChannelId>, StoreError> {
+        let rest = format!("{RARE} AND kind = 'channel.delete' AND status = ?1");
+        let deletions = self.select(&rest, [Stored::Accepted as i64])?.into_iter();
+        Ok(deletions
+            .filter_map(|(event, _)| event.content.channel)
+            .collect())
     }
 
     /// What was erased is still in the journal of SQLite. This empties it.

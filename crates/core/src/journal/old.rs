@@ -128,3 +128,23 @@ fn old_group_stays_as_it_was() {
     assert!(borya.has(Right::MakePlaces) && !borya.has(Right::DropPlaces));
     assert_eq!(journal.timeline().rights(&user("Вера")), Rights::ALL);
 }
+
+/// 0.1.0 has only stopped showing what was written in a deleted channel.
+#[test]
+fn old_history_is_cleaned_once() {
+    let old = Old::new();
+    let is_in_file = |text: &str| {
+        let bytes = std::fs::read(&old.path).unwrap();
+        let mut parts = bytes.windows(text.len());
+        parts.any(|part| part == text.as_bytes())
+    };
+    let secrets = ["Секретный план побега", "План был отличный"];
+    for secret in secrets {
+        assert!(is_in_file(secret), "{secret}");
+    }
+    drop(old.open());
+    for secret in secrets {
+        assert!(!is_in_file(secret), "{secret}");
+    }
+    assert!(is_in_file("Кто идёт в поход?"));
+}

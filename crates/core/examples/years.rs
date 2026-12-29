@@ -248,6 +248,14 @@ async fn main() -> Result<(), Failure> {
     newcomer.send(channels[0], "привет", None).await?;
     report("send a message with two in the group", 1, start.elapsed());
     newcomer.stop().await;
+    for (what, channel) in [
+        ("delete a channel", channels[1]),
+        ("delete the one where they talked most", channels[0]),
+    ] {
+        let start = Instant::now();
+        core.delete_channel(channel).await?;
+        report(what, 1, start.elapsed());
+    }
     core.stop().await;
     Ok(())
 }

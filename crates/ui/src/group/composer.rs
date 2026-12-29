@@ -182,12 +182,19 @@ impl Composer {
         self.field.update(cx, |field, cx| {
             field.set_value(text.to_string(), window, cx);
             field.set_selected_range(text.len()..text.len(), cx);
-            field.focus(window, cx);
         });
     }
 }
 
 impl GroupScreen {
+    /// The person goes on writing there, unless something lies over the field.
+    fn put(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.set(text, window, cx);
+        if !self.is_tuned(cx) {
+            self.go_back(window, cx);
+        }
+    }
+
     pub fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             InputEvent::PressEnter { shift: false, .. } => {
@@ -232,11 +239,11 @@ impl GroupScreen {
         match purpose {
             Purpose::Edit { id, aside } => {
                 self.composer.purpose = aside.purpose;
-                self.composer.set(&aside.text, window, cx);
+                self.put(&aside.text, window, cx);
                 self.send(Command::Edit { draft, id, text });
             }
             _ => {
-                self.composer.set("", window, cx);
+                self.put("", window, cx);
                 self.stop_typing();
                 self.moments.begin(Moment::Sent, cx);
                 self.send_when_ready(draft);
@@ -285,15 +292,15 @@ impl GroupScreen {
         let Some((channel, returned)) = self.composer.sending.remove(&draft) else {
             return;
         };
+        let mut channels = self.group.channels.iter();
+        let name = channels.find(|known| known.id == channel);
+        let name = name.map_or("", |channel| &channel.name);
+        let waits = Notification::error(words::waits_in(name, &trouble));
         if self.channel != Some(channel) {
             let written = self.composer.drafts.remove(&channel).unwrap_or_default();
             let draft = returned.before(written);
             self.composer.drafts.insert(channel, draft);
-            let mut channels = self.group.channels.iter();
-            let name = channels.find(|known| known.id == channel);
-            let name = name.map_or("", |channel| &channel.name);
-            let trouble = Notification::error(words::waits_in(name, &trouble));
-            return window.push_notification(trouble, cx);
+            return window.push_notification(waits, cx);
         }
         let is_hidden = self.composer.is_editing() && !returned.is_edit();
         let written = self.composer.take(cx);
@@ -304,8 +311,11 @@ impl GroupScreen {
             let trouble = Notification::error(words::waits_for_the_end(&trouble));
             return window.push_notification(trouble, cx);
         }
-        self.composer.set(&draft.text, window, cx);
+        self.put(&draft.text, window, cx);
         self.composer.trouble = Some(trouble.into());
+        if self.is_tuned(cx) {
+            window.push_notification(waits, cx);
+        }
     }
 
     pub fn keep_draft(&mut self, cx: &App) {
@@ -322,7 +332,7 @@ impl GroupScreen {
         self.composer.purpose = draft.purpose;
         self.composer.files = draft.files;
         self.composer.trouble = None;
-        self.composer.set(&draft.text, window, cx);
+        self.put(&draft.text, window, cx);
         let name = self.current().map(|channel| words::write_to(&channel.name));
         self.composer.field.update(cx, |field, cx| {
             field.set_placeholder(name.unwrap_or_default(), window, cx);
@@ -349,7 +359,7 @@ impl GroupScreen {
             files: vec![],
         });
         self.composer.purpose = Purpose::Edit { id, aside };
-        self.composer.set(&text, window, cx);
+        self.put(&text, window, cx);
         cx.notify();
     }
 
@@ -376,7 +386,7 @@ impl GroupScreen {
             Purpose::Reply(_) => {}
             Purpose::Edit { aside, .. } => {
                 self.composer.purpose = aside.purpose;
-                self.composer.set(&aside.text, window, cx);
+                self.put(&aside.text, window, cx);
             }
         }
         true

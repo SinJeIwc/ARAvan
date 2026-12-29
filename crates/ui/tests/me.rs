@@ -621,6 +621,45 @@ fn photo_that_is_being_prepared_is_asked_about(cx: &mut TestAppContext) {
     assert!(desk.see("options").is_none());
 }
 
+/// Somebody deletes the channel that is open behind the settings.
+#[gpui_kit::test]
+fn field_behind_the_settings_does_not_take_the_keys(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.write("привет");
+    desk.press("enter");
+    let draft = desk.orders().into_iter().find_map(|order| match order {
+        Command::Send { draft, .. } => Some(draft),
+        _ => None,
+    });
+    desk.open_tab(tab::ME);
+    desk.click("status-field");
+    desk.write("ем ");
+    let text = "диск полон".to_string();
+    desk.hear(Update::Failed { draft, text });
+    assert_eq!(notices(&mut desk), 1, "the message waits for the person");
+    desk.write("плов ");
+    let mut less = group();
+    less.channels.remove(0);
+    desk.hear(Update::Group(less));
+    desk.write("и сыт");
+    let status = desk.label("card-status");
+    assert_eq!(status.as_deref(), Some("ем плов и сыт"));
+}
+
+#[gpui_kit::test]
+fn settings_close_when_the_channel_behind_them_is_gone(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.open_tab(tab::SOUND);
+    let mut less = group();
+    less.channels.remove(0);
+    desk.hear(Update::Group(less));
+    desk.press("escape");
+    desk.settle();
+    assert!(desk.see("options").is_none());
+    desk.write("привет");
+    assert_eq!(desk.field(), "привет");
+}
+
 fn called(name: &str) -> Group {
     let mut group = group();
     group.people[0].name = name.into();

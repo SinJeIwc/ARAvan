@@ -102,6 +102,15 @@ impl GroupScreen {
                     .update(cx, |all, cx| all.come(picture, bytes, cx));
             }
             Update::Album(album) => self.tell_stories(album, window, cx),
+            Update::ShowStory(story) => self.show_story(story, window, cx),
+            Update::StorySaved {
+                folder,
+                saved,
+                absent,
+            } => {
+                let words = words::stories::saved(&folder, saved, absent);
+                window.push_notification(Notification::success(words), cx);
+            }
             Update::Disguised { path, danger } => {
                 for file in self.composer.all_files().flatten() {
                     file.unmask(&path, danger);

@@ -264,18 +264,22 @@ pub(super) mod tests {
 
     #[test]
     fn words_at_the_bottom_are_read_and_the_sky_is_lit() {
-        const TOP: f32 = 0.65;
-        let places = Place::ALL.into_iter();
-        for (place, hour) in places.flat_map(|place| Hour::ALL.map(|hour| (place, hour))) {
+        let views = Place::ALL.map(|place| Hour::ALL.map(|hour| (place, hour)));
+        // One line on a dialog, and two on the cover of an event.
+        let views = [0.65, 0.4, 0.2].map(|top| (top, views));
+        let views = { views }
+            .into_iter()
+            .flat_map(|(top, views)| views.into_iter().flatten().map(move |it| (top, it)));
+        for (top, (place, hour)) in views {
             let scene = Scene::new(place, hour);
-            let veil = Veil::over(&scene, Some(Words::below(TOP, 4.)));
+            let veil = Veil::over(&scene, Some(Words::below(top, 4.)));
             for (x, y) in (0..=10).flat_map(|x| (0..=20).map(move |y| (x, y))) {
                 let (x, y) = (4. * x as f32 / 10.01, y as f32 / 20.);
                 let on = over(veil.at(x, y), behind(&scene, x, y));
-                if y >= TOP {
+                if y >= top {
                     let read = contrast(white(), on);
-                    assert!(read >= 7., "{place:?} {hour:?} {x} {y}: {read}");
-                } else if y < TOP - 0.1 {
+                    assert!(read >= 7., "{top} {place:?} {hour:?} {x} {y}: {read}");
+                } else if y < top - 0.1 {
                     assert_eq!(veil.at(x, y).a, 0.);
                 }
             }

@@ -1,7 +1,9 @@
 //! The shared album. Every event is a stop on the road of the caravan, so it
 //! lies right on the landscape.
 
+mod card;
 mod days;
+mod event;
 mod fix;
 mod wall;
 pub mod when;
@@ -20,22 +22,31 @@ use gpui_kit::{
     SharedString, Subscription, Window, canvas, div, px,
 };
 use jiff::ZonedDateTime;
+use jiff::civil::Date;
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::fix::Fixing;
-use self::wall::{Part, Wall};
+use self::wall::{About, Link, Part, Wall};
 use crate::board::Ask;
 use crate::faces::Faces;
 use crate::link::{Album, Command, Delivery, File, Group, Photo, Update};
 use crate::look::{self, Look as _, dp, gives_way, solid};
 use crate::pictures::{Pictures, small_of};
-use crate::scene::{Garland, Landscape};
+use crate::scene::{Garland, Hour, Landscape, Place};
 use crate::words::{group, stories as say};
 
 pub enum Event {
     /// Show this photo over the whole window. The others are around it, see
     /// [`Stories::in_order`].
     View(EventId),
+}
+
+/// What is before the eyes.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    All,
+    /// `None` is for those that belong nowhere.
+    Event(Option<EventId>),
 }
 
 pub struct Stories {
@@ -45,7 +56,11 @@ pub struct Stories {
     pictures: Entity<Pictures>,
     group: Group,
     album: Option<Arc<Album>>,
-    wall: Wall,
+    view: View,
+    /// With everything on it, scrolled to where the person has left it.
+    all: Wall,
+    /// With the photos of the open event.
+    inside: Wall,
     deliveries: HashMap<BlobHash, Delivery>,
     /// Who has these films, as far as those who are online know. `None` until
     /// they have answered.
@@ -84,7 +99,9 @@ impl Stories {
             pictures,
             group,
             album: None,
-            wall: Wall::default(),
+            view: View::All,
+            all: Wall::default(),
+            inside: Wall::default(),
             deliveries: HashMap::new(),
             keepers: HashMap::new(),
             is_open: false,
@@ -100,11 +117,80 @@ impl Stories {
 
     pub fn tell(&mut self, album: Option<Arc<Album>>, cx: &mut Context<Self>) {
         self.album = album;
-        match &self.album {
-            Some(album) => self.wall.fill(everything(album), album),
-            None => self.close(cx),
+        if self.album.is_none() {
+            self.close(cx);
         }
+        if let View::Event(story) = self.view
+            && !self.has(story)
+        {
+            self.view = View::All;
+        }
+        self.fill();
         cx.notify();
+    }
+
+    /// Whether there is such an event, or photos that belong nowhere.
+    pub fn has(&self, story: Option<EventId>) -> bool {
+        self.album.as_ref().is_some_and(|album| match story {
+            Some(_) => album.stories.iter().any(|it| Some(it.id) == story),
+            None => album.photos.iter().any(|photo| photo.story.is_none()),
+        })
+    }
+
+    fn fill(&mut self) {
+        let Some(album) = &self.album else {
+            return;
+        };
+        match self.view {
+            View::All => self.all.fill(everything(album), album),
+            View::Event(story) => self.inside.fill(event::by_days(album, story), album),
+        }
+    }
+
+    fn wall_here(&self) -> &Wall {
+        match self.view {
+            View::All => &self.all,
+            View::Event(_) => &self.inside,
+        }
+    }
+
+    fn wall_here_mut(&mut self) -> &mut Wall {
+        match self.view {
+            View::All => &mut self.all,
+            View::Event(_) => &mut self.inside,
+        }
+    }
+
+    pub fn open_event(&mut self, story: Option<EventId>, cx: &mut Context<Self>) {
+        if self.has(story) {
+            self.view = View::Event(story);
+            self.inside = Wall::default();
+            self.fill();
+            cx.notify();
+        }
+    }
+
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        self.view = View::All;
+        self.fill();
+        cx.notify();
+    }
+
+    /// What is outside the window, with the hour if the event has its own, and
+    /// which stop on the road it is.
+    pub fn spot(&self) -> (Place, Option<Hour>, usize) {
+        let here = self.album.as_ref().and_then(|album| {
+            let View::Event(Some(story)) = self.view else {
+                return None;
+            };
+            let road = days::road(album);
+            let at = road
+                .iter()
+                .position(|stop| album.stories[stop.story].id == story)?;
+            let story = &album.stories[road[at].story];
+            Some((event::place_of(story), event::hour_of(story), at + 1))
+        });
+        here.unwrap_or((Place::Dunes, None, 0))
     }
 
     pub fn hear(&mut self, update: &Update, cx: &mut Context<Self>) {
@@ -149,7 +235,7 @@ impl Stories {
 
     pub fn open(&mut self, cx: &mut Context<Self>) {
         self.is_open = self.album.is_some();
-        cx.notify();
+        self.go_back(cx);
     }
 
     pub fn close(&mut self, cx: &mut Context<Self>) {
@@ -178,7 +264,7 @@ impl Stories {
         let Some(album) = &self.album else {
             return vec![];
         };
-        let photos = self.wall.photos();
+        let photos = self.wall_here().photos();
         photos.map(|photo| album.photos[photo].clone()).collect()
     }
 
@@ -305,7 +391,7 @@ impl Stories {
         canvas(measure, |_, _, _, _| ()).absolute().inset(px(0.))
     }
 
-    fn new_story(&self, cx: &App) -> Option<Button> {
+    fn new_story(&self, cx: &Context<Self>) -> Option<Button> {
         let air = look::air(cx);
         let paint = air.button(cx).color(air.hover).foreground(air.text);
         let button = Button::new("new-story")
@@ -315,7 +401,8 @@ impl Stories {
             .icon(IconName::Plus)
             .label(say::EVENT)
             .h(dp(38.))
-            .px(dp(16.));
+            .px(dp(16.))
+            .on_click(cx.listener(|this, _, window, cx| this.ask_for_event(window, cx)));
         self.may_make().then_some(button)
     }
 
@@ -329,7 +416,7 @@ impl Stories {
         self.group.is_heard().then_some(button)
     }
 
-    fn head(&self, album: &Album, cx: &App) -> Div {
+    fn head(&self, album: &Album, cx: &Context<Self>) -> Div {
         let air = look::air(cx);
         let films = album.photos.iter().filter(|photo| photo.file.plays());
         let films = films.count();
@@ -364,7 +451,7 @@ impl Stories {
     }
 
     /// Nobody has put anything here yet.
-    fn invitation(&self, cx: &App) -> AnyElement {
+    fn invitation(&self, cx: &Context<Self>) -> AnyElement {
         let landscape = self.landscape.read(cx);
         let garland = div()
             .w_full()
@@ -423,27 +510,39 @@ fn everything(album: &Album) -> Vec<Part> {
     let mut days = days::days(album, |_| true);
     let known = days.iter().filter(|day| day.day.is_some()).count();
     days[..known].reverse();
+    let mut number = 0;
     let parts = days.into_iter().map(|day| {
         let date = day.day.and_then(when::date_of);
-        let mut names: Vec<&str> = vec![];
+        let mut links: Vec<Link> = vec![];
         for photo in &day.photos {
             let story = album.photos[*photo].story;
-            let story = album.stories.iter().find(|it| Some(it.id) == story);
-            let name = story.map(|story| &*story.card.name);
-            if let Some(name) = name.filter(|name| !names.contains(name)) {
-                names.push(name);
+            if links.iter().any(|link| link.story == story) {
+                continue;
             }
+            let known = album.stories.iter().find(|it| Some(it.id) == story);
+            let name = known.map_or(say::WITHOUT, |story| &*story.card.name);
+            links.push(Link {
+                number,
+                story,
+                name: name.to_string().into(),
+            });
+            number += 1;
         }
         Part {
-            title: date
-                .map_or_else(|| say::NO_DATE.into(), |date| when::title(date, today))
-                .into(),
-            about: names.join(", ").into(),
+            title: title(date, today),
+            about: About::Stories(links),
             is_lost: date.is_none(),
             photos: day.photos,
         }
     });
     parts.collect()
+}
+
+fn title(day: Option<Date>, today: Date) -> SharedString {
+    match day {
+        Some(day) => when::title(day, today).into(),
+        None => say::NO_DATE.into(),
+    }
 }
 
 impl Render for Stories {
@@ -454,6 +553,14 @@ impl Render for Stories {
         self.pictures.update(cx, |all, _| all.begin_frame(window));
         let is_empty = album.stories.is_empty() && album.photos.is_empty();
         self.lively = is_empty;
+        if let View::Event(story) = self.view {
+            // Nothing is written right on the landscape here.
+            self.landscape
+                .update(cx, |landscape, cx| landscape.title(None, cx));
+            let event = self.event(story, &album, window, cx);
+            let album = div().id("album").test_support().aria_label(say::STORIES);
+            return div().size_full().child(album.size_full().child(event));
+        }
         let inside = match is_empty {
             true => self.invitation(cx),
             false => {

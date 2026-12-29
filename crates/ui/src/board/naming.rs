@@ -18,11 +18,14 @@ use gpui_kit::{
     Window, div,
 };
 
-use super::{Board, Scenery, Sign, about, board_with, body, button, cancel, foot, part, show};
+use super::{
+    Board, Scenery, Sign, about, board_with, body, button, cancel, consequences, delete, foot,
+    landscape, part, places, show,
+};
 use crate::controls::Choice;
 use crate::look::{self, dp, signs, with_words};
 use crate::motion::Motion;
-use crate::scene::{Garland, Hour, Landscape, Place, Vista};
+use crate::scene::{Garland, Hour, Landscape, Place};
 use crate::words::group as say;
 use crate::words::{look as called, signs as worn};
 
@@ -149,14 +152,7 @@ impl Asked {
         .detach();
         let view = naming.dress.as_ref().map(|dress| {
             let place = signs::nth(&Place::ALL, dress.look.place).unwrap_or(dress.usual);
-            let view = cx.new(|cx| {
-                let hour = look::outside(cx).1;
-                let mut view = Landscape::new(place, hour, window, cx);
-                let taste = look::taste(cx).clone();
-                view.weather(taste.weather, cx);
-                view.pace(taste.motion, cx);
-                view
-            });
+            let view = landscape(place, look::outside(cx).1, window, cx);
             let watching = cx.observe(&view, |_, _, cx| cx.notify());
             (view, watching)
         });
@@ -238,11 +234,7 @@ impl Asked {
         }
     }
 
-    fn delete(&mut self, press: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The second half of a double click is not an answer.
-        if press.click_count() > 1 {
-            return;
-        }
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sure {
             window.close_dialog(cx);
             (self.then)(Answer::Delete, window, cx);
@@ -338,25 +330,13 @@ impl Asked {
             |number| worn::tone(number).unwrap_or(worn::USUAL),
             dye,
         );
-        let places = Choice::new(
-            "place",
-            worn::PLACE,
-            place,
-            Place::ALL,
-            |place| called::place(Some(place)),
-            move |place, window, cx| go(&place, window, cx),
-        );
-        let hour = look::outside(cx).1;
-        let name = look::air(cx).text;
-        let views = Place::ALL.map(|place| {
-            let view = Vista::new(place, hour).named();
-            (view.into_any_element(), name)
-        });
+        let seen = (place, look::outside(cx).1);
+        let go = move |place, window: &mut Window, cx: &mut App| go(&place, window, cx);
+        let places = places(worn::PLACE, seen, go, window, cx);
         let icon = |number| signs::icon(number, false);
         let icons = icons.icons(icon, paint, window, cx);
         let dot = |number| signs::tone(number).unwrap_or_default();
         let tones = tones.paints(dot, None, None, window, cx);
-        let places = places.small_views(views, window, cx);
         [
             (worn::ICON, icons),
             (worn::TONE, tones),
@@ -445,17 +425,12 @@ impl Board for Asked {
             None => (self.naming.act, name.is_empty()),
         };
         let delete = self.naming.delete.map(|_| {
-            let label = if self.sure { say::SURE } else { say::DELETE };
-            button("delete")
-                .danger()
-                .label(label)
-                .on_click(cx.listener(Self::delete))
-                .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                    if !over && this.sure {
-                        this.sure = false;
-                        cx.notify();
-                    }
-                }))
+            let press = cx.listener(|this, _: &ClickEvent, window, cx| this.delete(window, cx));
+            let calm = cx.listener(|this, (): &(), _, cx| {
+                this.sure = false;
+                cx.notify();
+            });
+            delete(self.sure, press, move |window, cx| calm(&(), window, cx))
         });
         let buttons = foot()
             .children(delete)
@@ -468,19 +443,8 @@ impl Board for Asked {
                     .disabled(waits)
                     .on_click(cx.listener(|this, _, window, cx| this.done(window, cx))),
             );
-        // Below the button, or it would run away from the mouse.
-        let consequences = self.naming.delete.filter(|_| self.sure).map(|words| {
-            div()
-                .id("consequences")
-                .test_support()
-                .aria_label(words)
-                .mt(dp(-10.))
-                .px(dp(super::SIDE))
-                .pb(dp(super::SIDE))
-                .line_height(dp(21.))
-                .text_color(cx.theme().danger)
-                .child(words)
-        });
+        let gone = self.naming.delete.filter(|_| self.sure);
+        let consequences = gone.map(|words| consequences(words, cx));
         let entered = cx.listener(|this, (): &(), window, cx| this.done(window, cx));
         board_with(dialog, WIDE, sign, own, window, cx)
             .on_ok(move |_, window, cx| {

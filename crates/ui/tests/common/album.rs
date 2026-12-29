@@ -1,11 +1,13 @@
 //! The shared album, as the program would tell about it.
 
-use aravan_protocol::{BlobHash, EventId, StoryCard, Taken};
-use aravan_ui::link::{Album, File, Photo, Shape, Story};
+use aravan_protocol::{BlobHash, EventId, Right, Rights, StoryCard, Taken};
+use aravan_ui::link::{Album, File, Photo, Shape, Story, Update};
+use gpui_kit::{ElementId, TestAppContext};
 
-use super::{BORYA, NOON, channel_id, user};
+use super::{BORYA, Desk, ME, NOON, channel_id, group, id, open_group, user};
 
 pub const ALBUM: u8 = 40;
+pub const HOUR: i64 = 3_600;
 /// Days since the first of January 1970: the third of August 2026.
 pub const AUGUST: i32 = 20_668;
 
@@ -73,4 +75,35 @@ pub fn taken(day: i32, second: i64, photo: Photo) -> Photo {
         taken: Taken::Moment(i64::from(day) * 86_400 + second),
         ..photo
     }
+}
+
+/// Two of the third of August, one of the fifth, and one that nobody knows the
+/// day of. The first is ours.
+pub fn four() -> Album {
+    let photos = vec![
+        taken(AUGUST, 10 * HOUR, photo(1, ME, 1)),
+        taken(AUGUST, 12 * HOUR + 1_800, photo(2, BORYA, 1)),
+        photo(3, BORYA, 1),
+        taken(AUGUST + 2, 9 * HOUR, photo(4, BORYA, 2)),
+    ];
+    album(vec![story(1, "Море"), story(2, "Дача")], photos)
+}
+
+pub fn open_with(cx: &mut TestAppContext, album: Album) -> Desk<'_> {
+    let mut desk = open_group(cx);
+    desk.resize(1200., 900.);
+    desk.hear(Update::Album(Some(album.into())));
+    desk.orders();
+    desk
+}
+
+/// The photo on the wall.
+pub fn frame(n: u8) -> ElementId {
+    id("photo", photo_id(n).0)
+}
+
+pub fn with_rights(rights: &[Right]) -> Update {
+    let mut group = group();
+    group.can = Rights::of(rights);
+    Update::Group(group)
 }

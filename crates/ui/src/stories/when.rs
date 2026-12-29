@@ -51,6 +51,19 @@ pub fn title(day: Date, today: Date) -> String {
     format!("{name}, {weekday}")
 }
 
+/// The first day and the last one, such as «3–9 августа».
+pub fn span((first, last): (Date, Date), today: Date) -> String {
+    if first == last {
+        return words::day(first, today);
+    }
+    let end = words::date(last, today);
+    let is_short = (first.year(), first.month()) == (last.year(), last.month());
+    match is_short {
+        true => format!("{}–{end}", first.day()),
+        false => format!("{} – {end}", words::date(first, today)),
+    }
+}
+
 /// When it was taken, as far as anybody knows.
 pub fn moment(taken: Taken, today: Date) -> Option<String> {
     let day = words::day(day_of(taken)?, today);
@@ -70,6 +83,11 @@ pub fn written(taken: Taken) -> String {
         Some(time) => format!("{day} {}", time.strftime("%H:%M")),
         None => day,
     }
+}
+
+/// Of an event, which has no hour.
+pub fn day_written(day: i32) -> String {
+    written(Taken::Day(day))
 }
 
 /// `None` if it cannot be understood. Nothing at all means that nobody knows.
@@ -150,6 +168,25 @@ fn whole<T: std::str::FromStr>(text: &str) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_of_an_event_are_said_once() {
+        let today = date(2026, 12, 29);
+        for (first, last, said) in [
+            (date(2026, 6, 20), date(2026, 6, 20), "20 июня"),
+            (date(2026, 8, 3), date(2026, 8, 9), "3–9 августа"),
+            (date(2026, 7, 31), date(2026, 8, 2), "31 июля – 2 августа"),
+            (
+                date(2024, 12, 30),
+                date(2025, 1, 2),
+                "30 декабря 2024 – 2 января 2025",
+            ),
+            (date(2024, 5, 1), date(2024, 5, 9), "1–9 мая 2024"),
+            (date(2026, 12, 27), date(2026, 12, 29), "27–29 декабря"),
+        ] {
+            assert_eq!(span((first, last), today), said);
+        }
+    }
 
     const TODAY: Date = date(2026, 12, 29);
 

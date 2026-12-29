@@ -38,6 +38,40 @@ pub const DELETE_ASK: &str = "Удалить «Истории»?";
 pub const DELETE_ABOUT: &str =
     "Вместе с ними у всех пропадут события и все снимки. Вернуть их не получится.";
 
+// ---------- an event ----------
+
+pub const NEW_EVENT: &str = "Новое событие";
+pub const TO_ALL: &str = "Ко всем снимкам";
+pub const CHANGE_EVENT: &str = "Изменить событие";
+pub const SAVE_EVENT: &str = "Сохранить всё в папку";
+
+pub const NAME: &str = "Как назвать";
+pub const NAME_EXAMPLE: &str = "Например, «Дача у Миры»";
+pub const DAY: &str = "Когда";
+pub const DAY_EXAMPLE: &str = "По датам снимков";
+pub const DAY_ABOUT: &str = "Можно оставить пустым: день программа узнает по снимкам.";
+pub const DAY_WRONG: &str = "Не понимаю, что это за день. Напиши так: 20.06.2026";
+pub const PLACE: &str = "Где это было";
+pub const HOUR: &str = "В какое время дня";
+pub const DELETE_EVENT_ABOUT: &str =
+    "Событие пропадёт у всех, а снимки останутся: они лягут в «Без события».";
+
+/// `absent` are those that have not come to this computer yet.
+pub fn saved(folder: &str, saved: usize, absent: usize) -> String {
+    let files = counted(saved, ["файл", "файла", "файлов"]);
+    let saved = format!("В папке «{folder}» теперь {saved} {files}.");
+    if absent == 0 {
+        return saved;
+    }
+    let late = [
+        "файл ещё не приехал",
+        "файла ещё не приехали",
+        "файлов ещё не приехало",
+    ];
+    let late = counted(absent, late);
+    format!("{saved} Там нет всего: {absent} {late} на этот компьютер.")
+}
+
 // ---------- photos ----------
 
 pub const NO_PHOTOS: &str = "Снимков пока нет";
@@ -110,6 +144,14 @@ pub fn count(photos: usize, films: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_event_says_what_has_not_come_yet() {
+        assert_eq!(saved("Море", 24, 0), "В папке «Море» теперь 24 файла.");
+        let words = saved("Море", 1, 5);
+        assert!(words.contains("1 файл."), "{words}");
+        assert!(words.contains("5 файлов ещё не приехало"), "{words}");
+    }
 
     #[test]
     fn films_are_as_long_as_on_a_player() {

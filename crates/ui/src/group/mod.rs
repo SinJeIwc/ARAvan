@@ -25,7 +25,7 @@ mod way;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use aravan_protocol::{ChannelId, Right, UserId};
+use aravan_protocol::{ChannelId, EventId, Right, UserId};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{self, Escape};
@@ -58,7 +58,7 @@ use crate::motion::Moments;
 use crate::options::{self, Options, Tab};
 use crate::pictures::Pictures;
 use crate::room;
-use crate::scene::{Landscape, Place, Walker};
+use crate::scene::{Hour, Landscape, Place, Walker};
 use crate::secret::Secret;
 use crate::stories::{self, Stories};
 
@@ -94,6 +94,16 @@ pub enum Side {
     None,
     Right,
     Top,
+}
+
+/// What is outside the window.
+pub struct Spot {
+    pub place: Place,
+    /// `None` is as the person has it.
+    pub hour: Option<Hour>,
+    /// Where it is on the way: the stories, the channels and the rooms go one
+    /// after another.
+    pub at: (usize, usize),
 }
 
 pub struct GroupScreen {
@@ -295,20 +305,31 @@ impl GroupScreen {
         self.group.name.clone().into()
     }
 
-    /// What is outside the window here, and which one from the top it is among
-    /// the stories, the channels and the rooms.
-    pub fn outside(&self, cx: &App) -> Option<(Place, usize)> {
+    pub fn outside(&self, cx: &App) -> Option<Spot> {
         let in_room = self.in_room.filter(|_| self.in_room == self.around.room);
-        let channels = &self.group.channels;
         let mut rooms = self.group.rooms.iter().enumerate();
         if let Some((at, room)) = rooms.find(|(_, room)| Some(room.id) == in_room) {
-            return Some((Place::of(&room.id, room.look), 1 + channels.len() + at));
+            return Some(Spot {
+                place: Place::of(&room.id, room.look),
+                hour: None,
+                at: (2, at),
+            });
         }
-        if self.stories.read(cx).shown().is_some() {
-            return Some((Place::Dunes, 0));
+        let stories = self.stories.read(cx);
+        if stories.shown().is_some() {
+            let (place, hour, at) = stories.spot();
+            return Some(Spot {
+                place,
+                hour,
+                at: (0, at),
+            });
         }
         let (id, at) = self.open_channel()?;
-        Some((Place::of(&id, channels[at].look), 1 + at))
+        Some(Spot {
+            place: Place::of(&id, self.group.channels[at].look),
+            hour: None,
+            at: (1, at),
+        })
     }
 
     /// The open channel and which one it is from the top.
@@ -370,6 +391,20 @@ impl GroupScreen {
         self.look(window, cx);
         cx.emit(Event::Talk);
         cx.notify();
+    }
+
+    pub(super) fn show_story(
+        &mut self,
+        story: EventId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.stories.read(cx).has(Some(story)) {
+            return;
+        }
+        self.open_stories(window, cx);
+        self.stories
+            .update(cx, |stories, cx| stories.open_event(Some(story), cx));
     }
 
     fn close_stories(&self, cx: &mut Context<Self>) {

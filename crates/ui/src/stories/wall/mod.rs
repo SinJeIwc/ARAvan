@@ -4,6 +4,7 @@ mod rows;
 
 use std::rc::Rc;
 
+use aravan_protocol::EventId;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -12,8 +13,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, ObjectFit, Pixels, SharedString,
-    Size, Window, canvas, div, img, px, size,
+    AnyElement, App, Bounds, ClickEvent, Context, FontWeight, ObjectFit, Pixels, Role,
+    SharedString, Size, Window, canvas, div, img, px, size,
 };
 use jiff::ZonedDateTime;
 
@@ -39,11 +40,26 @@ const STOUT: f32 = 2.4;
 /// Photos under one title.
 pub struct Part {
     pub title: SharedString,
-    pub about: SharedString,
+    pub about: About,
     /// These are without a day, and somebody may wonder why.
     pub is_lost: bool,
     /// Their numbers in the album.
     pub photos: Vec<usize>,
+}
+
+/// What stands beside a title.
+pub enum About {
+    Count(SharedString),
+    /// The events that the photos are of. A press opens one of them.
+    Stories(Vec<Link>),
+}
+
+pub struct Link {
+    /// Counted over the whole wall.
+    pub number: usize,
+    /// `None` is for those that belong nowhere.
+    pub story: Option<EventId>,
+    pub name: SharedString,
 }
 
 enum Line {
@@ -144,7 +160,8 @@ fn shape_of(photo: &Photo) -> f32 {
 impl Stories {
     /// The wall itself, under whatever stands over it.
     pub fn wall(&self, cx: &mut Context<Self>) -> AnyElement {
-        let scroll = self.wall.scroll.0.clone();
+        let wall = self.wall_here();
+        let scroll = wall.scroll.0.clone();
         let stories = cx.weak_entity();
         let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
             let room = (bounds.size.width, dp(1.).to_pixels(window.rem_size()));
@@ -152,15 +169,16 @@ impl Stories {
             // While the window is being drawn, nothing can ask to be redrawn.
             cx.defer(move |cx| {
                 let _ = stories.update(cx, |this, cx| {
-                    if let Some(album) = &this.album
-                        && this.wall.fit(room, album)
-                    {
+                    let Some(album) = this.album.clone() else {
+                        return;
+                    };
+                    if this.wall_here_mut().fit(room, &album) {
                         cx.notify();
                     }
                 });
             });
         };
-        let empty = self.wall.parts.is_empty().then(|| {
+        let empty = wall.parts.is_empty().then(|| {
             let faint = cx.theme().muted_foreground;
             h_flex()
                 .size_full()
@@ -171,7 +189,7 @@ impl Stories {
         let lines = v_virtual_list(
             cx.entity(),
             "photos",
-            self.wall.sizes.clone(),
+            wall.sizes.clone(),
             |this, lines, _, cx| lines.map(|line| this.line(line, cx)).collect::<Vec<_>>(),
         );
         div()
@@ -191,8 +209,8 @@ impl Stories {
         let Some(album) = self.album.clone() else {
             return div().into_any_element();
         };
-        match self.wall.lines.get(line) {
-            Some(Line::Title(part)) => self.title(&self.wall.parts[*part], cx),
+        match self.wall_here().lines.get(line) {
+            Some(Line::Title(part)) => self.title(*part, cx),
             Some(Line::Photos { photos, height }) => {
                 let (photos, height) = (photos.clone(), *height);
                 let photos: Vec<_> = photos
@@ -210,10 +228,27 @@ impl Stories {
         }
     }
 
-    fn title(&self, part: &Part, cx: &App) -> AnyElement {
+    fn title(&self, at: usize, cx: &Context<Self>) -> AnyElement {
+        let part = &self.wall_here().parts[at];
         let theme = cx.theme();
+        let about = match &part.about {
+            About::Count(count) => vec![count.clone()],
+            About::Stories(links) => links.iter().map(|link| link.name.clone()).collect(),
+        };
+        let label = std::iter::once(part.title.clone()).chain(about.clone());
+        let label = label.collect::<Vec<_>>().join(", ");
+        let about: Vec<_> = match &part.about {
+            About::Count(count) => vec![div().child(count.clone()).into_any_element()],
+            About::Stories(links) => {
+                let links = links.iter().map(|link| self.link(link, cx));
+                links.collect()
+            }
+        };
         let why = || hint("where-dates", say::WHERE_DATES, say::WHERE_DATES_ABOUT, cx);
         h_flex()
+            .id(("day", at))
+            .test_support()
+            .aria_label(label)
             .w_full()
             .h(dp(TITLE))
             .items_end()
@@ -228,14 +263,31 @@ impl Stories {
                     .child(part.title.clone()),
             )
             .child(
-                div()
+                h_flex()
                     .min_w_0()
-                    .truncate()
+                    .gap(dp(12.))
+                    .overflow_hidden()
                     .line_height(dp(23.))
                     .text_color(theme.muted_foreground)
-                    .child(part.about.clone()),
+                    .children(about),
             )
             .children(part.is_lost.then(why))
+            .into_any_element()
+    }
+
+    fn link(&self, link: &Link, cx: &Context<Self>) -> AnyElement {
+        let (story, lit) = (link.story, cx.theme().foreground);
+        div()
+            .id(("to-story", link.number))
+            .test_support()
+            .aria_label(link.name.clone())
+            .role(Role::Button)
+            .min_w_0()
+            .truncate()
+            .cursor_pointer()
+            .hover(|link| link.text_color(lit))
+            .on_click(cx.listener(move |this, _, _, cx| this.open_event(story, cx)))
+            .child(link.name.clone())
             .into_any_element()
     }
 

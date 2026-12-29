@@ -6,24 +6,18 @@ use std::collections::HashMap;
 
 use aravan_protocol::{ChannelId, Right, Rights, Taken};
 use aravan_ui::link::{Album, Command, Delivery, Photo, PhotoChange, Shape, Standing, Update};
-use common::album::{ALBUM, AUGUST, album, photo, photo_id, story, story_id, taken};
+use common::album::{
+    ALBUM, AUGUST, HOUR, album, four, frame, open_with, photo, photo_id, story, story_id, taken,
+    with_rights,
+};
 use common::{BORYA, Desk, ME, VASYA, channel_id, group, id, open_group, tab, unread, user};
 use gpui_kit::TestAppContext;
 
 const TALK: usize = 0;
 const SPECIAL: usize = 2;
-const HOUR: i64 = 3_600;
 
 fn seaside() -> Album {
     album(vec![story(1, "Море")], vec![photo(1, BORYA, 1)])
-}
-
-fn open_with(cx: &mut TestAppContext, album: Album) -> Desk<'_> {
-    let mut desk = open_group(cx);
-    desk.resize(1200., 900.);
-    desk.hear(Update::Album(Some(album.into())));
-    desk.orders();
-    desk
 }
 
 fn makes_stories(desk: &mut Desk) -> usize {
@@ -182,18 +176,6 @@ fn empty_stories_invite_to_begin(cx: &mut TestAppContext) {
 
 // ---------- the wall and the viewer ----------
 
-/// Two of the third of August, one of the fifth, and one that nobody knows the
-/// day of. The first is ours.
-fn four() -> Album {
-    let photos = vec![
-        taken(AUGUST, 10 * HOUR, photo(1, ME, 1)),
-        taken(AUGUST, 12 * HOUR + 1_800, photo(2, BORYA, 1)),
-        photo(3, BORYA, 1),
-        taken(AUGUST + 2, 9 * HOUR, photo(4, BORYA, 2)),
-    ];
-    album(vec![story(1, "Море"), story(2, "Дача")], photos)
-}
-
 /// The album without some of its photos.
 fn without(gone: &[u8]) -> Album {
     let mut album = four();
@@ -208,18 +190,8 @@ fn open_all(desk: &mut Desk) {
     desk.settle();
 }
 
-fn frame(n: u8) -> gpui_kit::ElementId {
-    id("photo", photo_id(n).0)
-}
-
 fn viewed(desk: &mut Desk) -> String {
     desk.label("viewer").expect("nothing is viewed")
-}
-
-fn with_rights(rights: &[Right]) -> Update {
-    let mut group = group();
-    group.can = Rights::of(rights);
-    Update::Group(group)
 }
 
 #[gpui_kit::test]

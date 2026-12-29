@@ -134,7 +134,7 @@ impl Frame {
 
     fn photo(&self) -> Photo {
         let who = self.event.map_or(&[1u8, 6][..], |event| EVENTS[event].3);
-        let author = user(who[self.n * 3 % who.len()]);
+        let author = user(who[(self.n * 3 + self.n / 4) % who.len()]);
         let name = self.name();
         let mut file = pictured(&name, self.pixels());
         if self.plays() {
@@ -266,6 +266,15 @@ impl History {
                 return None;
             }
             (Command::Keep(file), _) => return Some(Command::Fetch(file)),
+            (Command::SaveStory { folder, .. }, _) => {
+                let folder = folder.file_name().unwrap_or_default();
+                self.tell(Update::StorySaved {
+                    folder: folder.to_string_lossy().into(),
+                    saved: 18,
+                    absent: 2,
+                });
+                return None;
+            }
             (order, _) => return Some(order),
         }
         self.tell_the_album();

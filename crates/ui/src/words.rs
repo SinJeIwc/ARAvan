@@ -1284,6 +1284,11 @@ pub fn day(day: Date, today: Date) -> String {
     if today.yesterday().is_ok_and(|yesterday| day == yesterday) {
         return "Вчера".into();
     }
+    date(day, today)
+}
+
+/// The same without «Сегодня».
+pub fn date(day: Date, today: Date) -> String {
     let month = MONTHS[day.month() as usize - 1];
     match day.year() == today.year() {
         true => format!("{} {month}", day.day()),

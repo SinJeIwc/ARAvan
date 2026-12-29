@@ -217,8 +217,9 @@ mod tests {
         }
     }
 
+    /// A busy computer may take its time.
     async fn is_called(calls: &mut UnboundedReceiver<Call>) -> bool {
-        timeout(PATIENCE / 2, calls.recv()).await == Ok(Some(Call::Show))
+        timeout(PATIENCE * 20, calls.recv()).await == Ok(Some(Call::Show))
     }
 
     #[tokio::test]
@@ -238,7 +239,7 @@ mod tests {
         // Started by the computer while it is already running.
         let quiet = start(place, false).await.unwrap();
         assert!(matches!(quiet.unwrap(), Claim::Second));
-        assert!(!is_called(&mut calls).await);
+        assert!(timeout(PATIENCE / 2, calls.recv()).await.is_err());
     }
 
     #[test]

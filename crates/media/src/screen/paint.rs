@@ -130,7 +130,10 @@ impl Painter {
     /// The screen looks like this now. A picture that has not been compressed
     /// yet is forgotten.
     pub fn show(&mut self, picture: Picture, now: Instant) -> Result<(), ScreenError> {
-        if self.waiting.replace(picture).is_some() && self.is_refused {
+        let is_skipped = self.waiting.replace(picture).is_some();
+        // While the network takes nothing, no encoder could be fast enough.
+        let is_open = self.pace.opens(now).is_some_and(|at| at <= now);
+        if is_skipped && is_open && self.is_refused {
             self.strain.missed += 1;
         }
         let is_too_much = self.strain.is_too_much(now);

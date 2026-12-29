@@ -379,6 +379,42 @@ fn encoder_that_cannot_keep_up_gets_sixty() {
     assert_eq!(way.painter.state().fps, 60);
 }
 
+/// The encoder is busy only once, but with the last picture before the viewer
+/// says nothing for a second.
+#[test]
+fn silence_of_the_viewer_is_not_the_fault_of_the_encoder() {
+    // Returns how many have come before the end of the silence.
+    let play = |refused: Option<u64>| {
+        let mut busy = FakeConfig::default();
+        busy.encoder_faults = refused
+            .map(|n| (n, EncoderFault::Busy))
+            .into_iter()
+            .collect();
+        let mut way = Way::new(Board::with(320, 180, busy), FAST, &drawn(320, 180, 0));
+        let mut come = way.play(1) as u64;
+        let (mut late, mut is_going) = (0, true);
+        for n in 0..120 {
+            way.now += Duration::from_micros(8_334);
+            way.painter.show(drawn(320, 180, n), way.now).unwrap();
+            if is_going {
+                way.wait_for_the_encoder();
+            }
+            is_going = false;
+            while let Some(shot) = way.painter.next_shot(way.now) {
+                late = way.view(shot.unwrap().0).unwrap().count;
+                come += 1;
+                is_going = true;
+            }
+        }
+        way.painter.seen(late, way.now).unwrap();
+        way.play(2);
+        assert_eq!(way.painter.state().fps, 120, "{refused:?}");
+        come
+    };
+    let last = play(None);
+    play(Some(last));
+}
+
 /// The better codec with fewer pictures is still the better one.
 #[test]
 fn card_that_refuses_is_asked_for_sixty() {

@@ -124,7 +124,7 @@ fn value(desk: &mut Desk, field: &'static str) -> String {
 
 fn rename(desk: &mut Desk, name: &str) {
     desk.click("own-name");
-    desk.press("ctrl-a");
+    desk.press("secondary-a");
     match name {
         "" => desk.press("backspace"),
         _ => desk.write(name),
@@ -456,7 +456,7 @@ fn status_is_forty_signs_long(cx: &mut TestAppContext) {
     assert_eq!(desk.label("card-status"), Some(whole.clone()));
     assert_eq!(told(&mut desk).status, whole);
     // The same with everything at once.
-    desk.press("ctrl-a");
+    desk.press("secondary-a");
     desk.write(&"😀".repeat(70));
     assert_eq!(told(&mut desk).status, "😀".repeat(40));
 }

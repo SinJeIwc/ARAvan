@@ -157,6 +157,10 @@ async fn photo_from_an_iphone_is_shown_to_everyone() {
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread")]
 async fn film_comes_with_a_cover() {
+    // The Windows of GitHub is a server and does not make them.
+    if std::env::var_os("ARAVAN_NO_COVERS").is_some() {
+        return;
+    }
     let home = Home::new();
     let core = home.create().await;
     let dir = tempfile::tempdir().unwrap();
@@ -166,7 +170,9 @@ async fn film_comes_with_a_cover() {
     assert_eq!(sent.mime, "video/mp4");
     let cover = core.show_file(sent.preview.unwrap()).await.unwrap();
     let cover = image::load_from_memory(&cover.unwrap()).unwrap();
-    assert_eq!((cover.width(), cover.height()), (640, 360));
+    // A Mac leaves it as small as the film is, and Windows makes it bigger.
+    assert_eq!(cover.width() * 9, cover.height() * 16);
+    assert!((320..=640).contains(&cover.width()), "{}", cover.width());
     let (width, height) = sent.pixels.unwrap();
     assert_eq!(width * 9, height * 16);
     assert_eq!(core.show_file(sent.hash).await.unwrap(), None);

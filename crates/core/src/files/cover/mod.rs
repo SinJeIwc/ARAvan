@@ -39,8 +39,16 @@ mod tests {
     /// One second of orange.
     const FILM: &[u8] = include_bytes!("../../../testdata/film.mp4");
 
+    /// The Windows of GitHub is a server and does not make them.
+    fn system_makes_covers() -> bool {
+        std::env::var_os("ARAVAN_NO_COVERS").is_none()
+    }
+
     #[test]
     fn film_has_a_cover() {
+        if !system_makes_covers() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let film = dir.path().join("-наш фильм.mp4");
         std::fs::write(&film, FILM).unwrap();
@@ -59,6 +67,9 @@ mod tests {
     /// The system keeps covers that it has made before, in another format.
     #[test]
     fn cover_is_the_same_the_second_time() {
+        if !system_makes_covers() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let film = dir.path().join("фильм.mp4");
         std::fs::write(&film, FILM).unwrap();

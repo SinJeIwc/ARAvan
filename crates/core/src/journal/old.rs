@@ -148,3 +148,20 @@ fn old_history_is_cleaned_once() {
     }
     assert!(is_in_file("Кто идёт в поход?"));
 }
+
+/// There were no photos then, so there was no place for them either.
+#[test]
+fn history_of_0_1_0_gets_a_place_for_photos() {
+    let schema = |store: &Store| -> Vec<Option<String>> {
+        let sql = "SELECT sql FROM sqlite_schema ORDER BY name";
+        let mut query = store.db.prepare(sql).unwrap();
+        let rows = query.query_map([], |row| row.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    };
+    let old = Old::new();
+    let updated = schema(&old.store());
+    assert_eq!(updated, schema(&Store::open_in_memory().unwrap()));
+    // The second time there is nothing to do.
+    assert_eq!(schema(&old.store()), updated);
+    assert_eq!(old.open().album(&UserId([1; 32])).unwrap(), None);
+}

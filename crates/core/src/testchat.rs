@@ -59,6 +59,14 @@ impl Chat {
         event.id
     }
 
+    /// Everything that has happened, in its order.
+    pub fn all(&self) -> Vec<VerifiedEvent> {
+        let mut all = vec![];
+        let each = |event, _| all.push(event);
+        self.journal.store().for_each(each).unwrap();
+        all
+    }
+
     pub fn say(&mut self, by_anya: bool, text: &str) -> EventId {
         self.emit(by_anya, Some(CHANNEL), message(text))
     }

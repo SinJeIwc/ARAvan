@@ -8,10 +8,34 @@ use aravan_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 /// The first one of protocol 3. In the older ones the decisions about people
 /// lack something that is signed, so there is no way to turn them into new ones.
 const OLDEST_VERSION: i64 = 5;
+/// It has no place for photos, and the rest is the same.
+const BEFORE_PHOTOS: i64 = 5;
+
+/// The photos of the album with everything that was changed in them later.
+/// `photo` is the rowid of the event. There is a row for each photo that was
+/// not deleted, whatever its event is worth.
+const PHOTOS: &str = "
+    CREATE TABLE photos (
+        photo   INTEGER PRIMARY KEY,
+        channel BLOB NOT NULL,
+        story   BLOB,
+        hash    BLOB NOT NULL,
+        preview BLOB,
+        size    INTEGER NOT NULL,
+        name    TEXT NOT NULL,
+        mime    TEXT NOT NULL,
+        wide    INTEGER,
+        high    INTEGER,
+        day     INTEGER,
+        moment  INTEGER,
+        seconds INTEGER
+    ) STRICT;
+    CREATE INDEX photos_channel ON photos (channel);
+";
 
 /// `raw` is the event without its body, which can be erased. `pos` sorts like
 /// `(hlc, id)`, see [`pos`].
@@ -85,8 +109,8 @@ const SCHEMA: &str = "
 ";
 
 /// The beginning of a query for anything but messages and what is said about
-/// them. There is not much of it in the longest history, and it has an index
-/// of its own.
+/// them. It has an index of its own, which begins with the kind: of everything
+/// but photos there is not much in the longest history.
 pub(crate) const RARE: &str =
     "INDEXED BY events_rare WHERE kind <> 'message.create' AND target IS NULL";
 
@@ -147,6 +171,16 @@ impl Store {
             0 => {
                 let tx = db.transaction()?;
                 tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(PHOTOS)?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
+            }
+            BEFORE_PHOTOS => {
+                let tx = db.transaction()?;
+                tx.execute_batch(PHOTOS)?;
+                // There may be photos already that the old program did not
+                // understand, so everything has to be looked at again.
+                tx.execute("DELETE FROM meta WHERE key = 'judged_by'", [])?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }
@@ -160,14 +194,19 @@ impl Store {
         Ok(store)
     }
 
-    /// Takes the text away from a message and its edits, if the message is
-    /// deleted or its channel is. Returns the events that had it.
+    /// Takes the text away from a message and its edits, or everything that was
+    /// said about a photo, if it is deleted or its channel is. Returns the
+    /// events that had it.
     pub fn erase_deleted(&mut self, message: &EventId) -> Result<Vec<EventId>, StoreError> {
         let is_deleted = "SELECT EXISTS (
                               SELECT 1 FROM events AS message
-                              WHERE id = ?1 AND kind = 'message.create' AND (EXISTS (
-                                  SELECT 1 FROM events
-                                  WHERE target = ?1 AND kind = 'message.delete' AND status = ?2
+                              WHERE id = ?1 AND kind IN ('message.create', 'photo.add')
+                              AND (EXISTS (
+                                  SELECT 1 FROM events AS change
+                                  WHERE change.target = ?1 AND change.status = ?2
+                                  AND change.kind = CASE message.kind
+                                      WHEN 'photo.add' THEN 'photo.delete'
+                                      ELSE 'message.delete' END
                               ) OR EXISTS (
                                   SELECT 1 FROM events AS change INDEXED BY events_rare
                                   WHERE change.kind <> 'message.create' AND change.target IS NULL
@@ -203,6 +242,8 @@ impl Store {
                 format!("DELETE FROM {notes} IN (SELECT rowid FROM events WHERE {messages})");
             self.db.execute(&forget, [&channel.0.0[..]])?;
         }
+        let photos = "DELETE FROM photos WHERE channel = ?1";
+        self.db.execute(photos, [&channel.0.0[..]])?;
         self.batch(
             "INSERT INTO words (words) VALUES ('optimize');
              INSERT INTO words (words, rank) VALUES ('secure-delete', 1)",
@@ -212,6 +253,10 @@ impl Store {
             format!("events SET body = NULL WHERE {messages}"),
             "events INDEXED BY events_target SET body = NULL
              WHERE target IS NOT NULL AND channel = ?1 AND kind = 'message.edit'"
+                .into(),
+            "events INDEXED BY events_rare SET body = NULL
+             WHERE kind <> 'message.create' AND target IS NULL AND kind = 'photo.add'
+             AND channel = ?1"
                 .into(),
         ] {
             let erase = format!("UPDATE {texts} AND body IS NOT NULL RETURNING id");

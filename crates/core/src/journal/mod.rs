@@ -60,18 +60,23 @@ pub struct Received {
     pub invalid: bool,
     /// What was judged before the group has changed.
     again: Rejudge,
-    /// Messages about which there is something new.
+    /// Messages and photos about which there is something new.
     touched: BTreeSet<EventId>,
     /// Channels that are deleted since now.
     dropped: BTreeSet<ChannelId>,
 }
 
 impl Received {
-    /// An edit or a deletion changes what a message says, and a channel takes
-    /// its messages along.
-    fn look_at_what_it_erases(&mut self, event: &VerifiedEvent, status: Stored) {
+    /// An edit or a deletion changes what a message says or where a photo is,
+    /// and a channel takes them along.
+    fn look_at_what_it_changes(&mut self, event: &VerifiedEvent, status: Stored) {
         match event.content.kind.as_str() {
-            "message.edit" | "message.delete" => self.touched.extend(event.content.target),
+            "photo.add" => {
+                self.touched.insert(event.id);
+            }
+            "message.edit" | "message.delete" | "photo.edit" | "photo.delete" => {
+                self.touched.extend(event.content.target);
+            }
             "channel.delete" if status == Stored::Accepted => {
                 self.dropped.extend(event.content.channel);
             }
@@ -630,7 +635,7 @@ impl Journal {
         if event.content.kind == "message.create" {
             out.touched.insert(event.id);
         }
-        out.look_at_what_it_erases(event, status);
+        out.look_at_what_it_changes(event, status);
         let mut changes = vec![];
         for waiting in self.store.waiting_for(&event.id)? {
             changes.push((waiting.id, self.stored(&waiting)?));
@@ -723,8 +728,13 @@ impl Journal {
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);
             if let Some((event, _)) = self.store.event(message)? {
-                let shown = self.shown(&event)?;
-                self.files_changed |= self.store.describe(message, shown.as_ref())?;
+                self.files_changed |= match event.content.kind == "photo.add" {
+                    true => self.describe_photo(&event)?,
+                    false => {
+                        let shown = self.shown(&event)?;
+                        self.store.describe(message, shown.as_ref())?
+                    }
+                };
             }
         }
         for event in &mut out.new {
@@ -747,7 +757,7 @@ impl Journal {
             let new = self.stored(&event)?;
             if new != old {
                 changes.push((event.id, new));
-                out.look_at_what_it_erases(&event, new);
+                out.look_at_what_it_changes(&event, new);
             }
             Ok::<_, JournalError>(())
         };

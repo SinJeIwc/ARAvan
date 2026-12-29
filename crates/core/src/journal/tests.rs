@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod dropped_channels;
+mod photos;
 
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
@@ -845,7 +846,8 @@ fn newcomer_gets_the_history_in_one_pass() {
 }
 
 /// Anya and Borya have said so many things to each other. Anya has read
-/// everything except one message in a channel she never opens.
+/// everything except one message in a channel she never opens. There is a photo
+/// of hers in the album.
 fn long_talk(count: u64) -> (GroupId, Actor, Journal) {
     let (group, mut anya, mut borya, mut all) = two_member_group();
     let mut channels = vec![];
@@ -860,6 +862,15 @@ fn long_talk(count: u64) -> (GroupId, Actor, Journal) {
         all.push(actor.emit(group, None, Body::ProfileUpdate { name, avatar }, 4_100));
     }
     all.push(borya.emit(group, Some(channels[1]), message("♪"), 4_200));
+    let (name, kind) = ("Истории".into(), ChannelKind::Stories);
+    let album = anya.emit(group, None, Body::ChannelCreate { name, kind }, 4_300);
+    let place = Some(ChannelId(album.id));
+    let story = Body::StoryCreate(Default::default());
+    all.extend([
+        album,
+        anya.emit(group, place, story, 4_400),
+        anya.emit(group, place, photos::photo("море.jpg"), 4_500),
+    ]);
     for i in 0..count {
         let actor = if i % 2 == 0 { &mut anya } else { &mut borya };
         all.push(actor.emit(group, Some(channels[0]), message("м"), 5_000 + i));
@@ -894,7 +905,7 @@ fn assert_does_not_grow(what: &str, cost_with: impl Fn(u64) -> u64) {
 #[test]
 fn long_history_does_not_slow_the_screen_down() {
     type Ask = fn(&Journal, &UserId);
-    let asks: [(&str, Ask); 6] = [
+    let asks: [(&str, Ask); 7] = [
         ("name", |journal, _| drop(journal.group_name().unwrap())),
         ("channels", |journal, _| drop(journal.channels().unwrap())),
         ("people", |journal, _| drop(journal.people().unwrap())),
@@ -904,6 +915,9 @@ fn long_history_does_not_slow_the_screen_down() {
         }),
         ("unread", |journal, me| {
             assert_eq!(journal.unread(me).unwrap().len(), 1);
+        }),
+        ("album", |journal, me| {
+            assert_eq!(journal.album(me).unwrap().unwrap().photos.len(), 1);
         }),
         ("mark read", |journal, _| {
             let channel = journal.channels().unwrap()[0].id;

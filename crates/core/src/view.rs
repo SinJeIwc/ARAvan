@@ -136,8 +136,16 @@ impl Journal {
         })
     }
 
-    /// Channels in the order they were created, without the deleted ones.
+    /// Channels in the order they were created, without the deleted ones. The
+    /// album is not here: see [`Journal::album`].
     pub fn channels(&self) -> Result<Vec<Channel>, JournalError> {
+        self.places(|kind| kind != ChannelKind::Stories)
+    }
+
+    pub(crate) fn places(
+        &self,
+        is_wanted: impl Fn(ChannelKind) -> bool,
+    ) -> Result<Vec<Channel>, JournalError> {
         let mut channels = vec![];
         let created = format!("{RARE} AND kind = 'channel.create' AND status = ?1 ORDER BY pos");
         for (event, _) in self.store().select(&created, [ACCEPTED])? {
@@ -145,7 +153,7 @@ impl Journal {
             let Ok(Body::ChannelCreate { mut name, kind }) = event.body() else {
                 continue;
             };
-            if self.last_about(&id, "channel.delete")?.is_some() {
+            if !is_wanted(kind) || self.last_about(&id, "channel.delete")?.is_some() {
                 continue;
             }
             if let Some(Body::ChannelRename { name: newer }) =

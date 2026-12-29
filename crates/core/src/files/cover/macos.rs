@@ -25,6 +25,7 @@ pub fn cover(film: &Path) -> Option<DynamicImage> {
         if Instant::now() > end {
             let _ = work.kill();
             let _ = work.wait();
+            tracing::warn!("the system thinks too long about a cover");
             return None;
         }
         thread::sleep(Duration::from_millis(20));

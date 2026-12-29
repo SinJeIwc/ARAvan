@@ -19,7 +19,17 @@ pub fn cover(film: PathBuf) -> Option<DynamicImage> {
     // If the system never answers, only this thread waits for it.
     let ask = move || drop(tell.send(picture(&HSTRING::from(film.as_path()))));
     thread::Builder::new().spawn(ask).ok()?;
-    let picture = told.recv_timeout(PATIENCE).ok()?.ok()??;
+    let picture = match told.recv_timeout(PATIENCE) {
+        Ok(Ok(picture)) => picture?,
+        Ok(Err(e)) => {
+            tracing::warn!("the system has not made a cover: {e}");
+            return None;
+        }
+        Err(_) => {
+            tracing::warn!("the system thinks too long about a cover");
+            return None;
+        }
+    };
     // A new one is a bitmap, and one that Explorer has shown before is a JPEG.
     image::load_from_memory(&picture).ok()
 }

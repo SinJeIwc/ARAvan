@@ -11,7 +11,8 @@ use aravan_ui::link::{self, Delivery, File, Shape, Space, Then, Update};
 use aravan_ui::words;
 use aravan_words::danger;
 
-use super::{Worker, shown};
+use super::Worker;
+use super::news::shown;
 
 const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 

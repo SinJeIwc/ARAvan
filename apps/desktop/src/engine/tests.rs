@@ -574,6 +574,27 @@ async fn failures_are_explained() {
     assert!(why.await.contains("уже запущен"));
 }
 
+/// The window already shows the person as they wanted to be.
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_profile_is_told_as_such() {
+    let home = Home::new();
+    let program = start(&home, &[]);
+    let mut link = program.engine.attach();
+    create(&link);
+    group(&mut link).await;
+    order(&link, Command::SetName(" ".into()));
+    order(&link, Command::Avatar(Some(vec![0; 1 << 20])));
+    for reason in ["пуст", "больш"] {
+        let why = hear(&mut link, |update| match update {
+            Update::ProfileFailed(why) => Some(why),
+            Update::Failed { text, .. } => panic!("{text}"),
+            _ => None,
+        });
+        let why = why.await;
+        assert!(why.contains(reason), "{why}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn replies_quote_and_avatars_arrive() {
     let home = Home::new();

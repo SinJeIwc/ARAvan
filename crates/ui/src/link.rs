@@ -375,6 +375,9 @@ pub enum Update {
         draft: Option<u64>,
         text: String,
     },
+    /// Why [`Command::SetName`], [`Command::Wear`] or [`Command::Avatar`] has
+    /// not worked.
+    ProfileFailed(String),
     Secret(Question, String),
     /// Those that somebody can still come in with.
     Invites(Vec<Invite>),

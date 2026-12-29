@@ -835,6 +835,7 @@ pub mod options {
     pub const SAVE: &str = "Сохранить";
     pub const TAKE_BACK: &str = "Отменить";
     pub const LEAVE_ASK: &str = "Сохранить перед уходом?";
+    pub const NOTHING_LEFT: &str = "Сохранять больше нечего";
     pub const LEAVE_UNSAVED: &str = "Не сохранять";
     pub const STAY: &str = "Остаться";
 
@@ -885,6 +886,13 @@ pub mod me {
     pub const FRAME: &str = "Рамка";
     pub const NAME_AND_STATUS: &str = "Имя и статус";
     pub const NAMELESS: &str = "Без имени друзья тебя не узнают";
+    pub const PREPARING: &str = "Фотография ещё готовится";
+
+    /// `why` is a sentence.
+    pub fn not_saved(why: &str) -> String {
+        format!("Профиль не сохранён, друзья видят его прежним. {why}")
+    }
+
     pub const PICTURE: &str = "Фотография";
     pub const CHOOSE_PICTURE: &str = "Выбрать";
     pub const DRAWN_PICTURE: &str = "Вернуть рисунок";
@@ -1154,6 +1162,7 @@ pub mod news {
     pub const CHANGING: &str = "Обновляю…";
     pub const IN_A_CALL: &str = "Ты сейчас в разговоре, он прервётся на несколько секунд.";
     pub const UNSENT: &str = "Есть сообщение, которое ещё не отправлено, оно пропадёт.";
+    pub const UNSAVED: &str = "Изменения в профиле не сохранены, они пропадут.";
     pub const LATER: &str = "Можно и потом: новая версия встанет сама при следующем запуске.";
     pub const TEAR_THE_CALL: &str = "Прервать разговор?";
     pub const RESTART_NOW: &str = "Перезапустить сейчас?";

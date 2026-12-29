@@ -24,6 +24,8 @@ pub struct Cost {
     pub call: bool,
     /// Something is written or still on its way.
     pub words: bool,
+    /// The person has changed how they look and has not saved it.
+    pub profile: bool,
 }
 
 /// What the bar says about it. The cost is asked for when it matters.
@@ -98,13 +100,17 @@ pub fn sign(
 fn restart(cost: Cost, commands: &Commands, window: &mut Window, cx: &mut App) {
     let title = match cost {
         Cost { call: true, .. } => say::TEAR_THE_CALL,
-        Cost { words: true, .. } => say::RESTART_NOW,
+        Cost { words: true, .. } | Cost { profile: true, .. } => say::RESTART_NOW,
         _ => {
             let _ = commands.send(Command::Restart);
             return;
         }
     };
-    let why = [(cost.call, say::IN_A_CALL), (cost.words, say::UNSENT)];
+    let why = [
+        (cost.call, say::IN_A_CALL),
+        (cost.words, say::UNSENT),
+        (cost.profile, say::UNSAVED),
+    ];
     let why = why.into_iter().filter_map(|(is, why)| is.then_some(why));
     let why: SharedString = why.chain([say::LATER]).collect::<Vec<_>>().join(" ").into();
     let ask = Ask {

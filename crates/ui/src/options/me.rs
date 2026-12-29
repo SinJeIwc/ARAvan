@@ -71,12 +71,17 @@ impl Page for MePage {
     fn unsaved(&self, cx: &App) -> Option<Unsaved> {
         let faces = self.faces.read(cx);
         let what = faces.unsaved();
-        let fits = !faces.is_nameless();
-        let words = match fits {
-            true => options::unsaved(&what).into(),
-            false => say::NAMELESS.into(),
+        let trouble = match faces.is_nameless() {
+            true => Some(say::NAMELESS),
+            false => self.preparing.as_ref().map(|_| say::PREPARING),
         };
-        (!what.is_empty()).then_some(Unsaved { words, fits })
+        if what.is_empty() && trouble.is_none() {
+            return None;
+        }
+        Some(Unsaved {
+            fits: trouble.is_none(),
+            words: trouble.map_or_else(|| options::unsaved(&what).into(), Into::into),
+        })
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {

@@ -250,14 +250,14 @@ impl Options {
         window: &mut Window,
         cx: &mut Context<V>,
     ) {
-        let Some(unsaved) = options.read(cx).unsaved(cx) else {
+        if options.read(cx).unsaved(cx).is_none() {
             return then(view, window, cx);
-        };
+        }
         let view = cx.weak_entity();
         let then = move |window: &mut Window, cx: &mut App| {
             let _ = view.update(cx, |view, cx| then(view, window, cx));
         };
-        unsaved::ask(unsaved, options.clone(), Rc::new(then), window, cx);
+        unsaved::ask(options.clone(), Rc::new(then), window, cx);
     }
 
     /// The person will look like that if they save it.

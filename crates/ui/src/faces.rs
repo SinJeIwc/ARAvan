@@ -184,6 +184,21 @@ impl Faces {
         cx.notify();
     }
 
+    /// The friends have not heard it, so it waits to be saved again.
+    pub fn refused(&mut self, cx: &mut Context<Self>) {
+        let mut draft = self.wanted();
+        let told = std::mem::take(&mut self.told);
+        match draft.picture {
+            Some(_) => give_back(told.picture, cx),
+            None => draft.picture = told.picture,
+        }
+        if draft.picture == Some(Portrait::Drawn) && !self.has_own_picture() {
+            draft.picture = None;
+        }
+        self.draft = Some(draft);
+        cx.notify();
+    }
+
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         if let Some(draft) = self.draft.take() {
             give_back(draft.picture, cx);

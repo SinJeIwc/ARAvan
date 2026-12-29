@@ -568,12 +568,17 @@ impl Worker {
             Command::Edit { draft, .. } => Some(*draft),
             _ => None,
         };
+        let is_profile = matches!(
+            command,
+            Command::SetName(_) | Command::Wear(_) | Command::Avatar(_)
+        );
         match self.carry_out(command).await {
             Ok(()) => {
                 if let Some(draft) = draft {
                     self.tell(Update::Sent { draft });
                 }
             }
+            Err(e) if is_profile => self.tell(Update::ProfileFailed(explain(&e))),
             Err(e) => self.tell(Update::Failed {
                 draft,
                 text: explain(&e),

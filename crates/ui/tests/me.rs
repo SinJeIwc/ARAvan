@@ -390,11 +390,13 @@ fn chosen_picture_becomes_the_avatar(cx: &mut TestAppContext) {
     std::fs::write(&film, b"not a picture").unwrap();
     choose(&mut desk, film);
     assert!(desk.see("save-bar").is_none());
-    let shown = desk.at(|window, cx| {
-        use gpui_kit::component::WindowExt as _;
-        window.notifications(cx).len()
-    });
-    assert_eq!(shown, 1, "it is explained");
+    assert_eq!(notices(&mut desk), 1, "it is explained");
+}
+
+/// They go away in a few seconds.
+fn notices(desk: &mut Desk) -> usize {
+    use gpui_kit::component::WindowExt as _;
+    desk.at(|window, cx| window.notifications(cx).len())
 }
 
 #[gpui_kit::test]
@@ -544,6 +546,79 @@ fn tab_works_from_the_keyboard(cx: &mut TestAppContext) {
     desk.click(nth("frame", 1));
     desk.press("right");
     assert_eq!(desk.is_chosen(nth("frame", 2)), Some(true));
+}
+
+/// The core may say no: the person is suspended, or the disk is full.
+#[gpui_kit::test]
+fn what_was_refused_is_still_not_saved(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let folder = tempfile::tempdir().unwrap();
+    rename(&mut desk, "Анна");
+    desk.click(nth("frame", 3));
+    choose(&mut desk, photo(folder.path()));
+    save(&mut desk);
+    assert_eq!(desk.orders().len(), 3);
+    assert!(desk.see("save-bar").is_none());
+
+    // The name has gone, and the rest has not.
+    let refused = || Update::ProfileFailed("Диск полон.".into());
+    assert!(desk.updates.send(refused()).is_ok());
+    desk.hear(refused());
+    assert_eq!(notices(&mut desk), 1, "it is explained once");
+    desk.hear(Update::Group(called("Анна")));
+    let bar = desk.label("save-bar");
+    let left = "Не сохранено: фотография, рамка";
+    assert_eq!(bar.as_deref(), Some(left));
+    assert_eq!(value(&mut desk, "own-name"), "Анна");
+    save(&mut desk);
+    let orders = desk.orders();
+    assert!(matches!(
+        orders[..],
+        [Command::Wear(_), Command::Avatar(Some(_))]
+    ));
+}
+
+#[gpui_kit::test]
+fn refusal_does_not_spoil_what_is_chosen_next(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    rename(&mut desk, "Анна");
+    save(&mut desk);
+    desk.click(nth("frame", 3));
+    rename(&mut desk, "Анюта");
+    desk.hear(Update::ProfileFailed("диск полон".into()));
+    desk.settle();
+    assert_eq!(value(&mut desk, "own-name"), "Анюта");
+    let bar = desk.label("save-bar");
+    assert_eq!(bar.as_deref(), Some("Не сохранено: имя, рамка"));
+    desk.click("take-back");
+    assert_eq!(value(&mut desk, "own-name"), "Аня");
+}
+
+/// It takes a second or two.
+#[gpui_kit::test]
+fn photo_that_is_being_prepared_is_asked_about(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let folder = tempfile::tempdir().unwrap();
+    let file = photo(folder.path());
+    desk.click("choose-picture");
+    desk.cx.simulate_path_prompt_response(|_| Some(vec![file]));
+    let mut bar = None;
+    while bar.is_none() {
+        desk.cx.executor().tick();
+        bar = desk.meanwhile(|window, _| {
+            let bar = window.try_find("save-bar")?;
+            Some(bar.label()?.to_string())
+        });
+    }
+    assert_eq!(bar.as_deref(), Some("Фотография ещё готовится"));
+    desk.meanwhile(|window, cx| window.press("escape", cx));
+    desk.settle();
+    assert!(desk.see("options").is_some(), "the person has to decide");
+    // It is ready by now.
+    desk.click("save-and-leave");
+    let mut orders = desk.orders().into_iter();
+    assert!(orders.any(|order| matches!(order, Command::Avatar(Some(_)))));
+    assert!(desk.see("options").is_none());
 }
 
 fn called(name: &str) -> Group {

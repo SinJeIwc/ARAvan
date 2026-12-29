@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::base::apply_system_reduce_motion;
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -196,6 +197,12 @@ impl AppWindow {
                 cx.notify();
             }
             Update::Version(version) => cx.set_global(Version(version.into())),
+            Update::ProfileFailed(why) => {
+                self.faces.update(cx, |faces, cx| faces.refused(cx));
+                // One for the name, the look and the picture together.
+                let why = Notification::error(words::me::not_saved(&why)).id::<Faces>();
+                window.push_notification(why, cx);
+            }
             Update::Group(group) => self.regroup(group, window, cx),
             Update::Words(words) => self.show_words(words, cx),
             Update::Film(film) => self.watch(film, window, cx),
@@ -533,6 +540,7 @@ impl Render for AppWindow {
             let cost = move |cx: &App| news::Cost {
                 call: room.read(cx).own().is_some(),
                 words: group.as_ref().is_some_and(|it| it.read(cx).has_unsent(cx)),
+                profile: group.as_ref().is_some_and(|it| it.read(cx).has_unsaved(cx)),
             };
             news::sign(news, cost, &self.commands, cx)
         });

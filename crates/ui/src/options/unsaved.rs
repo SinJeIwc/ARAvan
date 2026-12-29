@@ -101,18 +101,16 @@ pub fn bar(unsaved: Unsaved, up: f32, cx: &mut Context<Options>) -> impl IntoEle
 }
 
 /// Asks what to do with it. If the person does not stay, `then` comes next.
-pub fn ask(
-    unsaved: Unsaved,
-    options: Entity<Options>,
-    then: Then,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub fn ask(options: Entity<Options>, then: Then, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let (words, fits) = (unsaved.words, unsaved.fits);
     window.open_dialog(cx, move |dialog, window, cx| {
+        // It may change under the question: a photo gets ready, for example.
+        let unsaved = options.read(cx).unsaved(cx).unwrap_or(Unsaved {
+            words: say::NOTHING_LEFT.into(),
+            fits: true,
+        });
         let leave = |act: fn(&Options, &mut App)| {
             let (options, then) = (options.clone(), then.clone());
             move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
@@ -132,14 +130,14 @@ pub fn ask(
         let save = button("save-and-leave")
             .primary()
             .label(say::SAVE)
-            .disabled(!fits)
+            .disabled(!unsaved.fits)
             .on_click(leave(|options, cx| options.page().save(cx)));
         let stay = button("stay")
             .ghost()
             .label(say::STAY)
             .on_click(|_, window, cx| window.close_dialog(cx));
         board(dialog, WIDE, sign, window, cx)
-            .child(question(say::LEAVE_ASK, words.clone(), cx))
+            .child(question(say::LEAVE_ASK, unsaved.words, cx))
             .footer(foot().child(stay).child(forget).child(save))
     });
 }

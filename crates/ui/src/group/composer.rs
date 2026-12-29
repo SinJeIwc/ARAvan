@@ -246,11 +246,16 @@ impl GroupScreen {
         cx.notify();
     }
 
-    /// While a picture is still being prepared, this does nothing.
     pub fn has_unsent(&self, cx: &App) -> bool {
         self.composer.has_unsent(cx)
     }
 
+    pub fn has_unsaved(&self, cx: &App) -> bool {
+        let is_tried = !self.faces.read(cx).unsaved().is_empty();
+        is_tried || self.options.read(cx).unsaved(cx).is_some()
+    }
+
+    /// While a picture is still being prepared, this does nothing.
     pub fn send_when_ready(&self, draft: u64) {
         let Some((channel, kept)) = self.composer.sending.get(&draft) else {
             return;

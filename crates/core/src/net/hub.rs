@@ -293,6 +293,9 @@ impl Hub {
         if news.files {
             self.files.look_again();
         }
+        if news.album {
+            self.emit(CoreEvent::Album);
+        }
         if news.members {
             self.look_who_is_suspended().await;
             // A computer of ours may have come in.
@@ -656,6 +659,7 @@ struct News {
     group: bool,
     members: bool,
     files: bool,
+    album: bool,
 }
 
 impl News {
@@ -676,13 +680,19 @@ impl News {
             group: group_changed,
             members: group_changed,
             files: false,
+            album: false,
         };
         for event in events {
-            if aravan_protocol::is_control_kind(&event.content.kind) {
+            let kind = event.content.kind.as_str();
+            if aravan_protocol::is_control_kind(kind) {
                 (news.group, news.members) = (true, true);
                 continue;
             }
-            let message = match (event.content.kind.as_str(), event.content.target) {
+            if kind.starts_with("story.") || kind.starts_with("photo.") {
+                news.album = true;
+                continue;
+            }
+            let message = match (kind, event.content.target) {
                 (_, Some(target)) => CoreEvent::MessageChanged(target),
                 ("message.create", _) => CoreEvent::Message(event.id),
                 (kind, _) => {

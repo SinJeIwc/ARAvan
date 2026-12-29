@@ -113,7 +113,8 @@ impl Journal {
         Ok(self.albums()?.into_iter().next())
     }
 
-    fn albums(&self) -> Result<Vec<Channel>, JournalError> {
+    /// All of them, also those that are not shown.
+    pub(crate) fn albums(&self) -> Result<Vec<Channel>, JournalError> {
         self.places(|kind| kind == ChannelKind::Stories)
     }
 
@@ -174,6 +175,30 @@ impl Journal {
     }
 
     fn photos(&self, channel: &ChannelId, stories: &[Story]) -> Result<Vec<Photo>, JournalError> {
+        let mut twice = HashSet::new();
+        let mut photos = self.kept_photos(channel, stories)?;
+        photos.retain(|(_, photo)| twice.insert((photo.story, photo.file.hash)));
+        let files = photos.iter().map(|(_, photo)| photo.file.clone());
+        let files = self.attached(files.collect())?;
+        let photos = photos.into_iter().zip(files);
+        let photos = photos.map(|((sign, photo), file)| Photo {
+            id: sign.id,
+            author: sign.author,
+            at: sign.at,
+            story: photo.story,
+            file,
+            taken: photo.taken,
+            seconds: photo.seconds,
+        });
+        Ok(photos.collect())
+    }
+
+    /// Every photo that was not deleted, also one that is there twice.
+    pub(crate) fn kept_photos(
+        &self,
+        channel: &ChannelId,
+        stories: &[Story],
+    ) -> Result<Vec<(Sign, Kept)>, JournalError> {
         let sql = "SELECT events.id, events.author, events.pos, photos.story, photos.hash,
                        photos.preview, photos.size, photos.name, photos.mime, photos.wide,
                        photos.high, photos.day, photos.moment, photos.seconds
@@ -183,28 +208,21 @@ impl Journal {
         let store = self.store();
         let mut query = store.db.prepare_cached(sql).map_err(StoreError::from)?;
         let rows = query.query_map(params![&channel.0.0[..], ACCEPTED], read);
-        let rows = rows.map_err(StoreError::from)?;
-        let mut twice = HashSet::new();
-        let (mut signs, mut files) = (vec![], vec![]);
-        for row in rows {
+        let mut photos = vec![];
+        for row in rows.map_err(StoreError::from)? {
             let (sign, mut photo) = row.map_err(StoreError::from)?;
             photo.story = photo.story.filter(|story| there.contains(story));
-            if twice.insert((photo.story, photo.file.hash)) {
-                signs.push((sign, photo.story, photo.taken, photo.seconds));
-                files.push(photo.file);
-            }
+            photos.push((sign, photo));
         }
-        let photos = signs.into_iter().zip(self.attached(files)?);
-        let photos = photos.map(|((sign, story, taken, seconds), file)| Photo {
-            id: sign.id,
-            author: sign.author,
-            at: sign.at,
-            story,
-            file,
-            taken,
-            seconds,
-        });
-        Ok(photos.collect())
+        Ok(photos)
+    }
+
+    /// One photo with all its changes and the album it is in.
+    pub(crate) fn photo(&self, id: &EventId) -> Result<Option<(ChannelId, Kept)>, JournalError> {
+        let Some((event, Stored::Accepted)) = self.store().event(id)? else {
+            return Ok(None);
+        };
+        Ok(event.content.channel.zip(self.kept_photo(&event)?))
     }
 
     /// To be called when something was said about this photo.
@@ -257,10 +275,10 @@ impl Journal {
 }
 
 /// Who has added a photo, and when.
-struct Sign {
-    id: EventId,
-    author: UserId,
-    at: Hlc,
+pub(crate) struct Sign {
+    pub id: EventId,
+    pub author: UserId,
+    pub at: Hlc,
 }
 
 fn read(row: &Row) -> Result<(Sign, Kept), rusqlite::Error> {

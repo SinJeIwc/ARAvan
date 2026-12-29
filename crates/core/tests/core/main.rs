@@ -7,6 +7,7 @@ mod computers;
 mod files;
 mod roles;
 mod screen;
+mod stories;
 mod voice;
 
 use std::sync::Arc;

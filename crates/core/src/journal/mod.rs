@@ -2,6 +2,7 @@
 //! writes new ones. Knows nothing about the network.
 
 mod roles;
+mod strays;
 mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};

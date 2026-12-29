@@ -1,5 +1,6 @@
-//! Files that come with messages.
+//! Files that come with messages and with the album.
 
+mod album;
 mod content;
 mod cover;
 mod heic;
@@ -14,13 +15,13 @@ mod shot;
 use aravan_protocol::BlobHash;
 
 pub use content::hidden;
-pub(crate) use content::{is_heic, look};
+pub(crate) use content::look;
 pub(crate) use cover::cover;
 pub use index::{Automatic, DEFAULT_LIMIT, MAX_AUTOMATIC};
 pub(crate) use index::{Lying, Wanted};
 pub use name::{clean_name, danger_of_name, pretends};
 pub use plan::Choice;
-pub(crate) use preview::{MAX_PREVIEW_BYTES, drawn, preview, shrink};
+pub(crate) use preview::{MAX_PREVIEW_BYTES, Preview, drawn, preview, shrink};
 pub(crate) use save::save;
 pub(crate) use shelf::{Held, Part, Shelf};
 pub use shot::Facts;

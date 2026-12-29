@@ -20,10 +20,14 @@ impl Core {
     ) -> Result<ChannelId, CoreError> {
         let name = named(name)?;
         let add = move |journal: &mut Journal, identity: &Identity, now_ms| {
-            journal.add_channel(identity, name, kind, look, now_ms)
+            let is_second = kind == ChannelKind::Stories && journal.stories_channel()?.is_some();
+            match is_second {
+                true => Ok(vec![]),
+                false => journal.add_channel(identity, name, kind, look, now_ms),
+            }
         };
         let written = self.node.write_with(add).await?;
-        let created = written.first().expect("the channel was written");
+        let created = written.first().ok_or(CoreError::StoriesExist)?;
         Ok(ChannelId(created.id))
     }
 

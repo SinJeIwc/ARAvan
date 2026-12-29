@@ -509,6 +509,8 @@ impl Chat<'_> {
             CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) | CoreEvent::Read => {}
+            // There is nowhere to show photos.
+            CoreEvent::Album => {}
             CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
             | CoreEvent::SoundTrouble(_)

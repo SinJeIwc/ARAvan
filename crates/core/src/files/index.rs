@@ -50,7 +50,7 @@ pub(crate) struct Lying {
 }
 
 impl Lying {
-    fn size(&self, file: &BlobHash) -> Option<u64> {
+    pub fn size(&self, file: &BlobHash) -> Option<u64> {
         self.whole.get(file).or(self.begun.get(file)).copied()
     }
 }
@@ -179,13 +179,15 @@ impl Journal {
             }
             candidates.push(file);
         }
+        let album = self.wanted_of_album(here, &blocked)?;
+        candidates.retain(|file| !album.contains_key(&file.hash));
         let planned = plan(candidates, self.file_limit()?).into_iter();
         let planned = planned.map(|file| Wanted {
             hash: file.hash,
             size: file.size,
             has_place: file.takes >= file.size,
         });
-        let mut wanted: Vec<_> = planned.collect();
+        let mut wanted: Vec<_> = planned.chain(album.into_values()).collect();
         for file in &wanted {
             asked.remove(&file.hash);
         }
@@ -299,6 +301,20 @@ impl Journal {
             .change_note(hash, |note| note.used_ms = now_ms)?)
     }
 
+    /// What a file in the chat is called, and its small copy.
+    pub(crate) fn sent_file(
+        &self,
+        hash: &BlobHash,
+    ) -> Result<Option<(String, Option<BlobHash>)>, JournalError> {
+        let sql = "SELECT name, preview FROM attachments WHERE hash = ?1
+                   ORDER BY message, place LIMIT 1";
+        let found = self.store().db.query_row(sql, [&hash.0[..]], |row| {
+            let preview = row.get::<_, Option<_>>(1)?.map(BlobHash);
+            Ok((row.get(0)?, preview))
+        });
+        Ok(found.optional().map_err(StoreError::from)?)
+    }
+
     /// It is here now, and this was found inside.
     pub(crate) fn file_came(
         &self,
@@ -344,7 +360,7 @@ impl Journal {
     }
 }
 
-fn choice(number: i64) -> Choice {
+pub(super) fn choice(number: i64) -> Choice {
     match number {
         1 => Choice::Keep,
         2 => Choice::Drop,

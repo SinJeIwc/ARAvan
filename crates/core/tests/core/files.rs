@@ -27,13 +27,21 @@ fn noise(size: usize, seed: u32) -> Vec<u8> {
     bytes
 }
 
-fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+pub fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
 
-async fn send(core: &Core, files: Vec<PathBuf>) {
+/// Too large to be its own small copy.
+pub fn picture(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
+    image.save_with_format(&path, ImageFormat::Png).unwrap();
+    path
+}
+
+pub async fn send(core: &Core, files: Vec<PathBuf>) {
     let channel = channel(core).await;
     core.send_files(channel, "держи", None, files)
         .await
@@ -45,14 +53,14 @@ async fn files(core: &Core) -> Vec<Attached> {
     messages(core).await.pop().map_or(vec![], |m| m.files)
 }
 
-async fn arrives(core: &Core, file: BlobHash) {
+pub async fn arrives(core: &Core, file: BlobHash) {
     eventually("the file is here", || async {
         core.file(file) == FileState::Here
     })
     .await;
 }
 
-fn stored(home: &Home) -> usize {
+pub fn stored(home: &Home) -> usize {
     let folder = std::fs::read_dir(home.dir.path().join("files"));
     folder.map_or(0, |folder| folder.count())
 }
@@ -73,9 +81,7 @@ async fn nothing_comes_by_itself() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     let dir = tempfile::tempdir().unwrap();
-    let photo = dir.path().join("дача.png");
-    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
-    image.save_with_format(&photo, ImageFormat::Png).unwrap();
+    let photo = picture(dir.path(), "дача.png");
     send(&anya, vec![photo]).await;
     eventually("the message", || async { files(&borya).await.len() == 1 }).await;
     let photo = files(&borya).await[0].clone();
@@ -92,9 +98,9 @@ async fn nothing_comes_by_itself() {
 }
 
 /// A photo with a date and with the place where it was taken.
-const PHOTO: &[u8] = include_bytes!("../../testdata/photo.jpg");
+pub const PHOTO: &[u8] = include_bytes!("../../testdata/photo.jpg");
 
-fn has(bytes: &[u8], what: &[u8]) -> bool {
+pub fn has(bytes: &[u8], what: &[u8]) -> bool {
     bytes.windows(what.len()).any(|part| part == what)
 }
 

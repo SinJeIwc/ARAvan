@@ -1,6 +1,7 @@
 //! Everything ARAvan does without a window: keys, history, network.
 #![forbid(unsafe_code)]
 
+pub mod album;
 mod api;
 pub mod files;
 pub mod identity;
@@ -18,8 +19,17 @@ pub mod view;
 
 use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
-pub use api::{Computer, Config, Core, CoreError, Others, Peer, Standing, system_name};
-pub use aravan_media::sound;
+pub use api::{
+    Computer, Config, Core, CoreError, Others, Peer, Shot, Source, Standing, system_name,
+};
+/// Devices, and how a voice from them sounds.
+pub mod sound {
+    pub use aravan_media::sound::*;
+    pub use aravan_media::trial::Stage;
+    pub use aravan_media::voice::strength;
+}
+pub use files::Keeping;
+pub use net::AlbumSize;
 
 /// What the interface may want to react to.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -34,6 +44,8 @@ pub enum CoreEvent {
     File(BlobHash),
     /// Files have been deleted here, or others are expected now.
     Files,
+    /// There is something new in the album: events, photos or changes in them.
+    Album,
     /// Files cannot be written. Perhaps the disk is full.
     FilesFailed(String),
     /// Channels, people or their rights have changed; messages may have

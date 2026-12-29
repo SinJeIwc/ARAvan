@@ -13,6 +13,7 @@ use tokio::time::{Instant, sleep_until, timeout};
 use super::ask::{ask, in_turn};
 use super::blocking;
 use super::hub::{Friend, Hub, LANES};
+use super::pace::Turn;
 use crate::CoreEvent;
 use crate::files::{Part, Wanted};
 
@@ -30,6 +31,8 @@ const TELL: Duration = Duration::from_millis(300);
 /// How a download has ended.
 pub(super) enum End {
     Whole,
+    /// We talk, and it has to wait.
+    Busy,
     /// Someone is still downloading it as well and will have more soon.
     More,
     /// None of these has it. Friends by their sessions.
@@ -97,13 +100,16 @@ pub(super) async fn download(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
     loop {
         sessions.mark_unchanged();
         let now = Instant::now();
+        let may_ask = reachable(hub, file);
         for friend in hub.friends() {
             let id = friend.session;
-            if match before.get(&id) {
-                None => true,
-                Some(None) => false,
-                Some(Some((_, again))) => *again <= now,
-            } {
+            if may_ask.contains(&id)
+                && match before.get(&id) {
+                    None => true,
+                    Some(None) => false,
+                    Some(Some((_, again))) => *again <= now,
+                }
+            {
                 before.insert(id, None);
                 let download = download.clone();
                 visits.spawn(async move { (id, download.visit(&friend).await) });
@@ -113,7 +119,7 @@ pub(super) async fn download(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
             break;
         }
         let again = before.values().flatten().map(|(_, again)| *again);
-        // Those who have gone are not asked, and nobody waits for them.
+        // Those who are not asked any more have a time that has passed.
         let again = again.filter(|again| *again > now).min();
         tokio::select! {
             () = download.is_whole.notified() => break,
@@ -138,6 +144,14 @@ pub(super) async fn download(hub: &Arc<Hub>, file: &Wanted) -> io::Result<End> {
         true => End::More,
         false => End::Nobody(before.into_keys().collect()),
     })
+}
+
+/// Whom to ask for this file, by their sessions.
+pub(super) fn reachable(hub: &Hub, file: &Wanted) -> HashSet<u64> {
+    match file.is_slow {
+        true => hub.idle(),
+        false => hub.online(),
+    }
 }
 
 impl Download {
@@ -240,6 +254,9 @@ impl Download {
             hashes.ok()?
         };
         let pieces = Pieces::check(file, stock.size, &hashes)?;
+        if let Some(turn) = self.turn().await {
+            turn.take(length(stock.size, number));
+        }
         let _room = friend.pieces.acquire().await;
         let question = Ask::Piece { file, number };
         let piece = ask(connection, question, PIECE_BYTES, patience).await;
@@ -259,16 +276,23 @@ impl Download {
         let id = friend.session;
         let mut have_come = 0;
         while until.is_none_or(|until| Instant::now() < until) {
+            let turn = self.turn().await;
+            if self.file.is_slow && !self.hub.idle().contains(&id) {
+                break;
+            }
             let room = friend.pieces.acquire().await;
             let number = match self.choose(&stock, &part, id) {
                 Next::Piece(number) => number,
                 Next::Wait(until) => {
-                    drop(room);
+                    drop((room, turn));
                     sleep_until(until).await;
                     continue;
                 }
                 Next::Nothing => break,
             };
+            if let Some(turn) = turn {
+                turn.take(length(stock.size, number));
+            }
             let is_good = self.take(&friend, &part, number).await;
             self.forget(number, id);
             if !is_good? {
@@ -277,6 +301,14 @@ impl Download {
             have_come += 1;
         }
         Ok((have_come, true))
+    }
+
+    /// The originals of the album share one speed.
+    async fn turn(&self) -> Option<Turn<'_>> {
+        match self.file.is_slow {
+            true => Some(self.hub.files.pace.turn().await),
+            false => None,
+        }
     }
 
     fn choose(&self, stock: &Stock, part: &Part, id: u64) -> Next {
@@ -357,4 +389,10 @@ impl Download {
 /// The number of the last piece of a file of this size.
 fn last(size: u64) -> u64 {
     size.div_ceil(PIECE_BYTES as u64).max(1) - 1
+}
+
+/// How long a piece of a file of this size is.
+fn length(size: u64, number: u64) -> u64 {
+    let before = number * PIECE_BYTES as u64;
+    size.saturating_sub(before).min(PIECE_BYTES as u64)
 }

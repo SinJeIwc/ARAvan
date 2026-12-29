@@ -11,8 +11,7 @@ use common::{Desk, channel_id, id, notices, open_group, said};
 use gpui_kit::component::input::Paste;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    ClipboardEntry, ClipboardItem, ElementId, ExternalPaths, FileDropEvent, Image, ImageFormat,
-    TestAppContext, VisualTestContext,
+    ClipboardEntry, ClipboardItem, ElementId, ExternalPaths, Image, ImageFormat, TestAppContext,
 };
 
 /// The message that went out: where, its number, its words and its files.
@@ -50,11 +49,7 @@ fn choose(desk: &mut Desk, files: &[&str]) {
 }
 
 fn drop_on_the_talk(desk: &mut Desk, files: &[&str]) {
-    let position = desk.see("chat").unwrap().bounds().center();
-    let paths = ExternalPaths(files.iter().map(PathBuf::from).collect());
-    let mut window = VisualTestContext::from_window(desk.window, desk.cx);
-    window.simulate_event(FileDropEvent::Entered { position, paths });
-    window.simulate_event(FileDropEvent::Submit { position });
+    desk.drop_files("chat", files);
     desk.settle();
 }
 

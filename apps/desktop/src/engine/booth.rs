@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aravan_core::room::VoiceSettings;
+use aravan_core::sound::{Stage, strength};
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{ChannelId, DeviceId};
-use aravan_ui::link::{Devices, Seat, Shows, Sound, SoundChange, TalkKey, Update, Voice};
+use aravan_ui::link::{Devices, Seat, Shows, Sound, SoundChange, TalkKey, Trial, Update, Voice};
 use aravan_ui::words;
 use aravan_words::explain;
 use tokio::task::JoinSet;
@@ -36,6 +37,8 @@ pub struct Booth {
     /// What the window knows already.
     told: Option<Voice>,
     loud: Vec<(DeviceId, u8)>,
+    level: Option<u8>,
+    trial: Trial,
     looked: Instant,
     /// Going in and out and the like, one after another.
     works: VecDeque<Work>,
@@ -91,6 +94,8 @@ impl Booth {
             deaf: false,
             told: None,
             loud: vec![],
+            level: None,
+            trial: Trial::Off,
             looked: Instant::now(),
             works: VecDeque::new(),
             at_work: JoinSet::new(),
@@ -104,20 +109,43 @@ impl Booth {
         }
     }
 
-    /// A new window knows nothing, and nobody holds its button.
-    pub fn change_window(&mut self, core: Option<&Core>) {
-        self.told = None;
-        self.loud = vec![];
-        self.choice = JoinSet::new();
+    /// A new window knows nothing, and nobody holds its button. Whoever does not
+    /// see the trial must not have the microphone open.
+    pub fn change_window(&mut self, core: Option<Arc<Core>>) {
         if let Some(core) = core {
-            self.grip.change(core, |held| held.button = false);
+            self.grip.change(&core, |held| held.button = false);
+            self.close_the_trial(core);
+        }
+        self.forget_what_was_told();
+        self.choice = JoinSet::new();
+    }
+
+    fn forget_what_was_told(&mut self) {
+        (self.told, self.loud) = (None, vec![]);
+        (self.level, self.trial) = (None, Trial::Off);
+    }
+
+    fn is_in_a_room(&self) -> bool {
+        let told = self.told.as_ref();
+        told.is_some_and(|voice| voice.own().is_some())
+    }
+
+    fn is_trying(&self) -> bool {
+        !matches!(self.trial, Trial::Off | Trial::Unheard)
+    }
+
+    fn close_the_trial(&mut self, core: Arc<Core>) {
+        if self.is_trying() {
+            self.later(async move {
+                core.end_trial().await;
+                Ok(())
+            });
         }
     }
 
     /// Comes back when there is something to do, and maybe never.
     pub async fn rumour(&mut self) -> Rumour {
-        let told = self.told.as_ref();
-        let is_in_a_room = told.is_some_and(|voice| voice.own().is_some());
+        let is_open = self.is_in_a_room() || self.is_trying();
         tokio::select! {
             Some(done) = self.at_work.join_next() => {
                 self.begin();
@@ -127,7 +155,7 @@ impl Booth {
                 })
             }
             key = next(&mut self.choice) => Rumour::Key(key),
-            () = sleep_until(self.looked + LOOK_AT_LOUDNESS), if is_in_a_room => Rumour::Loudness,
+            () = sleep_until(self.looked + LOOK_AT_LOUDNESS), if is_open => Rumour::Loudness,
         }
     }
 
@@ -157,7 +185,7 @@ impl Booth {
 
     /// Lets the core go, and the room with it.
     pub async fn finish(&mut self) {
-        (self.told, self.loud) = (None, vec![]);
+        self.forget_what_was_told();
         self.grip = Arc::default();
         self.works.clear();
         self.at_work.shutdown().await;
@@ -265,13 +293,64 @@ impl Worker {
         self.booth.looked = Instant::now();
         let loudness = core.loudness().into_iter();
         let loud: Vec<_> = loudness
-            .map(|(device, loud)| (device, (voice(loud) * STEPS).round() as u8))
+            .map(|(device, loud)| (device, step(strength(loud))))
             .collect();
         if loud != self.booth.loud {
             let told = loud.iter();
             let told = told.map(|(device, step)| (*device, f32::from(*step) / STEPS));
             self.tell(Update::Loud(told.collect()));
             self.booth.loud = loud;
+        }
+        let level = core.level().map(step);
+        if level != self.booth.level {
+            self.tell(Update::Level(level.map(|step| f32::from(step) / STEPS)));
+            self.booth.level = level;
+        }
+    }
+
+    pub fn begin_trial(&mut self, core: Arc<Core>) {
+        self.set_trial(Trial::Waking);
+        self.booth.later(async move { core.begin_trial().await });
+    }
+
+    pub fn listen_to_trial(&mut self, core: &Arc<Core>) {
+        core.listen_to_trial();
+        self.tell_trial(core);
+    }
+
+    pub fn end_trial(&mut self, core: Arc<Core>) {
+        self.booth.close_the_trial(core);
+        self.set_trial(Trial::Off);
+    }
+
+    fn tell_trial(&mut self, core: &Arc<Core>) {
+        // One is just being opened or closed, and the core may still tell about
+        // the one before.
+        if self.booth.is_busy() {
+            return;
+        }
+        let trial = match core.trial() {
+            // It stays before the eyes until the person does something.
+            None if self.booth.trial == Trial::Unheard && !self.booth.is_in_a_room() => return,
+            None => Trial::Off,
+            Some(Stage::Waking) => Trial::Waking,
+            Some(Stage::Speak { left }) => Trial::Speak(left.as_secs_f32().ceil() as u8),
+            Some(Stage::Listen) => Trial::Listen,
+            Some(Stage::Over { heard }) => {
+                self.booth.close_the_trial(core.clone());
+                match heard {
+                    true => Trial::Off,
+                    false => Trial::Unheard,
+                }
+            }
+        };
+        self.set_trial(trial);
+    }
+
+    fn set_trial(&mut self, trial: Trial) {
+        if trial != self.booth.trial {
+            self.tell(Update::Trial(trial));
+            self.booth.trial = trial;
         }
     }
 
@@ -343,7 +422,10 @@ impl Worker {
     pub async fn hear_rumour(&mut self, rumour: Rumour) {
         let Some(core) = self.core() else { return };
         let told = match rumour {
-            Rumour::Loudness => return self.tell_loudness(&core),
+            Rumour::Loudness => {
+                self.tell_loudness(&core);
+                return self.tell_trial(&core);
+            }
             Rumour::Worked(Ok(())) => self.look_around(&core).await,
             Rumour::Worked(Err(text)) => {
                 self.tell(Update::Failed { draft: None, text });
@@ -375,15 +457,14 @@ impl Worker {
         if !self.booth.is_busy() {
             self.tell_sound(core).await?;
         }
-        self.tell_voice(core).await
+        self.tell_voice(core).await?;
+        self.tell_trial(core);
+        Ok(())
     }
 }
 
-/// How loud somebody speaks, from 0 to 1. What a microphone hears in an empty
-/// room is not a voice.
-fn voice(loudness: f32) -> f32 {
-    let (nobody, scream) = (0.35, 0.8);
-    ((loudness - nobody) / (scream - nobody)).clamp(0.0, 1.0)
+fn step(strength: f32) -> u8 {
+    (strength * STEPS).round() as u8
 }
 
 /// Anything unclear means that no key has been chosen.
@@ -400,6 +481,8 @@ fn sound(settings: VoiceSettings) -> Sound {
         gain: settings.gain,
         music: settings.music,
         hold_to_talk: settings.hold_to_talk,
+        volume: settings.volume,
+        threshold: settings.threshold,
         microphone: settings.microphone,
         speakers: settings.speakers,
         fps: settings.fps,
@@ -413,6 +496,8 @@ fn settings(sound: Sound) -> VoiceSettings {
         gain: sound.gain,
         music: sound.music,
         hold_to_talk: sound.hold_to_talk,
+        volume: sound.volume,
+        threshold: sound.threshold,
         microphone: sound.microphone,
         speakers: sound.speakers,
         fps: sound.fps,
@@ -439,14 +524,6 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
-
-    #[test]
-    fn noise_of_a_room_is_not_a_voice() {
-        assert_eq!(voice(0.0), 0.0);
-        assert_eq!(voice(0.3), 0.0);
-        assert!(voice(0.5) > 0.3 && voice(0.5) < 0.4);
-        assert_eq!(voice(1.0), 1.0);
-    }
 
     /// Presses nothing.
     struct Calm;

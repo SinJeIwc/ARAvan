@@ -4,7 +4,7 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::LazyLock;
 
-use aravan_protocol::{ChannelId, ChannelLook};
+use aravan_protocol::{ChannelId, ChannelLook, EventId};
 use serde::{Deserialize, Serialize};
 
 use super::LAYERS;
@@ -54,8 +54,13 @@ impl Place {
     /// All friends see a channel in the same place, and if nobody has chosen
     /// one, it is still always the same.
     pub fn of(channel: &ChannelId, look: ChannelLook) -> Place {
-        let own = Place::ALL[usize::from(channel.0.0[0]) % Place::ALL.len()];
-        nth(&Place::ALL, look.place).unwrap_or(own)
+        Place::chosen(look.place, &channel.0)
+    }
+
+    /// The same for an event of the stories.
+    pub fn chosen(number: u8, whose: &EventId) -> Place {
+        let own = Place::ALL[usize::from(whose.0[0]) % Place::ALL.len()];
+        nth(&Place::ALL, number).unwrap_or(own)
     }
 
     /// In the look of a channel.

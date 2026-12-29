@@ -6,6 +6,7 @@ mod enter;
 mod files;
 mod people;
 mod screen;
+mod stories;
 mod voice;
 mod way;
 
@@ -25,6 +26,7 @@ use tokio::task::JoinHandle;
 
 pub use self::computers::{Computer, Others, system_name};
 pub use self::people::Standing;
+pub use self::stories::{Shot, Source};
 use crate::CoreEvent;
 use crate::identity::{Identity, IdentityError, KeyStore, Keys};
 use crate::journal::{Journal, JournalError};
@@ -75,6 +77,12 @@ pub enum CoreError {
     FileBlocked,
     #[error("the file is not on this computer")]
     NoFile,
+    #[error("`{0}` is not a photo and not a video")]
+    NotAPhoto(String),
+    #[error("the group has Stories already")]
+    StoriesExist,
+    #[error("the group has no Stories")]
+    NoStories,
     #[error("this works only in a voice room")]
     NotInRoom,
     #[error("the screen: {0}")]

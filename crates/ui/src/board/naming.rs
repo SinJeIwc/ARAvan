@@ -14,13 +14,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, SharedString, Subscription, Window, div,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, SharedString, Subscription,
+    Window, div,
 };
 
-use super::{Board, Scenery, Sign, board_with, body, button, cancel, foot, show};
+use super::{
+    Board, Scenery, Sign, about, board_with, body, button, cancel, consequences, delete, foot,
+    landscape, part, places, show,
+};
 use crate::controls::Choice;
 use crate::look::{self, dp, signs, with_words};
-use crate::scene::{Landscape, Place, Vista};
+use crate::motion::Motion;
+use crate::scene::{Garland, Hour, Landscape, Place};
 use crate::words::group as say;
 use crate::words::{look as called, signs as worn};
 
@@ -45,9 +50,25 @@ pub struct Kind {
     pub example: &'static str,
 }
 
+/// What is offered beside the kinds. It is called and looks as it does, and the
+/// group has only one.
+pub struct Special {
+    /// On the button that chooses it.
+    pub kind: &'static str,
+    pub name: &'static str,
+    pub look: ChannelLook,
+    /// Instead of something to fill in.
+    pub title: &'static str,
+    pub about: &'static str,
+    /// On the button if the group has it already.
+    pub is_there: Option<&'static str>,
+}
+
 pub struct Naming {
     /// If there are several, one of them is chosen here.
     pub kinds: Vec<Kind>,
+    /// It is chosen by the number after the last kind.
+    pub special: Option<Special>,
     pub chosen: usize,
     /// How it is called now, if it is there.
     pub name: Option<String>,
@@ -72,6 +93,7 @@ pub enum Answer {
         name: String,
         look: ChannelLook,
     },
+    Special,
     Delete,
 }
 
@@ -105,6 +127,10 @@ struct Asked {
     /// What is outside there. The person may have another place outside the
     /// window for themselves.
     view: Option<(Entity<Landscape>, Subscription)>,
+    /// Has the keyboard when there is nothing to fill in.
+    calm: FocusHandle,
+    /// When the camel has set off with the special thing.
+    set_off: f64,
 }
 
 const WIDE: f32 = 480.;
@@ -126,14 +152,7 @@ impl Asked {
         .detach();
         let view = naming.dress.as_ref().map(|dress| {
             let place = signs::nth(&Place::ALL, dress.look.place).unwrap_or(dress.usual);
-            let view = cx.new(|cx| {
-                let hour = look::outside(cx).1;
-                let mut view = Landscape::new(place, hour, window, cx);
-                let taste = look::taste(cx).clone();
-                view.weather(taste.weather, cx);
-                view.pace(taste.motion, cx);
-                view
-            });
+            let view = landscape(place, look::outside(cx).1, window, cx);
             let watching = cx.observe(&view, |_, _, cx| cx.notify());
             (view, watching)
         });
@@ -148,13 +167,28 @@ impl Asked {
             sure: false,
             then,
             view,
+            calm: cx.focus_handle(),
+            set_off: 0.,
         }
+    }
+
+    fn special(&self) -> Option<&Special> {
+        let special = self.naming.special.as_ref();
+        special.filter(|_| self.naming.chosen == self.naming.kinds.len())
+    }
+
+    /// Of the special thing there is nothing to call anyhow.
+    fn kind(&self) -> &Kind {
+        &self.naming.kinds[self.naming.chosen.min(self.naming.kinds.len() - 1)]
     }
 
     /// What everybody will see.
     fn look(&self) -> ChannelLook {
+        if let Some(special) = self.special() {
+            return special.look;
+        }
         let icon = match self.look.icon {
-            0 => self.naming.kinds[self.naming.chosen].suggests,
+            0 => self.kind().suggests,
             chosen => chosen,
         };
         ChannelLook { icon, ..self.look }
@@ -162,7 +196,7 @@ impl Asked {
 
     fn place(&self) -> Option<Place> {
         let usual = self.naming.dress.as_ref()?.usual;
-        Some(signs::nth(&Place::ALL, self.look.place).unwrap_or(usual))
+        Some(signs::nth(&Place::ALL, self.look().place).unwrap_or(usual))
     }
 
     fn go(&mut self, place: Place, cx: &mut Context<Self>) {
@@ -181,6 +215,13 @@ impl Asked {
     }
 
     fn done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(special) = self.special() {
+            if special.is_there.is_none() {
+                window.close_dialog(cx);
+                (self.then)(Answer::Special, window, cx);
+            }
+            return;
+        }
         let (name, kind) = (self.name(cx), self.naming.chosen);
         if name.is_empty() {
             return;
@@ -193,11 +234,7 @@ impl Asked {
         }
     }
 
-    fn delete(&mut self, press: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The second half of a double click is not an answer.
-        if press.click_count() > 1 {
-            return;
-        }
+    fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sure {
             window.close_dialog(cx);
             (self.then)(Answer::Delete, window, cx);
@@ -207,23 +244,46 @@ impl Asked {
     }
 
     fn turn(&mut self, kind: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let from = self.place();
         self.naming.chosen = kind;
-        let example = self.naming.kinds[kind].example;
+        let is_special = self.special().is_some();
+        if let (Some(from), Some(to), Some((view, _))) = (from, self.place(), &self.view) {
+            let hour = match is_special {
+                true => Hour::Night,
+                false => look::outside(cx).1,
+            };
+            self.set_off = view.read(cx).time();
+            view.update(cx, |view, cx| {
+                view.go(to, to.number() > from.number(), cx);
+                view.turn_to(hour, cx);
+            });
+        }
+        cx.notify();
+        if is_special {
+            return window.focus(&self.calm, cx);
+        }
+        let example = self.kind().example;
         self.field.update(cx, |field, cx| {
             field.set_placeholder(example, window, cx);
             field.focus(window, cx);
         });
-        cx.notify();
     }
 
-    fn scenery(&self) -> Option<Scenery> {
+    fn scenery(&self, cx: &App) -> Option<Scenery> {
         let (landscape, _) = self.view.as_ref()?;
         let look = self.look();
+        let shown = landscape.read(cx);
+        let garland = self.special().map(|_| {
+            let moves = shown.motion(cx) != Motion::Still;
+            let seconds = moves.then(|| (shown.time() - self.set_off) as f32);
+            Garland::brought(seconds, look::air(cx).accent).into_any_element()
+        });
         Some(Scenery {
             landscape: landscape.clone(),
             place: called::place(self.place()),
             paint: signs::tone(look.colour),
             worn: worn::worn(look.icon, look.colour),
+            over: garland,
         })
     }
 
@@ -232,7 +292,7 @@ impl Asked {
         let Some(place) = self.place() else {
             return vec![];
         };
-        let (look, kind) = (self.look(), &self.naming.kinds[self.naming.chosen]);
+        let (look, kind) = (self.look(), self.kind());
         // The usual one may be among them.
         let same = |number: &u8| signs::icon(*number, false) == kind.icon;
         let icon = match signs::icons().contains(&look.icon) {
@@ -270,25 +330,13 @@ impl Asked {
             |number| worn::tone(number).unwrap_or(worn::USUAL),
             dye,
         );
-        let places = Choice::new(
-            "place",
-            worn::PLACE,
-            place,
-            Place::ALL,
-            |place| called::place(Some(place)),
-            move |place, window, cx| go(&place, window, cx),
-        );
-        let hour = look::outside(cx).1;
-        let name = look::air(cx).text;
-        let views = Place::ALL.map(|place| {
-            let view = Vista::new(place, hour).named();
-            (view.into_any_element(), name)
-        });
+        let seen = (place, look::outside(cx).1);
+        let go = move |place, window: &mut Window, cx: &mut App| go(&place, window, cx);
+        let places = places(worn::PLACE, seen, go, window, cx);
         let icon = |number| signs::icon(number, false);
         let icons = icons.icons(icon, paint, window, cx);
         let dot = |number| signs::tone(number).unwrap_or_default();
         let tones = tones.paints(dot, None, None, window, cx);
-        let places = places.small_views(views, window, cx);
         [
             (worn::ICON, icons),
             (worn::TONE, tones),
@@ -297,19 +345,52 @@ impl Asked {
         .map(|(words, choice)| part(words, choice, cx))
         .into()
     }
+
+    /// What is to be filled in.
+    fn blank(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let field = self.kind().field;
+        let name = Input::new(&self.field)
+            .id("name-field")
+            .aria_label(field)
+            .large()
+            .h(dp(46.));
+        let mut blank = vec![part(field, name.into_any_element(), cx)];
+        blank.extend(self.dress(window, cx));
+        blank
+    }
+
+    /// What it is, when there is nothing to fill in.
+    fn story(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let special = self.special()?;
+        let title = div()
+            .text_size(dp(19.))
+            .line_height(dp(25.))
+            .font_weight(FontWeight::BOLD)
+            .child(special.title);
+        let story = v_flex()
+            .id("special")
+            .test_support()
+            .aria_label(special.title)
+            .track_focus(&self.calm)
+            .gap(dp(6.))
+            .child(title)
+            .child(about(special.about, cx));
+        Some(story)
+    }
 }
 
 impl Board for Asked {
     fn board(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let kinds = &self.naming.kinds;
-        let kind = kinds[self.naming.chosen].clone();
+        let kind = self.kind().clone();
         let (name, old) = (self.name(cx), self.naming.name.clone());
-        let on_sign = match &old {
+        let on_sign: SharedString = match (self.special(), &old) {
+            (Some(special), _) => special.name.into(),
             _ if !name.is_empty() => name.clone().into(),
-            Some(old) => old.clone().into(),
-            None => kind.nameless.into(),
+            (_, Some(old)) => old.clone().into(),
+            (_, None) => kind.nameless.into(),
         };
-        let own = self.scenery();
+        let own = self.scenery(cx);
         let known = signs::icons().contains(&self.look().icon);
         let sign = Sign {
             icon: match known {
@@ -319,37 +400,37 @@ impl Board for Asked {
             name: Some(on_sign),
             bad: false,
         };
-        let choice = (kinds.len() > 1).then(|| {
+        let special = self.naming.special.as_ref().map(|special| special.kind);
+        let names: Vec<_> = kinds.iter().map(|kind| kind.name).chain(special).collect();
+        let choice = (names.len() > 1).then(|| {
             let turn = cx.listener(|this, kind: &usize, window, cx| this.turn(*kind, window, cx));
             Choice::new(
                 "kind",
                 say::KIND,
                 self.naming.chosen,
-                0..kinds.len(),
-                |number| kinds[number].name,
+                0..names.len(),
+                |number| names[number],
                 move |kind, window, cx| turn(&kind, window, cx),
             )
             .segments(window, cx)
         });
-        let field = Input::new(&self.field)
-            .id("name-field")
-            .aria_label(kind.field)
-            .large()
-            .h(dp(46.));
-        let field = part(kind.field, field.into_any_element(), cx);
-        let dress = self.dress(window, cx);
+        let story = self.story(cx);
+        let blank = match story {
+            Some(_) => vec![],
+            None => self.blank(window, cx),
+        };
+        let (act, waits) = match self.special().map(|special| special.is_there) {
+            Some(Some(there)) => (there, true),
+            Some(None) => (self.naming.act, false),
+            None => (self.naming.act, name.is_empty()),
+        };
         let delete = self.naming.delete.map(|_| {
-            let label = if self.sure { say::SURE } else { say::DELETE };
-            button("delete")
-                .danger()
-                .label(label)
-                .on_click(cx.listener(Self::delete))
-                .on_hover(cx.listener(|this, over: &bool, _, cx| {
-                    if !over && this.sure {
-                        this.sure = false;
-                        cx.notify();
-                    }
-                }))
+            let press = cx.listener(|this, _: &ClickEvent, window, cx| this.delete(window, cx));
+            let calm = cx.listener(|this, (): &(), _, cx| {
+                this.sure = false;
+                cx.notify();
+            });
+            delete(self.sure, press, move |window, cx| calm(&(), window, cx))
         });
         let buttons = foot()
             .children(delete)
@@ -358,40 +439,19 @@ impl Board for Asked {
             .child(
                 button("done")
                     .primary()
-                    .label(self.naming.act)
-                    .disabled(name.is_empty())
+                    .label(act)
+                    .disabled(waits)
                     .on_click(cx.listener(|this, _, window, cx| this.done(window, cx))),
             );
-        // Below the button, or it would run away from the mouse.
-        let consequences = self.naming.delete.filter(|_| self.sure).map(|words| {
-            div()
-                .id("consequences")
-                .test_support()
-                .aria_label(words)
-                .mt(dp(-10.))
-                .px(dp(super::SIDE))
-                .pb(dp(super::SIDE))
-                .line_height(dp(21.))
-                .text_color(cx.theme().danger)
-                .child(words)
-        });
+        let gone = self.naming.delete.filter(|_| self.sure);
+        let consequences = gone.map(|words| consequences(words, cx));
         let entered = cx.listener(|this, (): &(), window, cx| this.done(window, cx));
         board_with(dialog, WIDE, sign, own, window, cx)
             .on_ok(move |_, window, cx| {
                 entered(&(), window, cx);
                 false
             })
-            .child(body().children(choice).child(field).children(dress))
+            .child(body().children(choice).children(story).children(blank))
             .footer(v_flex().child(buttons).children(consequences))
     }
-}
-
-/// Something to fill in, and what it is over it.
-fn part(words: &'static str, field: AnyElement, cx: &App) -> Div {
-    let caption = div()
-        .text_size(dp(14.))
-        .line_height(dp(20.))
-        .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(words));
-    v_flex().gap(dp(8.)).child(caption).child(field)
 }

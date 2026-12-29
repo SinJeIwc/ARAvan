@@ -7,11 +7,11 @@ use gpui_kit::prelude::*;
 use gpui_kit::{App, Context, WeakEntity, Window};
 
 use super::{Feed, GroupScreen};
-use crate::board::{Answer, Ask, Dress, Kind, Naming};
-use crate::link::Command;
+use crate::board::{Answer, Ask, Dress, Kind, Naming, Special};
+use crate::link::{Album, Command};
 use crate::look::signs;
 use crate::scene::Place;
-use crate::words::{self, group as say};
+use crate::words::{self, group as say, stories};
 
 /// It lies over a row of the sidebar and is made when it is opened, so it
 /// keeps everything it needs.
@@ -20,11 +20,19 @@ pub(super) struct Menu {
     pub id: ChannelId,
     pub name: String,
     pub look: ChannelLook,
+    pub sort: Sort,
     /// Rooms cannot be muted.
     pub muted: Option<bool>,
     pub change: bool,
     pub delete: bool,
     pub screen: WeakEntity<GroupScreen>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Sort {
+    Channel,
+    Room,
+    Stories,
 }
 
 impl Menu {
@@ -43,9 +51,10 @@ impl Menu {
                     })
             };
         let mute = self.muted.map(|muted| {
-            let (label, icon) = match muted {
-                true => (say::UNMUTE, IconName::Bell),
-                false => (say::MUTE, IconName::BellOff),
+            let (label, icon) = match (muted, self.sort) {
+                (true, _) => (say::UNMUTE, IconName::Bell),
+                (false, Sort::Stories) => (stories::MUTE, IconName::BellOff),
+                (false, _) => (say::MUTE, IconName::BellOff),
             };
             item(label, icon, |this, screen, _, _| {
                 screen.send(Command::Mute {
@@ -65,14 +74,11 @@ impl Menu {
             })
     }
 
-    fn is_room(&self) -> bool {
-        self.muted.is_none()
-    }
-
     fn consequences(&self) -> &'static str {
-        match self.is_room() {
-            true => say::DELETE_ROOM_ABOUT,
-            false => say::DELETE_CHANNEL_ABOUT,
+        match self.sort {
+            Sort::Room => say::DELETE_ROOM_ABOUT,
+            Sort::Channel => say::DELETE_CHANNEL_ABOUT,
+            Sort::Stories => stories::DELETE_ABOUT,
         }
     }
 
@@ -82,9 +88,13 @@ impl Menu {
         window: &mut Window,
         cx: &mut Context<GroupScreen>,
     ) {
+        let title = match self.sort {
+            Sort::Stories => stories::DELETE_ASK.into(),
+            sort => say::delete_place(&self.name, sort == Sort::Room).into(),
+        };
         let ask = Ask {
             icon: IconName::Trash,
-            title: say::delete_place(&self.name, self.is_room()).into(),
+            title,
             about: self.consequences().into(),
             yes: say::DELETE,
             no: None,
@@ -98,13 +108,17 @@ impl Menu {
     }
 
     fn change(&self, screen: &mut GroupScreen, window: &mut Window, cx: &mut Context<GroupScreen>) {
-        let kind = if self.is_room() { room() } else { channel() };
+        let kind = match self.sort {
+            Sort::Room => room(),
+            _ => channel(),
+        };
         let naming = Naming {
             // It has the icon that it has.
             kinds: vec![Kind {
                 suggests: 0,
                 ..kind
             }],
+            special: None,
             chosen: 0,
             name: Some(self.name.clone()),
             act: say::SAVE,
@@ -123,6 +137,7 @@ impl Menu {
                     look,
                 },
                 Answer::Delete => Command::DeleteChannel(channel),
+                Answer::Special => return,
             });
         };
         naming.ask(then, window, cx);
@@ -151,6 +166,23 @@ fn room() -> Kind {
     }
 }
 
+/// The shared album. The group has only one.
+fn special(is_there: bool) -> Special {
+    Special {
+        kind: stories::SPECIAL,
+        name: stories::STORIES,
+        // A golden camera.
+        look: ChannelLook {
+            icon: 16,
+            colour: 8,
+            place: Place::Dunes.number(),
+        },
+        title: stories::SPECIAL_TITLE,
+        about: stories::SPECIAL_ABOUT,
+        is_there: is_there.then_some(stories::IS_THERE),
+    }
+}
+
 impl GroupScreen {
     /// A new channel, or a room to talk in: whoever has pressed the wrong plus
     /// does not have to begin again.
@@ -162,6 +194,7 @@ impl GroupScreen {
     ) {
         let naming = Naming {
             kinds: vec![channel(), room()],
+            special: Some(special(self.stories.read(cx).album().is_some())),
             chosen: usize::from(for_voice),
             name: None,
             act: say::CREATE,
@@ -170,13 +203,15 @@ impl GroupScreen {
         };
         let commands = self.commands.clone();
         let then = move |answer, _: &mut Window, _: &mut App| {
-            if let Answer::Name { kind, name, look } = answer {
-                let _ = commands.send(Command::AddChannel {
+            let _ = commands.send(match answer {
+                Answer::Name { kind, name, look } => Command::AddChannel {
                     name,
                     for_voice: kind == 1,
                     look,
-                });
-            }
+                },
+                Answer::Special => Command::MakeStories,
+                Answer::Delete => return,
+            });
         };
         naming.ask(then, window, cx);
     }
@@ -212,9 +247,26 @@ impl GroupScreen {
             id,
             name: name.into(),
             look,
+            sort: match muted {
+                Some(_) => Sort::Channel,
+                None => Sort::Room,
+            },
             muted,
             change: self.may(Right::MakePlaces),
             delete: self.may(Right::DropPlaces) && !is_needed,
+            screen: cx.weak_entity(),
+        }
+    }
+
+    pub(super) fn menu_of_stories(&self, album: &Album, cx: &Context<Self>) -> Menu {
+        Menu {
+            id: album.channel,
+            name: String::new(),
+            look: ChannelLook::default(),
+            sort: Sort::Stories,
+            muted: Some(album.muted),
+            change: false,
+            delete: self.may(Right::DropPlaces),
             screen: cx.weak_entity(),
         }
     }

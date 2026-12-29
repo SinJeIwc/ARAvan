@@ -280,6 +280,16 @@ fn friends_meet_in_a_voice_room() {
     anya.wait_for("Готово");
     anya.enter("/sound mic 5");
     anya.wait_for("Такого микрофона нет");
+    anya.enter("/sound volume 500");
+    anya.wait_for("Громкость микрофона: 200%");
+    anya.enter("/sound threshold 30");
+    anya.wait_for("Порог: 30%");
+    anya.enter("/sound threshold громко");
+    anya.wait_for("Напиши число");
+    anya.enter("/sound threshold 0");
+    anya.wait_for("Порог: выключен");
+    anya.enter("/sound");
+    anya.wait_for("Громкость микрофона: 200%");
 
     // Nothing is really shown: that would be the screen of whoever runs this.
     anya.enter("/show");

@@ -9,6 +9,7 @@ use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId, RoleId};
 use crate::invite::{INVITE_TTL_MS, Ticket, invite_key};
 use crate::keys::{DOMAIN_OWNER, DeviceKey, UserKey};
 use crate::rights::{Right, Rights, RoleCard};
+use crate::stories::{StoryCard, Taken};
 use crate::timeline::Timeline;
 
 /// One person on one device.
@@ -190,6 +191,20 @@ pub fn sample_bodies() -> Vec<Body> {
     };
     let owner_sig = Some(user.sign(DOMAIN_OWNER, &[]));
     let emoji = String::from("🔥");
+    let photo = Attachment {
+        hash,
+        name: "кот.png".into(),
+        size: 1 << 40,
+        mime: "image/png".into(),
+        preview: Some(BlobHash([6; 32])),
+        pixels: Some((1920, 1080)),
+    };
+    let story = StoryCard {
+        name: "Поход к озеру".into(),
+        day: Some(20_624),
+        place: 4,
+        hour: 3,
+    };
     let card = RoleCard {
         name: "проводник".into(),
         colour: 5,
@@ -250,14 +265,7 @@ pub fn sample_bodies() -> Vec<Body> {
             text: "привет 👋".into(),
             reply_to: Some(target),
             mentions: vec![user.id()],
-            attachments: vec![Attachment {
-                hash,
-                name: "кот.png".into(),
-                size: 1 << 40,
-                mime: "image/png".into(),
-                preview: Some(BlobHash([6; 32])),
-                pixels: Some((1920, 1080)),
-            }],
+            attachments: vec![photo.clone()],
         },
         Body::MessageEdit {
             target,
@@ -301,6 +309,29 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::ProfileDevice {
             name: "Windows".into(),
         },
+        Body::StoryCreate(story.clone()),
+        Body::StoryEdit {
+            target,
+            card: story,
+        },
+        Body::StoryDelete { target },
+        Body::PhotoAdd {
+            story: Some(target),
+            file: Attachment {
+                name: "IMG_20260620_153012.heic".into(),
+                mime: "image/heic".into(),
+                pixels: Some((4032, 3024)),
+                ..photo
+            },
+            taken: Taken::Moment(1_781_969_412),
+            seconds: Some(34),
+        },
+        Body::PhotoEdit {
+            target,
+            story: None,
+            taken: Taken::Day(20_624),
+        },
+        Body::PhotoDelete { target },
     ]
 }
 

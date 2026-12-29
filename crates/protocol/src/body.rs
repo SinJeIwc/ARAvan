@@ -8,6 +8,7 @@ use crate::ids::{BlobHash, DeviceId, EventId, GroupId, RoleId, UserId};
 use crate::invite::Pass;
 use crate::keys::{DOMAIN_OWNER, DeviceCert, Signature, UserKey, verify_sig};
 use crate::rights::RoleCard;
+use crate::stories::{MAX_STORY_SIGNS, StoryCard, Taken};
 use crate::timeline::MAX_DEVICES;
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -27,7 +28,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 27] = [
+pub const KINDS: [&str; 33] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -55,6 +56,12 @@ pub const KINDS: [&str; 27] = [
     "member.seen",
     "channel.look",
     "profile.device",
+    "story.create",
+    "story.edit",
+    "story.delete",
+    "photo.add",
+    "photo.edit",
+    "photo.delete",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -65,8 +72,8 @@ pub const SALT_BYTES: usize = 16;
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Sealed {
     pub kind: &'static str,
-    /// The message that an edit, a deletion or a reaction is about. It is not
-    /// a part of `bytes`, because it has to stay when they are erased.
+    /// What an edit, a deletion or a reaction is about. It is not a part of
+    /// `bytes`, because it has to stay when they are erased.
     pub target: Option<EventId>,
     pub bytes: Vec<u8>,
 }
@@ -94,6 +101,8 @@ pub enum Role {
 pub enum ChannelKind {
     Text,
     Voice,
+    /// The album of the group. Only the one that was created first counts.
+    Stories,
 }
 
 /// Why a new member is let in.
@@ -274,6 +283,34 @@ pub enum Body {
     ProfileDevice {
         name: String,
     },
+    /// An event in the album: a trip or a birthday.
+    StoryCreate(StoryCard),
+    StoryEdit {
+        target: EventId,
+        card: StoryCard,
+    },
+    /// Its photos stay in the album.
+    StoryDelete {
+        target: EventId,
+    },
+    /// There is one of these for each photo, so that a batch that was cut short
+    /// has lost nothing of what has already gone.
+    PhotoAdd {
+        /// `None` is the album itself, without any event.
+        story: Option<EventId>,
+        file: Attachment,
+        taken: Taken,
+        /// How long a video is.
+        seconds: Option<u32>,
+    },
+    PhotoEdit {
+        target: EventId,
+        story: Option<EventId>,
+        taken: Taken,
+    },
+    PhotoDelete {
+        target: EventId,
+    },
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -423,12 +460,17 @@ impl Body {
                 limit("text", text.len(), MAX_TEXT_BYTES)?;
                 limit("mentions", mentions.len(), MAX_MENTIONS)?;
                 limit("attachments", attachments.len(), MAX_ATTACHMENTS)?;
-                for file in attachments {
-                    limit("name", file.name.len(), MAX_FILE_NAME_BYTES)?;
-                    limit("mime", file.mime.len(), MAX_MIME_BYTES)?;
-                }
-                Ok(())
+                attachments.iter().try_for_each(check_file)
             }
+            Body::StoryCreate(card) | Body::StoryEdit { card, .. } => {
+                limit("name", card.name.chars().count(), MAX_STORY_SIGNS)?;
+                real("day", card.has_real_day())
+            }
+            Body::PhotoAdd { file, taken, .. } => {
+                check_file(file)?;
+                real("taken", taken.is_real())
+            }
+            Body::PhotoEdit { taken, .. } => real("taken", taken.is_real()),
             Body::MessageEdit { text, .. } => limit("text", text.len(), MAX_TEXT_BYTES),
             Body::ReactionAdd { emoji, .. } | Body::ReactionRemove { emoji, .. } => {
                 limit("emoji", emoji.len(), MAX_EMOJI_BYTES)
@@ -453,6 +495,8 @@ impl Body {
             | Body::ChannelDelete
             | Body::ChannelLook(_)
             | Body::MessageDelete { .. }
+            | Body::StoryDelete { .. }
+            | Body::PhotoDelete { .. }
             | Body::FileBlock { .. }
             | Body::RoleDelete { .. }
             | Body::Erased
@@ -469,14 +513,30 @@ pub fn is_control_kind(kind: &str) -> bool {
 fn has_target(kind: &str) -> bool {
     matches!(
         kind,
-        "message.edit" | "message.delete" | "reaction.add" | "reaction.remove"
+        "message.edit"
+            | "message.delete"
+            | "reaction.add"
+            | "reaction.remove"
+            | "story.edit"
+            | "story.delete"
+            | "photo.edit"
+            | "photo.delete"
     )
 }
 
 /// Whether an event may lose its body. Without the others nobody could tell
 /// who is in the group or what was deleted.
 pub fn is_erasable(kind: &str) -> bool {
-    matches!(kind, "message.create" | "message.edit") || !KINDS.contains(&kind)
+    matches!(kind, "message.create" | "message.edit" | "photo.add") || !KINDS.contains(&kind)
+}
+
+fn check_file(file: &Attachment) -> Result<(), BodyError> {
+    limit("name", file.name.len(), MAX_FILE_NAME_BYTES)?;
+    limit("mime", file.mime.len(), MAX_MIME_BYTES)
+}
+
+fn real(field: &'static str, is_real: bool) -> Result<(), BodyError> {
+    is_real.then_some(()).ok_or(BodyError::Limit(field))
 }
 
 fn limit(field: &'static str, len: usize, max: usize) -> Result<(), BodyError> {
@@ -524,7 +584,11 @@ mod tests {
                 Body::MessageEdit { target, .. }
                 | Body::MessageDelete { target }
                 | Body::ReactionAdd { target, .. }
-                | Body::ReactionRemove { target, .. } => Some(target),
+                | Body::ReactionRemove { target, .. }
+                | Body::StoryEdit { target, .. }
+                | Body::StoryDelete { target }
+                | Body::PhotoEdit { target, .. }
+                | Body::PhotoDelete { target } => Some(target),
                 _ => None,
             };
             assert_eq!(sealed.target, expected, "{}", sealed.kind);
@@ -571,6 +635,12 @@ mod tests {
                 "member.seen",
                 "channel.look",
                 "profile.device",
+                "story.create",
+                "story.edit",
+                "story.delete",
+                "photo.add",
+                "photo.edit",
+                "photo.delete",
             ]
         );
     }
@@ -641,6 +711,17 @@ mod tests {
             name: "я".repeat(signs),
             ..RoleCard::default()
         };
+        let story = |signs| StoryCard {
+            name: "я".repeat(signs),
+            ..StoryCard::default()
+        };
+        let photo = |file, day| Body::PhotoAdd {
+            story: None,
+            file,
+            taken: Taken::Day(day),
+            seconds: None,
+        };
+        let last_day = 2_932_896;
         let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
             text: "a".repeat(text),
             reply_to: None,
@@ -706,6 +787,25 @@ mod tests {
             }),
             pair("invites", MAX_CLOSINGS, &|n| Body::InviteClose {
                 invites: vec![(target, Some(target)); n],
+            }),
+            pair("name", MAX_STORY_SIGNS, &|n| Body::StoryCreate(story(n))),
+            pair("name", MAX_STORY_SIGNS, &|n| Body::StoryEdit {
+                target,
+                card: story(n),
+            }),
+            pair("name", MAX_FILE_NAME_BYTES, &|n| photo(file(n, 0), 0)),
+            pair("mime", MAX_MIME_BYTES, &|n| photo(file(0, n), 0)),
+            pair("taken", last_day, &|day| photo(file(0, 0), day as i32)),
+            pair("taken", last_day, &|day| Body::PhotoEdit {
+                target,
+                story: None,
+                taken: Taken::Moment(day as i64 * 86_400),
+            }),
+            pair("day", last_day, &|day| {
+                Body::StoryCreate(StoryCard {
+                    day: Some(day as i32),
+                    ..story(1)
+                })
             }),
         ]
     }

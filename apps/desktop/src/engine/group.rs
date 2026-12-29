@@ -14,6 +14,8 @@ impl Worker {
                 let core = core.clone();
                 self.tell_words();
                 self.tell_group().await;
+                self.tell_album(&core).await;
+                self.tell_what_is_being_added();
                 self.tell(Update::Unread(self.unread.clone()));
                 self.tell_autostart();
                 self.tell_what_to_show();
@@ -124,6 +126,8 @@ impl Worker {
                     muted: channel.muted,
                 }),
                 ChannelKind::Voice => rooms.push(Room { id, name, look }),
+                // The album is told about on its own.
+                ChannelKind::Stories => {}
             }
         }
         let roles = core.roles().await?;

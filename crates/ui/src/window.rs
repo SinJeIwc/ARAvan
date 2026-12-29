@@ -14,7 +14,7 @@ use gpui_kit::{
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::faces::{self, Faces};
-use crate::group::{self, Around, GroupScreen, Side};
+use crate::group::{self, Around, GroupScreen, Side, Spot};
 use crate::guise::Layer;
 use crate::link::{Command, Film, Group, Link, News, Update};
 use crate::look::{self, BAR, GAP, dp};
@@ -56,8 +56,8 @@ pub struct AppWindow {
     badge: Entity<Badge>,
     /// There is a newer version of the program.
     news: Option<News>,
-    /// Which channel from the top was open when the caravan last set off.
-    stop: usize,
+    /// Where the caravan last set off from.
+    stop: (usize, usize),
     /// Opens the person's own picture.
     unpacking: Option<Task<()>>,
     _listening: Task<()>,
@@ -138,7 +138,7 @@ impl AppWindow {
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             news: None,
-            stop: 0,
+            stop: (0, 0),
             unpacking: None,
             _listening: Self::listen(link.updates, window, cx),
             _clock: Self::watch_the_clock(cx),
@@ -243,9 +243,7 @@ impl AppWindow {
         }
         let (commands, landscape) = (self.commands.clone(), self.landscape.clone());
         let faces = self.faces.clone();
-        let level = self.room.read(cx).level().clone();
-        let screen =
-            cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
+        let screen = cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
         cx.observe(&screen, |this, _, cx| this.look_around(cx))
             .detach();
         cx.subscribe_in(&screen, window, |this, _, event, window, cx| match event {
@@ -454,17 +452,22 @@ impl AppWindow {
 
     /// Every channel is another place on the road, and so is every room.
     fn look_around(&mut self, cx: &mut Context<Self>) {
-        let stop = match &self.screen {
-            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).outside(),
+        let spot = match &self.screen {
+            Screen::Group(screen) if self.paper.is_none() => screen.read(cx).outside(cx),
             _ => None,
         };
+        let spot = spot.unwrap_or(Spot {
+            place: START,
+            hour: None,
+            at: self.stop,
+        });
         let taste = look::taste(cx).clone();
-        let (place, stop) = stop.unwrap_or((START, self.stop));
-        let forward = stop >= self.stop;
-        self.stop = stop;
+        let forward = spot.at >= self.stop;
+        self.stop = spot.at;
+        let hour = taste.hour.or(spot.hour);
         let (place, hour) = (
-            taste.place.unwrap_or(place),
-            taste.hour.unwrap_or_else(Hour::now),
+            taste.place.unwrap_or(spot.place),
+            hour.unwrap_or_else(Hour::now),
         );
         look::overlook(place, hour, cx);
         self.landscape.update(cx, |landscape, cx| {

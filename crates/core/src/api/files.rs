@@ -1,25 +1,25 @@
 //! Files, the way the interface sees them.
 
-use std::io::{self, Read};
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aravan_protocol::{Attachment, BlobHash, Body, ChannelId, EventId, MAX_ATTACHMENTS};
 
+use image::DynamicImage;
 use sha2::{Digest, Sha256};
 
 use super::{Core, CoreError};
 use crate::files::{
-    Attached, Automatic, Choice, Danger, FileState, Held, MAX_PREVIEW_BYTES, Shelf, clean_name,
-    look, preview, save,
+    Attached, Automatic, Choice, Danger, Facts, FileState, Held, MAX_PREVIEW_BYTES, PICTURES,
+    Preview, Shelf, Washed, clean_name, cover, drawn, facts, look, preview, save, shrink,
 };
 use crate::journal::Journal;
 use crate::net::blocking;
 
 /// Larger pictures are only offered as files.
 const MAX_PICTURE_BYTES: u64 = 50 * 1024 * 1024;
-
-const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 impl Core {
     /// Like [`Core::send`], with files. Copies of them stay here, so that
@@ -54,11 +54,12 @@ impl Core {
 
     async fn attach(&self, path: PathBuf, held: &mut Vec<Held>) -> Result<Attachment, CoreError> {
         let shelf = self.node.files().shelf.clone();
+        let washes = self.washes().await?;
         let Prepared {
             attachment,
             danger,
             holds,
-        } = blocking(move || prepare(&shelf, &path)).await?;
+        } = blocking(move || prepare(&shelf, &path, washes)).await?;
         held.extend(holds);
         let (hash, now_ms) = (attachment.hash, self.node.now_ms());
         let keep = move |journal: &mut Journal| {
@@ -123,7 +124,14 @@ impl Core {
     /// The bytes of a picture, `None` if it is not here or not a picture.
     pub async fn show_file(&self, file: BlobHash) -> Result<Option<Vec<u8>>, CoreError> {
         let shelf = self.node.files().shelf.clone();
-        let Some(picture) = blocking(move || picture(&shelf, &file)).await? else {
+        if shelf.size(&file).is_none() {
+            return Ok(None);
+        }
+        let picture = move || {
+            let picture = picture(&mut shelf.read(&file)?)?;
+            Ok::<_, io::Error>(picture.and_then(drawn))
+        };
+        let Some(picture) = blocking(picture).await? else {
             return Ok(None);
         };
         let now_ms = self.node.now_ms();
@@ -183,6 +191,16 @@ impl Core {
         self.node.files().look_again();
         Ok(())
     }
+
+    /// Whether a photo or a video forgets where it was taken when it is sent.
+    /// What is on the disk of the person stays as it is.
+    pub async fn washes(&self) -> Result<bool, CoreError> {
+        self.read(|journal| journal.washes()).await
+    }
+
+    pub async fn set_washes(&self, washes: bool) -> Result<(), CoreError> {
+        self.read(move |journal| journal.set_washes(washes)).await
+    }
 }
 
 struct HashWriter<'a>(&'a mut Sha256);
@@ -204,18 +222,24 @@ struct Prepared {
     holds: Vec<Held>,
 }
 
-fn prepare(shelf: &Arc<Shelf>, path: &Path) -> Result<Prepared, CoreError> {
+fn prepare(shelf: &Arc<Shelf>, path: &Path, washes: bool) -> Result<Prepared, CoreError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let name = clean_name(&name);
-    let copied = copy(shelf, path, name.clone());
+    let copied = copy(shelf, path, name.clone(), washes);
     copied.map_err(|e| CoreError::BadFile(name, e))
 }
 
-fn copy(shelf: &Arc<Shelf>, path: &Path, name: String) -> io::Result<Prepared> {
+fn copy(shelf: &Arc<Shelf>, path: &Path, name: String, washes: bool) -> io::Result<Prepared> {
     if !std::fs::metadata(path)?.is_file() {
         return Err(io::ErrorKind::IsADirectory.into());
     }
-    let held = shelf.add(&mut std::fs::File::open(path)?)?;
+    let mut file = File::open(path)?;
+    let mut facts = facts(&mut file, &name)?;
+    if !washes {
+        facts.place.clear();
+    }
+    file.rewind()?;
+    let held = shelf.add(&mut Washed::new(file, facts.place.clone()))?;
     let look = look(&mut shelf.read(&held.hash)?)?;
     let mut attachment = Attachment {
         hash: held.hash,
@@ -226,16 +250,10 @@ fn copy(shelf: &Arc<Shelf>, path: &Path, name: String) -> io::Result<Prepared> {
         pixels: None,
     };
     let mut holds = vec![held];
-    if let Some(picture) = picture(shelf, &attachment.hash)?
-        && let Some(small) = preview(&picture)
-    {
-        attachment.pixels = Some(small.pixels);
-        // Otherwise it is small itself.
-        if picture.len() > MAX_PREVIEW_BYTES {
-            let held = shelf.add(&mut &small.picture[..])?;
-            attachment.preview = Some(held.hash);
-            holds.push(held);
-        }
+    let mut file = shelf.read(&attachment.hash)?;
+    if let Some(small) = small_copy(&mut file, Some(path), &facts)? {
+        let small = put_small_copy(shelf, &mut attachment, &small.picture, small.pixels)?;
+        holds.extend(small);
     }
     Ok(Prepared {
         attachment,
@@ -244,14 +262,51 @@ fn copy(shelf: &Arc<Shelf>, path: &Path, name: String) -> io::Result<Prepared> {
     })
 }
 
-fn picture(shelf: &Shelf, file: &BlobHash) -> io::Result<Option<Vec<u8>>> {
-    if shelf.size(file).is_none_or(|size| size > MAX_PICTURE_BYTES) {
+/// What friends see of a picture or a film before it has come. A film needs to
+/// be somewhere under its own name, because the system looks at that too.
+pub(super) fn small_copy(
+    file: &mut File,
+    path: Option<&Path>,
+    facts: &Facts,
+) -> io::Result<Option<Preview>> {
+    if !facts.has_film {
+        return Ok(picture(file)?.and_then(|picture| preview(&picture)));
+    }
+    let cover = path.and_then(cover).map(DynamicImage::into_rgb8);
+    Ok(cover.and_then(|cover| {
+        let pixels = cover.dimensions();
+        shrink(&cover.into(), pixels)
+    }))
+}
+
+/// Puts a small copy next to its picture, unless the picture is small itself.
+pub(super) fn put_small_copy(
+    shelf: &Arc<Shelf>,
+    of: &mut Attachment,
+    picture: &[u8],
+    pixels: (u32, u32),
+) -> io::Result<Option<Held>> {
+    of.pixels = Some(pixels);
+    // A window cannot draw this one as it is.
+    let is_drawn = PICTURES.contains(&&of.mime[..]) && of.mime != "image/heic";
+    if is_drawn && of.size <= MAX_PREVIEW_BYTES as u64 {
         return Ok(None);
     }
-    if !PICTURES.contains(&look(&mut shelf.read(file)?)?.mime) {
+    let held = shelf.add(&mut &picture[..])?;
+    of.preview = Some(held.hash);
+    Ok(Some(held))
+}
+
+fn picture(file: &mut File) -> io::Result<Option<Vec<u8>>> {
+    if file.seek(SeekFrom::End(0))? > MAX_PICTURE_BYTES {
         return Ok(None);
     }
+    file.rewind()?;
+    if !PICTURES.contains(&look(file)?.mime) {
+        return Ok(None);
+    }
+    file.rewind()?;
     let mut bytes = vec![];
-    shelf.read(file)?.read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }

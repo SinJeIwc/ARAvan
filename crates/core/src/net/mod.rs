@@ -1,5 +1,6 @@
 //! Connections to the other devices of the group.
 
+mod album;
 mod ask;
 mod desk;
 mod dialer;
@@ -9,12 +10,14 @@ mod frame;
 mod hub;
 mod join;
 mod own;
+mod pace;
 mod pictures;
 mod reach;
 mod screen;
 mod session;
 mod voice;
 
+use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -23,7 +26,8 @@ use std::time::Duration;
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
 use aravan_protocol::{
-    Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey, VerifiedEvent,
+    BlobHash, Body, ChannelId, DeviceId, PROTOCOL_VERSION, ProtocolVersion, UserId, UserKey,
+    VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
 use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
@@ -35,6 +39,7 @@ use tokio::task::JoinHandle;
 use crate::CoreEvent;
 use crate::identity::Identity;
 use crate::journal::{Journal, JournalError};
+pub use album::AlbumSize;
 pub use desk::Stopped;
 pub(crate) use dialer::keep_connected;
 pub(crate) use files::Files;
@@ -75,6 +80,10 @@ pub struct NetConfig {
     pub backoff: [Duration; 5],
     /// Addresses that iroh cannot find out itself.
     pub known: Vec<EndpointAddr>,
+    /// How fast the originals of the album may come, in bytes in a second.
+    pub album_speed: u64,
+    /// They stop when the disk has less place than that.
+    pub free_space: u64,
 }
 
 impl Default for NetConfig {
@@ -87,6 +96,9 @@ impl Default for NetConfig {
             patience: Duration::from_secs(10),
             backoff: [2, 5, 15, 60, 300].map(Duration::from_secs),
             known: vec![],
+            // 20 Mbit/s.
+            album_speed: 2_500_000,
+            free_space: 5 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -178,8 +190,8 @@ pub struct Node {
     hub: Arc<Hub>,
     router: Router,
     lookup: MemoryLookup,
-    /// Downloads files.
-    librarian: JoinHandle<()>,
+    /// Downloads files, and asks friends whether they keep the album.
+    librarians: [JoinHandle<()>; 2],
 }
 
 impl Node {
@@ -228,7 +240,10 @@ impl Node {
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
             .spawn();
         Ok(Node {
-            librarian: tokio::spawn(files::tend(hub.clone())),
+            librarians: [
+                tokio::spawn(files::tend(hub.clone())),
+                tokio::spawn(album::tend(hub.clone())),
+            ],
             hub,
             router,
             lookup,
@@ -264,6 +279,10 @@ impl Node {
 
     pub(crate) fn files(&self) -> &Files {
         &self.hub.files
+    }
+
+    pub(crate) async fn keepers(&self, file: BlobHash) -> HashSet<UserId> {
+        album::keepers(&self.hub, file).await
     }
 
     /// Reads or changes the history on its own thread.
@@ -355,7 +374,9 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        self.librarian.abort();
+        for librarian in &self.librarians {
+            librarian.abort();
+        }
         self.hub.shows.close();
         self.hub.moved();
     }

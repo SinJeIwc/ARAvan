@@ -28,6 +28,9 @@ jobs:
           sudo apt-get update && sudo apt-get install --yes --no-install-recommends
           clang libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
           libssl-dev libzstd-dev libvulkan1 libasound2-dev
+      # That Windows is a server, and a server makes no covers of films.
+      - if: runner.os == 'Windows'
+        run: echo "ARAVAN_NO_COVERS=1" >> $env:GITHUB_ENV
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       # A round takes long, so learn about everything that is broken at once.

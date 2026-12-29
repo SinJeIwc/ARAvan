@@ -14,6 +14,11 @@ pub enum Hour {
 impl Hour {
     pub const ALL: [Hour; 4] = [Hour::Morning, Hour::Day, Hour::Evening, Hour::Night];
 
+    /// On the card of an event.
+    pub fn number(self) -> u8 {
+        self as u8 + 1
+    }
+
     /// By the hour on the clock, from 0 to 23.
     pub fn at(hour: i8) -> Hour {
         match hour {

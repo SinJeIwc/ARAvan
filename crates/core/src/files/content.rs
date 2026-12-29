@@ -39,6 +39,12 @@ pub fn look(file: &mut (impl Read + Seek)) -> io::Result<Look> {
     })
 }
 
+pub fn is_heic(file: &[u8]) -> bool {
+    mime(&file[..file.len().min(HEAD)]) == HEIC
+}
+
+const HEIC: &str = "image/heic";
+
 fn danger(head: &[u8], tail: &[u8]) -> Option<Danger> {
     const PROGRAMS: [&[u8]; 13] = [
         b"MZ",
@@ -138,7 +144,7 @@ fn mime(head: &[u8]) -> &'static str {
             b"M4A " => "audio/mp4",
             b"qt  " => "video/quicktime",
             b"avif" | b"avis" => "image/avif",
-            [b'h', b'e', ..] | b"mif1" | b"msf1" => "image/heic",
+            [b'h', b'e', ..] | b"mif1" | b"msf1" => HEIC,
             _ => "video/mp4",
         },
         _ if is_text(head) => "text/plain",

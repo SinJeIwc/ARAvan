@@ -27,13 +27,24 @@ fn noise(size: usize, seed: u32) -> Vec<u8> {
     bytes
 }
 
-fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+pub fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let path = dir.join(name);
     std::fs::write(&path, bytes).unwrap();
     path
 }
 
-async fn send(core: &Core, files: Vec<PathBuf>) {
+/// Too large to be its own small copy. Every name gives another one.
+pub fn picture(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(name);
+    let seed = name
+        .bytes()
+        .fold(5, |seed, byte| seed * 31 % 9973 + u32::from(byte));
+    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, seed)).unwrap();
+    image.save_with_format(&path, ImageFormat::Png).unwrap();
+    path
+}
+
+pub async fn send(core: &Core, files: Vec<PathBuf>) {
     let channel = channel(core).await;
     core.send_files(channel, "держи", None, files)
         .await
@@ -45,14 +56,14 @@ async fn files(core: &Core) -> Vec<Attached> {
     messages(core).await.pop().map_or(vec![], |m| m.files)
 }
 
-async fn arrives(core: &Core, file: BlobHash) {
+pub async fn arrives(core: &Core, file: BlobHash) {
     eventually("the file is here", || async {
         core.file(file) == FileState::Here
     })
     .await;
 }
 
-fn stored(home: &Home) -> usize {
+pub fn stored(home: &Home) -> usize {
     let folder = std::fs::read_dir(home.dir.path().join("files"));
     folder.map_or(0, |folder| folder.count())
 }
@@ -73,9 +84,7 @@ async fn nothing_comes_by_itself() {
     let anya = at_anya.create().await;
     let borya = at_borya.join(&anya, "Боря").await;
     let dir = tempfile::tempdir().unwrap();
-    let photo = dir.path().join("дача.png");
-    let image = RgbImage::from_raw(1200, 800, noise(1200 * 800 * 3, 5)).unwrap();
-    image.save_with_format(&photo, ImageFormat::Png).unwrap();
+    let photo = picture(dir.path(), "дача.png");
     send(&anya, vec![photo]).await;
     eventually("the message", || async { files(&borya).await.len() == 1 }).await;
     let photo = files(&borya).await[0].clone();
@@ -89,6 +98,102 @@ async fn nothing_comes_by_itself() {
     for file in both {
         arrives(&borya, file).await;
     }
+}
+
+/// A photo with a date and with the place where it was taken.
+pub const PHOTO: &[u8] = include_bytes!("../../testdata/photo.jpg");
+
+pub fn has(bytes: &[u8], what: &[u8]) -> bool {
+    bytes.windows(what.len()).any(|part| part == what)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photo_in_the_chat_loses_its_place() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = write(dir.path(), "дача.jpg", PHOTO);
+    assert!(core.washes().await.unwrap());
+    send(&core, vec![photo.clone()]).await;
+    let sent = files(&core).await.remove(0);
+    let shown = core.show_file(sent.hash).await.unwrap().unwrap();
+    assert!(has(PHOTO, b"PLACE") && !has(&shown, b"PLACE"));
+    assert!(has(&shown, b"2026:06:20 15:30:12"));
+    assert_eq!(
+        (sent.size, sent.pixels),
+        (PHOTO.len() as u64, Some((64, 48)))
+    );
+    // The photo of the person stays as it was.
+    assert_eq!(std::fs::read(&photo).unwrap(), PHOTO);
+    core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn photo_from_an_iphone_is_shown_to_everyone() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = include_bytes!("../../testdata/photo.heic");
+    let whole = write(dir.path(), "IMG_1.HEIC", photo);
+    let broken = write(dir.path(), "IMG_2.HEIC", &photo[..300]);
+    send(&core, vec![whole, broken]).await;
+    let sent = files(&core).await;
+    assert_eq!(
+        (&*sent[0].mime, sent[0].pixels),
+        ("image/heic", Some((200, 320)))
+    );
+    // The windows of the others cannot open it themselves.
+    let shown = core.show_file(sent[0].hash).await.unwrap().unwrap();
+    let shown = image::load_from_memory_with_format(&shown, ImageFormat::Jpeg);
+    assert_eq!(shown.unwrap().width(), 200);
+    let small = core.show_file(sent[0].preview.unwrap()).await.unwrap();
+    assert!(image::load_from_memory(&small.unwrap()).is_ok());
+
+    assert_eq!((sent[1].pixels, sent[1].preview), (None, None));
+    assert_eq!(core.show_file(sent[1].hash).await.unwrap(), None);
+    core.stop().await;
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn film_comes_with_a_cover() {
+    // The Windows of GitHub is a server and does not make them.
+    if std::env::var_os("ARAVAN_NO_COVERS").is_some() {
+        return;
+    }
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let film = include_bytes!("../../testdata/film.mp4");
+    send(&core, vec![write(dir.path(), "костёр.mp4", film)]).await;
+    let sent = files(&core).await.remove(0);
+    assert_eq!(sent.mime, "video/mp4");
+    let cover = core.show_file(sent.preview.unwrap()).await.unwrap();
+    let cover = image::load_from_memory(&cover.unwrap()).unwrap();
+    // A Mac leaves it as small as the film is, and Windows makes it bigger.
+    assert_eq!(cover.width() * 9, cover.height() * 16);
+    assert!((320..=640).contains(&cover.width()), "{}", cover.width());
+    let (width, height) = sent.pixels.unwrap();
+    assert_eq!(width * 9, height * 16);
+    assert_eq!(core.show_file(sent.hash).await.unwrap(), None);
+    core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn place_stays_if_the_person_wants() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = write(dir.path(), "дача.jpg", PHOTO);
+    core.set_washes(false).await.unwrap();
+    core.stop().await;
+    let core = home.open(&[]).await;
+    assert!(!core.washes().await.unwrap());
+    send(&core, vec![photo]).await;
+    let sent = files(&core).await.remove(0);
+    let shown = core.show_file(sent.hash).await.unwrap();
+    assert_eq!(shown.as_deref(), Some(PHOTO));
+    core.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

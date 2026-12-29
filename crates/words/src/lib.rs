@@ -62,6 +62,11 @@ pub fn explain(error: &CoreError) -> String {
              админ, который получил права раньше."
                 .into()
         }
+        CoreError::NotAPhoto(name) => {
+            format!("«{name}» — не снимок и не видео, а в «Историях» только они.")
+        }
+        CoreError::StoriesExist => "«Истории» в группе уже есть, а вторые не нужны.".into(),
+        CoreError::NoStories => "«Историй» в группе нет. Похоже, их только что удалили.".into(),
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
         CoreError::Screen(e) => screen(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
@@ -286,6 +291,7 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files
+        | CoreEvent::Album
         | CoreEvent::GroupChanged
         | CoreEvent::Read
         | CoreEvent::Presence
@@ -465,6 +471,9 @@ mod tests {
             CoreError::TooManyFiles,
             CoreError::FileBlocked,
             CoreError::NoFile,
+            CoreError::NotAPhoto("море.jpg".into()),
+            CoreError::StoriesExist,
+            CoreError::NoStories,
             CoreError::PhraseNeeded,
             CoreError::StillStands,
             IdentityError::Damaged.into(),

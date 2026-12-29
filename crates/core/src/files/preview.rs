@@ -2,8 +2,11 @@
 
 use std::io::Cursor;
 
+use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, Limits};
+
+use super::{content, heic};
 
 /// Of the longer side.
 const SIDE: u32 = 640;
@@ -23,6 +26,35 @@ const MAX_MEMORY: u64 = 512 * 1024 * 1024;
 
 /// `None` if it is not a picture that we can show.
 pub fn preview(file: &[u8]) -> Option<Preview> {
+    if content::is_heic(file) {
+        let shot = heic::open(file, SIDE)?;
+        return shrink(&shot.image, shot.pixels);
+    }
+    let image = open(file)?;
+    shrink(&image, image.dimensions())
+}
+
+/// Larger than most windows, and still a hundred times smaller than what it is
+/// made of.
+const SHOWN_SIDE: u32 = 2560;
+const SHOWN_QUALITY: u8 = 90;
+
+/// The same picture in a format that the window can draw.
+pub fn drawn(file: Vec<u8>) -> Option<Vec<u8>> {
+    if !content::is_heic(&file) {
+        return Some(file);
+    }
+    let image = heic::open(&file, SHOWN_SIDE)?.image;
+    if image.color().has_alpha() {
+        return encode(&image, ImageFormat::Png);
+    }
+    let mut bytes = vec![];
+    let encoder = JpegEncoder::new_with_quality(&mut bytes, SHOWN_QUALITY);
+    image.write_with_encoder(encoder).ok()?;
+    Some(bytes)
+}
+
+fn open(file: &[u8]) -> Option<DynamicImage> {
     let mut reader = ImageReader::new(Cursor::new(file))
         .with_guessed_format()
         .ok()?;
@@ -36,11 +68,15 @@ pub fn preview(file: &[u8]) -> Option<Preview> {
     let turn = decoder.orientation().ok()?;
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     image.apply_orientation(turn);
-    let pixels = image.dimensions();
+    Some(image)
+}
+
+/// `pixels` are of the whole picture, and `image` may be smaller already.
+pub fn shrink(image: &DynamicImage, pixels: (u32, u32)) -> Option<Preview> {
     let has_alpha = image.color().has_alpha();
     let mut side = SIDE;
     loop {
-        let small = match pixels.0.max(pixels.1) > side {
+        let small = match image.width().max(image.height()) > side {
             true => image.resize(side, side, FilterType::Triangle),
             false => image.clone(),
         };
@@ -96,6 +132,16 @@ mod tests {
                 assert!((was - is).abs() < 0.05, "{was} and {is}");
             }
         }
+    }
+
+    #[test]
+    fn heic_has_a_preview() {
+        let photo = include_bytes!("../../testdata/photo.heic");
+        let made = preview(photo).unwrap();
+        assert_eq!(made.pixels, (200, 320));
+        let small = image::load_from_memory(&made.picture).unwrap();
+        assert_eq!((small.width(), small.height()), (200, 320));
+        assert!(preview(&photo[..300]).is_none());
     }
 
     #[test]

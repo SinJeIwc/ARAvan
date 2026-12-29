@@ -191,7 +191,7 @@ impl GroupScreen {
     fn put(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.set(text, window, cx);
         if !self.is_tuned(cx) {
-            self.go_back(window, cx);
+            self.write(window, cx);
         }
     }
 

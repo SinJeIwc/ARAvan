@@ -6,17 +6,20 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use aravan_media::call::Call;
-use aravan_media::sound::Sound;
+use aravan_media::sound::{Choice, Sound};
+use aravan_media::trial::Trial;
 use aravan_media::voice::Frame;
 use aravan_protocol::{ChannelId, DeviceId, Presence, Seat, UserId, Voice, VoiceFrame};
 use iroh::endpoint::Connection;
 
-use super::blocking;
-use super::hub::Hub;
 use crate::CoreEvent;
 use crate::identity::{IdentityError, random};
 use crate::journal::Journal;
+use crate::net::blocking;
+use crate::net::hub::Hub;
 use crate::room::VoiceSettings;
+
+mod trial;
 
 /// Whoever stops in the middle of a word goes on soon.
 const STILL_TYPING: Duration = Duration::from_secs(5);
@@ -34,6 +37,10 @@ pub(crate) struct Voices {
 #[derive(Default)]
 struct State {
     room: Option<Room>,
+    /// Never together with a room.
+    trial: Option<Trial>,
+    /// The devices of the trial.
+    tried: Choice,
     /// These two stay when the person goes to another room.
     muted: bool,
     deaf: bool,
@@ -207,6 +214,7 @@ impl Hub {
     }
 
     async fn close_room(&self) {
+        self.close_trial().await;
         let room = self.voices.state.lock().unwrap().room.take();
         // Waits for the devices.
         blocking(move || drop(room)).await;
@@ -293,6 +301,7 @@ impl Hub {
     ) -> Result<(), IdentityError> {
         // Whoever is just leaving must not come back with another microphone.
         let _door = self.voices.door.lock().await;
+        self.change_trial(&settings).await;
         let again = {
             let mut state = self.voices.state.lock().unwrap();
             let volumes = state.volumes.clone();

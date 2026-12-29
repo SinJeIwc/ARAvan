@@ -55,6 +55,7 @@ async fn place_for_files_is_told_and_changed() {
                 taken,
                 limit,
                 automatic,
+                ..
             }) => Some((taken, limit, automatic)),
             _ => None,
         });

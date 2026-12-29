@@ -594,9 +594,8 @@ mod tests {
                 computers: vec![],
             };
             let faces = cx.new(|_| Faces::default());
-            let level = cx.new(|_| None);
             let screen =
-                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, level, window, cx));
+                cx.new(|cx| GroupScreen::new(group, commands, faces, landscape, window, cx));
             made = Some(screen.clone());
             let stage = cx.new(|_| Stage(screen));
             Root::new(stage, window, cx)

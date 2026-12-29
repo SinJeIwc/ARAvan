@@ -1,5 +1,7 @@
-//! One picture over the whole window, and the others of its message beside it.
+//! One picture over the whole window, and the others of its message or of the
+//! album beside it.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,10 +9,10 @@ use aravan_protocol::{BlobHash, EventId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::{Icon, h_flex, v_flex};
+use gpui_kit::component::{Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight, KeyDownEvent,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, FocusHandle, FontWeight, KeyDownEvent,
     RenderImage, SharedString, SpringConfig, Subscription, Task, Window, canvas, div, px,
 };
 use jiff::ZonedDateTime;
@@ -18,20 +20,28 @@ use jiff::ZonedDateTime;
 use super::GroupScreen;
 use super::feed::local;
 use super::moments::Moment;
-use crate::link::{Command, Delivery, File, Then};
+use crate::link::{Command, Delivery, File, Photo, Then};
 use crate::look::face::film;
 use crate::look::{self, BAR, dp, gives_way};
 use crate::motion::Motion;
-use crate::words::{self, files as say};
+use crate::stories::when;
+use crate::words::{self, files as say, stories};
+
+/// Where the pictures are from.
+#[derive(Clone)]
+enum Source {
+    Message(EventId),
+    /// These photos.
+    Album(Vec<EventId>),
+}
 
 pub struct Viewer {
-    message: EventId,
-    /// All pictures and films of the message, and which of them is seen.
+    source: Source,
+    /// All pictures and films there, and which of them is seen.
     files: Vec<File>,
     at: usize,
-    /// The small one from the chat, until the file itself has been read.
-    image: Option<Arc<RenderImage>>,
-    is_whole: bool,
+    /// The file itself. Until it has been read, the small one is shown.
+    whole: Option<Arc<RenderImage>>,
     /// Where this one has come from: from the right is 1.
     from: f32,
     /// Of a film.
@@ -54,6 +64,14 @@ impl Viewer {
     fn file(&self) -> &File {
         &self.files[self.at]
     }
+
+    /// If it is from the album.
+    fn photo(&self) -> Option<EventId> {
+        match &self.source {
+            Source::Album(photos) => photos.get(self.at).copied(),
+            Source::Message(_) => None,
+        }
+    }
 }
 
 impl GroupScreen {
@@ -64,25 +82,43 @@ impl GroupScreen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let files = self.pictures_of(message);
-        let Some(at) = files.iter().position(|it| it.hash == file) else {
-            return;
-        };
+        let files = self.pictures_of(message, cx);
+        let at = files.iter().position(|it| it.hash == file);
+        self.open_viewer(Source::Message(message), files, at, window, cx);
+    }
+
+    /// The others that are before the eyes in the stories are around it.
+    pub fn view_photo(&mut self, photo: EventId, window: &mut Window, cx: &mut Context<Self>) {
+        let photos = self.stories.read(cx).in_order();
+        let at = photos.iter().position(|it| it.id == photo);
+        let (ids, files) = photos.into_iter().map(|it| (it.id, it.file)).unzip();
+        self.open_viewer(Source::Album(ids), files, at, window, cx);
+    }
+
+    fn open_viewer(
+        &mut self,
+        source: Source,
+        files: Vec<File>,
+        at: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = at else { return };
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let keeping = cx.on_focus_out(&focus, window, |this, _, window, cx| {
             if let Some(viewer) = &this.viewer
                 && !viewer.focus.contains_focused(window, cx)
+                && !window.has_active_dialog(cx)
             {
                 window.focus(&viewer.focus, cx);
             }
         });
         self.viewer = Some(Viewer {
-            message,
+            source,
             files,
             at,
-            image: None,
-            is_whole: false,
+            whole: None,
             from: 0.,
             frame: 0,
             focus,
@@ -92,34 +128,46 @@ impl GroupScreen {
         self.look_at(at, window, cx);
     }
 
-    fn pictures_of(&self, message: EventId) -> Vec<File> {
+    fn pictures_of(&self, message: EventId, cx: &App) -> Vec<File> {
         let files = self.feed.get(message).map(|message| &message.files[..]);
         let files = files.unwrap_or_default().iter().cloned();
-        files.filter(|file| self.is_picture(file)).collect()
+        files.filter(|file| self.is_picture(file, cx)).collect()
     }
 
     fn look_at(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(viewer) = &mut self.viewer else {
             return;
         };
-        let old = viewer.image.take().filter(|_| viewer.is_whole);
-        (viewer.at, viewer.frame) = (at, 0);
-        (viewer.is_whole, viewer.playing) = (false, None);
-        let file = viewer.file().clone();
+        let old = viewer.whole.take();
+        (viewer.at, viewer.frame, viewer.playing) = (at, 0, None);
+        let (file, is_photo) = (viewer.file().clone(), viewer.photo().is_some());
         if let Some(old) = old {
             // Otherwise it would stay in the memory of the video card.
             let _ = window.drop_image(old);
         }
-        let small = self.image_of(&file);
-        if let Some(viewer) = &mut self.viewer {
-            viewer.image = small;
-        }
-        if !file.picture.is_some_and(|shape| shape.plays) {
+        if !file.plays() {
+            if is_photo && self.delivery(&file) != Delivery::Here {
+                // It may be the last one in the queue, and on a small disk
+                // nobody has sent for it at all.
+                self.send(Command::Fetch(file.hash));
+            }
             // The answer comes when the file is here, even if that is much
             // later.
             self.send(Command::See(file.hash));
         }
         cx.notify();
+    }
+
+    /// What stands for the file until it has been read.
+    fn small(&self, viewer: &Viewer, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        let file = viewer.file();
+        match viewer.source {
+            Source::Message(_) => self.image_of(file, cx),
+            Source::Album(_) => {
+                let stories = self.stories.clone();
+                stories.update(cx, |stories, cx| stories.small(file, cx))
+            }
+        }
     }
 
     fn leaf(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -139,9 +187,9 @@ impl GroupScreen {
 
     /// Something is known about the files now that was not known before.
     pub fn look_again(&mut self, message: EventId, window: &mut Window, cx: &mut Context<Self>) {
-        let files = self.pictures_of(message);
-        let viewer = self.viewer.as_mut();
-        let Some(viewer) = viewer.filter(|viewer| viewer.message == message) else {
+        let files = self.pictures_of(message, cx);
+        let is_this = |viewer: &&mut Viewer| matches!(viewer.source, Source::Message(source) if source == message);
+        let Some(viewer) = self.viewer.as_mut().filter(is_this) else {
             return;
         };
         let seen = viewer.file().hash;
@@ -152,16 +200,44 @@ impl GroupScreen {
         }
     }
 
+    /// Photos of the album may have changed or disappeared.
+    pub fn look_at_the_album_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = &mut self.viewer else {
+            return;
+        };
+        let Source::Album(photos) = &mut viewer.source else {
+            return;
+        };
+        let seen = photos.get(viewer.at).copied();
+        let before = photos[..viewer.at].to_vec();
+        let album = self.stories.read(cx).album();
+        let known = album.iter().flat_map(|album| &album.photos);
+        let known: HashMap<_, _> = known.map(|photo| (photo.id, photo)).collect();
+        photos.retain(|photo| known.contains_key(photo));
+        let files = photos.iter().map(|photo| known[photo].file.clone());
+        viewer.files = files.collect();
+        // Those before it may have disappeared as well.
+        let at = before.iter().filter(|photo| known.contains_key(photo));
+        let at = at.count();
+        if photos.is_empty() {
+            self.close_viewer(window, cx);
+        } else if seen.is_some_and(|seen| photos.get(at) == Some(&seen)) {
+            viewer.at = at;
+            cx.notify();
+        } else {
+            let last = photos.len() - 1;
+            self.look_at(at.min(last), window, cx);
+        }
+    }
+
     pub fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(viewer) = self.viewer.take() else {
             return;
         };
-        if let Some(image) = viewer.image.filter(|_| viewer.is_whole) {
+        if let Some(image) = viewer.whole {
             let _ = window.drop_image(image);
         }
-        self.composer
-            .field()
-            .update(cx, |field, cx| field.focus(window, cx));
+        self.write(window, cx);
         cx.notify();
     }
 
@@ -174,7 +250,8 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) {
         let viewer = self.viewer.as_mut();
-        let Some(viewer) = viewer.filter(|viewer| viewer.file().hash == file && !viewer.is_whole)
+        let is_awaited = |viewer: &&mut Viewer| viewer.file().hash == file;
+        let Some(viewer) = viewer.filter(|viewer| is_awaited(viewer) && viewer.whole.is_none())
         else {
             return;
         };
@@ -183,7 +260,7 @@ impl GroupScreen {
             let Some(film) = reading.await else { return };
             let begun = screen.update(cx, |screen, cx| {
                 if let Some(viewer) = &mut screen.viewer {
-                    (viewer.image, viewer.is_whole) = (Some(film.clone()), true);
+                    viewer.whole = Some(film.clone());
                     cx.notify();
                 }
                 look::taste(cx).motion.allowed(cx) != Motion::Still
@@ -213,7 +290,12 @@ impl GroupScreen {
     pub fn viewer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let viewer = self.viewer.as_ref()?;
         let file = viewer.file();
-        let plays = file.picture.is_some_and(|shape| shape.plays);
+        let plays = file.plays();
+        let is_whole = viewer.whole.is_some();
+        let image = viewer.whole.clone().or_else(|| self.small(viewer, cx));
+        let photo = viewer.photo();
+        let photo = photo.and_then(|photo| self.stories.read(cx).photo(photo).cloned());
+        let only = photo.as_ref().and_then(|photo| self.who_keeps(photo, cx));
         let air = look::air(cx);
         let icon = |id: &'static str, icon, what| {
             Button::new(id)
@@ -240,12 +322,38 @@ impl GroupScreen {
                 words("viewer-save", IconName::Download, say::KEEP)
                     .on_click(cx.listener(move |this, _, _, _| this.save(&saved, Then::Stay))),
             ],
+            // Films do not come to everybody by themselves.
+            Delivery::Absent if photo.is_some() && plays => vec![
+                words("viewer-keep", IconName::Download, stories::KEEP)
+                    .on_click(cx.listener(move |this, _, _, _| this.send(Command::Keep(wanted)))),
+            ],
             Delivery::Absent => vec![
                 words("viewer-fetch", IconName::Download, say::FETCH)
                     .on_click(cx.listener(move |this, _, _, _| this.send(Command::Fetch(wanted)))),
             ],
             _ => vec![],
         };
+        let (changed, deleted) = match &photo {
+            Some(photo) => self.stories.read(cx).deeds(photo),
+            None => (false, false),
+        };
+        let id = photo.as_ref().map(|photo| photo.id);
+        let change = id.filter(|_| changed).map(|id| {
+            icon("viewer-change", IconName::Pencil, stories::CHANGE_PHOTO).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let stories = this.stories.clone();
+                    stories.update(cx, |stories, cx| stories.fix(id, window, cx));
+                },
+            ))
+        });
+        let delete = id.filter(|_| deleted).map(|id| {
+            icon("viewer-delete", IconName::Trash, stories::DELETE_PHOTO).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let stories = this.stories.clone();
+                    stories.update(cx, |stories, cx| stories.ask_to_delete(id, window, cx));
+                },
+            ))
+        });
         let small = |words: SharedString| {
             div()
                 .flex_none()
@@ -266,11 +374,18 @@ impl GroupScreen {
             Delivery::Absent => Some(say::size(file.size)),
             Delivery::Here => None,
         };
-        let said = self.feed.get(viewer.message);
-        let author = said.map_or_else(SharedString::default, |said| self.name_of(said.author));
-        let when = said.map(|said| {
-            let today = ZonedDateTime::now().date();
-            small(words::moment(&local(said.at.ms), today).into())
+        let (author, when) = self.whose(viewer, photo.as_ref(), cx);
+        let when = when.map(|when| {
+            small(when.clone())
+                .id("viewer-when")
+                .test_support()
+                .aria_label(when)
+        });
+        let only = only.map(|only| {
+            small(only.clone())
+                .id("viewer-only")
+                .test_support()
+                .aria_label(only)
         });
         let about = v_flex()
             .flex_1()
@@ -284,9 +399,11 @@ impl GroupScreen {
             .child(
                 h_flex()
                     .gap(dp(12.))
+                    .overflow_hidden()
                     .children(when)
                     .children(where_is)
-                    .children(come.map(|come| small(come.into()))),
+                    .children(come.map(|come| small(come.into())))
+                    .children(only),
             );
         let line = h_flex()
             .id("viewer-line")
@@ -299,12 +416,14 @@ impl GroupScreen {
             // A click beside a button is a mistake.
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(about)
+            .children(change)
+            .children(delete)
             .children(deeds)
             .child(
                 icon("close-viewer", IconName::X, say::CLOSE)
                     .on_click(cx.listener(|this, _, window, cx| this.close_viewer(window, cx))),
             );
-        let (image, frame) = (viewer.image.clone(), viewer.frame);
+        let frame = viewer.frame;
         let rem = window.rem_size();
         let room = window.viewport_size();
         let margin = dp(MARGIN).to_pixels(rem);
@@ -314,15 +433,26 @@ impl GroupScreen {
         let told = file.picture.and_then(|shape| shape.pixels);
         let pixels = match (&image, told) {
             // There is nothing to see in it, only something to press.
-            _ if plays => (720, 405),
+            (None, _) if plays => (720, 405),
             (Some(image), None) => of_image(image),
-            (Some(image), _) if viewer.is_whole => of_image(image),
+            (Some(image), _) if is_whole => of_image(image),
             (_, Some(told)) => told,
             (None, None) => (1280, 720),
         };
         let [width, height] = [pixels.0, pixels.1].map(|side| side.max(1) as f32);
         let part = (wide / width).min(high / height).min(1.);
-        let empty = image.is_none().then(|| {
+        let play = (plays && self.delivery(file) == Delivery::Here).then(|| {
+            let played = file.clone();
+            words("viewer-play", IconName::Play, say::PLAY)
+                .on_click(cx.listener(move |this, _, _, _| this.save(&played, Then::Open)))
+        });
+        // There may be anything on its cover.
+        let play = play.map(|play| match image.is_some() {
+            true => play.bg(look::plate()),
+            false => play,
+        });
+        let covered = image.is_some();
+        let empty = (!covered).then(|| {
             let icon = if plays {
                 IconName::Film
             } else {
@@ -330,22 +460,25 @@ impl GroupScreen {
             };
             let icon = Icon::from(icon).size(dp(54.)).text_color(air.faint);
             let name = div().max_w_full().truncate().child(file.name.clone());
-            let played = file.clone();
-            let play = (plays && self.delivery(file) == Delivery::Here).then(|| {
-                words("viewer-play", IconName::Play, say::PLAY)
-                    .on_click(cx.listener(move |this, _, _, _| this.save(&played, Then::Open)))
-            });
             v_flex()
-                .size_full()
+                .max_w_full()
+                .items_center()
+                .gap(dp(14.))
+                .child(icon)
+                .child(name)
+        });
+        let over = (plays || !covered).then(|| {
+            v_flex()
+                .absolute()
+                .inset_0()
                 .items_center()
                 .justify_center()
                 .gap(dp(14.))
                 .p(dp(14.))
                 .rounded(dp(14.))
-                .bg(look::darkness())
+                .when(!covered, |it| it.bg(look::darkness()))
                 .text_color(air.muted)
-                .child(icon)
-                .child(name)
+                .children(empty)
                 .children(play)
         });
         let picture = canvas(
@@ -373,8 +506,8 @@ impl GroupScreen {
             .w(px((width * part).max(1.)))
             .h(px((height * part).max(1.)))
             .on_click(|_, _, cx| cx.stop_propagation())
-            .children(empty)
-            .child(div().absolute().inset_0().child(picture));
+            .child(div().absolute().inset_0().child(picture))
+            .children(over);
         let arrow = |forward: bool| {
             let (id, icon, what) = match forward {
                 true => ("viewer-next", IconName::ChevronRight, say::NEXT),
@@ -447,6 +580,49 @@ impl GroupScreen {
                     .children(next),
             );
         Some(viewer.into_any_element())
+    }
+
+    /// Who has sent or taken it, and when.
+    fn whose(
+        &self,
+        viewer: &Viewer,
+        photo: Option<&Photo>,
+        cx: &App,
+    ) -> (SharedString, Option<SharedString>) {
+        let today = ZonedDateTime::now().date();
+        match (&viewer.source, photo) {
+            (Source::Message(message), _) => match self.feed.get(*message) {
+                Some(said) => {
+                    let when = words::moment(&local(said.at.ms), today);
+                    (self.name_of(said.author), Some(when.into()))
+                }
+                None => Default::default(),
+            },
+            (Source::Album(_), Some(photo)) => {
+                let story = self.stories.read(cx).story_name(photo.story);
+                let when = when::moment(photo.taken, today);
+                let when = stories::when(when.as_deref(), story);
+                (self.name_of(photo.author), Some(when.into()))
+            }
+            (Source::Album(_), None) => Default::default(),
+        }
+    }
+
+    /// Of a film, which does not come to everybody by itself.
+    fn who_keeps(&self, photo: &Photo, cx: &mut Context<Self>) -> Option<SharedString> {
+        let is_absent = self.delivery(&photo.file) == Delivery::Absent;
+        let stories = self.stories.clone();
+        stories.update(cx, |stories, _| {
+            let only = stories.only(photo);
+            let mut nobody = || {
+                let is_film = photo.file.plays() && is_absent;
+                is_film
+                    && stories
+                        .keepers(photo.file.hash)
+                        .is_some_and(<[_]>::is_empty)
+            };
+            only.or_else(|| nobody().then(|| stories::NOBODY.into()))
+        })
     }
 }
 

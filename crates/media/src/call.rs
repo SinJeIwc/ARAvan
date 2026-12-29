@@ -9,10 +9,11 @@ use std::collections::HashMap;
 use std::hash::Hash;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use crate::sound::{Choice, Line, Sound, Trouble};
 use crate::voice::{Frame, Listener, Mixer, SILENCE, Settings, Speaker, Tick, loudness};
+use crate::{QUEUE, lock};
 
 /// `Who` tells the friends apart.
 pub struct Call<Who> {
@@ -26,8 +27,9 @@ pub struct Call<Who> {
 struct Mouth {
     settings: Mutex<Settings>,
     microphone: Mutex<Microphone>,
-    /// Bits of an `f32`.
+    /// Bits of an `f32`, and so is the next one.
     loudness: AtomicU32,
+    level: AtomicU32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,9 +42,6 @@ enum Microphone {
 
 /// People let the key go a little before the word ends.
 const LAST_WORD: u32 = 20;
-
-/// Half a second. If the computer cannot keep up, there is no use in more.
-const QUEUE: usize = 100;
 
 enum Sounded {
     Here,
@@ -66,6 +65,7 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
             settings: Mutex::new(settings),
             microphone: Mutex::new(Microphone::Closed),
             loudness: AtomicU32::new(0),
+            level: AtomicU32::new(0),
         });
         let (from_microphone, ticks) = sync_channel(QUEUE);
         let from_speakers = from_microphone.clone();
@@ -136,6 +136,12 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
         f32::from_bits(self.mouth.loudness.load(Relaxed))
     }
 
+    /// How strong the voice is, also when it is below the threshold and nobody
+    /// hears it. Nothing while the microphone is closed.
+    pub fn level(&self) -> f32 {
+        f32::from_bits(self.mouth.level.load(Relaxed))
+    }
+
     /// How loud everyone is whom we have heard here.
     pub fn loudness_of(&self) -> Vec<(Who, f32)> {
         let ears = lock(&self.ears);
@@ -164,6 +170,7 @@ fn speak(mouth: &Mouth, ticks: &Receiver<(Sounded, Tick)>, mut out: impl FnMut(F
         };
         let loud = loudness(speaker.said());
         mouth.loudness.store(loud.to_bits(), Relaxed);
+        mouth.level.store(speaker.level().to_bits(), Relaxed);
         if let Some(frame) = frame {
             out(frame);
         }
@@ -247,10 +254,4 @@ impl<Who: Eq + Hash + Clone> Ears<Who> {
         self.mixer.finish(&mut sum);
         sum
     }
-}
-
-/// A friend with a broken voice must not silence everyone else, so a panic
-/// in between changes nothing.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }

@@ -11,8 +11,8 @@ use aravan_core::store::Store;
 use aravan_core::{Config, Core};
 use aravan_protocol::testkit::Actor;
 use aravan_protocol::{
-    Admission, Body, ChannelId, ChannelKind, EventId, GroupId, Right, Rights, RoleCard,
-    SignedEvent, VerifiedEvent, VersionVector,
+    Admission, Attachment, BlobHash, Body, ChannelId, ChannelKind, EventId, GroupId, Right, Rights,
+    RoleCard, SignedEvent, StoryCard, Taken, VerifiedEvent, VersionVector,
 };
 
 const FRIENDS: u8 = 7;
@@ -20,6 +20,9 @@ const CHANNELS: usize = 10;
 const YEARS_MS: u64 = 3 * 365 * 24 * 3600 * 1000;
 /// As many as a peer sends at a time.
 const BATCH: usize = 256;
+/// What the friends have photographed in the same time.
+const PHOTOS: u64 = 5_000;
+const EVENTS: u64 = 100;
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -70,6 +73,39 @@ fn talk(mut who: Actor, group: GroupId, channels: &[ChannelId], count: u64) -> V
         said.push(event);
     }
     said
+}
+
+/// The share of one friend in the album.
+fn photograph(
+    who: &mut Actor,
+    group: GroupId,
+    album: ChannelId,
+    stories: &[EventId],
+) -> Vec<SignedEvent> {
+    let begin = now_ms() - YEARS_MS;
+    let count = PHOTOS / u64::from(FRIENDS);
+    let photo = |n: u64, who: &mut Actor| {
+        let at = begin + YEARS_MS / count * n;
+        let name = format!("IMG_{n:05}.jpg");
+        let hash =
+            |what: &str| BlobHash::of(format!("{what} {n} {:?}", who.device.id()).as_bytes());
+        let file = Attachment {
+            hash: hash("photo"),
+            preview: Some(hash("small copy")),
+            size: 3_400_000,
+            mime: "image/jpeg".into(),
+            pixels: Some((4000, 3000)),
+            name,
+        };
+        let body = Body::PhotoAdd {
+            story: Some(stories[(n * EVENTS / count) as usize]),
+            taken: Taken::Moment((at / 1000) as i64),
+            seconds: None,
+            file,
+        };
+        who.emit(group, Some(album), body, at).raw
+    };
+    (0..count).map(|n| photo(n, who)).collect()
 }
 
 fn report(what: &str, times: u32, took: Duration) {
@@ -123,6 +159,18 @@ async fn main() -> Result<(), Failure> {
         let created = journal.write(&me, None, Body::ChannelCreate { name, kind }, begin)?;
         channels.push(ChannelId(created.id));
     }
+    let (name, kind) = ("Истории".into(), ChannelKind::Stories);
+    let album = journal.write(&me, None, Body::ChannelCreate { name, kind }, begin)?;
+    let album = ChannelId(album.id);
+    let mut stories = vec![];
+    for i in 0..EVENTS {
+        let card = StoryCard {
+            name: format!("встреча {i}"),
+            ..StoryCard::default()
+        };
+        let made = journal.write(&me, Some(album), Body::StoryCreate(card), begin)?;
+        stories.push(made.id);
+    }
     let mut friends = vec![];
     let mut arrivals = vec![];
     for seed in 1..=FRIENDS {
@@ -134,6 +182,8 @@ async fn main() -> Result<(), Failure> {
         let (name, avatar) = (format!("друг {seed}"), None);
         let profile = Body::ProfileUpdate { name, avatar };
         arrivals.push(friend.emit(group, None, profile, begin).raw);
+
+        arrivals.extend(photograph(&mut friend, group, album, &stories));
         friends.push(friend);
     }
     assert!(!journal.receive(arrivals, now_ms())?.incomplete);
@@ -192,6 +242,9 @@ async fn main() -> Result<(), Failure> {
     time("mark a channel as read", 3, || {
         journal.mark_read(&channels[0])
     })?;
+    let shown = time("the whole album", 10, || journal.album(&me.user()))?;
+    let shown = shown.ok_or("no album")?.photos.len();
+    println!("{:<44} {shown:>10} photos", "");
     let page = time("last 100 messages", 20, || {
         journal.messages(&channels[0], None, 100)
     })?;

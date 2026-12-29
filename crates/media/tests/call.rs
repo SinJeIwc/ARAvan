@@ -1,46 +1,25 @@
 //! A whole call with devices that are moved by hand.
 
+#[path = "common/bench.rs"]
+mod bench;
 mod common;
 
+use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, channel};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aravan_media::call::Call;
-use aravan_media::sound::{Choice, Devices, Line, Sound, Trouble};
-use aravan_media::voice::{Frame, SILENCE, Settings, Tick, loudness};
+use aravan_media::sound::{Choice, Trouble};
+use aravan_media::voice::{Frame, SILENCE, Settings, loudness};
+use bench::Bench;
 use common::Voice;
 
-/// Does nothing until the test asks for it.
-#[derive(Clone, Default)]
-struct Bench(Arc<Mutex<Option<Line>>>);
-
-struct Closes(Bench);
-
-impl Drop for Closes {
-    fn drop(&mut self) {
-        *self.0.0.lock().unwrap() = None;
-    }
-}
-
-impl Sound for Bench {
-    fn devices(&self) -> Devices {
-        Devices::default()
-    }
-
-    fn open(&self, _: Choice, line: Line) -> Box<dyn Send + Sync> {
-        *self.0.lock().unwrap() = Some(line);
-        Box::new(Closes(self.clone()))
-    }
-}
-
-impl Bench {
-    fn hear(&self, tick: &Tick) {
-        (self.0.lock().unwrap().as_mut().unwrap().heard)(tick);
-    }
-
-    fn play(&self) -> Tick {
-        (self.0.lock().unwrap().as_mut().unwrap().next)()
+fn plain() -> Settings {
+    Settings {
+        echo: false,
+        noise: false,
+        gain: false,
+        ..Settings::default()
     }
 }
 
@@ -55,13 +34,7 @@ impl Person {
         let bench = Bench::default();
         let (say, said) = channel();
         let out = move |frame| say.send(frame).unwrap();
-        let settings = Settings {
-            echo: false,
-            noise: false,
-            gain: false,
-            ..Settings::default()
-        };
-        let call = Call::start(&bench, Choice::default(), settings, out, |_| {});
+        let call = Call::start(&bench, Choice::default(), plain(), out, |_| {});
         call.open_microphone();
         Person { bench, call, said }
     }
@@ -96,10 +69,7 @@ fn friends_hear_each_other_until_one_leaves() {
     assert_eq!(borya.listen(), 0.0);
     assert_eq!(borya.call.loudness_of(), []);
     drop(borya.call);
-    assert!(
-        borya.bench.0.lock().unwrap().is_none(),
-        "the devices are open"
-    );
+    assert!(!borya.bench.is_open());
 }
 
 /// Numbers begin again when a person comes back into the room.
@@ -207,6 +177,37 @@ fn settings_change_without_a_new_call() {
     }
 }
 
+/// The person looks at the bar while they choose the threshold.
+#[test]
+fn level_shows_what_the_threshold_keeps_back() {
+    let (anya, borya) = (Person::new(), Person::new());
+    anya.call.change(Settings {
+        threshold: 100,
+        ..plain()
+    });
+    let mut voice = Voice::new(150.0);
+    let mut most: f32 = 0.0;
+    // It stops in the middle of a word.
+    for _ in 0..7 {
+        for tick in 0..20 {
+            anya.bench.hear(&voice.tick().map(|sample| sample * 0.3));
+            if tick % 5 == 0 {
+                std::thread::sleep(Duration::from_millis(5));
+                most = most.max(anya.call.level());
+            }
+        }
+        for frame in anya.said.try_iter() {
+            borya.call.take(&"anya", 1, &frame);
+        }
+        assert!(borya.listen() < 0.1);
+    }
+    assert!(most > 0.3 && most < 1.0, "{most}");
+    assert!(anya.call.level() > 0.0);
+    anya.call.close_microphone();
+    anya.say(&mut voice);
+    assert_eq!(anya.call.level(), 0.0, "nobody hears them now");
+}
+
 #[test]
 fn trouble_with_a_device_is_told() {
     let bench = Bench::default();
@@ -220,7 +221,7 @@ fn trouble_with_a_device_is_told() {
         move |trouble| tell.lock().unwrap().send(trouble).unwrap(),
     );
     let trouble = Trouble::Microphone("нет микрофона".into());
-    (bench.0.lock().unwrap().as_ref().unwrap().trouble)(trouble.clone());
+    bench.trouble(trouble.clone());
     assert_eq!(told.recv(), Ok(trouble));
     assert_eq!(call.loudness(), 0.0);
     assert_eq!(bench.play(), SILENCE);

@@ -7,7 +7,8 @@ use sonora::config::{
 };
 use sonora::{AudioProcessing, Config, StreamConfig};
 
-use super::{Frame, RATE, SILENCE, TICK, Tick};
+use super::gate::Gate;
+use super::{Frame, Mixer, RATE, SILENCE, TICK, Tick, loudness, strength};
 
 /// What the microphone is for right now.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -27,6 +28,10 @@ pub struct Settings {
     /// Make quiet people louder.
     pub gain: bool,
     pub quality: Quality,
+    /// How loud to send it, in percent. For music too.
+    pub volume: u32,
+    /// What is quieter than this is not sent. In percent of [`strength`].
+    pub threshold: u32,
 }
 
 impl Settings {
@@ -46,6 +51,8 @@ impl Default for Settings {
             noise: true,
             gain: true,
             quality: Quality::Speech,
+            volume: 100,
+            threshold: 0,
         }
     }
 }
@@ -63,6 +70,10 @@ const SILENT_AFTER: u32 = 50;
 pub struct Speaker {
     /// `None` if there is nothing to do.
     cleaner: Option<Box<AudioProcessing>>,
+    /// Keeps the tops of the waves when the person wants to be louder.
+    top: Mixer,
+    gate: Gate,
+    level: f32,
     encoder: Encoder,
     settings: Settings,
     /// Sound for the next frame.
@@ -79,6 +90,9 @@ impl Speaker {
     pub fn new(settings: Settings) -> Speaker {
         Speaker {
             cleaner: cleaner(&settings).map(Box::new),
+            top: Mixer::default(),
+            gate: Gate::default(),
+            level: 0.0,
             encoder: encoder(settings.quality),
             settings,
             waiting: vec![],
@@ -95,9 +109,13 @@ impl Speaker {
 
     /// For the listeners it is still the same voice.
     pub fn change(&mut self, settings: Settings) {
-        self.waiting.clear();
-        self.cleaner = cleaner(&settings).map(Box::new);
+        // A new cleaner has to get used to the room again.
+        let is_same = settings.cleaning() == self.settings.cleaning();
+        if !is_same || settings.quality != self.settings.quality {
+            self.cleaner = cleaner(&settings).map(Box::new);
+        }
         if settings.quality != self.settings.quality {
+            self.waiting.clear();
             self.encoder = encoder(settings.quality);
         }
         self.settings = settings;
@@ -118,6 +136,7 @@ impl Speaker {
     /// silence makes none.
     pub fn say(&mut self, tick: &Tick) -> Option<Frame> {
         self.clean(tick);
+        self.weigh();
         self.send()
     }
 
@@ -125,6 +144,7 @@ impl Speaker {
     pub fn say_nothing(&mut self, tick: &Tick) -> Option<Frame> {
         self.clean(tick);
         self.last = SILENCE;
+        self.level = 0.0;
         self.send()
     }
 
@@ -167,6 +187,11 @@ impl Speaker {
         })
     }
 
+    /// How strong the voice is, also when it is too quiet to be sent.
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
     /// The last tick, the way friends hear it.
     pub fn said(&self) -> &Tick {
         &self.last
@@ -176,6 +201,21 @@ impl Speaker {
         match self.settings.quality {
             Quality::Speech => (self.waiting.len() / TICK) as u32,
             Quality::Music => 0,
+        }
+    }
+
+    /// Makes it as loud as the person wants, and silent if it is no voice.
+    fn weigh(&mut self) {
+        // After the cleaning, or that would make it as loud as before.
+        if self.settings.volume != 100 {
+            let volume = self.settings.volume as f32 / 100.0;
+            self.last = self.last.map(|sample| sample * volume);
+            self.top.finish(&mut self.last);
+        }
+        self.level = strength(loudness(&self.last));
+        if self.settings.quality == Quality::Speech {
+            let is_loud = self.level * 100.0 >= self.settings.threshold as f32;
+            self.gate.pass(&mut self.last, is_loud);
         }
     }
 
@@ -194,6 +234,12 @@ impl Speaker {
         pairs
             .zip(clean)
             .for_each(|(pair, sample)| pair.fill(sample));
+    }
+}
+
+impl Settings {
+    fn cleaning(&self) -> [bool; 3] {
+        [self.echo, self.noise, self.gain]
     }
 }
 

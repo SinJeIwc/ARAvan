@@ -375,6 +375,8 @@ async fn settings_and_volumes_are_remembered() {
         noise: false,
         microphone: Some("Старый микрофон".into()),
         fps: 120,
+        volume: 150,
+        threshold: 30,
         ..VoiceSettings::default()
     };
     borya

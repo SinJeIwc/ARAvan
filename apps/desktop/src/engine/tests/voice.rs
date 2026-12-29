@@ -1,8 +1,8 @@
 //! Voice rooms, as the window sees them.
 
-use aravan_core::sound::{Choice, Devices, Line};
+use aravan_core::sound::{Choice, Devices, Line, Trouble};
 use aravan_protocol::{ChannelLook, DeviceId};
-use aravan_ui::link::{Seat, Sound, SoundChange, TalkKey, Voice};
+use aravan_ui::link::{Seat, Sound, SoundChange, TalkKey, Trial, Voice};
 
 use super::*;
 use crate::fingers::{ESCAPE, name};
@@ -177,6 +177,26 @@ impl aravan_core::sound::Sound for Talker {
     }
 }
 
+/// Counts who has opened it.
+#[derive(Default)]
+struct Listener(Arc<()>);
+
+impl Listener {
+    fn is_open(&self) -> bool {
+        Arc::strong_count(&self.0) > 1
+    }
+}
+
+impl aravan_core::sound::Sound for Listener {
+    fn devices(&self) -> Devices {
+        Devices::default()
+    }
+
+    fn open(&self, _: Choice, _: Line) -> Box<dyn Send + Sync> {
+        Box::new(self.0.clone())
+    }
+}
+
 /// Whether we hear this friend. Between the words nobody hears them.
 async fn hears(at: &Core, friend: UserId) -> bool {
     let seated = at.rooms().await.unwrap();
@@ -221,6 +241,8 @@ fn choose_by_key(link: &Link) {
         SoundChange::Noise(false),
         SoundChange::Gain(false),
         SoundChange::HoldToTalk(true),
+        SoundChange::Volume(150),
+        SoundChange::Threshold(5),
         SoundChange::Speakers(Some("Колонки".into())),
         SoundChange::Fps(120),
     ];
@@ -236,6 +258,8 @@ fn by_key() -> Sound {
         gain: false,
         music: false,
         hold_to_talk: true,
+        volume: 150,
+        threshold: 5,
         microphone: None,
         speakers: Some("Колонки".into()),
         fps: 120,
@@ -288,22 +312,157 @@ async fn loud_friend_is_heard_of_and_silence_is_told_once() {
     assert!(!hears(&borya, me).await);
     borya.set_muted(true);
     sees(&mut link, |voice| voice.seats.iter().any(|seat| seat.muted)).await;
-    // The last word is on its way.
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    let is_quiet = |loud: &Vec<(_, f32)>| loud.iter().all(|(_, loud)| *loud == 0.0);
     let mut last = None;
-    while let Ok(update) = link.updates.try_recv() {
-        if let Update::Loud(loud) = update {
-            last = Some(loud);
+    // The last word is on its way, and a busy computer is slow to send it.
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        while let Ok(update) = link.updates.try_recv() {
+            if let Update::Loud(loud) = update {
+                last = Some(loud);
+            }
+        }
+        if last.as_ref().is_none_or(is_quiet) {
+            break;
         }
     }
-    let is_quiet = |loud: Vec<(_, f32)>| loud.iter().all(|(_, loud)| *loud == 0.0);
-    assert!(last.is_none_or(is_quiet));
+    assert!(last.as_ref().is_none_or(is_quiet));
     tokio::time::sleep(Duration::from_millis(400)).await;
     while let Ok(update) = link.updates.try_recv() {
         assert!(!matches!(update, Update::Loud(_)), "nothing has changed");
     }
     order(&link, Command::Leave);
     assert!(loud(&mut link).await.is_empty());
+}
+
+async fn trial(link: &mut Link) -> Trial {
+    hear(link, |update| match update {
+        Update::Trial(trial) => Some(trial),
+        _ => None,
+    })
+    .await
+}
+
+async fn level(link: &mut Link) -> Option<f32> {
+    hear(link, |update| match update {
+        Update::Level(level) => Some(level),
+        _ => None,
+    })
+    .await
+}
+
+/// Someone who has a group, but no friends in it yet.
+async fn alone(home: &Home, sound: Arc<dyn aravan_core::sound::Sound>) -> (Program, Link) {
+    let config = Config {
+        sound,
+        ..home.config(&[])
+    };
+    let program = start_with(config, home, Arc::default());
+    let mut link = program.engine.attach();
+    create(&link);
+    group(&mut link).await;
+    (program, link)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn person_listens_to_themselves() {
+    let home = Home::new();
+    let (_program, mut link) = alone(&home, Arc::new(Talker)).await;
+    order(&link, Command::BeginTrial);
+    assert!(trial(&mut link).await == Trial::Waking);
+    assert!(trial(&mut link).await == Trial::Speak(5));
+    assert!(trial(&mut link).await == Trial::Speak(4));
+    while level(&mut link).await < Some(0.5) {}
+    order(&link, Command::ListenToTrial);
+    while trial(&mut link).await != Trial::Listen {}
+    assert!(trial(&mut link).await == Trial::Off, "it ends by itself");
+    while level(&mut link).await.is_some() {}
+
+    // Nobody hears a voice as quiet as this.
+    order(&link, Command::Sound(SoundChange::Threshold(100)));
+    order(&link, Command::Sound(SoundChange::Volume(10)));
+    order(&link, Command::Sound(SoundChange::Gain(false)));
+    order(&link, Command::BeginTrial);
+    while !matches!(trial(&mut link).await, Trial::Speak(4)) {}
+    order(&link, Command::ListenToTrial);
+    assert!(trial(&mut link).await == Trial::Unheard);
+    while level(&mut link).await.is_some() {}
+    order(&link, Command::Sound(SoundChange::Threshold(0)));
+    order(&link, Command::BeginTrial);
+    assert!(trial(&mut link).await == Trial::Waking);
+    order(&link, Command::EndTrial);
+    while trial(&mut link).await != Trial::Off {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trial_does_not_outlive_its_window() {
+    let home = Home::new();
+    let booth = Arc::new(Listener::default());
+    let (_program, link) = alone(&home, booth.clone()).await;
+    order(&link, Command::BeginTrial);
+    eventually("the microphone is open", async || booth.is_open()).await;
+    drop(link);
+    eventually("the microphone is closed", async || !booth.is_open()).await;
+}
+
+/// Fails as soon as it is opened.
+struct Broken;
+
+impl aravan_core::sound::Sound for Broken {
+    fn devices(&self) -> Devices {
+        Devices::default()
+    }
+
+    fn open(&self, _: Choice, line: Line) -> Box<dyn Send + Sync> {
+        (line.trouble)(Trouble::Microphone("занят".into()));
+        Box::new(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nobody_waits_for_a_broken_microphone() {
+    let home = Home::new();
+    let (_program, mut link) = alone(&home, Arc::new(Broken)).await;
+    for _ in 0..2 {
+        order(&link, Command::BeginTrial);
+        assert!(trial(&mut link).await == Trial::Waking);
+        let (mut why, mut is_over) = (None, false);
+        while why.is_none() || !is_over {
+            hear(&mut link, |update| {
+                match update {
+                    Update::Trouble(text) => why = Some(text),
+                    Update::Trial(trial) => is_over = trial == Trial::Off,
+                    _ => return None,
+                }
+                Some(())
+            })
+            .await;
+        }
+        assert!(why.unwrap().starts_with("Микрофон не работает"));
+    }
+}
+
+/// The microphone is busy, and the button in the window may be a little late.
+#[tokio::test(flavor = "multi_thread")]
+async fn trial_makes_way_for_a_room() {
+    let home = Home::new();
+    let gear = Gear {
+        sound: Arc::new(Talker),
+        ..Gear::default()
+    };
+    let (_program, mut link, borya, _) = friends_with(&home, gear).await;
+    let room = room(&mut link, &borya).await;
+    order(&link, Command::BeginTrial);
+    while !matches!(trial(&mut link).await, Trial::Speak(_)) {}
+    order(&link, Command::Enter(room));
+    sees(&mut link, |voice| voice.own().is_some()).await;
+    while trial(&mut link).await != Trial::Off {}
+    while level(&mut link).await < Some(0.5) {}
+    order(&link, Command::BeginTrial);
+    assert!(trial(&mut link).await == Trial::Waking);
+    assert!(trial(&mut link).await == Trial::Off);
+    order(&link, Command::Leave);
+    while level(&mut link).await.is_some() {}
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -31,14 +31,50 @@ pub struct Notice {
 /// The counters will tell about those messages.
 const FRESH_MS: u64 = 2 * 60 * 1000;
 
-/// Messages of others that have come to the channel `?1` since `?2`. The person
-/// is `?3`.
-const NEW: &str = "FROM events AS message INDEXED BY events_arrived
-    WHERE channel = ?1 AND rowid > ?2 AND kind = 'message.create'
-    AND author <> ?3 AND status = ?4 AND NOT EXISTS (
-        SELECT 1 FROM events AS change WHERE change.target = message.id
-        AND change.kind = 'message.delete' AND change.status = ?4
-    )";
+/// What there is to read in a channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    Messages,
+    Photos,
+}
+
+impl Reading {
+    /// Whatever others have added to the channel `?1` since `?2`. The person is
+    /// `?3`.
+    fn unseen(self) -> &'static str {
+        match self {
+            Reading::Messages => {
+                "FROM events AS message INDEXED BY events_arrived
+                 WHERE message.channel = ?1 AND message.rowid > ?2
+                 AND message.kind = 'message.create'
+                 AND message.author <> ?3 AND message.status = ?4 AND NOT EXISTS (
+                     SELECT 1 FROM events AS change WHERE change.target = message.id
+                     AND change.kind = 'message.delete' AND change.status = ?4
+                 )"
+            }
+            // Those that were deleted are not in this table.
+            Reading::Photos => {
+                "FROM photos JOIN events AS message ON message.rowid = photos.photo
+                 WHERE photos.channel = ?1 AND photos.photo > ?2
+                 AND message.author <> ?3 AND message.status = ?4"
+            }
+        }
+    }
+
+    /// Everything in the channel `?1`.
+    fn all(self) -> &'static str {
+        match self {
+            Reading::Messages => {
+                "FROM events AS message
+                 WHERE message.channel = ?1 AND message.kind = 'message.create'"
+            }
+            Reading::Photos => {
+                "FROM photos JOIN events AS message ON message.rowid = photos.photo
+                 WHERE photos.channel = ?1"
+            }
+        }
+    }
+}
 
 const ACCEPTED: i64 = Stored::Accepted as i64;
 
@@ -72,23 +108,29 @@ impl Store {
         Ok(())
     }
 
-    /// One value about [`NEW`] messages.
+    /// One value about what is [unseen](Reading::unseen).
     fn about_new<T: FromSql>(
         &self,
         what: &str,
-        channel: &ChannelId,
+        (channel, reading): (&ChannelId, Reading),
         since: i64,
         me: &UserId,
     ) -> Result<T, StoreError> {
-        let mut query = self.db.prepare_cached(&format!("SELECT {what} {NEW}"))?;
+        let sql = format!("SELECT {what} {}", reading.unseen());
+        let mut query = self.db.prepare_cached(&sql)?;
         let who = params![&channel.0.0[..], since, &me.0[..], ACCEPTED];
         Ok(query.query_row(who, |row| row.get(0))?)
     }
 
-    fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<Unread, StoreError> {
+    fn unread(
+        &self,
+        channel: &ChannelId,
+        reading: Reading,
+        me: &UserId,
+    ) -> Result<Unread, StoreError> {
         let seen = self.seen(channel)?;
         let count = |count: i64| usize::try_from(count).unwrap_or(usize::MAX);
-        let messages = self.about_new("COUNT(*)", channel, seen, me)?;
+        let messages = self.about_new("COUNT(*)", (channel, reading), seen, me)?;
         // A deleted message mentions nobody, see `Store::describe`.
         let sql = "SELECT COUNT(*) FROM mentions JOIN events ON events.rowid = mentions.message
              WHERE mentions.user = ?3 AND mentions.message > ?2
@@ -108,6 +150,7 @@ impl Store {
     fn read_until(
         &self,
         channel: &ChannelId,
+        reading: Reading,
         me: &UserId,
     ) -> Result<Option<(OrderKey, i64)>, StoreError> {
         let sql = "SELECT seen FROM reads WHERE channel = ?1";
@@ -116,10 +159,13 @@ impl Store {
         let Some(seen) = seen.optional()? else {
             return Ok(None);
         };
-        let new: Option<Vec<u8>> = self.about_new("MIN(pos)", channel, seen, me)?;
-        let sql = "SELECT MAX(pos) FROM events
-                   WHERE channel = ?1 AND kind = 'message.create' AND pos < ?2";
-        let mut query = self.db.prepare_cached(sql)?;
+        let place = (channel, reading);
+        let new: Option<Vec<u8>> = self.about_new("MIN(message.pos)", place, seen, me)?;
+        let sql = format!(
+            "SELECT MAX(message.pos) {} AND message.pos < ?2",
+            reading.all()
+        );
+        let mut query = self.db.prepare_cached(&sql)?;
         let before = params![&channel.0.0[..], new.unwrap_or(END.to_vec())];
         let last: Option<Vec<u8>> = query.query_row(before, |row| row.get(0))?;
         let last = last.and_then(|pos| <[u8; 44]>::try_from(pos).ok());
@@ -130,9 +176,15 @@ impl Store {
     /// The person has read everything up to here at another computer. Whatever
     /// was said later stays new, and so does what has come after it. Returns
     /// whether anything has changed.
-    fn read_up_to(&self, mark: &ReadMark, me: &UserId) -> Result<bool, StoreError> {
+    fn read_up_to(
+        &self,
+        mark: &ReadMark,
+        reading: Reading,
+        me: &UserId,
+    ) -> Result<bool, StoreError> {
         let (channel, seen) = (&mark.channel, self.seen(&mark.channel)?);
-        let sql = format!("SELECT MIN(rowid) {NEW} AND pos > ?5");
+        let new = reading.unseen();
+        let sql = format!("SELECT MIN(message.rowid) {new} AND message.pos > ?5");
         let who = params![
             &channel.0.0[..],
             seen,
@@ -142,7 +194,7 @@ impl Store {
         ];
         let mut query = self.db.prepare_cached(&sql)?;
         let later: Option<i64> = query.query_row(who, |row| row.get(0))?;
-        let sql = format!("SELECT MAX(rowid) {NEW} AND rowid < ?5");
+        let sql = format!("SELECT MAX(message.rowid) {new} AND message.rowid < ?5");
         let later = later.unwrap_or(i64::MAX);
         let who = params![&channel.0.0[..], seen, &me.0[..], ACCEPTED, later];
         let mut query = self.db.prepare_cached(&sql)?;
@@ -155,21 +207,23 @@ impl Store {
         Ok(true)
     }
 
-    /// Every message that is in the channel now has been seen.
-    fn mark_read(&self, channel: &ChannelId) -> Result<(), StoreError> {
-        let sql = "INSERT INTO reads (channel, seen)
-                   SELECT channel, rowid FROM events
-                   WHERE channel = ?1 AND kind = 'message.create'
-                   ORDER BY rowid DESC LIMIT 1
-                   ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
-        self.db.prepare_cached(sql)?.execute([&channel.0.0[..]])?;
+    /// Everything that is in the channel now has been seen.
+    fn mark_read(&self, channel: &ChannelId, reading: Reading) -> Result<(), StoreError> {
+        let sql = format!(
+            "INSERT INTO reads (channel, seen)
+             SELECT message.channel, message.rowid {}
+             ORDER BY message.rowid DESC LIMIT 1
+             ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen",
+            reading.all()
+        );
+        self.db.prepare_cached(&sql)?.execute([&channel.0.0[..]])?;
         Ok(())
     }
 
     fn mark_read_up_to(&self, message: &EventId) -> Result<(), StoreError> {
         let sql = "INSERT INTO reads (channel, seen)
                    SELECT channel, rowid FROM events
-                   WHERE id = ?1 AND kind = 'message.create'
+                   WHERE id = ?1 AND kind IN ('message.create', 'photo.add')
                    ON CONFLICT (channel) DO UPDATE SET seen = MAX(seen, excluded.seen)";
         self.db.prepare_cached(sql)?.execute([&message.0[..]])?;
         Ok(())
@@ -202,21 +256,38 @@ impl Journal {
     /// Channels without news are not here.
     pub fn unread(&self, me: &UserId) -> Result<HashMap<ChannelId, Unread>, JournalError> {
         let mut unread = HashMap::new();
-        for channel in self.channels()? {
-            let count = self.store().unread(&channel.id, me)?;
+        for (channel, reading) in self.readable()? {
+            let count = self.store().unread(&channel, reading, me)?;
             if count.messages > 0 {
-                unread.insert(channel.id, count);
+                unread.insert(channel, count);
             }
         }
         Ok(unread)
     }
 
-    /// The person has seen everything in this channel.
-    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
-        Ok(self.store().mark_read(channel)?)
+    /// The channels, and the album with them.
+    fn readable(&self) -> Result<Vec<(ChannelId, Reading)>, JournalError> {
+        let channels = self.channels()?.into_iter();
+        let channels = channels.map(|channel| (channel.id, Reading::Messages));
+        let album = self.stories_channel()?;
+        let album = album.map(|album| (album.id, Reading::Photos));
+        Ok(channels.chain(album).collect())
     }
 
-    /// The person has seen this message and what came to its channel earlier.
+    fn reading(&self, channel: &ChannelId) -> Result<Reading, JournalError> {
+        Ok(match self.is_album(channel)? {
+            true => Reading::Photos,
+            false => Reading::Messages,
+        })
+    }
+
+    /// The person has seen everything in this channel.
+    pub fn mark_read(&self, channel: &ChannelId) -> Result<(), JournalError> {
+        Ok(self.store().mark_read(channel, self.reading(channel)?)?)
+    }
+
+    /// The person has seen this message or this photo and what came to its
+    /// channel earlier.
     pub fn mark_read_up_to(&self, message: &EventId) -> Result<(), JournalError> {
         Ok(self.store().mark_read_up_to(message)?)
     }
@@ -224,9 +295,8 @@ impl Journal {
     /// What to tell another computer of the person, see [`Store::read_until`].
     pub(crate) fn read_marks(&self, me: &UserId) -> Result<Vec<(ReadMark, i64)>, JournalError> {
         let mut marks = vec![];
-        for channel in self.channels()? {
-            let channel = channel.id;
-            if let Some((until, seen)) = self.store().read_until(&channel, me)? {
+        for (channel, reading) in self.readable()? {
+            if let Some((until, seen)) = self.store().read_until(&channel, reading, me)? {
                 marks.push((ReadMark { channel, until }, seen));
             }
         }
@@ -241,7 +311,8 @@ impl Journal {
     ) -> Result<bool, JournalError> {
         let mut changed = false;
         for mark in marks {
-            changed |= self.store().read_up_to(mark, me)?;
+            let reading = self.reading(&mark.channel)?;
+            changed |= self.store().read_up_to(mark, reading, me)?;
         }
         Ok(changed)
     }

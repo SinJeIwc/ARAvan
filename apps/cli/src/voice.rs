@@ -189,6 +189,19 @@ impl Chat<'_> {
                 settings.noise = !settings.noise;
                 println!("Шумодав {}.", on(settings.noise));
             }
+            "volume" | "threshold" => {
+                let Ok(percent) = number.trim().parse() else {
+                    println!("Напиши число: /sound volume 150 или /sound threshold 30.");
+                    return Ok(());
+                };
+                match which {
+                    "volume" => settings.volume = percent,
+                    _ => settings.threshold = percent,
+                }
+                self.core.set_voice_settings(settings).await?;
+                show_scales(&self.core.voice_settings().await?);
+                return Ok(());
+            }
             _ => {
                 show_sound(&settings, &devices.microphones, &devices.speakers);
                 return Ok(());
@@ -251,8 +264,19 @@ fn show_sound(settings: &VoiceSettings, microphones: &[String], speakers: &[Stri
     for (number, name) in (1..).zip(speakers) {
         println!("  {number}. {name}");
     }
+    show_scales(settings);
     println!(
         "Выбрать другие: /sound mic 1, /sound speakers 2, а 0 вернёт как в системе.\n\
-         /sound noise включает и выключает шумодав, /sound music — чистый звук для музыки."
+         /sound noise включает и выключает шумодав, /sound music — чистый звук для музыки.\n\
+         /sound volume 150 сделает микрофон громче, а с /sound threshold 30 друзья не услышат \
+         того, что тише."
     );
+}
+
+fn show_scales(settings: &VoiceSettings) {
+    println!("Громкость микрофона: {}%", settings.volume);
+    match settings.threshold {
+        0 => println!("Порог: выключен"),
+        percent => println!("Порог: {percent}%"),
+    }
 }

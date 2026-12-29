@@ -36,6 +36,11 @@ pub struct VoiceSettings {
     pub music: bool,
     /// The microphone works only while a key is held.
     pub hold_to_talk: bool,
+    /// How loud to send our voice, in percent.
+    pub volume: u32,
+    /// What is quieter than this nobody hears, in percent of
+    /// [`crate::sound::strength`]. Music goes on as it is.
+    pub threshold: u32,
     /// `None` is the device that the system uses.
     pub microphone: Option<String>,
     pub speakers: Option<String>,
@@ -51,6 +56,8 @@ impl Default for VoiceSettings {
             gain: true,
             music: false,
             hold_to_talk: false,
+            volume: 100,
+            threshold: 0,
             microphone: None,
             speakers: None,
             fps: 60,
@@ -68,6 +75,18 @@ impl VoiceSettings {
                 true => Quality::Music,
                 false => Quality::Speech,
             },
+            volume: self.volume,
+            threshold: self.threshold,
+        }
+    }
+
+    /// The nearest ones that are allowed. Whoever is louder than 200 only
+    /// makes the noise louder, and at 0 nobody would hear them.
+    pub(crate) fn allowed(self) -> VoiceSettings {
+        VoiceSettings {
+            volume: self.volume.clamp(10, 200),
+            threshold: self.threshold.min(100),
+            ..self
         }
     }
 
@@ -96,29 +115,37 @@ impl Journal {
         let is_on = |key: &str, usual: bool| -> Result<bool, JournalError> {
             Ok(self.voice_setting(key)?.map_or(usual, |value| value == "1"))
         };
+        let number = |key: &str, usual: u32| -> Result<u32, JournalError> {
+            let value = self.voice_setting(key)?;
+            Ok(value.and_then(|it| it.parse().ok()).unwrap_or(usual))
+        };
         Ok(VoiceSettings {
             echo: is_on("echo", usual.echo)?,
             noise: is_on("noise", usual.noise)?,
             gain: is_on("gain", usual.gain)?,
             music: is_on("music", usual.music)?,
             hold_to_talk: is_on("hold_to_talk", usual.hold_to_talk)?,
+            volume: number("volume", usual.volume)?,
+            threshold: number("threshold", usual.threshold)?,
             microphone: self.voice_setting("microphone")?,
             speakers: self.voice_setting("speakers")?,
-            fps: (self.voice_setting("fps")?)
-                .and_then(|fps| fps.parse().ok())
-                .unwrap_or(usual.fps),
-        })
+            fps: number("fps", usual.fps)?,
+        }
+        .allowed())
     }
 
     pub fn set_voice_settings(&self, settings: &VoiceSettings) -> Result<(), JournalError> {
         let on = |is_on: bool| Some(if is_on { "1" } else { "0" });
-        let fps = settings.fps.to_string();
+        let numbers = [settings.volume, settings.threshold, settings.fps];
+        let [volume, threshold, fps] = numbers.map(|number| number.to_string());
         for (key, value) in [
             ("echo", on(settings.echo)),
             ("noise", on(settings.noise)),
             ("gain", on(settings.gain)),
             ("music", on(settings.music)),
             ("hold_to_talk", on(settings.hold_to_talk)),
+            ("volume", Some(&volume)),
+            ("threshold", Some(&threshold)),
             ("microphone", settings.microphone.as_deref()),
             ("speakers", settings.speakers.as_deref()),
             ("fps", Some(&fps)),

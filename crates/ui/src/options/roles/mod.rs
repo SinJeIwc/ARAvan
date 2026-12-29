@@ -30,11 +30,13 @@ use crate::hint::hint;
 use crate::link::{Command, Group, Person, Update};
 use crate::look::face::face;
 use crate::look::{dp, gives_way, signs};
+use crate::words::stories::STORIES;
 use crate::words::{options, roles as say, signs as called};
 
 /// They stand under these titles.
-const RIGHTS: [(&str, &[Right]); 3] = [
+const RIGHTS: [(&str, &[Right]); 4] = [
     (say::PLACES, &[Right::MakePlaces, Right::DropPlaces]),
+    (STORIES, &[Right::MakeStories]),
     (say::PEOPLE, &[Right::Invite, Right::Judge]),
     (say::ORDER, &[Right::Clean, Right::BlockFiles]),
 ];

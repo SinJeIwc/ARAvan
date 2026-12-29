@@ -167,12 +167,10 @@ pub struct Options {
 impl EventEmitter<Event> for Options {}
 
 impl Options {
-    /// `level` is how loud the person is while they are in a voice room.
     pub fn new(
         group: Group,
         commands: UnboundedSender<Command>,
         faces: Entity<Faces>,
-        level: Entity<Option<f32>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Options {
@@ -184,7 +182,7 @@ impl Options {
         let me = cx.new(|cx| MePage::new(faces.clone(), scroll.clone(), window, cx));
         let computers = cx.new(|_| ComputersPage::new(group.clone(), commands.clone()));
         let look = cx.new(|cx| LookPage::new(commands.clone(), window, cx));
-        let sound = cx.new(|cx| SoundPage::new(commands.clone(), level, window, cx));
+        let sound = cx.new(|cx| SoundPage::new(commands.clone(), window, cx));
         let space = cx.new(|_| SpacePage::new(commands.clone()));
         let roles = {
             let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());

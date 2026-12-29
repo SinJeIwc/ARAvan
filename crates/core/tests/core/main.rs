@@ -5,8 +5,11 @@ mod board;
 mod channels;
 mod computers;
 mod files;
+mod originals;
 mod roles;
 mod screen;
+mod stories;
+mod trial;
 mod voice;
 
 use std::sync::Arc;
@@ -58,6 +61,8 @@ impl Home {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
                 backoff: [20, 40, 80, 160, 320].map(Duration::from_millis),
+                // Whoever runs the tests may have a small disk.
+                free_space: 0,
                 ..NetConfig::default()
             },
         }
@@ -361,6 +366,8 @@ async fn open_invites_are_remembered_until_they_expire() {
     let home = Home::new();
     let anya = home.create().await;
     let first = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
+    // Nobody knows which one of the same millisecond is older.
+    tokio::time::sleep(Duration::from_millis(5)).await;
     let second = Ticket::from_link(&anya.invite().await.unwrap()).unwrap();
     anya.stop().await;
 

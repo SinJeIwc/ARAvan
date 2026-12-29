@@ -94,6 +94,7 @@ fn ask_to_keep(window: &mut Window, cx: &mut Context<LookPage>) {
     };
     let naming = Naming {
         kinds: vec![kind],
+        special: None,
         chosen: 0,
         name: None,
         act: say::SAVE_SET,

@@ -1,6 +1,7 @@
 //! What the rest of the program tells the group screen.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use aravan_protocol::ChannelId;
 use gpui_kit::component::WindowExt as _;
@@ -10,17 +11,18 @@ use gpui_kit::{App, Context, ListOffset, Window, px};
 use super::GroupScreen;
 use super::feed::Change;
 use super::moments::Moment;
-use crate::link::{Group, Question, Unread, Update};
+use crate::link::{Album, Group, Question, Unread, Update};
 use crate::words;
 
 impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.options
             .update(cx, |options, cx| options.regroup(&group, window, cx));
+        self.stories
+            .update(cx, |stories, cx| stories.regroup(group.clone(), cx));
         let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
-        let is_there = !self.searches && !self.around.covered && !self.is_tuned(cx);
-        if wrote != self.may_write() && is_there {
+        if wrote != self.may_write() && !self.searches && self.is_talking(cx) {
             self.write(window, cx);
         }
         self.gather_the_caravan(cx);
@@ -49,6 +51,8 @@ impl GroupScreen {
         }
         self.options
             .update(cx, |options, cx| options.hear(&update, window, cx));
+        self.stories
+            .update(cx, |stories, cx| stories.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
             Update::Stale => self.reload(cx),
@@ -94,7 +98,22 @@ impl GroupScreen {
                 if let Some(bytes) = &bytes {
                     self.view_whole(picture, bytes.clone(), window, cx);
                 }
-                self.seen(picture, bytes, cx);
+                self.pictures
+                    .update(cx, |all, cx| all.come(picture, bytes, cx));
+            }
+            Update::Album(album) => self.tell_stories(album, window, cx),
+            Update::ShowStory(story) => self.show_story(story, window, cx),
+            Update::Adding(adding) if adding.is_over() && adding.failed > 0 => {
+                let words = words::stories::not_added(adding.failed, &adding.troubles);
+                window.push_notification(Notification::error(words), cx);
+            }
+            Update::StorySaved {
+                folder,
+                saved,
+                absent,
+            } => {
+                let words = words::stories::saved(&folder, saved, absent);
+                window.push_notification(Notification::success(words), cx);
             }
             Update::Disguised { path, danger } => {
                 for file in self.composer.all_files().flatten() {
@@ -139,12 +158,29 @@ impl GroupScreen {
         cx.notify();
     }
 
+    fn tell_stories(
+        &mut self,
+        album: Option<Arc<Album>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let were_open = self.stories.read(cx).shown().is_some();
+        self.stories
+            .update(cx, |stories, cx| stories.tell(album, window, cx));
+        self.look_at_the_album_again(window, cx);
+        // An admin may have deleted them.
+        if were_open && self.stories.read(cx).shown().is_none() {
+            self.write(window, cx);
+            self.look(window, cx);
+        }
+    }
+
     fn count(&mut self, unread: HashMap<ChannelId, Unread>, cx: &App) {
         // What was there before the window is no news.
         if let Some(old) = &self.unread {
             for (channel, count) in &unread {
                 let old = old.get(channel).copied().unwrap_or_default();
-                let is_more = match self.is_muted(*channel) {
+                let is_more = match self.is_muted(*channel, cx) {
                     true => count.mentions > old.mentions,
                     false => count.messages > old.messages,
                 };

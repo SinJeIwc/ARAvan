@@ -15,6 +15,7 @@ use crate::taste;
 
 use super::*;
 
+mod album;
 mod attention;
 #[path = "../../../../crates/media/tests/common/board.rs"]
 #[allow(dead_code, reason = "we need only a part of it")]

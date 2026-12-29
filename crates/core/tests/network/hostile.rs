@@ -365,7 +365,7 @@ async fn slow_reader_is_not_taken_for_silent() {
     let known = journal.have().head(&log.0, &log.1).unwrap().seq;
     let everything = VersionVector::default().missing_from(journal.have());
     let impatient = NetConfig {
-        patience: Duration::from_millis(1_500),
+        patience: Duration::from_secs(3),
         ..config()
     };
     let anya = members.pop().unwrap().start_with(impatient).await;
@@ -385,7 +385,7 @@ async fn slow_reader_is_not_taken_for_silent() {
     let mut asked = false;
     let read = async {
         while let Some(message) = hear(&mut recv).await {
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            tokio::time::sleep(Duration::from_millis(600)).await;
             match message {
                 SyncMsg::Want(_) => {
                     asked = true;

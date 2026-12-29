@@ -10,7 +10,7 @@ use aravan_ui::link::{Message, Reaction, Reply, Unread, Update};
 use aravan_words::{explain, trouble};
 use tokio::sync::broadcast::{self, error::RecvError};
 
-use super::{Notice, State, Worker, files};
+use super::{Notice, State, Subject, Worker, files};
 
 /// How many events to handle at once: after a month away there are thousands,
 /// and the window needs only the outcome.
@@ -24,7 +24,7 @@ impl Worker {
         let mut next = Some(first);
         let mut said = vec![];
         let (mut people, mut presence, mut everything) = (false, false, false);
-        let mut viewers = false;
+        let (mut viewers, mut album) = (false, false);
         let (mut files, mut all_files) = (HashSet::new(), false);
         for _ in 0..BATCH {
             let Some(event) = next else { break };
@@ -47,6 +47,10 @@ impl Worker {
                     files.insert(file);
                 }
                 Ok(CoreEvent::Files) => all_files = true,
+                Ok(CoreEvent::Album) => {
+                    self.gallery.hear();
+                    album = true;
+                }
                 Ok(CoreEvent::RoomTakenOver) => self.tell(Update::RoomTakenOver),
                 Ok(CoreEvent::Failed(e)) => {
                     let why = trouble(&CoreEvent::Failed(e), "").unwrap_or_default();
@@ -54,6 +58,11 @@ impl Worker {
                     self.leave().await;
                     self.state = State::Broken(why);
                     return self.tell_everything().await;
+                }
+                Ok(event @ CoreEvent::SoundTrouble(_)) => {
+                    // The person would wait for nothing.
+                    self.end_trial(core.clone());
+                    self.warn(&core, &event).await;
                 }
                 Ok(event) => self.warn(&core, &event).await,
                 Err(RecvError::Lagged(_)) => everything = true,
@@ -71,8 +80,11 @@ impl Worker {
         }
         if everything {
             self.tell(Update::Stale);
+            self.gallery.hear();
         }
-        if let Err(e) = self.spread(&core, said, everything).await {
+        // The window shows the whole channel anew.
+        let is_shown_anew = everything || album && self.seen == self.gallery.channel;
+        if let Err(e) = self.spread(&core, said, is_shown_anew).await {
             self.tell(Update::Trouble(explain(&e)));
         }
         if (!files.is_empty() || all_files || everything)
@@ -112,7 +124,7 @@ impl Worker {
         &mut self,
         core: &Core,
         said: Vec<Heard>,
-        everything: bool,
+        is_shown_anew: bool,
     ) -> Result<(), CoreError> {
         let mut news: HashMap<ChannelId, News> = HashMap::new();
         let (seen, mut last_seen) = (self.read_at_once(core).await?, None);
@@ -157,8 +169,7 @@ impl Worker {
             };
         }
         match (seen, last_seen) {
-            // The window shows the whole channel anew.
-            (Some(channel), _) if everything => core.mark_read(channel).await?,
+            (Some(channel), _) if is_shown_anew => core.mark_read(channel).await?,
             (_, Some(message)) => core.mark_read_up_to(message).await?,
             _ => {}
         }
@@ -173,6 +184,7 @@ impl Worker {
                 text: files::in_words(&news.last),
                 count: news.count,
                 called: news.called,
+                about: Subject::Words,
             });
         }
         self.count_unread(core).await

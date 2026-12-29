@@ -8,7 +8,7 @@ use aravan_words::explain;
 
 use super::cinema::How;
 use super::porter::{Asker, Parcel};
-use super::{State, Worker, copy, files, household};
+use super::{State, Worker, album, copy, files, household};
 
 impl Worker {
     pub(super) async fn obey(&mut self, command: Command) {
@@ -168,11 +168,43 @@ impl Worker {
                 look,
             } => core.change_channel(channel, &name, look).await?,
             Command::DeleteChannel(channel) => core.delete_channel(channel).await?,
+            Command::MakeStories => {
+                let channel = core.create_stories().await?;
+                self.tell_album(&core).await;
+                self.tell(Update::Show(channel));
+            }
+            Command::AddStory(card) => self.add_story(&core, card).await?,
+            Command::ChangeStory { story, card } => core.change_story(story, card).await?,
+            Command::DeleteStory(story) => core.delete_story(story).await?,
+            Command::Examine(paths) => self.examine(&core, paths),
+            Command::ExamineFile { file, name } => self.examine_file(&core, file, name),
+            Command::ForgetShots => self.gallery.forget_shots(),
+            Command::AddShots {
+                stories,
+                shots,
+                wash,
+            } => self.add_shots(core, stories, shots, wash),
+            Command::ChangePhotos(changes) => album::change_photos(&core, changes).await?,
+            Command::DeletePhotos(photos) => album::delete_photos(&core, photos).await?,
+            Command::Keep(file) => album::keep(&core, file).await?,
+            Command::AskKeepers(file) => self.ask_keepers(core, file),
+            Command::SaveStory { story, folder } => self.save_story(core, story, folder).await?,
+            Command::GatherStrays => {
+                core.gather_strays().await?;
+            }
+            Command::KeepOriginals(is) => self.keep_originals(&core, is).await?,
+            Command::Wash(washes) => {
+                core.set_washes(washes).await?;
+                self.tell_space(&core).await?;
+            }
             Command::SetName(name) => core.set_name(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
             Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,
             Command::Sound(sound) => self.change_sound(core, sound),
+            Command::BeginTrial => self.begin_trial(core),
+            Command::ListenToTrial => self.listen_to_trial(&core),
+            Command::EndTrial => self.end_trial(core),
             Command::AskDevices => self.look_for_devices(core),
             Command::AskPaths => self.tell_paths(&core).await?,
             Command::CheckNetwork => self.check_network(core),

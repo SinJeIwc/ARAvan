@@ -4,24 +4,26 @@
 //! sees it, with `--words` there are 24 words to write down, and with
 //! `--look FILE` it wears what is written there.
 //! `--picture FILE` is what the person has chosen to be behind the window, and
-//! with `--long` the first channel has a long history. With `--come 7` the
+//! with `--long` the first channel has a long history. What the friends have
+//! photographed is in `album.rs`. With `--come 7` the
 //! friend with that number enters the first room three seconds later. With
 //! `--news` there is a new version, see `news.rs`.
 
+mod album;
 mod household;
 mod news;
 mod voice;
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure, File, Group,
-    Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread,
-    Update,
+    Album, AlbumSpace, Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery,
+    Enclosure, File, Group, Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape,
+    Space, Standing, Unread, Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -287,6 +289,34 @@ fn reactions_of(talk: usize, message: usize) -> Vec<Reaction> {
         .collect()
 }
 
+/// Many of them look the same, and drawing one takes longer than showing it.
+fn drawn(hash: BlobHash) -> Option<Arc<[u8]>> {
+    type Look = (u32, (u32, u32));
+    static KNOWN: LazyLock<HashMap<BlobHash, Look>> = LazyLock::new(|| {
+        let known = PHOTOS.into_iter().map(|(_, _, name, pixels, hour)| Shot {
+            name: name.into(),
+            pixels,
+            hour,
+        });
+        let packs = PACKS.into_iter().flat_map(shots);
+        let looks = known.chain(packs).chain(album::shots()).flat_map(|shot| {
+            let size = |high| (high * shot.pixels.0 / shot.pixels.1, high);
+            let look = |high| (shot.hour.to_bits(), size(high));
+            let whole = BlobHash::of(shot.name.as_bytes());
+            [(small(&shot.name), look(600)), (whole, look(1500))]
+        });
+        looks.collect()
+    });
+    static DRAWN: LazyLock<Mutex<HashMap<Look, Arc<[u8]>>>> = LazyLock::new(Mutex::default);
+    let look = *KNOWN.get(&hash)?;
+    if let Some(bytes) = DRAWN.lock().unwrap().get(&look) {
+        return Some(bytes.clone());
+    }
+    let bytes = photo(f32::from_bits(look.0), look.1);
+    DRAWN.lock().unwrap().insert(look, bytes.clone());
+    Some(bytes)
+}
+
 /// A valley with a lake, because there are no real photos to show.
 fn photo(hour: f32, (width, height): (u32, u32)) -> Arc<[u8]> {
     let mix = |a: [f32; 3], b: [f32; 3], part: f32| {
@@ -524,6 +554,7 @@ struct History {
     invites: Vec<Invite>,
     decisions: Vec<Decision>,
     space: Space,
+    album: Option<Album>,
 }
 
 fn own_sets() -> Vec<look::Set> {
@@ -560,12 +591,20 @@ impl History {
             coming: HashMap::new(),
             here: HashSet::new(),
             awaited: HashSet::new(),
+            album: album::first(),
             invites: household::invites(),
             decisions: household::decisions(),
             space: Space {
                 taken: 3_435_973_837,
                 limit: 10 << 30,
                 automatic: Automatic::Nothing,
+                washes: true,
+                album: AlbumSpace {
+                    taken: 5_046_586_573,
+                    coming: 14,
+                    is_tight: std::env::args().any(|arg| arg == "--tight"),
+                    originals: true,
+                },
             },
             unread: HashMap::from([(
                 channel(1),
@@ -593,15 +632,21 @@ impl History {
                 "маршрут.gpx" => Delivery::Waiting,
                 "за_окном.jpg" | "1_0.jpg" | "котик.jpg" => Delivery::Here,
                 name if name.starts_with("2_") => Delivery::Here,
+                // Nobody has pressed these films yet.
+                "MVI_2144.mp4" | "MVI_2183.mp4" => Delivery::Absent,
+                name if name.starts_with("IMG_") || name.starts_with("MVI_") => Delivery::Here,
                 _ if file.danger.is_some() || file.picture.is_some() => Delivery::Absent,
                 _ => Delivery::Here,
             };
+            if state == Delivery::Here || file.name.starts_with("MVI_") {
+                history.arrives(small(&file.name));
+            }
             if state == Delivery::Here {
                 history.arrives(file.hash);
-                history.arrives(small(&file.name));
             }
             history.tell(Update::Files(vec![(file.hash, state)]));
         }
+        history.tell_the_album();
         history.tell(Update::Unread(history.unread.clone()));
         history.tell(Update::Sets(own_sets()));
         history
@@ -609,7 +654,9 @@ impl History {
 
     fn files(&self) -> impl Iterator<Item = &File> {
         let messages = self.talks.iter().flatten();
-        messages.flat_map(|message| &message.files)
+        let photos = self.album.iter().flat_map(|album| &album.photos);
+        let sent = messages.flat_map(|message| &message.files);
+        sent.chain(photos.map(|photo| &photo.file))
     }
 
     /// Everything that is on its way comes a little closer.
@@ -653,19 +700,7 @@ impl History {
         }
         let updates = self.updates.clone();
         std::thread::spawn(move || {
-            let known = PHOTOS.into_iter().map(|(_, _, name, pixels, hour)| Shot {
-                name: name.into(),
-                pixels,
-                hour,
-            });
-            let mut known = known.chain(PACKS.into_iter().flat_map(shots));
-            let bytes = known.find_map(|shot| {
-                let is_small = hash == small(&shot.name);
-                let high = if is_small { 600 } else { 1500 };
-                let size = (high * shot.pixels.0 / shot.pixels.1, high);
-                let is_this = is_small || hash == BlobHash::of(shot.name.as_bytes());
-                is_this.then(|| photo(shot.hour, size))
-            });
+            let bytes = drawn(hash);
             let picture = hash;
             let _ = updates.send(Update::Seen { picture, bytes });
         });
@@ -716,6 +751,9 @@ impl History {
     }
 
     fn obey(&mut self, order: Command) {
+        let Some(order) = self.keep_stories(order) else {
+            return;
+        };
         match order {
             Command::Look(Some(channel)) if self.unread.remove(&channel).is_some() => {
                 self.tell(Update::Unread(self.unread.clone()));
@@ -951,7 +989,9 @@ fn main() {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(Duration::from_millis(300));
-                road.lock().unwrap().carry();
+                let mut road = road.lock().unwrap();
+                road.carry();
+                road.add_one();
             }
         });
         while let Some(order) = orders.blocking_recv() {

@@ -34,7 +34,7 @@ const HELP: &str = "\
   /mute    выключить и включить микрофон
   /deaf    никого не слышать и снова слышать
   /volume  сделать друга громче или тише: /volume Боря 50
-  /sound   выбрать микрофон и колонки
+  /sound   выбрать микрофон и колонки, сделать микрофон громче или тише
   /screens какие экраны и окна можно показать
   /show    показать: /show 1, а с текстом чётче: /show 1 text
            со звуком компьютера: /show 1 sound
@@ -509,6 +509,8 @@ impl Chat<'_> {
             CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
             CoreEvent::Notice(_) | CoreEvent::Read => {}
+            // There is nowhere to show photos.
+            CoreEvent::Album => {}
             CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
             | CoreEvent::SoundTrouble(_)

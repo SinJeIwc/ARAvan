@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use aravan_protocol::{Attachment, BlobHash, Body};
 use rusqlite::{OptionalExtension, Row, params};
 
+use super::album::AlbumFiles;
 use super::plan::{Candidate, Choice, Need, plan};
 use super::preview::MAX_PREVIEW_BYTES;
 use super::{Attached, Danger, clean_name, danger_of_name, pretends};
@@ -39,6 +40,8 @@ pub(crate) struct Wanted {
     pub size: u64,
     /// Otherwise old files make room for it when it begins to come.
     pub has_place: bool,
+    /// Comes only when it is in nobody's way.
+    pub is_slow: bool,
 }
 
 /// What lies on this computer, and how large it is.
@@ -50,7 +53,7 @@ pub(crate) struct Lying {
 }
 
 impl Lying {
-    fn size(&self, file: &BlobHash) -> Option<u64> {
+    pub fn size(&self, file: &BlobHash) -> Option<u64> {
         self.whole.get(file).or(self.begun.get(file)).copied()
     }
 }
@@ -135,11 +138,13 @@ impl Store {
 
 impl Journal {
     /// The files to have on this computer, the first ones are needed first.
+    /// Friends keep the originals that are `released`.
     pub(crate) fn wanted_files(
         &self,
         here: &Lying,
+        released: &HashSet<BlobHash>,
         now_ms: u64,
-    ) -> Result<Vec<Wanted>, JournalError> {
+    ) -> Result<(Vec<Wanted>, AlbumFiles), JournalError> {
         let sql = "SELECT file.hash, file.preview, file.size, file.name, message.pos,
                        ifnull(note.choice, 0), ifnull(note.used, 0)
                    FROM attachments AS file JOIN events AS message ON message.rowid = file.message
@@ -179,23 +184,42 @@ impl Journal {
             }
             candidates.push(file);
         }
+        let (of_album, album) = self.wanted_of_album(&now, &blocked, released)?;
+        let taken: HashSet<_> = of_album.iter().map(|file| file.hash).collect();
+        candidates.retain(|file| !taken.contains(&file.hash));
+        previews.extend(&album.previews);
+        let mut needed = album.needed.clone();
         let planned = plan(candidates, self.file_limit()?).into_iter();
-        let planned = planned.map(|file| Wanted {
-            hash: file.hash,
-            size: file.size,
-            has_place: file.takes >= file.size,
+        let planned = planned.map(|file| {
+            if file.need == Need::Always {
+                needed.insert(file.hash);
+            }
+            Wanted {
+                hash: file.hash,
+                size: file.size,
+                has_place: file.takes >= file.size,
+                is_slow: false,
+            }
         });
-        let mut wanted: Vec<_> = planned.collect();
+        let mut wanted: Vec<_> = planned.chain(of_album).collect();
         for file in &wanted {
             asked.remove(&file.hash);
         }
         // These are old and have to go. They must not come back by themselves
         // when there is place again.
         for file in &asked {
-            store.change_note(file, |note| note.choice = Choice::Nothing)?;
+            self.forget_that_it_was_asked(file)?;
         }
-        wanted.sort_by_key(|file| !previews.contains(&file.hash));
-        Ok(wanted)
+        wanted.sort_by_key(|file| {
+            let is_needed = needed.contains(&file.hash);
+            (file.is_slow, !is_needed, !previews.contains(&file.hash))
+        });
+        Ok((wanted, album))
+    }
+
+    pub(super) fn forget_that_it_was_asked(&self, file: &BlobHash) -> Result<(), StoreError> {
+        let nothing = Choice::Nothing;
+        self.store().change_note(file, |note| note.choice = nothing)
     }
 
     pub(crate) fn is_blocked(&self, file: &BlobHash) -> Result<bool, JournalError> {
@@ -252,6 +276,24 @@ impl Journal {
         Ok(())
     }
 
+    /// Whether photos lose the place where they were taken before they go to
+    /// the friends.
+    pub fn washes(&self) -> Result<bool, JournalError> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM meta WHERE key = 'keeps_place')";
+        let keeps = self.store().db.query_row(sql, [], |row| row.get(0));
+        let keeps: bool = keeps.map_err(StoreError::from)?;
+        Ok(!keeps)
+    }
+
+    pub fn set_washes(&self, washes: bool) -> Result<(), JournalError> {
+        let sql = match washes {
+            true => "DELETE FROM meta WHERE key = 'keeps_place'",
+            false => "INSERT OR REPLACE INTO meta (key, value) VALUES ('keeps_place', x'01')",
+        };
+        self.store().db.execute(sql, []).map_err(StoreError::from)?;
+        Ok(())
+    }
+
     pub(crate) fn choose_file(
         &self,
         hash: &BlobHash,
@@ -279,6 +321,20 @@ impl Journal {
         Ok(self
             .store()
             .change_note(hash, |note| note.used_ms = now_ms)?)
+    }
+
+    /// What a file in the chat is called, and its small copy.
+    pub(crate) fn sent_file(
+        &self,
+        hash: &BlobHash,
+    ) -> Result<Option<(String, Option<BlobHash>)>, JournalError> {
+        let sql = "SELECT name, preview FROM attachments WHERE hash = ?1
+                   ORDER BY message, place LIMIT 1";
+        let found = self.store().db.query_row(sql, [&hash.0[..]], |row| {
+            let preview = row.get::<_, Option<_>>(1)?.map(BlobHash);
+            Ok((row.get(0)?, preview))
+        });
+        Ok(found.optional().map_err(StoreError::from)?)
     }
 
     /// It is here now, and this was found inside.
@@ -326,7 +382,7 @@ impl Journal {
     }
 }
 
-fn choice(number: i64) -> Choice {
+pub(super) fn choice(number: i64) -> Choice {
     match number {
         1 => Choice::Keep,
         2 => Choice::Drop,
@@ -355,16 +411,23 @@ impl Automatic {
 fn is_picture(name: &str) -> bool {
     let ending = name.rsplit_once('.').map(|(_, ending)| ending);
     ending.is_some_and(|ending| {
-        let known = ["png", "jpg", "jpeg", "gif", "webp"];
+        let known = ["png", "jpg", "jpeg", "gif", "webp", "heic"];
         known.iter().any(|it| ending.eq_ignore_ascii_case(it))
     })
 }
 
 /// What decides about a file besides the history.
-struct Circumstances<'a> {
+pub(super) struct Circumstances<'a> {
     automatic: Automatic,
-    here: &'a Lying,
+    pub here: &'a Lying,
     now_ms: u64,
+}
+
+impl Circumstances<'_> {
+    /// Whether the person has opened it, or asked for it, not long ago.
+    pub fn is_fresh(&self, used_ms: u64) -> bool {
+        self.now_ms.saturating_sub(used_ms) < DAY_MS
+    }
 }
 
 /// A row of [`Journal::wanted_files`].
@@ -387,12 +450,11 @@ impl Mentioned {
 
         let is_here = |file: &BlobHash| now.here.whole.contains_key(file);
         let place_if = |is_good| if is_good { Need::Place } else { Need::Unasked };
-        let is_fresh = now.now_ms.saturating_sub(chosen_ms) < DAY_MS;
         let need = match choice {
             Choice::Keep => Need::Always,
             Choice::Drop => Need::Dropped,
             // Friends who have it may be away for days.
-            Choice::Asked if is_fresh || !is_here(&hash) => Need::Always,
+            Choice::Asked if now.is_fresh(chosen_ms) || !is_here(&hash) => Need::Always,
             Choice::Asked => Need::Place,
             Choice::Nothing => place_if(is_here(&hash) || now.automatic.brings(&name, claimed)),
         };
@@ -469,8 +531,8 @@ mod tests {
             whole: sizes(whole),
             begun: sizes(begun),
         };
-        let wanted = chat.journal.wanted_files(&here, chat.now);
-        let wanted = wanted.unwrap().into_iter();
+        let wanted = chat.journal.wanted_files(&here, &HashSet::new(), chat.now);
+        let wanted = wanted.unwrap().0.into_iter();
         wanted.map(|file| file.hash.0[0]).collect()
     }
 
@@ -643,8 +705,9 @@ mod tests {
         let two = with(vec![second, file(4, "c.png", 30)]);
         let target = chat.emit(true, Some(general), two);
         assert_eq!(wanted(&chat)[..], [3, 2, 4, 1], "previews go first");
-        let sizes = chat.journal.wanted_files(&Lying::default(), chat.now);
-        let sizes = sizes.unwrap();
+        let (here, released) = (Lying::default(), HashSet::new());
+        let sizes = chat.journal.wanted_files(&here, &released, chat.now);
+        let sizes = sizes.unwrap().0;
         assert_eq!((sizes[0].size, sizes[1].size), (100 * 1024, 20));
 
         // The same file stays while another message has it.
@@ -670,7 +733,7 @@ mod tests {
         chat.emit(false, Some(general), with(files));
         assert_eq!(wanted(&chat), [5, 2], "a preview is always small");
         choose(&chat, 3, Choice::Keep);
-        assert_eq!(wanted(&chat), [5, 3, 2]);
+        assert_eq!(wanted(&chat), [3, 5, 2], "somebody waits for this one");
         choose(&chat, 3, Choice::Drop);
         choose(&chat, 2, Choice::Drop);
         assert_eq!(wanted(&chat), [5]);

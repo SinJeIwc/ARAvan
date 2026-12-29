@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use aravan_media::sound::Devices;
+use aravan_media::trial::Stage;
 use aravan_protocol::{ChannelId, DeviceId, Reject, UserId};
 
 use super::{Core, CoreError};
@@ -82,12 +83,41 @@ impl Core {
         self.node.hub().voices.loudness(self.node.device())
     }
 
+    /// How strong our own voice is, from 0 to 1, also when it is below
+    /// [`VoiceSettings::threshold`]. `None` if the microphone is not open.
+    pub fn level(&self) -> Option<f32> {
+        self.node.hub().voices.level()
+    }
+
+    /// Listens for a few seconds, to play it back the way friends would hear
+    /// it. It stays open until [`Core::end_trial`] or until we go to a room.
+    /// In a room nothing happens, the microphone is busy.
+    pub async fn begin_trial(&self) -> Result<(), CoreError> {
+        let settings = self.voice_settings().await?;
+        self.node.hub().begin_trial(settings).await;
+        Ok(())
+    }
+
+    /// The person has said enough.
+    pub fn listen_to_trial(&self) {
+        self.node.hub().voices.listen_to_trial();
+    }
+
+    pub fn trial(&self) -> Option<Stage> {
+        self.node.hub().voices.trial()
+    }
+
+    pub async fn end_trial(&self) {
+        self.node.hub().end_trial().await;
+    }
+
     pub async fn voice_settings(&self) -> Result<VoiceSettings, CoreError> {
         self.read(|journal| journal.voice_settings()).await
     }
 
     /// In the middle of a call too.
     pub async fn set_voice_settings(&self, settings: VoiceSettings) -> Result<(), CoreError> {
+        let settings = settings.allowed();
         let keep = settings.clone();
         self.read(move |journal| journal.set_voice_settings(&keep))
             .await?;

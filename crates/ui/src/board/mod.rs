@@ -3,6 +3,7 @@
 
 mod asks;
 mod naming;
+mod scenery;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -12,15 +13,17 @@ use gpui_kit::component::dialog::{Dialog, DialogId};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, px, white,
+    AnyElement, App, ClickEvent, Context, Div, Entity, FontWeight, SharedString, Window, div, px,
+    white,
 };
 
 use crate::look::{curtain, dp, gives_way, with_words};
-use crate::scene::{Landscape, Vista, round_corners};
-use crate::words::group::{CANCEL, CLOSE};
+use crate::scene::{Vista, round_corners};
+use crate::words::group::{CANCEL, CLOSE, DELETE, SURE};
 
 pub use asks::{Ask, question};
-pub use naming::{Answer, Dress, Kind, Naming, fits};
+pub use naming::{Answer, Dress, Kind, Naming, Special, fits};
+pub use scenery::{Scenery, landscape, places};
 
 /// What stands on the landscape.
 pub struct Sign {
@@ -59,23 +62,12 @@ pub fn show<B: Board>(
     })
 }
 
-/// What some dialogs have instead of what is outside the window.
-struct Scenery {
-    /// Whoever shows it has to be drawn anew when it moves.
-    landscape: Entity<Landscape>,
-    place: &'static str,
-    /// Of the sign, if it is not the usual one.
-    paint: Option<Hsla>,
-    /// What is on the sign, for those who cannot see it.
-    worn: String,
-}
-
 /// `wide` is in points, as everything else is.
 pub fn board(dialog: Dialog, wide: f32, sign: Sign, window: &Window, cx: &App) -> Dialog {
     board_with(dialog, wide, sign, None, window, cx)
 }
 
-fn board_with(
+pub fn board_with(
     dialog: Dialog,
     wide: f32,
     sign: Sign,
@@ -95,7 +87,8 @@ fn board_with(
         .title(view(sign, own, window, cx))
 }
 
-fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyElement {
+fn view(sign: Sign, mut own: Option<Scenery>, window: &Window, cx: &App) -> AnyElement {
+    let over = own.as_mut().and_then(|own| own.over.take());
     let theme = cx.theme();
     // In a low window the words matter more.
     let high = dp(HIGH).to_pixels(window.rem_size());
@@ -106,7 +99,7 @@ fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyEleme
         None => Vista::outside(cx),
     };
     let outside = outside.map(|view| match sign.name {
-        Some(_) => view.lettered(),
+        Some(_) => view.lettered(px(50.)),
         None => view,
     });
     let painted = own.as_ref().and_then(|own| own.paint).map(with_words);
@@ -167,6 +160,7 @@ fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyEleme
                 .bg(theme.muted)
                 .overflow_hidden()
                 .children(outside)
+                .children(over.map(|over| div().absolute().inset_0().child(over)))
                 .child(round_corners(round, theme.background)),
         )
         .child(
@@ -209,6 +203,45 @@ fn cross(cx: &App) -> Button {
         .on_click(|_, window, cx| leave(window, cx))
 }
 
+/// The button that deletes, and it works from the second press. `calm` is for
+/// when the mouse has gone away after the first one.
+pub fn delete(
+    is_sure: bool,
+    press: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    calm: impl Fn(&mut Window, &mut App) + 'static,
+) -> Button {
+    let label = if is_sure { SURE } else { DELETE };
+    button("delete")
+        .danger()
+        .label(label)
+        .on_click(move |click, window, cx| {
+            // The second half of a double click is not an answer.
+            if click.click_count() < 2 {
+                press(click, window, cx);
+            }
+        })
+        .on_hover(move |over, window, cx| {
+            if !over && is_sure {
+                calm(window, cx);
+            }
+        })
+}
+
+/// What will be gone with it. It is below the button, or that would run away
+/// from the mouse.
+pub fn consequences(words: &'static str, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("consequences")
+        .test_support()
+        .aria_label(words)
+        .mt(dp(-10.))
+        .px(dp(SIDE))
+        .pb(dp(SIDE))
+        .line_height(dp(21.))
+        .text_color(cx.theme().danger)
+        .child(words)
+}
+
 /// As with Escape: whoever has opened it learns that it is gone.
 pub fn leave(window: &mut Window, cx: &mut App) {
     window.dispatch_action(Box::new(Cancel), cx);
@@ -248,4 +281,14 @@ pub fn about(words: impl Into<SharedString>, cx: &App) -> Div {
         .line_height(dp(22.))
         .text_color(cx.theme().muted_foreground)
         .child(words.into())
+}
+
+/// Something to fill in, and what it is over it.
+pub fn part(words: &'static str, field: AnyElement, cx: &App) -> Div {
+    let caption = div()
+        .text_size(dp(14.))
+        .line_height(dp(20.))
+        .text_color(cx.theme().muted_foreground)
+        .child(SharedString::from(words));
+    v_flex().gap(dp(8.)).child(caption).child(field)
 }

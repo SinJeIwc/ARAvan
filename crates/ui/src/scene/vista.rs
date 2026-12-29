@@ -17,8 +17,6 @@ use crate::look::contrast::{contrast, over};
 const NAME: f32 = 4.5;
 /// How high the name with its margins is, in pixels.
 const NAME_HEIGHT: f32 = 30.;
-/// The same for the letters at the bottom.
-const LETTERS: f32 = 50.;
 
 /// It stands still: there may be a dozen of them.
 #[derive(IntoElement)]
@@ -26,8 +24,9 @@ pub struct Vista {
     view: View,
     named: bool,
     written: Option<Rc<Cell<Pixels>>>,
-    lettered: bool,
+    lettered: Option<Pixels>,
     sun: bool,
+    high_sun: Option<f32>,
 }
 
 enum View {
@@ -60,15 +59,16 @@ impl Vista {
             view,
             named: false,
             written: None,
-            lettered: false,
+            lettered: None,
             sun: true,
+            high_sun: None,
         }
     }
 
     /// White letters will be written at the top.
     pub fn named(mut self) -> Vista {
         self.named = true;
-        self
+        self.high_sun(0.86)
     }
 
     /// White letters will be written from its left edge to there. Whoever puts
@@ -79,9 +79,17 @@ impl Vista {
         self
     }
 
-    /// White letters will be written at the bottom.
-    pub fn lettered(mut self) -> Vista {
-        self.lettered = true;
+    /// White letters will be written at the bottom, so high together with
+    /// their margins.
+    pub fn lettered(mut self, high: Pixels) -> Vista {
+        self.lettered = Some(high);
+        self
+    }
+
+    /// Where the sun is when it stands high, from the left edge to the right
+    /// one: it must not hide under what lies there.
+    pub fn high_sun(mut self, x: f32) -> Vista {
+        self.high_sun = Some(x);
         self
     }
 
@@ -104,8 +112,10 @@ impl RenderOnce for Vista {
                     let wide = end.get() - bounds.left();
                     Words::until(easel.pixels(wide.into()))
                 });
-                let below = || Words::below(1. - easel.pixels(LETTERS), easel.width);
-                let words = words.or_else(|| self.lettered.then(below));
+                let words = words.or_else(|| {
+                    let high = easel.pixels(self.lettered?.into());
+                    Some(Words::below((1. - high).max(0.), easel.width))
+                });
                 match &self.view {
                     View::Living(landscape) => {
                         landscape.read(cx).paint_in_small(words, &mut easel);
@@ -118,10 +128,7 @@ impl RenderOnce for Vista {
                         }
                         if self.sun {
                             let mut sun = scene.sun();
-                            if self.named && sun.y < 0.5 {
-                                // Not under the name.
-                                sun.x = 0.86;
-                            }
+                            sun.x = self.high_sun.filter(|_| sun.y < 0.5).unwrap_or(sun.x);
                             paint::sun(&sun, scene, &veil, &mut easel);
                         }
                         paint::land(scene, 0..LAYERS, 0., &mut easel);

@@ -4,7 +4,7 @@ use gpui_kit::SharedString;
 
 use aravan_ui::words;
 
-use crate::engine::Notice;
+use crate::engine::{Notice, Subject};
 
 /// Longer texts are cut by the system anyway, and not always between letters.
 const MAX_LETTERS: usize = 200;
@@ -35,6 +35,10 @@ impl Gather {
 
 /// The title and the text of a notice.
 pub fn say(notice: &Notice) -> (SharedString, SharedString) {
+    if notice.about == Subject::Photos {
+        let title = words::stories::adds(&notice.author, &notice.channel_name);
+        return (title.into(), words::stories::COME_AND_SEE.into());
+    }
     let title = match notice.called {
         true => words::calls(&notice.author, &notice.channel_name),
         false => words::news(&notice.author, &notice.channel_name, notice.count),
@@ -63,6 +67,7 @@ mod tests {
             text: text.into(),
             count,
             called: false,
+            about: Subject::Words,
         }
     }
 
@@ -97,6 +102,18 @@ mod tests {
         let (title, text) = say(&told[0]);
         assert_eq!(title, "Вера зовёт тебя в «общий»");
         assert_eq!(text, "@Аня, ты где?");
+    }
+
+    #[test]
+    fn photos_are_told_about_by_their_event() {
+        let photos = Notice {
+            channel_name: "Море".into(),
+            about: Subject::Photos,
+            ..notice(1, "", 1)
+        };
+        let (title, text) = say(&photos);
+        assert_eq!(title, "Боря добавляет снимки в «Море»");
+        assert_eq!(text, "Первые уже в «Историях».");
     }
 
     #[test]

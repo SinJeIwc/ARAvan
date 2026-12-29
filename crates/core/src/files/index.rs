@@ -373,7 +373,7 @@ impl Automatic {
 fn is_picture(name: &str) -> bool {
     let ending = name.rsplit_once('.').map(|(_, ending)| ending);
     ending.is_some_and(|ending| {
-        let known = ["png", "jpg", "jpeg", "gif", "webp"];
+        let known = ["png", "jpg", "jpeg", "gif", "webp", "heic"];
         known.iter().any(|it| ending.eq_ignore_ascii_case(it))
     })
 }

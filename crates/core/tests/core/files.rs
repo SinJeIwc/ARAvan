@@ -120,6 +120,51 @@ async fn photo_in_the_chat_loses_its_place() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn photo_from_an_iphone_is_shown_to_everyone() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let photo = include_bytes!("../../testdata/photo.heic");
+    let whole = write(dir.path(), "IMG_1.HEIC", photo);
+    let broken = write(dir.path(), "IMG_2.HEIC", &photo[..300]);
+    send(&core, vec![whole, broken]).await;
+    let sent = files(&core).await;
+    assert_eq!(
+        (&*sent[0].mime, sent[0].pixels),
+        ("image/heic", Some((200, 320)))
+    );
+    // The windows of the others cannot open it themselves.
+    let shown = core.show_file(sent[0].hash).await.unwrap().unwrap();
+    let shown = image::load_from_memory_with_format(&shown, ImageFormat::Jpeg);
+    assert_eq!(shown.unwrap().width(), 200);
+    let small = core.show_file(sent[0].preview.unwrap()).await.unwrap();
+    assert!(image::load_from_memory(&small.unwrap()).is_ok());
+
+    assert_eq!((sent[1].pixels, sent[1].preview), (None, None));
+    assert_eq!(core.show_file(sent[1].hash).await.unwrap(), None);
+    core.stop().await;
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn film_comes_with_a_cover() {
+    let home = Home::new();
+    let core = home.create().await;
+    let dir = tempfile::tempdir().unwrap();
+    let film = include_bytes!("../../testdata/film.mp4");
+    send(&core, vec![write(dir.path(), "костёр.mp4", film)]).await;
+    let sent = files(&core).await.remove(0);
+    assert_eq!(sent.mime, "video/mp4");
+    let cover = core.show_file(sent.preview.unwrap()).await.unwrap();
+    let cover = image::load_from_memory(&cover.unwrap()).unwrap();
+    assert_eq!((cover.width(), cover.height()), (640, 360));
+    let (width, height) = sent.pixels.unwrap();
+    assert_eq!(width * 9, height * 16);
+    assert_eq!(core.show_file(sent.hash).await.unwrap(), None);
+    core.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn place_stays_if_the_person_wants() {
     let home = Home::new();
     let core = home.create().await;

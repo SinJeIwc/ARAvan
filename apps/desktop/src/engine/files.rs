@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use aravan_core::files::{Attached, Automatic, Choice, FileState};
+use aravan_core::files::{Attached, Automatic, Choice, FileState, PICTURES};
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{BlobHash, EventId};
@@ -13,8 +13,6 @@ use aravan_words::danger;
 
 use super::Worker;
 use super::news::shown;
-
-const PICTURES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
 #[derive(Default)]
 pub struct Cargo {
@@ -236,7 +234,10 @@ fn delivery(core: &Core, file: BlobHash) -> Delivery {
 
 pub(super) fn told(file: Attached) -> File {
     let plays = file.mime.starts_with("video/");
-    let is_seen = plays || PICTURES.contains(&&*file.mime);
+    // Not everything that a phone writes can be opened. Whoever has sent it has
+    // tried already, and if it did not work, it is a file like any other.
+    let is_strange = file.mime == "image/heic" && file.pixels.is_none();
+    let is_seen = plays || (PICTURES.contains(&&*file.mime) && !is_strange);
     let is_fit = is_seen && file.danger.is_none() && !file.blocked;
     File {
         picture: is_fit.then_some(Shape {

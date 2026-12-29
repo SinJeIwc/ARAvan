@@ -219,6 +219,15 @@ async fn only_what_can_be_seen_or_played_is_a_picture() {
             ..plain
         })
     );
+    assert_eq!(
+        picture(&|file| file.mime = "image/heic".into()),
+        Some(plain)
+    );
+    let unread = picture(&|file| {
+        file.mime = "image/heic".into();
+        file.pixels = None;
+    });
+    assert_eq!(unread, None, "the sender could not open it either");
     assert_eq!(picture(&|file| file.mime = "image/svg+xml".into()), None);
     assert_eq!(picture(&|file| file.danger = Some(Danger::Program)), None);
     assert_eq!(picture(&|file| file.blocked = true), None);

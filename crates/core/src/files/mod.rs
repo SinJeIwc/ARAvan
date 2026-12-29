@@ -1,6 +1,8 @@
 //! Files that come with messages.
 
 mod content;
+mod cover;
+mod heic;
 mod index;
 mod name;
 mod plan;
@@ -12,16 +14,26 @@ mod shot;
 use aravan_protocol::BlobHash;
 
 pub use content::hidden;
-pub(crate) use content::look;
+pub(crate) use content::{is_heic, look};
+pub(crate) use cover::cover;
 pub use index::{Automatic, DEFAULT_LIMIT, MAX_AUTOMATIC};
 pub(crate) use index::{Lying, Wanted};
 pub use name::{clean_name, danger_of_name, pretends};
 pub use plan::Choice;
-pub(crate) use preview::{MAX_PREVIEW_BYTES, preview};
+pub(crate) use preview::{MAX_PREVIEW_BYTES, drawn, preview, shrink};
 pub(crate) use save::save;
 pub(crate) use shelf::{Held, Part, Shelf};
 pub use shot::Facts;
 pub(crate) use shot::{Washed, facts};
+
+/// What can be shown, by its first bytes.
+pub const PICTURES: [&str; 5] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "image/heic",
+];
 
 /// Why a file has to be opened with care.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

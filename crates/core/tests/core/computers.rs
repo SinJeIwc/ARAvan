@@ -495,7 +495,11 @@ async fn second_computer_takes_the_seat() {
     let mut events = first.core.subscribe();
     first.core.join_room(room).await.unwrap();
     screen::show(first, false).await;
-    only_seat_is_at(anya, first.core.node().device()).await;
+    // The clock of the second one is behind. Before it has heard of the first
+    // one, it could not know that it is the later one.
+    for friend in [anya, &second] {
+        only_seat_is_at(friend, first.core.node().device()).await;
+    }
 
     second.core.join_room(room).await.unwrap();
     is_taken_over(&mut events).await;

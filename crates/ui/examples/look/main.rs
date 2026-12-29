@@ -1001,6 +1001,9 @@ fn main() {
                 | Command::Leave
                 | Command::Hush { .. }
                 | Command::Sound(_)
+                | Command::BeginTrial
+                | Command::ListenToTrial
+                | Command::EndTrial
                 | Command::AskDevices
                 | Command::ChooseKey(_)
                 | Command::Screens

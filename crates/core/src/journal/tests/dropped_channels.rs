@@ -97,7 +97,7 @@ fn message_that_comes_later_is_erased_too() {
         for one_by_one in [true, false] {
             let mut journal = watcher(group);
             give(&mut journal, &events);
-            let mut order = vec![theirs.clone(), vec![deleted.clone()]];
+            let mut order = [theirs.clone(), vec![deleted.clone()]];
             if deletion_first {
                 order.reverse();
             }

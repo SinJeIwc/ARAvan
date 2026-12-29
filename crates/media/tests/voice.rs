@@ -306,7 +306,7 @@ fn quieter_than_the_threshold_is_not_heard() {
         threshold: 40,
         ..plain()
     };
-    let mut speaker = Speaker::new(settings.clone());
+    let mut speaker = Speaker::new(settings);
     let mut voice = Voice::new(130.0);
     let whisper = say(&mut speaker, &mut voice, WHISPER);
     let level = whisper.iter().map(|tick| strength(loudness(tick)));
@@ -318,13 +318,23 @@ fn quieter_than_the_threshold_is_not_heard() {
         most = most.max(speaker.level());
     }
     assert!(most > 0.05 && most < 0.4, "{most}");
+}
 
-    // A word comes whole: its end is quieter than its middle.
-    let (mut voice, mut same) = (Voice::new(130.0), Voice::new(130.0));
-    let through = say(&mut Speaker::new(settings), &mut voice, 1.0);
-    let whole = say(&mut Speaker::new(plain()), &mut same, 1.0);
-    let lost = decibels(&through, &whole);
-    assert!(lost > -0.2, "{lost}");
+/// Its end is quieter than its middle.
+#[test]
+fn word_is_heard_to_its_end() {
+    let settings = Settings {
+        threshold: 60,
+        ..plain()
+    };
+    let said = |settings| say(&mut Speaker::new(settings), &mut Voice::new(130.0), 1.0);
+    let (through, whole) = (said(settings), said(plain()));
+    let is_loud = |tick: &Tick| strength(loudness(tick)) >= 0.6;
+    let begins = whole.iter().position(is_loud).unwrap();
+    let word = begins + 1..TICKS_PER_SECOND / 3;
+    let mut rest = whole[word.clone()].iter();
+    assert!(rest.any(|tick| !is_loud(tick)), "it has no quiet end");
+    assert!(through[word.clone()] == whole[word]);
 }
 
 #[test]

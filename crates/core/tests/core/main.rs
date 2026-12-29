@@ -9,6 +9,7 @@ mod originals;
 mod roles;
 mod screen;
 mod stories;
+mod trial;
 mod voice;
 
 use std::sync::Arc;

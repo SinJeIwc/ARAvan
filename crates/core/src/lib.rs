@@ -22,7 +22,12 @@ use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 pub use api::{
     Computer, Config, Core, CoreError, Others, Peer, Shot, Source, Standing, system_name,
 };
-pub use aravan_media::sound;
+/// Devices, and how a voice from them sounds.
+pub mod sound {
+    pub use aravan_media::sound::*;
+    pub use aravan_media::trial::Stage;
+    pub use aravan_media::voice::strength;
+}
 pub use files::Keeping;
 pub use net::AlbumSize;
 

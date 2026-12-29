@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::hlc::Hlc;
 use crate::invite::Ticket;
+use crate::rights::{Rights, RoleCard};
 use crate::testkit::Actor;
 
 /// Who, what, about whom, at what time, and how much of it they admit.
@@ -30,6 +31,7 @@ struct World {
     group: GroupId,
     people: Vec<Actor>,
     links: Vec<Ticket>,
+    roles: Vec<RoleId>,
     /// Who has let someone in with what, whether that counts or not.
     doors: Vec<(EventId, EventId)>,
     events: Vec<VerifiedEvent>,
@@ -52,19 +54,21 @@ const EVERYTHING: Powers = Powers {
 
 fn moves(people: impl Into<Option<Range<usize>>>) -> impl Strategy<Value = Vec<Move>> {
     let people = people.into().unwrap_or(0..PEOPLE.len());
-    let step = (people, 0u8..13, 0usize..PEOPLE.len(), 1u64..90, 0u64..12);
-    proptest::collection::vec(step, 1..40)
+    let step = (people, 0u8..18, 0usize..PEOPLE.len(), 1u64..90, 0u64..12);
+    proptest::collection::vec(step, 1..50)
 }
 
 impl World {
-    /// Borya is an admin since the 4th second and Vasya since the 5th.
-    fn new() -> World {
+    /// Borya is an admin since the 4th second and Vasya since the 5th. Sometimes
+    /// everybody may invite.
+    fn new(all_invite: bool) -> World {
         let mut people = Vec::from(PEOPLE.map(|(user, device)| Actor::new(user, device)));
         let (group, founded) = people[0].create_group(1_000);
         let mut world = World {
             group,
             people: vec![],
             links: vec![],
+            roles: vec![],
             doors: vec![],
             events: vec![founded],
         };
@@ -85,6 +89,15 @@ impl World {
             world
                 .events
                 .push(people[0].emit(group, None, promote, ms + 2_000));
+        }
+        if all_invite {
+            let card = RoleCard {
+                name: String::new(),
+                colour: 0,
+                rights: Rights::ALL,
+            };
+            let edit = Body::RoleEdit { role: None, card };
+            world.events.push(people[0].emit(group, None, edit, 5_500));
         }
         world.people = people;
         world
@@ -125,6 +138,20 @@ impl World {
         let owner_sig = None;
         let has_key = (powers.keys)(who);
         let secret = self.links.len() as u8;
+        // Sometimes one that nobody has made.
+        let role = match self.roles.get(number as usize) {
+            Some(role) => *role,
+            None => RoleId(EventId([number as u8; 32])),
+        };
+        let card = RoleCard {
+            name: "роль".into(),
+            colour: 0,
+            rights: match number % 3 {
+                0 => Rights::NONE,
+                1 => Rights::OF_EVERYONE,
+                _ => Rights::ALL,
+            },
+        };
         let body = match what {
             0 => Body::MemberRemove {
                 user,
@@ -189,6 +216,19 @@ impl World {
                     },
                 }
             }
+            13 => Body::RoleCreate(card),
+            14 => Body::RoleEdit {
+                role: (number % 4 != 0).then_some(role),
+                card,
+            },
+            15 => Body::RoleDelete { role },
+            16 => Body::MemberRole {
+                user,
+                role: Role::Own(role),
+                seen,
+                owner_sig,
+            },
+            17 => Body::MemberSeen { user, seen },
             // Leaves, or says that a computer of theirs was stolen.
             _ => {
                 let own = &self.people[who];
@@ -224,6 +264,7 @@ impl World {
                     .push(who.emit_at(self.group, None, body, hlc(0)));
             }
         }
+        let is_role = matches!(body, Body::RoleCreate(_));
         let used = match &body {
             Body::MemberAdd {
                 via: Admission::Invite(pass),
@@ -243,6 +284,7 @@ impl World {
             false => who.emit_at(self.group, None, body, hlc(1)),
         };
         self.doors.extend(used.map(|invite| (invite, event.id)));
+        self.roles.extend(is_role.then_some(RoleId(event.id)));
         self.events.push(event);
     }
 
@@ -262,7 +304,10 @@ impl World {
         let Some(founder) = own.into_iter().find(is_good) else {
             return false;
         };
-        let unused = t.invites.iter().filter(|(_, invite)| invite.door.is_none());
+        let unused = t
+            .invites
+            .iter()
+            .filter(|(_, invite)| invite.door().is_none());
         let cancel = Body::InviteClose {
             invites: unused.map(|(id, _)| (*id, None)).collect(),
         };
@@ -281,6 +326,7 @@ type Outcome<'a> = (
     &'a BTreeMap<UserId, Member>,
     &'a BTreeMap<UserId, Vec<(Place, Status)>>,
     &'a BTreeMap<EventId, Invite>,
+    &'a Roles,
     &'a BTreeMap<EventId, Result<(), Reject>>,
     &'a Vec<Decision>,
 );
@@ -290,6 +336,7 @@ fn outcome(t: &Timeline) -> Outcome<'_> {
         &t.members,
         &t.changes,
         &t.invites,
+        &t.roles,
         &t.verdicts,
         &t.decisions,
     )
@@ -313,8 +360,8 @@ proptest! {
     /// decisions that are in force, or two peers could end up with different
     /// groups.
     #[test]
-    fn what_is_cut_off_follows_from_decisions_in_force(moves in moves(None)) {
-        let mut world = World::new();
+    fn what_is_cut_off_follows_from_decisions_in_force(all_invite: bool, moves in moves(None)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         let in_force: BTreeSet<_> = t.decisions.iter().map(|decision| decision.id).collect();
@@ -333,8 +380,8 @@ proptest! {
 
     /// Peers get events in any order, and do not keep those of strangers.
     #[test]
-    fn everyone_comes_to_the_same_group(moves in moves(None)) {
-        let mut world = World::new();
+    fn everyone_comes_to_the_same_group(all_invite: bool, moves in moves(None)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         world.events.reverse();
@@ -349,6 +396,7 @@ proptest! {
         prop_assert_eq!(&t.members, &without_strangers.members);
         prop_assert_eq!(&t.changes, &without_strangers.changes);
         prop_assert_eq!(&t.invites, &without_strangers.invites);
+        prop_assert_eq!(&t.roles, &without_strangers.roles);
         for event in &world.events {
             let (with, without) = (t.verdicts.get(&event.id), without_strangers.verdicts.get(&event.id));
             prop_assert_eq!(with, without);
@@ -356,8 +404,8 @@ proptest! {
     }
 
     #[test]
-    fn nobody_takes_the_group_from_its_founder(moves in moves(1..6)) {
-        let mut world = World::new();
+    fn nobody_takes_the_group_from_its_founder(all_invite: bool, moves in moves(1..6)) {
+        let mut world = World::new(all_invite);
         world.act(&moves, &EVERYTHING);
         let t = world.timeline();
         prop_assert_eq!(t.members.get(&user(0)).map(|m| m.role), Some(Role::Admin));
@@ -365,10 +413,11 @@ proptest! {
     }
 
     /// Whoever has never been an admin decides only about themselves, even if
-    /// they know all the links that have ever been used.
+    /// they know all the links that have ever been used. Those who may invite
+    /// also decide about their guests, but not about admins.
     #[test]
-    fn a_member_changes_nothing_for_the_others(before in moves(None), after in moves(3..5)) {
-        let mut world = World::new();
+    fn a_member_changes_nothing_for_the_others(all_invite: bool, before in moves(None), after in moves(3..5)) {
+        let mut world = World::new(all_invite);
         let is_promotion = |step: &Move| step.1 == 1 && (3..5).contains(&step.2);
         let before: Vec<_> = before.into_iter().filter(|step| !is_promotion(step)).collect();
         world.act(&before, &EVERYTHING);
@@ -378,18 +427,27 @@ proptest! {
         let t = world.timeline();
         world.act(&after, &EVERYTHING);
         let after = world.timeline();
+        prop_assert_eq!(&t.ranks, &after.ranks);
+        prop_assert_eq!(&t.past_ranks, &after.past_ranks);
+        prop_assert_eq!(&t.roles, &after.roles);
+        let could_invite = |t: &Timeline| {
+            let rights = [3, 4].map(|n| t.rights_over_time(&user(n)));
+            rights.iter().flatten().any(|(_, rights)| rights.has(Right::Invite))
+        };
+        if could_invite(&t) || could_invite(&after) {
+            return Ok(());
+        }
         for n in [0, 1, 2, 5] {
             prop_assert_eq!(t.changes.get(&user(n)), after.changes.get(&user(n)));
             prop_assert_eq!(t.devices.get(&user(n)), after.devices.get(&user(n)));
-            prop_assert_eq!(t.ranks.get(&user(n)), after.ranks.get(&user(n)));
         }
     }
 
     /// An admin decides only about those who became admins later, whatever they
     /// say about the time and about what they have seen.
     #[test]
-    fn an_admin_changes_nothing_for_the_senior_ones(before in moves(None), after in moves(2..3)) {
-        let mut world = World::new();
+    fn an_admin_changes_nothing_for_the_senior_ones(all_invite: bool, before in moves(None), after in moves(2..3)) {
+        let mut world = World::new(all_invite);
         world.act(&before, &EVERYTHING);
         let t = world.timeline();
         let ranks = |user| {
@@ -415,11 +473,12 @@ proptest! {
     /// they write after that, with any device and at any time, changes nothing.
     #[test]
     fn nobody_strikes_back_from_the_past(
+        all_invite: bool,
         before in moves(0..6),
         (who, is_theft, has_new_device) in (0usize..6, any::<bool>(), any::<bool>()),
         after in moves(0..1),
     ) {
-        let mut world = World::new();
+        let mut world = World::new(all_invite);
         let is_theft = is_theft || who == 0;
         world.act(&before, &Powers { honest: is_theft, ..EVERYTHING });
         let (g, target) = (world.group, user(who));
@@ -481,6 +540,7 @@ proptest! {
         let t = world.timeline();
         prop_assert_eq!(&t.members, &decided.members);
         prop_assert_eq!(&t.changes, &decided.changes);
+        prop_assert_eq!(&t.roles, &decided.roles);
         for event in &world.events[..count] {
             let (now, then) = (t.verdicts[&event.id], decided.verdicts[&event.id]);
             prop_assert_eq!(now.is_ok(), then.is_ok());

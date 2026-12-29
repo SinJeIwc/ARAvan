@@ -121,11 +121,14 @@ impl Core {
 
     /// Everyone but ourselves.
     pub async fn who_types(&self) -> Result<Vec<(ChannelId, UserId)>, CoreError> {
-        let typing = self.node.hub().who_types();
+        let (me, typing) = (self.user(), self.node.hub().who_types());
         let find = move |journal: &mut Journal| {
             let owned = |(device, channel)| Some((channel, journal.owner(&device)?));
             let mut typing: Vec<_> = typing.into_iter().filter_map(owned).collect();
+            // They may sit at another computer, and friends at two at once.
+            typing.retain(|(_, user)| *user != me);
             typing.sort();
+            typing.dedup();
             Ok(typing)
         };
         self.read(find).await

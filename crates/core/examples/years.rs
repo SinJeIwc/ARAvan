@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use aravan_core::identity::{Founding, MemoryKeyStore};
-use aravan_core::journal::Journal;
+use aravan_core::journal::{Journal, RoleChange};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::store::Store;
 use aravan_core::{Config, Core};
 use aravan_protocol::testkit::Actor;
 use aravan_protocol::{
-    Admission, Body, ChannelId, ChannelKind, EventId, GroupId, SignedEvent, VerifiedEvent,
-    VersionVector,
+    Admission, Body, ChannelId, ChannelKind, EventId, GroupId, Right, Rights, RoleCard,
+    SignedEvent, VerifiedEvent, VersionVector,
 };
 
 const FRIENDS: u8 = 7;
@@ -98,6 +98,7 @@ fn config(folder: &std::path::Path, keys: Arc<MemoryKeyStore>, known: &[&Core]) 
         keys,
         sound: Arc::new(aravan_core::sound::NoSound),
         screens: aravan_core::screen::Screens::none(),
+        computer: "Windows".into(),
         net,
     }
 }
@@ -184,7 +185,7 @@ async fn main() -> Result<(), Failure> {
     time("unread, nothing was ever read", 3, || {
         journal.unread(&me.user())
     })?;
-    journal.mark_all_read()?;
+    journal.begin_from_here()?;
     time("unread, everything was read", 3, || {
         journal.unread(&me.user())
     })?;
@@ -222,6 +223,16 @@ async fn main() -> Result<(), Failure> {
         let (user, via) = (Actor::new(100 + seed, 100).user.id(), Admission::ByAdmin);
         journal.write(&me, None, Body::MemberAdd { user, via }, now_ms())
     })?;
+    let mut may = false;
+    time("change what everybody may do", 4, || {
+        may = !may;
+        let card = RoleCard {
+            rights: Rights::NONE.with(Right::MakePlaces, may),
+            ..RoleCard::default()
+        };
+        let edit = RoleChange::Edit { role: None, card };
+        journal.change_roles(&me, vec![edit], now_ms())
+    })?;
     drop(journal);
 
     let start = Instant::now();
@@ -238,6 +249,14 @@ async fn main() -> Result<(), Failure> {
     newcomer.send(channels[0], "привет", None).await?;
     report("send a message with two in the group", 1, start.elapsed());
     newcomer.stop().await;
+    for (what, channel) in [
+        ("delete a channel", channels[1]),
+        ("delete the one where they talked most", channels[0]),
+    ] {
+        let start = Instant::now();
+        core.delete_channel(channel).await?;
+        report(what, 1, start.elapsed());
+    }
     core.stop().await;
     Ok(())
 }

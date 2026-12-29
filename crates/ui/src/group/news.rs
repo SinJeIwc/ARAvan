@@ -10,13 +10,13 @@ use gpui_kit::{App, Context, ListOffset, Window, px};
 use super::GroupScreen;
 use super::feed::Change;
 use super::moments::Moment;
-use crate::link::{Group, Unread, Update};
+use crate::link::{Group, Question, Unread, Update};
 use crate::words;
 
 impl GroupScreen {
     pub fn regroup(&mut self, group: Group, window: &mut Window, cx: &mut Context<Self>) {
         self.options
-            .update(cx, |options, cx| options.regroup(&group, cx));
+            .update(cx, |options, cx| options.regroup(&group, window, cx));
         let (wrote, at) = (self.may_write(), self.open_channel());
         self.group = group;
         let is_there = !self.searches && !self.around.covered && !self.is_tuned(cx);
@@ -115,12 +115,14 @@ impl GroupScreen {
                 window.push_notification(Notification::error(text), cx);
             }
             Update::Trouble(text) => window.push_notification(Notification::warning(text), cx),
-            Update::Secret(question, answer) => {
-                if let Some(secret) = &self.secret
-                    && secret.read(cx).question == question
-                {
-                    secret.update(cx, |secret, cx| secret.answer(answer, cx));
+            Update::Secret(Question::Invite, link) => {
+                if let Some(secret) = &self.secret {
+                    secret.update(cx, |secret, cx| secret.answer(link, cx));
                 }
+            }
+            Update::RoomTakenOver => {
+                let news = Notification::info(words::room::TAKEN_OVER);
+                window.push_notification(news, cx);
             }
             Update::Voice(voice) => self.voice = Some(voice),
             Update::Typing(who) => self.hear_typing(who, cx),

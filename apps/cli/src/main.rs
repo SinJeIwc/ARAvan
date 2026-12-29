@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod chat;
+mod roles;
 mod screen;
 mod text;
 mod voice;
@@ -15,7 +16,7 @@ use std::sync::Arc;
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::sound::{NoSound, Sound};
-use aravan_core::{Config, Core, CoreError, local};
+use aravan_core::{Config, Core, CoreError, Others, local, system_name};
 use clap::{Parser, Subcommand};
 use iroh::RelayUrl;
 use tracing_subscriber::EnvFilter;
@@ -65,6 +66,9 @@ enum Command {
     Recover {
         /// Ссылка, которую даёт друг командой /device
         link: String,
+        /// Другие твои компьютеры остаются с тобой. Без этого они отключатся
+        #[arg(long)]
+        keep: bool,
     },
     /// Открыть чат
     Run,
@@ -106,9 +110,14 @@ async fn start(args: Args) -> Result<(), String> {
             println!("Ищу, кто сейчас в сети…");
             Core::join(config, &link, &name).await.map(Some)
         }
-        Command::Recover { link } => {
+        Command::Recover { link, keep } => {
             println!("Ищу, кто сейчас в сети…");
-            Core::recover(config, &phrase, &link).await.map(Some)
+            let others = match keep {
+                true => Others::Kept,
+                false => Others::Gone,
+            };
+            let core = Core::recover(config, &phrase, &link, others).await;
+            core.map(Some)
         }
         Command::Run => Core::open(config).await,
     };
@@ -162,6 +171,7 @@ fn config(args: &Args) -> Result<Config, String> {
         sound,
         // Nobody sees them until the person shows one.
         screens: aravan_media::screen::Screens::system(),
+        computer: system_name().into(),
         net: NetConfig {
             network: match args.local {
                 true => Network::Local,

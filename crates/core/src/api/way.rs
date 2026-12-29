@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use aravan_protocol::GroupId;
 
-use super::{Config, CoreError, joined};
+use super::enter::joined;
+use super::{Config, CoreError};
 use crate::identity::{IdentityError, Keys, Left};
 use crate::store::Store;
 
@@ -203,6 +204,7 @@ mod tests {
                     keys: Arc::new(MemoryKeyStore::default()),
                     sound: Arc::new(NoSound),
                     screens: Screens::none(),
+                    computer: "Windows".into(),
                     net: NetConfig::default(),
                 };
                 let found = |name| {

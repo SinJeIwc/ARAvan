@@ -32,6 +32,8 @@ pub enum How {
     /// We are a member, restored from the recovery phrase on a new device. The
     /// other devices of ours are revoked, and that takes the key of the person.
     Recovery(UserKey),
+    /// The same, but the other devices stay.
+    Another,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -304,7 +306,7 @@ impl Node {
                 pass: ticket.pass(cert.user, peer),
                 cert,
             },
-            Some(How::Recovery(_)) | None => JoinRequest::Device {
+            Some(How::Recovery(_) | How::Another) | None => JoinRequest::Device {
                 version,
                 now_ms,
                 cert,
@@ -317,7 +319,7 @@ impl Node {
         let (cert, name) = (self.hub.identity.cert.clone(), name.map(String::from));
         let owner = match how {
             How::Recovery(owner) => Some(owner.clone()),
-            How::Invite(_) => None,
+            How::Invite(_) | How::Another => None,
         };
         let is_recovery = owner.is_some();
         // In one step: a computer that is let in while the stolen one is still

@@ -1,7 +1,7 @@
 //! Who is in the group, what may be done about them and who can still come in.
 //! A click on a friend tells more about them.
 
-use aravan_protocol::{EventId, UserId};
+use aravan_protocol::{EventId, Right, Role, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
@@ -15,7 +15,9 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
 use super::parts::{self, Act, note, title, two_lines};
+use super::roles::ask_about_an_admin;
 use crate::board::Ask;
+use crate::controls::Choice;
 use crate::faces::Faces;
 use crate::group;
 use crate::guise::Layer;
@@ -23,7 +25,7 @@ use crate::link::{Command, Decision, Group, Invite, Person, Question, Update};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::slide;
 use crate::room::ground;
-use crate::words::{self, household as say, options};
+use crate::words::{self, household as say, options, roles};
 
 pub enum Event {
     /// The person wants a link for a friend.
@@ -113,13 +115,13 @@ impl FriendsPage {
         let _ = self.commands.send(command);
     }
 
-    fn am_admin(&self) -> bool {
-        self.group.person(self.group.me).is_some_and(|me| me.admin)
+    fn judges(&self) -> bool {
+        self.group.may(Right::Judge)
     }
 
     /// What may have changed since the last time.
     fn ask(&self) {
-        if self.am_admin() {
+        if self.group.may(Right::Invite) {
             self.send(Command::AskInvites);
         }
         if let (Some(whose), Some(_)) = (self.card, &self.decisions) {
@@ -146,7 +148,6 @@ impl FriendsPage {
         };
         let states = [
             (who.id == self.group.me).then_some(say::YOU),
-            who.admin.then_some(say::ADMIN),
             who.suspended.then_some(words::group::SUSPENDED),
             (who.id != self.group.me).then_some(presence),
         ];
@@ -162,9 +163,16 @@ impl FriendsPage {
         let name = self.group.name_of(who);
         let person = self.group.person(who);
         let state = self.state(person);
-        let label = [name.as_ref(), &state].join(", ");
         let is_faint = person.is_none_or(|person| !person.online);
         let faces = self.faces.read(cx);
+        let badge = faces.badge(who);
+        let role = badge.map(|badge| badge.name.as_ref());
+        let label = [Some(name.as_ref()), role, Some(&state)];
+        let label = label.into_iter().flatten().filter(|part| !part.is_empty());
+        let label = label.collect::<Vec<_>>().join(", ");
+        // The open card is as dark as the landscape may be under words.
+        let under = if is_open { Ground::Air } else { Ground::Sheet };
+        let badge = badge.map(|badge| badge.draw(who, under, cx));
         let (wall, floor) = look::tile(faces.guise(who).own());
         let nick = match (is_open, is_faint) {
             (true, _) | (_, true) => div().truncate().child(name),
@@ -181,12 +189,14 @@ impl FriendsPage {
             .min_w_0()
             .items_start()
             .child(
-                div()
+                h_flex()
                     .max_w_full()
+                    .gap(dp(8.))
                     .text_size(dp(15. + 3. * seen))
                     .line_height(dp(20. + 4. * seen))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(nick),
+                    .child(div().min_w_0().truncate().child(nick))
+                    .children(badge),
             )
             .children((!state.is_empty()).then(|| {
                 div()
@@ -234,7 +244,7 @@ impl FriendsPage {
                 .test_support()
                 .opacity(seen)
                 .p(dp(6.))
-                .children(self.about(who, cx))
+                .children(self.about(who, window, cx))
         });
         // The button would mix its own colours into these.
         let head = div()
@@ -253,7 +263,7 @@ impl FriendsPage {
             .into_any_element()
     }
 
-    fn about(&self, who: UserId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn about(&self, who: UserId, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut all = vec![];
         let person = self.group.person(who);
         let (is_under_us, is_gone) = (
@@ -261,6 +271,7 @@ impl FriendsPage {
             person.is_none(),
         );
         if let Some(person) = person.filter(|_| is_under_us) {
+            all.push(self.role(person, window, cx));
             all.extend(self.acts(person, cx));
         }
         if is_under_us || is_gone {
@@ -298,41 +309,65 @@ impl FriendsPage {
         if who == self.group.me {
             return say::ABOUT_ONESELF.into();
         }
-        if self.am_admin() {
+        if self.judges() {
             return say::IS_SENIOR.into();
         }
-        let admins = self.group.people.iter().filter(|person| person.admin);
+        let admins = self.group.people.iter().filter(|person| person.is_admin());
         let admins: Vec<_> = admins.map(|person| &*person.name).collect();
         say::who_decides(&admins).into()
     }
 
+    fn role(&self, person: &Person, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (user, name) = (person.id, person.name.clone());
+        let own = self.group.roles.iter().map(|(role, _)| Role::Own(*role));
+        // The group does not accept a suspended admin.
+        let admin = (!person.suspended).then_some(Role::Admin);
+        let all: Vec<_> = [Role::Member].into_iter().chain(own).chain(admin).collect();
+        // Another admin may have deleted it.
+        let is_there = all.contains(&person.role);
+        let chosen = if is_there { person.role } else { Role::Member };
+        let commands = self.commands.clone();
+        let give = move |role, window: &mut Window, cx: &mut App| {
+            let commands = commands.clone();
+            let give = move || {
+                let _ = commands.send(Command::GiveRole { user, role });
+            };
+            match role {
+                Role::Admin => ask_about_an_admin(&name, move |_, _| give(), window, cx),
+                _ => give(),
+            }
+        };
+        let named = |role| -> SharedString {
+            match role {
+                Role::Member => roles::NONE.into(),
+                Role::Admin => roles::ADMIN.into(),
+                Role::Own(role) => {
+                    let card = self.group.card(role);
+                    card.map_or_else(Default::default, |card| card.name.clone().into())
+                }
+            }
+        };
+        let label = roles::ROLE_OF_FRIEND;
+        let choice = Choice::new("friend-role", label, chosen, all, named, give);
+        let words = div()
+            .text_size(dp(13.))
+            .line_height(dp(18.))
+            .text_color(cx.theme().muted_foreground)
+            .child(roles::ROLE_OF_FRIEND);
+        v_flex()
+            .px(dp(12.))
+            .pt(dp(6.))
+            .pb(dp(10.))
+            .gap(dp(8.))
+            .child(words)
+            .child(choice.pills(window, cx))
+            .into_any_element()
+    }
+
     fn acts(&self, person: &Person, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (user, name) = (person.id, person.name.clone());
-        let (admin, suspended) = (person.admin, person.suspended);
+        let suspended = person.suspended;
         let mut all = vec![];
-        // The group does not accept a suspended admin.
-        if !suspended {
-            let act = Act {
-                id: "make-admin",
-                icon: IconName::Crown,
-                title: if admin {
-                    say::UNMAKE_ADMIN
-                } else {
-                    say::MAKE_ADMIN
-                },
-                about: match admin {
-                    true => say::UNMAKE_ADMIN_ABOUT,
-                    false => say::MAKE_ADMIN_ABOUT,
-                },
-            };
-            let change = cx.listener(move |this, _, _, _| {
-                this.send(Command::SetAdmin {
-                    user,
-                    admin: !admin,
-                });
-            });
-            all.push(act.button(cx, change));
-        }
         let act = match suspended {
             true => Act {
                 id: "suspend",
@@ -462,14 +497,17 @@ impl FriendsPage {
         let id = invite.id;
         let author = (invite.by != self.group.me).then(|| self.group.name_of(invite.by));
         let author = say::invited_by(author.as_deref());
-        let close = Button::new(("cancel-invite", number))
-            .active(gives_way)
-            .ghost()
-            .icon(IconName::X)
-            .tooltip(say::CANCEL_INVITE)
-            .on_click(cx.listener(move |this, _, _, _| this.send(Command::CancelInvite(id))));
+        let is_ours = invite.by == self.group.me || self.judges();
+        let close = is_ours.then(|| {
+            Button::new(("cancel-invite", number))
+                .active(gives_way)
+                .ghost()
+                .icon(IconName::X)
+                .tooltip(say::CANCEL_INVITE)
+                .on_click(cx.listener(move |this, _, _, _| this.send(Command::CancelInvite(id))))
+        });
         let left = say::works_for(invite.left_ms);
-        two_lines(("invite", number), author.into(), left.into(), cx).child(close)
+        two_lines(("invite", number), author.into(), left.into(), cx).children(close)
     }
 }
 
@@ -477,7 +515,13 @@ impl Render for FriendsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = self.group.me;
         let mut people: Vec<_> = self.group.people.iter().collect();
-        people.sort_by_key(|person| (person.id != me, !person.admin, person.name.to_lowercase()));
+        people.sort_by_key(|person| {
+            (
+                person.id != me,
+                !person.is_admin(),
+                person.name.to_lowercase(),
+            )
+        });
         let people: Vec<_> = people.iter().map(|person| person.id).collect();
         let people: Vec<_> = people
             .into_iter()
@@ -486,12 +530,11 @@ impl Render for FriendsPage {
         let all = v_flex()
             .pt(dp(18.))
             .child(v_flex().gap(dp(4.)).children(people));
-        if !self.am_admin() {
-            return all;
-        }
-        let all = all.child(title(say::INVITES)).child(self.open_invites(cx));
+        let all = all.when(self.group.may(Right::Invite), |all| {
+            all.child(title(say::INVITES)).child(self.open_invites(cx))
+        });
         let gone: Vec<_> = self.group.gone.iter().map(|(gone, _)| *gone).collect();
-        if gone.is_empty() {
+        if gone.is_empty() || !self.judges() {
             return all;
         }
         let gone: Vec<_> = gone

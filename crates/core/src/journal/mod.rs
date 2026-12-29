@@ -1,19 +1,22 @@
 //! The history of one group: takes events in, decides what they are worth and
 //! writes new ones. Knows nothing about the network.
 
+mod roles;
 mod waiting;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use aravan_protocol::{
-    Admission, Advance, Body, BodyError, ChannelId, DeviceId, EventContent, EventId, GroupId, Head,
-    Hlc, HlcClock, MAX_CLOCK_SKEW_MS, MAX_DEVICES, PROTOCOL_VERSION, Reject, Rejudge, Role,
-    SALT_BYTES, Seen, SeqRange, SignedEvent, TargetInfo, Timeline, UserId, UserKey, Verdict,
-    VerifiedEvent, VersionVector, is_control_kind,
+    Admission, Advance, Body, BodyError, ChannelId, ChannelKind, ChannelLook, DeviceId,
+    EventContent, EventId, GroupId, Head, Hlc, HlcClock, MAX_CLOCK_SKEW_MS, MAX_DEVICES,
+    PROTOCOL_VERSION, Reject, Rejudge, Role, SALT_BYTES, Seen, SeqRange, SignedEvent, TargetInfo,
+    Timeline, UserId, UserKey, Verdict, VerifiedEvent, VersionVector, is_control_kind,
 };
 
 use crate::identity::{Founding, Identity, IdentityError, random};
 use crate::store::{Store, StoreError, Stored};
+use crate::view::clean_line;
+pub use roles::{RoleChange, Roles};
 use waiting::WaitingRoom;
 pub use waiting::{MAX_WAITING, MAX_WAITING_BYTES, MAX_WAITING_PER_DEVICE};
 
@@ -59,6 +62,38 @@ pub struct Received {
     again: Rejudge,
     /// Messages about which there is something new.
     touched: BTreeSet<EventId>,
+    /// Channels that are deleted since now.
+    dropped: BTreeSet<ChannelId>,
+}
+
+impl Received {
+    /// An edit or a deletion changes what a message says, and a channel takes
+    /// its messages along.
+    fn look_at_what_it_erases(&mut self, event: &VerifiedEvent, status: Stored) {
+        match event.content.kind.as_str() {
+            "message.edit" | "message.delete" => self.touched.extend(event.content.target),
+            "channel.delete" if status == Stored::Accepted => {
+                self.dropped.extend(event.content.channel);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Our own events that are signed one after another and saved together.
+struct Draft<'a> {
+    identity: &'a Identity,
+    /// With this key the person signs what they decide about themselves.
+    owner: Option<&'a UserKey>,
+    channel: Option<ChannelId>,
+    now_ms: u64,
+    last: Option<Head>,
+    /// What the group is like after the events so far, if they change who may do
+    /// what.
+    after: Option<Timeline>,
+    /// What was said about invites already.
+    about: Vec<Body>,
+    events: Vec<VerifiedEvent>,
 }
 
 pub struct Journal {
@@ -97,9 +132,10 @@ impl Journal {
         journal.save(vec![create])?;
         let general = Body::ChannelCreate {
             name: "общий".into(),
-            kind: aravan_protocol::ChannelKind::Text,
+            kind: ChannelKind::Text,
         };
-        journal.write(identity, None, general, at.ms)?;
+        let begin = vec![roles::of_a_new_group(), general];
+        journal.write_all(identity, None, None, begin, at.ms)?;
         journal.store.commit()?;
         Ok(journal)
     }
@@ -206,6 +242,18 @@ impl Journal {
         })
     }
 
+    /// When this device has come into the group.
+    pub(crate) fn added_ms(&self, user: &UserId, device: &DeviceId) -> Option<u64> {
+        let first = self.control.iter().filter(|event| {
+            let kind = event.content.kind.as_str();
+            let EventContent { author, .. } = event.content;
+            (author, event.content.device) == (*user, *device)
+                && matches!(kind, "group.create" | "device.add")
+                && self.timeline.control_verdict(&event.id) == Some(Ok(()))
+        });
+        first.map(|event| event.content.hlc.ms).max()
+    }
+
     /// The number of the last event that we have from this device.
     pub fn last_seq(&self, user: &UserId, device: &DeviceId) -> u64 {
         self.have.head(user, device).map_or(0, |head| head.seq)
@@ -297,17 +345,45 @@ impl Journal {
         bodies: Vec<Body>,
         now_ms: u64,
     ) -> Result<Vec<VerifiedEvent>, JournalError> {
-        let me = identity.user();
-        let mut all: Vec<Body> = vec![];
+        let mut draft = self.draft(identity, owner, channel, now_ms);
         for body in bodies {
-            self.check_sense(&me, &body)?;
-            let about = self.timeline.about_invites(&self.control, &me, Some(&body));
-            let new = about.into_iter().filter(|about| !all.contains(about));
-            let new: Vec<_> = new.collect();
-            all.extend(new);
-            all.push(body);
+            self.put(&mut draft, body)?;
         }
-        self.write_exactly(identity, owner, channel, all, now_ms)
+        self.save_own(draft.events)
+    }
+
+    /// A new channel that looks like this from the beginning.
+    pub fn add_channel(
+        &mut self,
+        identity: &Identity,
+        name: String,
+        kind: ChannelKind,
+        look: ChannelLook,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let mut draft = self.draft(identity, None, None, now_ms);
+        let created = self.put(&mut draft, Body::ChannelCreate { name, kind })?;
+        if look != ChannelLook::default() {
+            draft.channel = Some(ChannelId(created));
+            self.put(&mut draft, Body::ChannelLook(look))?;
+        }
+        self.save_own(draft.events)
+    }
+
+    /// Says what this computer is called, unless it has said so already.
+    pub fn name_computer(
+        &mut self,
+        identity: &Identity,
+        name: &str,
+        now_ms: u64,
+    ) -> Result<Vec<VerifiedEvent>, JournalError> {
+        let name = clean_line(name);
+        let known = self.names_of_computers(&identity.user())?;
+        if name.is_empty() || known.get(&self.own) == Some(&name) {
+            return Ok(vec![]);
+        }
+        let named = Body::ProfileDevice { name };
+        self.write_all(identity, None, None, vec![named], now_ms)
     }
 
     /// If we are an admin, says who has come in with the invites, unless we have
@@ -326,7 +402,11 @@ impl Journal {
         if about.is_empty() {
             return Ok(vec![]);
         }
-        match self.write_exactly(identity, None, None, about, now_ms) {
+        let mut draft = self.draft(identity, None, None, now_ms);
+        for body in about {
+            self.put_exactly(&mut draft, body)?;
+        }
+        match self.save_own(draft.events) {
             Err(JournalError::Rejected(reason)) => {
                 tracing::warn!("cannot say who has come in: {reason}");
                 Ok(vec![])
@@ -335,26 +415,54 @@ impl Journal {
         }
     }
 
-    fn write_exactly(
-        &mut self,
-        identity: &Identity,
-        owner: Option<&UserKey>,
+    fn draft<'a>(
+        &self,
+        identity: &'a Identity,
+        owner: Option<&'a UserKey>,
         channel: Option<ChannelId>,
-        bodies: Vec<Body>,
         now_ms: u64,
-    ) -> Result<Vec<VerifiedEvent>, JournalError> {
-        let mut last = self.have.head(&identity.user(), &identity.device.id());
-        let mut events = vec![];
-        for body in bodies {
-            let hlc = self.clock.tick(now_ms);
-            let body = match owner {
-                Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
-                None => body,
-            };
-            let event = self.sign(identity, channel, body, hlc, last)?;
-            last = Some(event.head());
-            events.push(event);
+    ) -> Draft<'a> {
+        Draft {
+            identity,
+            owner,
+            channel,
+            now_ms,
+            last: self.have.head(&identity.user(), &identity.device.id()),
+            after: None,
+            about: vec![],
+            events: vec![],
         }
+    }
+
+    /// Adds an event to the draft, and before it what has to be said about
+    /// invites and was not said there yet.
+    fn put(&mut self, draft: &mut Draft, body: Body) -> Result<EventId, JournalError> {
+        let me = draft.identity.user();
+        self.check_sense(&me, &body)?;
+        let timeline = draft.after.as_ref().unwrap_or(&self.timeline);
+        for about in timeline.about_invites(&self.control, &me, Some(&body)) {
+            if !draft.about.contains(&about) {
+                draft.about.push(about.clone());
+                self.put_exactly(draft, about)?;
+            }
+        }
+        self.put_exactly(draft, body)
+    }
+
+    fn put_exactly(&mut self, draft: &mut Draft, body: Body) -> Result<EventId, JournalError> {
+        let hlc = self.clock.tick(draft.now_ms);
+        let body = match draft.owner {
+            Some(owner) => body.sign_by_owner(owner, self.group, self.own, hlc),
+            None => body,
+        };
+        let event = self.sign(draft.identity, draft.channel, body, hlc, draft.last)?;
+        let id = event.id;
+        draft.last = Some(event.head());
+        draft.events.push(event);
+        Ok(id)
+    }
+
+    fn save_own(&mut self, events: Vec<VerifiedEvent>) -> Result<Vec<VerifiedEvent>, JournalError> {
         self.check_own(&events)?;
         self.save(events)
     }
@@ -517,12 +625,12 @@ impl Journal {
     /// Saves an event with what it is worth in the group as we know it now, and
     /// looks again at those that have been waiting for it.
     fn keep(&mut self, event: &VerifiedEvent, out: &mut Received) -> Result<(), JournalError> {
-        self.store.insert(event, self.stored(event)?)?;
-        match event.content.kind.as_str() {
-            "message.create" => out.touched.extend([event.id]),
-            "message.edit" | "message.delete" => out.touched.extend(event.content.target),
-            _ => {}
+        let status = self.stored(event)?;
+        self.store.insert(event, status)?;
+        if event.content.kind == "message.create" {
+            out.touched.insert(event.id);
         }
+        out.look_at_what_it_erases(event, status);
         let mut changes = vec![];
         for waiting in self.store.waiting_for(&event.id)? {
             changes.push((waiting.id, self.stored(&waiting)?));
@@ -603,8 +711,15 @@ impl Journal {
         self.files_changed |= out.group_changed;
         let mut kinds = out.new.iter().map(|event| event.content.kind.as_str());
         self.files_changed |= kinds.any(|kind| matches!(kind, "channel.delete" | "file.block"));
-        self.judge(&out.again, &mut out.touched)?;
+        self.judge(out)?;
         let mut erased = BTreeSet::new();
+        if !out.dropped.is_empty() {
+            // The rest of the batch may have taken away the right to delete.
+            let deleted = self.store.deleted_channels()?.into_iter();
+            for channel in deleted.filter(|channel| out.dropped.contains(channel)) {
+                erased.extend(self.store.erase_channel(&channel)?);
+            }
+        }
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);
             if let Some((event, _)) = self.store.event(message)? {
@@ -625,22 +740,14 @@ impl Journal {
     }
 
     /// A change in the group may change what older events are worth.
-    fn judge(
-        &mut self,
-        again: &Rejudge,
-        touched: &mut BTreeSet<EventId>,
-    ) -> Result<(), JournalError> {
+    fn judge(&mut self, out: &mut Received) -> Result<(), JournalError> {
+        let again = std::mem::take(&mut out.again);
         let mut changes = vec![];
         let mut look = |event: VerifiedEvent, old| {
             let new = self.stored(&event)?;
             if new != old {
                 changes.push((event.id, new));
-                if matches!(
-                    event.content.kind.as_str(),
-                    "message.edit" | "message.delete"
-                ) {
-                    touched.extend(event.content.target);
-                }
+                out.look_at_what_it_erases(&event, new);
             }
             Ok::<_, JournalError>(())
         };
@@ -671,6 +778,9 @@ impl Journal {
         };
         self.store.begin()?;
         self.store.set_judged_by(PROTOCOL_VERSION)?;
+        self.judge(&mut out)?;
+        // Before protocol 4 the texts of a deleted channel stayed.
+        out.dropped.extend(self.store.deleted_channels()?);
         self.finish(&mut out)
     }
 
@@ -701,5 +811,7 @@ fn has_admin(timeline: &Timeline) -> bool {
     members.any(|member| member.role == Role::Admin)
 }
 
+#[cfg(test)]
+mod old;
 #[cfg(test)]
 mod tests;

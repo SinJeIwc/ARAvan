@@ -1,6 +1,8 @@
 //! How friends are connected and what the program writes about itself.
 
+use aravan_protocol::ProtocolVersion;
 use aravan_ui::link::{Automatic, Path, Space};
+use tokio::time::sleep;
 
 use super::*;
 use crate::diary::Diary;
@@ -21,7 +23,7 @@ async fn ways_to_friends_are_told() {
         if let [path] = &paths(&mut link).await[..] {
             break path.clone();
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        sleep(Duration::from_millis(20)).await;
     };
     let Path { user, direct, .. } = path;
     assert!(user == borya.user() && direct);
@@ -147,4 +149,39 @@ async fn crash_is_told_the_next_time() {
         None,
         "once is enough"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn window_tells_once_that_a_friend_has_to_update() {
+    let (anya, borya) = (Home::new(), Home::new());
+    let core = Core::create(borya.config(&[]), "Наши", "Боря")
+        .await
+        .unwrap();
+    let program = start(&anya, &[&core]);
+    let mut link = program.engine.attach();
+    let (invite, name) = (core.invite().await.unwrap(), "Аня".into());
+    order(&link, Command::Join { link: invite, name });
+    group(&mut link).await;
+    program.engine.stop();
+    core.stop().await;
+
+    let mut old = borya.config(&[]);
+    old.net.version = ProtocolVersion { major: 3, minor: 0 };
+    let core = Core::open(old).await.unwrap().unwrap();
+    let program = start(&anya, &[&core]);
+    let warning = |update| match update {
+        Update::Trouble(text) => Some(text),
+        _ => None,
+    };
+    let mut link = program.engine.attach();
+    let text = hear(&mut link, warning).await;
+    assert_eq!(text, "Боря: старая версия ARAvan, там нужно обновиться.");
+    // The programs go on calling each other all this time.
+    sleep(Duration::from_secs(1)).await;
+    let more = std::iter::from_fn(|| link.updates.try_recv().ok()).find_map(warning);
+    assert_eq!(more, None);
+
+    // Whoever has closed the window may have forgotten it.
+    let mut link = program.engine.attach();
+    assert_eq!(hear(&mut link, warning).await, text);
 }

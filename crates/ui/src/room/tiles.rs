@@ -14,9 +14,10 @@ use gpui_kit::{
 
 use super::{Event, Moment, RoomView, Tile, id};
 use crate::guise::{Arena, Layer, REACH};
-use crate::link::{Command, Seat};
+use crate::link::{Command, Room, Seat};
 use crate::look::face::face;
-use crate::look::{self, BAR, dp, gives_way};
+use crate::look::signs::Emblem;
+use crate::look::{self, BAR, Ground, dp, gives_way};
 use crate::motion::{Motion, sprung};
 use crate::options::Tab;
 use crate::words::{self, room as say, screen};
@@ -176,10 +177,12 @@ impl RoomView {
         canvas(measure, |_, _, _, _| ()).absolute().inset(px(0.))
     }
 
+    fn before_the_eyes(&self) -> Option<&Room> {
+        self.rooms.iter().find(|room| Some(room.id) == self.open)
+    }
+
     fn title(&self) -> SharedString {
-        let rooms = self.rooms.iter();
-        let mut rooms = rooms.filter(|room| Some(room.id) == self.open);
-        let name = rooms.next().map(|room| room.name.clone());
+        let name = self.before_the_eyes().map(|room| room.name.clone());
         name.unwrap_or_default().into()
     }
 
@@ -225,12 +228,24 @@ impl RoomView {
 
     fn head(&self, cx: &mut Context<Self>) -> Div {
         let air = look::air(cx);
+        let emblem = self.before_the_eyes().map(|room| {
+            let emblem = Emblem {
+                look: room.look,
+                for_voice: true,
+                ground: Ground::Air,
+                usual: air.muted,
+            };
+            emblem.draw("room-sign", 20., cx)
+        });
         h_flex()
             .h(dp(HEAD))
             .pl(dp(4.))
             .gap(dp(10.))
+            .children(emblem)
             .child(
                 div()
+                    .id("room-name")
+                    .test_support()
                     .min_w_0()
                     .truncate()
                     .text_size(dp(19.))
@@ -240,10 +255,10 @@ impl RoomView {
             .child(
                 div()
                     .flex_1()
-                    .whitespace_nowrap()
                     .text_size(dp(14.))
                     .text_color(air.muted)
-                    .child(words::seated(self.people())),
+                    // There is no room for words beside the name.
+                    .children((self.people() > 0).then(|| self.people().to_string())),
             )
             .child(self.tuner(cx).size(dp(32.)))
             .children(self.cross(cx).map(|cross| cross.size(dp(32.))))

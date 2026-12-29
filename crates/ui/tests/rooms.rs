@@ -126,7 +126,11 @@ fn new_room_gets_a_name(cx: &mut TestAppContext) {
     desk.click("done");
     let orders = desk.orders();
     let names = orders.iter().filter_map(|order| match order {
-        Command::AddRoom(name) => Some(name.as_str()),
+        Command::AddChannel {
+            name,
+            for_voice: true,
+            ..
+        } => Some(name.as_str()),
         _ => None,
     });
     assert_eq!(names.collect::<Vec<_>>(), ["Кухня"]);
@@ -514,4 +518,19 @@ fn friend_can_be_made_quieter(cx: &mut TestAppContext) {
     assert_eq!(friend, user(BORYA));
     assert!((0.4..=0.6).contains(&volume), "{volume}");
     assert!((volume * 20.).fract().abs() < 0.001, "{volume}");
+}
+
+#[gpui_kit::test]
+fn number_of_friends_does_not_push_the_name_away(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.resize(1180., 760.);
+    desk.click(row(FIRE));
+    let wide = |desk: &mut Desk| {
+        let name = desk.see("room-name").expect("no name");
+        f32::from(name.bounds().size.width)
+    };
+    let alone = wide(&mut desk);
+    let seats = [BORYA, VASYA].map(|who| seat(FIRE, who));
+    desk.hear(Update::Voice(voice(seats.into())));
+    assert_eq!(wide(&mut desk), alone);
 }

@@ -34,8 +34,13 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
 [target.'cfg(windows)'.dependencies]
-# Asks whether the key to talk is down while a game is in front.
+# Asks whether the key to talk is down while a game is in front, and how long
+# nobody has touched the computer.
 winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Asks how long nobody has touched the computer. The window has it already.
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [build-dependencies]
 embed-resource = "3"

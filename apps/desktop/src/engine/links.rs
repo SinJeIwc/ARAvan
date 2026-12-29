@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aravan_core::{Core, CoreError};
+use aravan_core::{Core, CoreError, Peer};
 use aravan_ui::link::{self, Check, Update};
 use aravan_words::{Network, network};
 use tokio::time::timeout;
@@ -20,7 +20,12 @@ const SOON: Duration = Duration::from_secs(3);
 
 impl Worker {
     pub(super) async fn tell_paths(&self, core: &Core) -> Result<(), CoreError> {
-        let paths = core.peers().await?.into_iter().map(|peer| link::Path {
+        let mut peers = core.peers().await?;
+        // A friend with two computers is still one, and is heard the best way.
+        let worth = |peer: &Peer| (peer.user, !peer.direct, peer.rtt_ms.unwrap_or(u32::MAX));
+        peers.sort_by_key(worth);
+        peers.dedup_by_key(|peer| peer.user);
+        let paths = peers.into_iter().map(|peer| link::Path {
             user: peer.user,
             direct: peer.direct,
             rtt_ms: peer.rtt_ms,

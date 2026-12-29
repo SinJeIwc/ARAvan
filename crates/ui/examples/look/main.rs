@@ -17,10 +17,11 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use aravan_protocol::{BlobHash, ChannelId, EventId, Hlc, Look, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    Automatic, Channel, Check, Command, Decision, Deed, Delivery, Enclosure, File, Group, Invite,
-    Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread, Update,
+    Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery, Enclosure, File, Group,
+    Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape, Space, Standing, Unread,
+    Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -457,6 +458,7 @@ fn group() -> Group {
             .map(|n| Channel {
                 id: channel(n),
                 name: CHANNELS[n].into(),
+                look: worn(n),
                 muted: n == 2,
             })
             .collect(),
@@ -466,7 +468,7 @@ fn group() -> Group {
             .map(|(n, (name, online))| Person {
                 id: user(n),
                 name: name.into(),
-                admin: n == 1 || n == ME && am_admin,
+                role: household::role_of(n, am_admin),
                 is_under_us: am_admin && n != 1 && n != ME,
                 suspended: false,
                 online,
@@ -476,6 +478,14 @@ fn group() -> Group {
             .collect(),
         gone: household::gone(),
         standing: household::standing(),
+        can: match am_admin {
+            true => Rights::ALL,
+            false => Rights::OF_EVERYONE,
+        },
+        roles: household::roles(),
+        everyone: Rights::OF_EVERYONE,
+        founder: Some(user(1)),
+        computers: household::computers(),
     }
 }
 
@@ -992,4 +1002,14 @@ fn main() {
         })
         .detach_and_log_err(cx);
     });
+}
+
+/// Most of them have something of their own, the first one is as it was made.
+fn worn(channel: usize) -> ChannelLook {
+    let [icon, colour, place] = [[0, 0, 0], [3, 5, 3], [4, 8, 2], [5, 3, 5], [12, 7, 1]][channel];
+    ChannelLook {
+        icon,
+        colour,
+        place,
+    }
 }

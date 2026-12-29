@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use aravan_protocol::{
-    BlobHash, Body, ChannelId, ChannelKind, DeviceId, EventId, Hlc, Look, OrderKey, Role, UserId,
-    VerifiedEvent,
+    BlobHash, Body, ChannelId, ChannelKind, ChannelLook, DeviceId, EventId, Hlc, Look, OrderKey,
+    Role, UserId, VerifiedEvent,
 };
 use rusqlite::params;
 
@@ -17,7 +17,17 @@ pub struct Channel {
     pub id: ChannelId,
     pub name: String,
     pub kind: ChannelKind,
+    pub look: ChannelLook,
     pub muted: bool,
+}
+
+/// A computer of a member that is not cut off.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct KnownComputer {
+    pub device: DeviceId,
+    /// `None` until the computer has said it.
+    pub name: Option<String>,
+    pub added_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -91,7 +101,6 @@ impl Message {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OpenInvite {
     pub id: EventId,
-    /// The admin who has made it.
     pub author: UserId,
     pub issued_ms: u64,
     pub expires_ms: u64,
@@ -144,13 +153,16 @@ impl Journal {
             {
                 name = newer;
             }
-            let name = clean_line(&name);
-            let muted = self.store().is_muted(&id)?;
+            let look = match self.last_about(&id, "channel.look")? {
+                Some(Body::ChannelLook(look)) => look,
+                _ => ChannelLook::default(),
+            };
             channels.push(Channel {
                 id,
-                name,
+                name: clean_line(&name),
                 kind,
-                muted,
+                look,
+                muted: self.store().is_muted(&id)?,
             });
         }
         Ok(channels)
@@ -171,6 +183,7 @@ impl Journal {
     /// The members of the group.
     pub fn people(&self) -> Result<Vec<Person>, JournalError> {
         let mut profiles = self.profiles()?;
+        let roles = self.roles_of_members();
         let members = self.timeline().members().iter();
         let people = members.map(|(&user, member)| {
             let Profile { name, avatar, look } = profiles.remove(&user).unwrap_or_default();
@@ -179,7 +192,7 @@ impl Journal {
                 name: or_id(name, &user),
                 avatar,
                 look,
-                role: member.role,
+                role: roles[&user],
                 suspended: member.suspended,
             }
         });
@@ -221,6 +234,40 @@ impl Journal {
             }
         }
         Ok(profiles)
+    }
+
+    pub fn computers(&self, user: &UserId) -> Result<Vec<KnownComputer>, JournalError> {
+        let mut names = self.names_of_computers(user)?;
+        let member = self.timeline().members().get(user);
+        let devices = member.map(|member| &member.devices).into_iter().flatten();
+        let active = devices.filter(|(_, last_valid_seq)| last_valid_seq.is_none());
+        let computers = active.map(|(&device, _)| KnownComputer {
+            device,
+            name: names.remove(&device),
+            added_ms: self.added_ms(user, &device).unwrap_or_default(),
+        });
+        Ok(computers.collect())
+    }
+
+    /// What the computers of this person say about themselves.
+    pub(crate) fn names_of_computers(
+        &self,
+        user: &UserId,
+    ) -> Result<HashMap<DeviceId, String>, JournalError> {
+        let named = format!(
+            "{RARE} AND kind = 'profile.device' AND status = ?1 AND author = ?2 ORDER BY pos"
+        );
+        let mut names = HashMap::new();
+        for (event, _) in self
+            .store()
+            .select(&named, params![ACCEPTED, &user.0[..]])?
+        {
+            if let Ok(Body::ProfileDevice { name }) = event.body() {
+                names.insert(event.content.device, clean_line(&name));
+            }
+        }
+        names.retain(|_, name| !name.is_empty());
+        Ok(names)
     }
 
     fn avatars(&self) -> Result<Vec<BlobHash>, JournalError> {
@@ -268,6 +315,7 @@ impl Journal {
                 | Body::MemberRemove { user, .. }
                 | Body::MemberRole { user, .. }
                 | Body::MemberSuspend { user, .. }
+                | Body::MemberSeen { user, .. }
                 | Body::DeviceRevoke { user, .. } => vec![*user],
                 Body::InviteSeen { invites } | Body::InviteClose { invites } => {
                     let doors = invites.iter().filter_map(|(_, door)| door.as_ref());
@@ -446,7 +494,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// The same for names, which take one line.
-pub(crate) fn clean_line(text: &str) -> String {
+pub fn clean_line(text: &str) -> String {
     let words = clean(text);
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -455,6 +503,7 @@ pub(crate) fn clean_line(text: &str) -> String {
 mod tests {
     use super::*;
     use crate::testchat::{CHANNEL, Chat};
+    use aravan_protocol::RoleCard;
     use aravan_protocol::testkit::Actor;
 
     fn some(texts: &[&str]) -> Vec<Option<String>> {
@@ -574,6 +623,7 @@ mod tests {
             id,
             name: name.into(),
             kind,
+            look: ChannelLook::default(),
             muted: false,
         };
         assert_eq!(
@@ -583,6 +633,33 @@ mod tests {
                 channel(voice, "голос", ChannelKind::Voice),
             ]
         );
+    }
+
+    #[test]
+    fn last_look_wins_and_the_name_stays() {
+        let mut chat = Chat::new();
+        let create = Body::ChannelCreate {
+            name: "игры".into(),
+            kind: ChannelKind::Text,
+        };
+        let games = ChannelId(chat.emit(true, None, create));
+        let look = |icon| ChannelLook {
+            icon,
+            // A number that this version does not know.
+            colour: 200,
+            place: 1,
+        };
+        let shown = |chat: &Chat| {
+            let channel = chat.journal.channels().unwrap().remove(0);
+            (channel.name, channel.look)
+        };
+        for icon in [3, 7] {
+            chat.emit(false, Some(games), Body::ChannelLook(look(icon)));
+            assert_eq!(shown(&chat), ("игры".into(), look(icon)));
+        }
+        let name = "кино".into();
+        chat.emit(true, Some(games), Body::ChannelRename { name });
+        assert_eq!(shown(&chat), ("кино".into(), look(7)));
     }
 
     #[test]
@@ -748,6 +825,25 @@ mod tests {
         chat.emit(true, None, removal);
         assert_eq!(chat.journal.people().unwrap().len(), 1);
         assert_eq!(chat.journal.everyone().unwrap(), everyone);
+    }
+
+    #[test]
+    fn decisions_name_everybody_they_are_about() {
+        let mut chat = Chat::new();
+        let (anya, user) = (chat.anya.user.id(), chat.borya.user.id());
+        let (name, avatar) = ("Боря".to_string(), None);
+        chat.emit(false, None, Body::ProfileUpdate { name, avatar });
+        let seen = chat.borya.seen();
+        chat.emit(true, None, Body::MemberSeen { user, seen });
+        let card = RoleCard {
+            name: "\u{202E}Помощник\n".into(),
+            ..RoleCard::default()
+        };
+        chat.emit(true, None, Body::RoleCreate(card));
+        let decisions = chat.journal.decisions_of(&anya).unwrap();
+        let about: Vec<_> = decisions.iter().map(|d| d.about.join(", ")).collect();
+        assert_eq!(about[about.len() - 2..], ["Боря", ""]);
+        assert_eq!(chat.journal.roles().own[0].1.name, "Помощник");
     }
 
     /// U+202E makes `fdp.exe` look like `exe.pdf`.

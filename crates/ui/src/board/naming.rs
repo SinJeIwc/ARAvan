@@ -1,8 +1,9 @@
-//! Asks how to call something, and what to do with it if it is there already.
+//! Asks how to call something and what it has to look like, and what to do with
+//! it if it is there already.
 
 use std::rc::Rc;
 
-use aravan_protocol::MAX_NAME_BYTES;
+use aravan_protocol::{ChannelLook, MAX_NAME_BYTES};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -12,12 +13,16 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _, WindowExt as _, v_flex,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, Entity, SharedString, Window, div};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Context, Div, Entity, SharedString, Subscription, Window, div,
+};
 
-use super::{Board, Sign, board, body, button, cancel, foot, show};
+use super::{Board, Scenery, Sign, board_with, body, button, cancel, foot, show};
 use crate::controls::Choice;
-use crate::look::dp;
+use crate::look::{self, dp, signs, with_words};
+use crate::scene::{Landscape, Place, Vista};
 use crate::words::group as say;
+use crate::words::{look as called, signs as worn};
 
 /// Whether the core would take such a name.
 pub fn fits(name: &str, _: &mut App) -> bool {
@@ -28,6 +33,9 @@ pub fn fits(name: &str, _: &mut App) -> bool {
 #[derive(Clone)]
 pub struct Kind {
     pub icon: IconName,
+    /// The number of the icon that a new one has until another is chosen, or
+    /// zero.
+    pub suggests: u8,
     /// On the button that chooses it.
     pub name: &'static str,
     /// On the sign, until it is called somehow.
@@ -47,11 +55,23 @@ pub struct Naming {
     pub act: &'static str,
     /// What happens if it is deleted, if that is allowed.
     pub delete: Option<&'static str>,
+    /// If one can choose what it looks like.
+    pub dress: Option<Dress>,
+}
+
+pub struct Dress {
+    pub look: ChannelLook,
+    /// Where it is as long as nobody has chosen a place for it.
+    pub usual: Place,
 }
 
 #[derive(Clone, PartialEq)]
 pub enum Answer {
-    Name { kind: usize, name: String },
+    Name {
+        kind: usize,
+        name: String,
+        look: ChannelLook,
+    },
     Delete,
 }
 
@@ -80,6 +100,11 @@ struct Asked {
     /// The button that deletes has been pressed once.
     sure: bool,
     then: Then,
+    /// What has been chosen here so far.
+    look: ChannelLook,
+    /// What is outside there. The person may have another place outside the
+    /// window for themselves.
+    view: Option<(Entity<Landscape>, Subscription)>,
 }
 
 const WIDE: f32 = 480.;
@@ -99,12 +124,56 @@ impl Asked {
             }
         })
         .detach();
+        let view = naming.dress.as_ref().map(|dress| {
+            let place = signs::nth(&Place::ALL, dress.look.place).unwrap_or(dress.usual);
+            let view = cx.new(|cx| {
+                let hour = look::outside(cx).1;
+                let mut view = Landscape::new(place, hour, window, cx);
+                let taste = look::taste(cx).clone();
+                view.weather(taste.weather, cx);
+                view.pace(taste.motion, cx);
+                view
+            });
+            let watching = cx.observe(&view, |_, _, cx| cx.notify());
+            (view, watching)
+        });
         Asked {
+            look: naming
+                .dress
+                .as_ref()
+                .map(|dress| dress.look)
+                .unwrap_or_default(),
             naming,
             field,
             sure: false,
             then,
+            view,
         }
+    }
+
+    /// What everybody will see.
+    fn look(&self) -> ChannelLook {
+        let icon = match self.look.icon {
+            0 => self.naming.kinds[self.naming.chosen].suggests,
+            chosen => chosen,
+        };
+        ChannelLook { icon, ..self.look }
+    }
+
+    fn place(&self) -> Option<Place> {
+        let usual = self.naming.dress.as_ref()?.usual;
+        Some(signs::nth(&Place::ALL, self.look.place).unwrap_or(usual))
+    }
+
+    fn go(&mut self, place: Place, cx: &mut Context<Self>) {
+        let forward = self
+            .place()
+            .is_some_and(|old| place.number() > old.number());
+        self.look.place = place.number();
+        if let Some((view, _)) = &self.view {
+            view.update(cx, |view, cx| view.go(place, forward, cx));
+        }
+        cx.notify();
     }
 
     fn name(&self, cx: &App) -> String {
@@ -117,8 +186,10 @@ impl Asked {
             return;
         }
         window.close_dialog(cx);
-        if self.naming.name.as_ref() != Some(&name) {
-            (self.then)(Answer::Name { kind, name }, window, cx);
+        let look = self.look();
+        let old = self.naming.dress.as_ref().map(|dress| dress.look);
+        if self.naming.name.as_ref() != Some(&name) || old.is_some_and(|old| old != look) {
+            (self.then)(Answer::Name { kind, name, look }, window, cx);
         }
     }
 
@@ -144,6 +215,88 @@ impl Asked {
         });
         cx.notify();
     }
+
+    fn scenery(&self) -> Option<Scenery> {
+        let (landscape, _) = self.view.as_ref()?;
+        let look = self.look();
+        Some(Scenery {
+            landscape: landscape.clone(),
+            place: called::place(self.place()),
+            paint: signs::tone(look.colour),
+            worn: worn::worn(look.icon, look.colour),
+        })
+    }
+
+    /// An icon, a colour and a place, one under another.
+    fn dress(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let Some(place) = self.place() else {
+            return vec![];
+        };
+        let (look, kind) = (self.look(), &self.naming.kinds[self.naming.chosen]);
+        // The usual one may be among them.
+        let same = |number: &u8| signs::icon(*number, false) == kind.icon;
+        let icon = match signs::icons().contains(&look.icon) {
+            true => look.icon,
+            false => signs::icons().find(same).unwrap_or(0),
+        };
+        let paint = signs::tone(look.colour).map(with_words);
+        let theme = cx.theme();
+        let paint = paint.unwrap_or((theme.primary, theme.primary_foreground));
+        let choose = |set: fn(&mut ChannelLook, u8)| {
+            let set = cx.listener(move |this, number: &u8, _, cx| {
+                set(&mut this.look, *number);
+                cx.notify();
+            });
+            move |number, window: &mut Window, cx: &mut App| set(&number, window, cx)
+        };
+        let (dye, wear) = (
+            choose(|look, number| look.colour = number),
+            choose(|look, number| look.icon = number),
+        );
+        let go = cx.listener(|this, place: &Place, _, cx| this.go(*place, cx));
+        let icons = Choice::new(
+            "icon",
+            worn::ICON,
+            icon,
+            signs::icons(),
+            |number| worn::icon(number).unwrap_or(worn::USUAL),
+            wear,
+        );
+        let tones = Choice::new(
+            "tone",
+            worn::TONE,
+            look.colour,
+            signs::tones(),
+            |number| worn::tone(number).unwrap_or(worn::USUAL),
+            dye,
+        );
+        let places = Choice::new(
+            "place",
+            worn::PLACE,
+            place,
+            Place::ALL,
+            |place| called::place(Some(place)),
+            move |place, window, cx| go(&place, window, cx),
+        );
+        let hour = look::outside(cx).1;
+        let name = look::air(cx).text;
+        let views = Place::ALL.map(|place| {
+            let view = Vista::new(place, hour).named();
+            (view.into_any_element(), name)
+        });
+        let icon = |number| signs::icon(number, false);
+        let icons = icons.icons(icon, paint, window, cx);
+        let dot = |number| signs::tone(number).unwrap_or_default();
+        let tones = tones.paints(dot, None, None, window, cx);
+        let places = places.small_views(views, window, cx);
+        [
+            (worn::ICON, icons),
+            (worn::TONE, tones),
+            (worn::PLACE, places),
+        ]
+        .map(|(words, choice)| part(words, choice, cx))
+        .into()
+    }
 }
 
 impl Board for Asked {
@@ -156,15 +309,20 @@ impl Board for Asked {
             Some(old) => old.clone().into(),
             None => kind.nameless.into(),
         };
+        let own = self.scenery();
+        let known = signs::icons().contains(&self.look().icon);
         let sign = Sign {
-            icon: kind.icon,
+            icon: match known {
+                true => signs::icon(self.look().icon, false),
+                false => kind.icon,
+            },
             name: Some(on_sign),
             bad: false,
         };
         let choice = (kinds.len() > 1).then(|| {
             let turn = cx.listener(|this, kind: &usize, window, cx| this.turn(*kind, window, cx));
             Choice::new(
-                "place",
+                "kind",
                 say::KIND,
                 self.naming.chosen,
                 0..kinds.len(),
@@ -173,13 +331,13 @@ impl Board for Asked {
             )
             .segments(window, cx)
         });
-        let field = v_flex().gap(dp(8.)).child(caption(kind.field, cx)).child(
-            Input::new(&self.field)
-                .id("name-field")
-                .aria_label(kind.field)
-                .large()
-                .h(dp(46.)),
-        );
+        let field = Input::new(&self.field)
+            .id("name-field")
+            .aria_label(kind.field)
+            .large()
+            .h(dp(46.));
+        let field = part(kind.field, field.into_any_element(), cx);
+        let dress = self.dress(window, cx);
         let delete = self.naming.delete.map(|_| {
             let label = if self.sure { say::SURE } else { say::DELETE };
             button("delete")
@@ -218,20 +376,22 @@ impl Board for Asked {
                 .child(words)
         });
         let entered = cx.listener(|this, (): &(), window, cx| this.done(window, cx));
-        board(dialog, WIDE, sign, window, cx)
+        board_with(dialog, WIDE, sign, own, window, cx)
             .on_ok(move |_, window, cx| {
                 entered(&(), window, cx);
                 false
             })
-            .child(body().children(choice).child(field))
+            .child(body().children(choice).child(field).children(dress))
             .footer(v_flex().child(buttons).children(consequences))
     }
 }
 
-fn caption(words: &'static str, cx: &App) -> impl IntoElement + use<> {
-    div()
+/// Something to fill in, and what it is over it.
+fn part(words: &'static str, field: AnyElement, cx: &App) -> Div {
+    let caption = div()
         .text_size(dp(14.))
         .line_height(dp(20.))
         .text_color(cx.theme().muted_foreground)
-        .child(SharedString::from(words))
+        .child(SharedString::from(words));
+    v_flex().gap(dp(8.)).child(caption).child(field)
 }

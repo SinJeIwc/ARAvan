@@ -25,6 +25,13 @@ fn lines() -> Vec<String> {
         let sealed = body.seal([8; SALT_BYTES]).unwrap();
         add(sealed.kind, &sealed.bytes);
     }
+    let own_role = Body::MemberRole {
+        user: user.id(),
+        role: Role::Own(RoleId(EventId([3; 32]))),
+        seen: Seen::default(),
+        owner_sig: None,
+    };
+    add("role.own", &own_role.seal([8; SALT_BYTES]).unwrap().bytes);
 
     let mut actor = Actor::new(1, 2);
     actor.head = Some(Head {
@@ -71,6 +78,15 @@ fn lines() -> Vec<String> {
             take: 300,
             sound: true,
         }),
+        since_ms: 1_800_000_000_000,
+    };
+    let read = ReadMark {
+        channel: ChannelId(event.id),
+        until: (hlc, event.id),
+    };
+    let own = Own {
+        is_used: true,
+        read: vec![read],
     };
     let presence = Presence {
         typing: None,
@@ -97,6 +113,7 @@ fn lines() -> Vec<String> {
         ("sync.want", SyncMsg::Want(vec![range])),
         ("sync.events", SyncMsg::Events(vec![event.raw])),
         ("sync.presence", SyncMsg::Presence(presence)),
+        ("sync.own", SyncMsg::Own(own)),
     ] {
         add(name, &msg.encode().unwrap());
     }
@@ -110,7 +127,14 @@ fn lines() -> Vec<String> {
         ("ask.stock", Ask::Stock(file)),
         ("ask.hashes", Ask::Hashes(file)),
         ("ask.piece", Ask::Piece { file, number }),
-        ("ask.screen", Ask::Screen { take, codecs }),
+        (
+            "ask.screen",
+            Ask::Screen {
+                take,
+                codecs,
+                fps: 144,
+            },
+        ),
     ] {
         add(name, &ask.encode());
     }

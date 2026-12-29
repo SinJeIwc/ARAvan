@@ -224,9 +224,7 @@ fn other_people_cannot_be_edited(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn deleting_asks_first(cx: &mut TestAppContext) {
     let mut desk = open(cx);
-    let mut admin = group();
-    admin.people[0].admin = true;
-    desk.hear(Update::Group(admin));
+    desk.hear(Update::Group(common::led_by_me()));
     let theirs = said(BORYA, 0, "чужое");
     desk.page(1, vec![theirs.clone()], true);
     desk.orders();
@@ -460,7 +458,8 @@ fn channel_is_created_and_opened(cx: &mut TestAppContext) {
     desk.write("кино");
     desk.press("enter");
     let orders = desk.orders();
-    let created = |order: &Command| matches!(order, Command::AddChannel(name) if name == "кино");
+    let created =
+        |order: &Command| matches!(order, Command::AddChannel { name, .. } if name == "кино");
     assert!(orders.iter().any(created));
     desk.hear(Update::Show(channel_id(2)));
     assert_eq!(desk.label("channel-name").unwrap(), "игры");
@@ -470,9 +469,7 @@ fn channel_is_created_and_opened(cx: &mut TestAppContext) {
 fn invite_is_shown_only_to_the_admin(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     assert!(desk.see("invite").is_none());
-    let mut admin = group();
-    admin.people[0].admin = true;
-    desk.hear(Update::Group(admin));
+    desk.hear(Update::Group(common::led_by_me()));
     desk.orders();
     desk.click("invite");
     assert!(matches!(

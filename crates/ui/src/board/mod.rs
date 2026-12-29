@@ -12,15 +12,15 @@ use gpui_kit::component::dialog::{Dialog, DialogId};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Div, Entity, FontWeight, SharedString, Window, div, px, white,
+    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, SharedString, Window, div, px, white,
 };
 
-use crate::look::{curtain, dp, gives_way};
-use crate::scene::{Vista, round_corners};
+use crate::look::{curtain, dp, gives_way, with_words};
+use crate::scene::{Landscape, Vista, round_corners};
 use crate::words::group::{CANCEL, CLOSE};
 
 pub use asks::{Ask, question};
-pub use naming::{Answer, Kind, Naming, fits};
+pub use naming::{Answer, Dress, Kind, Naming, fits};
 
 /// What stands on the landscape.
 pub struct Sign {
@@ -59,8 +59,30 @@ pub fn show<B: Board>(
     })
 }
 
+/// What some dialogs have instead of what is outside the window.
+struct Scenery {
+    /// Whoever shows it has to be drawn anew when it moves.
+    landscape: Entity<Landscape>,
+    place: &'static str,
+    /// Of the sign, if it is not the usual one.
+    paint: Option<Hsla>,
+    /// What is on the sign, for those who cannot see it.
+    worn: String,
+}
+
 /// `wide` is in points, as everything else is.
 pub fn board(dialog: Dialog, wide: f32, sign: Sign, window: &Window, cx: &App) -> Dialog {
+    board_with(dialog, wide, sign, None, window, cx)
+}
+
+fn board_with(
+    dialog: Dialog,
+    wide: f32,
+    sign: Sign,
+    own: Option<Scenery>,
+    window: &Window,
+    cx: &App,
+) -> Dialog {
     // It hangs from a fixed height: in the very middle its buttons would move
     // whenever a line is added.
     let high = window.viewport_size().height;
@@ -70,26 +92,34 @@ pub fn board(dialog: Dialog, wide: f32, sign: Sign, window: &Window, cx: &App) -
         .w(dp(wide).to_pixels(window.rem_size()))
         .p_0()
         .close_button(false)
-        .title(view(sign, window, cx))
+        .title(view(sign, own, window, cx))
 }
 
-fn view(sign: Sign, window: &Window, cx: &App) -> AnyElement {
+fn view(sign: Sign, own: Option<Scenery>, window: &Window, cx: &App) -> AnyElement {
     let theme = cx.theme();
     // In a low window the words matter more.
     let high = dp(HIGH).to_pixels(window.rem_size());
     let high = high.min(window.viewport_size().height * 0.22);
     let round = (theme.radius_lg - dp(EDGE).to_pixels(window.rem_size())).max(px(0.));
-    let outside = Vista::outside(cx).map(|view| match sign.name {
+    let outside = match &own {
+        Some(own) => Some(Vista::living(own.landscape.clone())),
+        None => Vista::outside(cx),
+    };
+    let outside = outside.map(|view| match sign.name {
         Some(_) => view.lettered(),
         None => view,
     });
-    let (paint, ink) = match sign.bad {
+    let painted = own.as_ref().and_then(|own| own.paint).map(with_words);
+    let (paint, ink) = painted.unwrap_or(match sign.bad {
         true => (theme.danger, theme.danger_foreground),
         false => (theme.primary, theme.primary_foreground),
-    };
+    });
     // Not a border: the kit lets a little of the paint shine around it.
     let rim = dp(5.);
     let tile = div()
+        .id("tile")
+        .test_support()
+        .when_some(own.as_ref(), |tile, own| tile.aria_label(own.worn.clone()))
         .flex_none()
         .size(dp(66.))
         .p(rim)
@@ -129,6 +159,9 @@ fn view(sign: Sign, window: &Window, cx: &App) -> AnyElement {
         .pb(dp(HANGS))
         .child(
             div()
+                .id("scenery")
+                .test_support()
+                .when_some(own, |view, own| view.aria_label(own.place))
                 .relative()
                 .h(high)
                 .bg(theme.muted)

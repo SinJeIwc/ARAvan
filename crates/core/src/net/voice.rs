@@ -47,6 +47,17 @@ struct Room {
     settings: VoiceSettings,
     /// The key to talk is held down.
     held: bool,
+    /// See [`Seat::since_ms`].
+    since_ms: u64,
+}
+
+/// Why we cannot stay in the room.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Loss {
+    /// It is deleted, or we are suspended.
+    Closed,
+    /// Our person has sat down at another computer.
+    TakenOver,
 }
 
 /// Whom we hear.
@@ -130,7 +141,12 @@ impl Hub {
         volumes: HashMap<UserId, f32>,
     ) -> Result<(), IdentityError> {
         let _door = self.voices.door.lock().await;
-        self.enter(channel, settings, volumes).await
+        let mut since_ms = self.now_ms();
+        for (_, theirs) in self.own_seats().await {
+            // Their clock may be ahead of ours.
+            since_ms = since_ms.max(theirs.saturating_add(1));
+        }
+        self.enter(channel, settings, volumes, since_ms).await
     }
 
     /// Behind the door.
@@ -139,6 +155,7 @@ impl Hub {
         channel: ChannelId,
         settings: VoiceSettings,
         volumes: HashMap<UserId, f32>,
+        since_ms: u64,
     ) -> Result<(), IdentityError> {
         let take = random_take()?;
         // Another microphone is no reason to stop.
@@ -164,16 +181,16 @@ impl Hub {
                 call,
                 settings,
                 held: false,
+                since_ms,
             });
             state.set_microphone();
         }
         self.shows.set_volumes(&self.voices);
         self.set_volumes().await;
         // The devices take their time, and a lot may have happened.
-        if self.has_lost_room().await {
-            self.close_room().await;
+        if !self.stand_up_if_lost().await {
+            self.show_seat();
         }
-        self.show_seat();
         Ok(())
     }
 
@@ -195,27 +212,60 @@ impl Hub {
         blocking(move || drop(room)).await;
     }
 
-    /// The room may be deleted while we are in it, or we may be suspended.
+    /// Called whenever there may be a reason to go.
     pub async fn leave_lost_room(&self) {
-        if !self.has_lost_room().await {
+        if self.loss().await.is_none() {
             return;
         }
         let _door = self.voices.door.lock().await;
         // By now we may be in another one.
-        if self.has_lost_room().await {
-            self.stand_up().await;
-        }
+        self.stand_up_if_lost().await;
     }
 
-    async fn has_lost_room(&self) -> bool {
-        let Some(channel) = self.voices.room() else {
-            return false;
+    /// Behind the door.
+    async fn stand_up_if_lost(&self) -> bool {
+        let loss = self.loss().await;
+        if loss.is_some() {
+            self.stand_up().await;
+        }
+        if loss == Some(Loss::TakenOver) {
+            self.emit(CoreEvent::RoomTakenOver);
+        }
+        loss.is_some()
+    }
+
+    async fn loss(&self) -> Option<Loss> {
+        let (channel, since_ms) = {
+            let state = self.voices.state.lock().unwrap();
+            let room = state.room.as_ref()?;
+            (room.channel, room.since_ms)
         };
         let me = self.identity.device.id();
         let may_stay = move |journal: &mut Journal| {
             Ok(!journal.suspended_devices().contains(&me) && journal.has_room(&channel)?)
         };
-        matches!(self.try_journal(may_stay).await, Ok(false))
+        if let Ok(false) = self.try_journal(may_stay).await {
+            return Some(Loss::Closed);
+        }
+        let mut others = self.own_seats().await.into_iter();
+        let is_later = |(device, theirs)| (theirs, device) > (since_ms, me);
+        others.any(is_later).then_some(Loss::TakenOver)
+    }
+
+    /// Where else our person sits, and since when.
+    async fn own_seats(&self) -> Vec<(DeviceId, u64)> {
+        let (own, me) = (self.identity.device.id(), self.identity.user());
+        let mut seats = self.seats();
+        seats.retain(|(device, _)| *device != own);
+        if seats.is_empty() {
+            return vec![];
+        }
+        let ours = move |journal: &mut Journal| -> Vec<_> {
+            let seats = seats.into_iter();
+            let ours = seats.filter(|(device, _)| journal.owner(device) == Some(me));
+            ours.map(|(device, seat)| (device, seat.since_ms)).collect()
+        };
+        self.desk.run(ours).await.unwrap_or_default()
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -252,12 +302,12 @@ impl Hub {
             let is_same = room.settings.choice() == settings.choice();
             room.call.change(settings.sound());
             room.settings = settings.clone();
-            let again = (!is_same).then_some((room.channel, volumes));
+            let again = (!is_same).then_some((room.channel, volumes, room.since_ms));
             state.set_microphone();
             again
         };
-        if let Some((channel, volumes)) = again {
-            self.enter(channel, settings, volumes).await?;
+        if let Some((channel, volumes, since_ms)) = again {
+            self.enter(channel, settings, volumes, since_ms).await?;
         }
         Ok(())
     }
@@ -306,6 +356,7 @@ impl Hub {
                 muted: state.muted || state.deaf,
                 deaf: state.deaf,
                 screen: self.shows.screen(),
+                since_ms: room.since_ms,
             });
         });
         self.moved();

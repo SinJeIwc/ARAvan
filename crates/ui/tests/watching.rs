@@ -3,6 +3,7 @@
 mod common;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use aravan_ui::link::{Command, Film, Seat, Shows, Update};
 use common::{
@@ -362,4 +363,32 @@ fn button_leaves_place_for_the_name(cx: &mut TestAppContext) {
         with >= without + f32::from(button.size.width),
         "{with} {without}"
     );
+}
+
+/// What the window has said about its monitor since the last time.
+fn monitors(desk: &mut Desk) -> Vec<Option<u32>> {
+    let orders = desk.all_orders().into_iter();
+    let told = orders.filter_map(|order| match order {
+        Command::Monitor(fps) => Some(fps),
+        _ => None,
+    });
+    told.collect()
+}
+
+/// A friend does not have to send more than can be seen.
+#[gpui_kit::test]
+fn window_tells_how_quick_its_monitor_is(cx: &mut TestAppContext) {
+    let mut desk = common::open(cx);
+    assert_eq!(monitors(&mut desk), [Some(60)]);
+    let id = desk.at(|window, cx| window.display(cx).unwrap().id());
+    // A monitor with 143.98 pictures, then one that nobody knows.
+    for (interval, fps) in [(Some(6_945), Some(144)), (None, None)] {
+        let interval = interval.map(Duration::from_micros);
+        desk.cx
+            .simulate_display_refresh_interval_change(id, interval);
+        assert_eq!(monitors(&mut desk), [fps]);
+    }
+    // It is where it was.
+    desk.resize(900., 600.);
+    assert_eq!(monitors(&mut desk), []);
 }

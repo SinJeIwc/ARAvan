@@ -1,8 +1,9 @@
 //! Whether an event of a member counts: messages, channels, files, profiles.
 
-use crate::body::{Body, Role};
+use crate::body::Body;
 use crate::event::{EventContent, VerifiedEvent};
 use crate::ids::{EventId, UserId};
+use crate::rights::Right;
 use crate::timeline::{Reject, Status, Timeline};
 
 /// What the caller knows about the event an edit or a deletion points to.
@@ -49,11 +50,11 @@ impl Timeline {
             return Err(Reject::WrongGroup);
         }
         let place = self.place(event);
-        let role = match self.status_at(author, &place) {
-            Status::Active(role) => role,
+        match self.status_at(author, &place) {
+            Status::Active(_) => {}
             Status::Suspended(_) => return Err(Reject::Suspended),
             Status::NotMember => return Err(Reject::NotMember),
-        };
+        }
         if !self.is_from_good_device(&event.content, &place) {
             return Err(Reject::BadDevice);
         }
@@ -66,6 +67,7 @@ impl Timeline {
             Body::ChannelCreate { .. }
             | Body::ProfileUpdate { .. }
             | Body::ProfileLook(_)
+            | Body::ProfileDevice { .. }
             | Body::FileBlock { .. } => false,
             _ => true,
         };
@@ -75,12 +77,23 @@ impl Timeline {
             _ => {}
         }
 
-        let is_admin = role == Role::Admin;
+        let may = |right| self.rights_at(author, &place).has(right);
+        let needed = match &body {
+            Body::ChannelCreate { .. } | Body::ChannelRename { .. } | Body::ChannelLook(_) => {
+                Some(Right::MakePlaces)
+            }
+            Body::ChannelDelete => Some(Right::DropPlaces),
+            Body::FileBlock { .. } => Some(Right::BlockFiles),
+            _ => None,
+        };
+        if needed.is_some_and(|right| !may(right)) {
+            return Err(Reject::NotAllowed);
+        }
         match body {
-            Body::ChannelDelete | Body::FileBlock { .. } if !is_admin => Err(Reject::NotAdmin),
             Body::MessageDelete { target: id } => match target {
                 None => Ok(Verdict::NeedTarget(id)),
-                Some(target) if target.author == *author || is_admin => Ok(Verdict::Accept),
+                Some(target) if target.author == *author => Ok(Verdict::Accept),
+                Some(_) if may(Right::Clean) => Ok(Verdict::Accept),
                 Some(_) => Err(Reject::NotAuthor),
             },
             // The text of an edit may be gone. Whom it is about is still known.
@@ -169,6 +182,13 @@ mod tests {
             (None, profile()),
             (None, Body::FileBlock { hash }),
             (None, Body::ProfileLook(Look::default())),
+            (CHANNEL, Body::ChannelLook(ChannelLook::default())),
+            (
+                None,
+                Body::ProfileDevice {
+                    name: "Windows".into(),
+                },
+            ),
         ]
     }
 
@@ -195,6 +215,27 @@ mod tests {
             let verdict = t.verdict(&ev, Some(&by(&anya)));
             assert_eq!(verdict, Verdict::Accept, "{}", ev.content.kind);
         }
+    }
+
+    /// The look of a channel goes with its name.
+    #[test]
+    fn channel_is_changed_by_those_who_may_make_channels() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let card = |rights| Body::RoleEdit {
+            role: None,
+            card: RoleCard {
+                rights: Rights::of(rights),
+                ..RoleCard::default()
+            },
+        };
+        events.push(anya.emit(g, None, card(&[Right::DropPlaces]), 4_000));
+        let before = borya.emit(g, CHANNEL, Body::ChannelLook(ChannelLook::default()), 5_000);
+        events.push(anya.emit(g, None, card(&[Right::MakePlaces]), 6_000));
+        let after = borya.emit(g, CHANNEL, Body::ChannelLook(ChannelLook::default()), 7_000);
+        let t = Timeline::build(g, &events);
+        let rejected = Verdict::Reject(Reject::NotAllowed);
+        assert_eq!(t.verdict(&before, None), rejected);
+        assert_eq!(t.verdict(&after, None), Verdict::Accept);
     }
 
     #[test]
@@ -268,7 +309,7 @@ mod tests {
         let said = borya.emit(g, CHANNEL, message(), 5_002);
         let t = Timeline::build(g, &events);
         assert_eq!(t.verdict(&known, None), Verdict::Accept);
-        assert_eq!(t.verdict(&late, None), Verdict::Reject(Reject::NotAdmin));
+        assert_eq!(t.verdict(&late, None), Verdict::Reject(Reject::NotAllowed));
         assert_eq!(t.verdict(&said, None), Verdict::Accept);
     }
 
@@ -321,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_delete_and_file_block_need_admin() {
+    fn channel_delete_and_file_block_are_not_for_everyone() {
         let (g, _, mut borya, events) = two_member_group();
         let t = Timeline::build(g, &events);
         let hash = BlobHash([4; 32]);
@@ -330,7 +371,7 @@ mod tests {
             (None, Body::FileBlock { hash }),
         ] {
             let ev = borya.emit(g, channel, body, 4_000);
-            assert_eq!(t.verdict(&ev, None), Verdict::Reject(Reject::NotAdmin));
+            assert_eq!(t.verdict(&ev, None), Verdict::Reject(Reject::NotAllowed));
         }
     }
 
@@ -347,7 +388,7 @@ mod tests {
         events.push(anya.emit(g, None, body, 5_000));
         let late = borya.emit(g, CHANNEL, Body::ChannelDelete, 6_000);
         let t = Timeline::build(g, &events);
-        assert_eq!(t.verdict(&early, None), Verdict::Reject(Reject::NotAdmin));
+        assert_eq!(t.verdict(&early, None), Verdict::Reject(Reject::NotAllowed));
         assert_eq!(t.verdict(&late, None), Verdict::Accept);
     }
 

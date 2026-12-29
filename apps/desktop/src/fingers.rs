@@ -2,6 +2,8 @@
 //! We do not take the key away from anybody, we only ask the system whether it
 //! is down. The numbers of the keys are those of Windows.
 
+use std::time::Duration;
+
 /// Closes the choice of a key, so it cannot be one.
 pub const ESCAPE: u8 = 0x1b;
 
@@ -10,6 +12,10 @@ pub trait Fingers: Send + Sync {
     fn can_look(&self) -> bool;
 
     fn is_down(&self, key: u8) -> bool;
+
+    /// How long nobody has touched the mouse or the keyboard. `None` if the
+    /// system does not tell.
+    fn idle(&self) -> Option<Duration>;
 }
 
 /// The real one.
@@ -84,6 +90,27 @@ impl Fingers for Keyboard {
     fn is_down(&self, _: u8) -> bool {
         false
     }
+
+    fn idle(&self) -> Option<Duration> {
+        idle()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn idle() -> Option<Duration> {
+    use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+
+    // The headers of the system call it `kCGAnyInputEventType`.
+    let any = CGEventType(u32::MAX);
+    let state = CGEventSourceStateID::HIDSystemState;
+    let seconds = CGEventSource::seconds_since_last_event_type(state, any);
+    Duration::try_from_secs_f64(seconds).ok()
+}
+
+/// Every desktop of Linux has a way of its own, and some have none.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn idle() -> Option<Duration> {
+    None
 }
 
 #[cfg(windows)]
@@ -97,6 +124,13 @@ impl Fingers for Keyboard {
         let mut same = known.filter(|known| known.raw() == u16::from(key));
         same.next()
             .is_some_and(|key| winsafe::GetAsyncKeyState(*key))
+    }
+
+    fn idle(&self) -> Option<Duration> {
+        let touched = winsafe::GetLastInputInfo().ok()?.dwTime;
+        // Both clocks begin anew every 49 days.
+        let now = winsafe::GetTickCount64() as u32;
+        Some(Duration::from_millis(now.wrapping_sub(touched).into()))
     }
 }
 
@@ -155,5 +189,15 @@ mod tests {
     fn system_can_be_asked_about_every_key() {
         let is_known = |key: u8| windows::KEYS.iter().any(|vk| vk.raw() == u16::from(key));
         assert!(choosable().chain([ESCAPE]).all(is_known));
+    }
+
+    /// It only grows until somebody comes.
+    #[cfg(windows)]
+    #[test]
+    fn system_tells_how_long_nobody_was_here() {
+        let before = Keyboard.idle().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let after = Keyboard.idle().unwrap();
+        assert!(after >= before + Duration::from_millis(30) || after < Duration::from_millis(60));
     }
 }

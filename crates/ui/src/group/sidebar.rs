@@ -1,5 +1,6 @@
 //! Channels, friends and the person themselves, right on the landscape.
 
+use aravan_protocol::Right;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,8 +14,9 @@ use gpui_kit::{
 
 use super::{GroupScreen, id};
 use crate::guise::{Guise, Layer};
-use crate::link::{Channel, Person, Question, Unread};
+use crate::link::{Channel, Person, Unread};
 use crate::look::face::face;
+use crate::look::signs::Emblem;
 use crate::look::{self, Ground, dp, gives_way};
 use crate::options::{Options, Tab};
 use crate::rows::{BETWEEN, ROW, caption, mark};
@@ -147,15 +149,17 @@ impl GroupScreen {
             .active(gives_way)
             .custom(air.button(cx))
             .on_click(cx.listener(|this, _, window, cx| this.make_a_place(false, window, cx)));
-        let new_channel = wide(new_channel, IconName::Plus, say::NEW_CHANNEL);
-        let invite = self.am_admin().then(|| {
+        let new_channel = self
+            .may(Right::MakePlaces)
+            .then(|| wide(new_channel, IconName::Plus, say::NEW_CHANNEL));
+        let invite = self.may(Right::Invite).then(|| {
             Button::new("invite")
                 .active(gives_way)
                 .custom(air.button(cx))
                 .icon(IconName::UserPlus)
                 .tooltip(say::INVITE)
                 .on_click(cx.listener(|this, _, window, cx| {
-                    this.show_secret(Question::Invite, window, cx);
+                    this.invite(window, cx);
                 }))
         });
         v_flex()
@@ -165,8 +169,8 @@ impl GroupScreen {
             .overflow_y_scroll()
             .gap(dp(BETWEEN))
             .child(channels)
-            .child(new_channel)
-            .child(self.rooms(cx))
+            .children(new_channel)
+            .children(self.rooms(cx))
             .child(heading(say::FRIENDS, invite, cx))
             .children(friends)
             .into_any_element()
@@ -252,7 +256,14 @@ impl GroupScreen {
         });
         let bright = open || mentions > 0 || unread > 0 && !muted;
         let channel_id = channel.id;
-        let menu = self.menu_for((channel.id, &channel.name), Some(muted), cx);
+        let menu = self.menu_for((channel.id, &channel.name, channel.look), Some(muted), cx);
+        let emblem = Emblem {
+            look: channel.look,
+            for_voice: false,
+            ground: Ground::Air,
+            usual: if bright { air.muted } else { air.faint },
+        };
+        let emblem = emblem.draw(id("channel-sign", &channel.id.0.0), 18., cx);
         h_flex()
             .id(id("channel", &channel.id.0.0))
             .test_support()
@@ -260,7 +271,7 @@ impl GroupScreen {
             .h(dp(ROW))
             .flex_none()
             .px(dp(14.))
-            .gap(dp(8.))
+            .gap(dp(9.))
             .rounded(theme.radius)
             .font_weight(match bright {
                 true => FontWeight::SEMIBOLD,
@@ -271,6 +282,7 @@ impl GroupScreen {
             .when(!open, |row| row.hover(|row| row.bg(air.hover.opacity(0.5))))
             .active(gives_way)
             .on_click(cx.listener(move |this, _, window, cx| this.visit(channel_id, window, cx)))
+            .child(emblem)
             .child(
                 div()
                     .flex_1()
@@ -408,12 +420,16 @@ impl GroupScreen {
                 let show_me = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                     this.open_options(Tab::Me, window, cx);
                 };
+                let show_computers =
+                    |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                        this.open_options(Tab::Computers, window, cx);
+                    };
                 menu.item(item(words::me::HOW_SEEN, IconName::Sparkles, show_me))
                     .separator()
                     .item(item(
-                        say::DEVICE,
+                        words::computers::COME_IN,
                         IconName::MonitorSmartphone,
-                        |this, window, cx| this.show_secret(Question::DeviceLink, window, cx),
+                        show_computers,
                     ))
             });
         h_flex()

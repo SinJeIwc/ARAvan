@@ -8,7 +8,10 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, Hlc, Look, OrderKey, UserId};
+use aravan_protocol::{
+    BlobHash, ChannelId, ChannelLook, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role,
+    RoleCard, RoleId, UserId,
+};
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
 use smallvec::smallvec;
@@ -36,6 +39,7 @@ pub enum Command {
     Recover {
         phrase: String,
         link: String,
+        others: Others,
     },
     /// The person sees the end of this channel right now.
     Look(Option<ChannelId>),
@@ -100,7 +104,7 @@ pub enum Command {
     },
     /// Opens a page that tells what antiviruses think of this file.
     Check(BlobHash),
-    /// Nobody in the group will keep this file. Only for admins.
+    /// Nobody in the group will keep this file.
     Block(BlobHash),
     /// Messages with all these words, answered with [`Update::Found`]. `None`
     /// is every channel, and `before` is the last one that is known already.
@@ -116,14 +120,19 @@ pub enum Command {
         channel: ChannelId,
         muted: bool,
     },
-    AddChannel(String),
-    AddRoom(String),
+    /// To write in, or a room to talk in.
+    AddChannel {
+        name: String,
+        for_voice: bool,
+        look: ChannelLook,
+    },
     /// A room as well.
-    RenameChannel {
+    ChangeChannel {
         channel: ChannelId,
         name: String,
+        look: ChannelLook,
     },
-    /// With everything that was said there. Only an admin may.
+    /// With everything that was said there.
     DeleteChannel(ChannelId),
     /// How the friends call us from now on.
     SetName(String),
@@ -177,6 +186,9 @@ pub enum Command {
     Watch(Option<DeviceId>),
     /// How loud the computer is whose screen we watch.
     WatchVolume(f32),
+    /// So many pictures in a second the monitor shows that the window is on.
+    /// `None` if the system does not tell.
+    Monitor(Option<u32>),
     /// The button to talk in the window is held.
     Talk(bool),
     /// 1 is as loud as they speak.
@@ -188,10 +200,12 @@ pub enum Command {
     Avatar(Option<Vec<u8>>),
     /// What friends see besides the picture.
     Wear(Look),
-    SetAdmin {
+    GiveRole {
         user: UserId,
-        admin: bool,
+        role: Role,
     },
+    /// All of them or none.
+    ChangeRoles(Vec<RoleChange>),
     Suspend {
         user: UserId,
         suspended: bool,
@@ -378,6 +392,10 @@ pub enum Update {
     /// Why [`Command::SetName`], [`Command::Wear`] or [`Command::Avatar`] has
     /// not worked.
     ProfileFailed(String),
+    /// [`Command::ChangeRoles`] has worked, and the group has been told.
+    RolesSaved,
+    /// Or why it has not.
+    RolesFailed(String),
     Secret(Question, String),
     /// Those that somebody can still come in with.
     Invites(Vec<Invite>),
@@ -396,6 +414,9 @@ pub enum Update {
     },
     /// The 24 words, which are not written down yet.
     Words(String),
+    /// The person has sat down in a voice room at another computer, so this one
+    /// has left it.
+    RoomTakenOver,
     /// Something a person should know about, but can go on.
     Trouble(String),
     /// Whether the program starts together with the computer.
@@ -442,11 +463,30 @@ pub struct Group {
     /// Those who were here once, and their names.
     pub gone: Vec<(UserId, String)>,
     pub standing: Standing,
+    /// What the person at this computer may do.
+    pub can: Rights,
+    /// Those that the group has made for itself, from the oldest.
+    pub roles: Vec<(RoleId, RoleCard)>,
+    /// What everybody may do.
+    pub everyone: Rights,
+    /// Whoever has created the group.
+    pub founder: Option<UserId>,
+    /// Those of the person: this one, then the others from the oldest.
+    pub computers: Vec<Computer>,
 }
 
 impl Group {
+    pub fn may(&self, right: Right) -> bool {
+        self.can.has(right)
+    }
+
     pub fn person(&self, id: UserId) -> Option<&Person> {
         self.people.iter().find(|person| person.id == id)
+    }
+
+    pub fn card(&self, role: RoleId) -> Option<&RoleCard> {
+        let mut roles = self.roles.iter();
+        roles.find(|(own, _)| *own == role).map(|(_, card)| card)
     }
 
     /// Also of those who are not here any more.
@@ -456,6 +496,25 @@ impl Group {
         let name = here.or(gone.map(|(_, name)| name));
         name.map_or(UNKNOWN.into(), |name| name.clone().into())
     }
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Computer {
+    pub device: DeviceId,
+    /// `None` until it has said it.
+    pub name: Option<String>,
+    pub added_ms: u64,
+    pub is_this: bool,
+    pub is_online: bool,
+}
+
+/// What has become of the other computers of somebody who comes in with their
+/// 24 words.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Others {
+    Kept,
+    /// Stolen or broken, so nobody listens to them any more.
+    Gone,
 }
 
 /// What this computer is in the group.
@@ -477,7 +536,8 @@ pub enum Standing {
 pub enum Deed {
     StepDown,
     Leave,
-    CutOffThisComputer,
+    /// One of the person's own computers.
+    CutOff(DeviceId),
     /// It was made in their name on another computer.
     Disown(EventId),
 }
@@ -541,6 +601,8 @@ pub struct Decision {
 pub struct Channel {
     pub id: ChannelId,
     pub name: String,
+    /// The numbers in it may be anything.
+    pub look: ChannelLook,
     pub muted: bool,
 }
 
@@ -549,6 +611,7 @@ pub struct Channel {
 pub struct Room {
     pub id: ChannelId,
     pub name: String,
+    pub look: ChannelLook,
 }
 
 /// Who is in the voice rooms.
@@ -691,7 +754,7 @@ impl Film {
 pub struct Person {
     pub id: UserId,
     pub name: String,
-    pub admin: bool,
+    pub role: Role,
     /// The person at this computer may decide about them.
     pub is_under_us: bool,
     pub suspended: bool,
@@ -700,6 +763,31 @@ pub struct Person {
     /// `None` until they choose something. It comes from a friend, so the
     /// numbers in it may be anything.
     pub look: Option<Look>,
+}
+
+impl Person {
+    pub fn is_admin(&self) -> bool {
+        self.role == Role::Admin
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum RoleChange {
+    Create {
+        card: RoleCard,
+        holders: Vec<UserId>,
+    },
+    Edit {
+        /// `None` is what everybody may do. Only the rights count then.
+        role: Option<RoleId>,
+        card: RoleCard,
+    },
+    /// Whoever had it becomes a plain friend.
+    Delete(RoleId),
+    Give {
+        user: UserId,
+        role: Role,
+    },
 }
 
 #[derive(Clone, PartialEq)]

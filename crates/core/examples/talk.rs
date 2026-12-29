@@ -10,7 +10,7 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::room::VoiceSettings;
 use aravan_core::{Config, Core};
-use aravan_protocol::ChannelKind;
+use aravan_protocol::{ChannelKind, ChannelLook};
 use common::{Beeper, forget, report};
 
 mod common;
@@ -23,6 +23,7 @@ fn config(folder: std::path::PathBuf, sound: &Beeper, known: &[&Core]) -> Config
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(sound.clone()),
         screens: aravan_core::screen::Screens::none(),
+        computer: "Windows".into(),
         net: NetConfig {
             network: Network::Local,
             known: known.iter().map(|core| core.node().addr()).collect(),
@@ -45,7 +46,9 @@ async fn main() -> Result<(), Failure> {
     let borya = config(dir.path().join("b"), &ear, &[&anya]);
     let borya = Core::join(borya, &link, "Боря").await?;
     let text = anya.channels().await?[0].id;
-    let room = anya.add_channel("болталка", ChannelKind::Voice).await?;
+    let room = anya
+        .add_channel("болталка", ChannelKind::Voice, ChannelLook::default())
+        .await?;
     while !borya
         .channels()
         .await?

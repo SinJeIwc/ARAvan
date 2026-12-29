@@ -15,7 +15,7 @@ They live in the `justfile`: `just` lists them, `just check` is for before a pul
 ## Things that are easy to break
 
 - If `wire_format` fails, you changed the bytes themselves, and old histories can no longer be read. That needs a new major protocol version.
-- Every peer must come to the same conclusion about who is in the group. Be careful with `group.*`, `device.*`, `member.*` and `invite.*` events and check `docs/protocol`.
+- Every peer must come to the same conclusion about who is in the group. Be careful with `group.*`, `device.*`, `member.*`, `role.*` and `invite.*` events and check `docs/protocol`.
 - Whatever comes from the network is untrusted. Check the size and the signature before parsing. No input may cause a panic.
 - An event goes to the disk first and to the network second.
 - Text in the window has to be readable over any landscape, picture and colour. Screens contain no colours of their own, they take them from the theme.

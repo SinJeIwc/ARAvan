@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use aravan_protocol::{ChannelId, EventId, MAX_MENTIONS, UserId};
-use rusqlite::params;
+use aravan_protocol::{ChannelId, EventId, Hlc, MAX_MENTIONS, OrderKey, ReadMark, UserId};
+use rusqlite::types::FromSql;
+use rusqlite::{OptionalExtension, params};
 
 use crate::journal::{Journal, JournalError};
-use crate::store::{Store, StoreError, Stored};
-use crate::view::{Message, Person};
+use crate::store::{Store, StoreError, Stored, key_of, pos};
+use crate::view::{END, Message, Person};
 
 /// What has come to a channel since it was read.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -30,39 +31,128 @@ pub struct Notice {
 /// The counters will tell about those messages.
 const FRESH_MS: u64 = 2 * 60 * 1000;
 
+/// Messages of others that have come to the channel `?1` since `?2`. The person
+/// is `?3`.
+const NEW: &str = "FROM events AS message INDEXED BY events_arrived
+    WHERE channel = ?1 AND rowid > ?2 AND kind = 'message.create'
+    AND author <> ?3 AND status = ?4 AND NOT EXISTS (
+        SELECT 1 FROM events AS change WHERE change.target = message.id
+        AND change.kind = 'message.delete' AND change.status = ?4
+    )";
+
+const ACCEPTED: i64 = Stored::Accepted as i64;
+
 impl Store {
-    /// Messages of others that came to a channel after it was read, or after it
+    /// The last thing that had come to a channel when it was read, or when it
     /// was created if nobody has opened it.
-    fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<Unread, StoreError> {
+    fn seen(&self, channel: &ChannelId) -> Result<i64, StoreError> {
         let mark = "SELECT COALESCE((SELECT seen FROM reads WHERE channel = ?1),
                                     (SELECT rowid FROM events WHERE id = ?1), 0)";
-        let channel = &channel.0.0[..];
         let mut query = self.db.prepare_cached(mark)?;
-        let seen: i64 = query.query_row([channel], |row| row.get(0))?;
-        let count = |sql: &str| -> Result<usize, StoreError> {
-            let accepted = Stored::Accepted as i64;
-            let mut query = self.db.prepare_cached(sql)?;
-            let count: i64 = query
-                .query_row(params![seen, channel, accepted, &me.0[..]], |row| {
-                    row.get(0)
-                })?;
-            Ok(usize::try_from(count).unwrap_or(usize::MAX))
-        };
-        let messages = count(
-            "SELECT COUNT(*) FROM events AS message
-             WHERE channel = ?2 AND rowid > ?1 AND kind = 'message.create'
-             AND status = ?3 AND author <> ?4 AND NOT EXISTS (
-                 SELECT 1 FROM events AS change WHERE change.target = message.id
-                 AND change.kind = 'message.delete' AND change.status = ?3
-             )",
-        )?;
+        let seen: i64 = query.query_row([&channel.0.0[..]], |row| row.get(0))?;
+        Ok(seen.max(self.came()?))
+    }
+
+    /// The last thing that was here when the person came in. It is kept apart
+    /// from `reads`: that it is old does not mean that anybody has read it, and
+    /// the other computers of the person would believe that.
+    fn came(&self) -> Result<i64, StoreError> {
+        let sql = "SELECT value FROM meta WHERE key = 'came'";
+        let mut query = self.db.prepare_cached(sql)?;
+        let came = query.query_row([], |row| row.get(0)).optional()?;
+        Ok(came.map_or(0, i64::from_be_bytes))
+    }
+
+    fn come_now(&self) -> Result<(), StoreError> {
+        let last = "SELECT COALESCE(MAX(rowid), 0) FROM events";
+        let last: i64 = self.db.query_row(last, [], |row| row.get(0))?;
+        let sql = "INSERT INTO meta (key, value) VALUES ('came', ?1)
+                   ON CONFLICT (key) DO UPDATE SET value = ?1";
+        self.db.execute(sql, [last.to_be_bytes()])?;
+        Ok(())
+    }
+
+    /// One value about [`NEW`] messages.
+    fn about_new<T: FromSql>(
+        &self,
+        what: &str,
+        channel: &ChannelId,
+        since: i64,
+        me: &UserId,
+    ) -> Result<T, StoreError> {
+        let mut query = self.db.prepare_cached(&format!("SELECT {what} {NEW}"))?;
+        let who = params![&channel.0.0[..], since, &me.0[..], ACCEPTED];
+        Ok(query.query_row(who, |row| row.get(0))?)
+    }
+
+    fn unread(&self, channel: &ChannelId, me: &UserId) -> Result<Unread, StoreError> {
+        let seen = self.seen(channel)?;
+        let count = |count: i64| usize::try_from(count).unwrap_or(usize::MAX);
+        let messages = self.about_new("COUNT(*)", channel, seen, me)?;
         // A deleted message mentions nobody, see `Store::describe`.
-        let mentions = count(
-            "SELECT COUNT(*) FROM mentions JOIN events ON events.rowid = mentions.message
-             WHERE mentions.user = ?4 AND mentions.message > ?1
-             AND channel = ?2 AND status = ?3 AND author <> ?4",
-        )?;
-        Ok(Unread { messages, mentions })
+        let sql = "SELECT COUNT(*) FROM mentions JOIN events ON events.rowid = mentions.message
+             WHERE mentions.user = ?3 AND mentions.message > ?2
+             AND channel = ?1 AND status = ?4 AND author <> ?3";
+        let who = params![&channel.0.0[..], seen, &me.0[..], ACCEPTED];
+        let mut query = self.db.prepare_cached(sql)?;
+        let mentions = query.query_row(who, |row| row.get(0))?;
+        Ok(Unread {
+            messages: count(messages),
+            mentions: count(mentions),
+        })
+    }
+
+    /// Up to where there is nothing new in a channel, by the time of the
+    /// messages. `None` if nobody has opened it. The number is different
+    /// whenever something has been read.
+    fn read_until(
+        &self,
+        channel: &ChannelId,
+        me: &UserId,
+    ) -> Result<Option<(OrderKey, i64)>, StoreError> {
+        let sql = "SELECT seen FROM reads WHERE channel = ?1";
+        let mut query = self.db.prepare_cached(sql)?;
+        let seen = query.query_row([&channel.0.0[..]], |row| row.get(0));
+        let Some(seen) = seen.optional()? else {
+            return Ok(None);
+        };
+        let new: Option<Vec<u8>> = self.about_new("MIN(pos)", channel, seen, me)?;
+        let sql = "SELECT MAX(pos) FROM events
+                   WHERE channel = ?1 AND kind = 'message.create' AND pos < ?2";
+        let mut query = self.db.prepare_cached(sql)?;
+        let before = params![&channel.0.0[..], new.unwrap_or(END.to_vec())];
+        let last: Option<Vec<u8>> = query.query_row(before, |row| row.get(0))?;
+        let last = last.and_then(|pos| <[u8; 44]>::try_from(pos).ok());
+        let nothing = (Hlc { ms: 0, c: 0 }, EventId([0; 32]));
+        Ok(Some((last.map_or(nothing, |pos| key_of(&pos)), seen)))
+    }
+
+    /// The person has read everything up to here at another computer. Whatever
+    /// was said later stays new, and so does what has come after it. Returns
+    /// whether anything has changed.
+    fn read_up_to(&self, mark: &ReadMark, me: &UserId) -> Result<bool, StoreError> {
+        let (channel, seen) = (&mark.channel, self.seen(&mark.channel)?);
+        let sql = format!("SELECT MIN(rowid) {NEW} AND pos > ?5");
+        let who = params![
+            &channel.0.0[..],
+            seen,
+            &me.0[..],
+            ACCEPTED,
+            pos(&mark.until)
+        ];
+        let mut query = self.db.prepare_cached(&sql)?;
+        let later: Option<i64> = query.query_row(who, |row| row.get(0))?;
+        let sql = format!("SELECT MAX(rowid) {NEW} AND rowid < ?5");
+        let later = later.unwrap_or(i64::MAX);
+        let who = params![&channel.0.0[..], seen, &me.0[..], ACCEPTED, later];
+        let mut query = self.db.prepare_cached(&sql)?;
+        let last: Option<i64> = query.query_row(who, |row| row.get(0))?;
+        let Some(last) = last else { return Ok(false) };
+        let sql = "INSERT INTO reads (channel, seen) VALUES (?1, ?2)
+                   ON CONFLICT (channel) DO UPDATE SET seen = excluded.seen";
+        let mut query = self.db.prepare_cached(sql)?;
+        query.execute(params![&channel.0.0[..], last])?;
+        Ok(true)
     }
 
     /// Every message that is in the channel now has been seen.
@@ -86,10 +176,10 @@ impl Store {
     }
 
     fn is_read(&self, channel: &ChannelId, message: &EventId) -> Result<bool, StoreError> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM reads, events
-                   WHERE reads.channel = ?1 AND events.id = ?2 AND events.rowid <= reads.seen)";
+        let sql = "SELECT EXISTS (SELECT 1 FROM events WHERE id = ?1 AND rowid <= ?2)";
         let mut query = self.db.prepare_cached(sql)?;
-        Ok(query.query_row([&channel.0.0[..], &message.0[..]], |row| row.get(0))?)
+        let seen = self.seen(channel)?;
+        Ok(query.query_row(params![&message.0[..], seen], |row| row.get(0))?)
     }
 
     pub(crate) fn is_muted(&self, channel: &ChannelId) -> Result<bool, StoreError> {
@@ -131,12 +221,34 @@ impl Journal {
         Ok(self.store().mark_read_up_to(message)?)
     }
 
-    /// For someone who has just come: what was said before them is not news.
-    pub fn mark_all_read(&self) -> Result<(), JournalError> {
+    /// What to tell another computer of the person, see [`Store::read_until`].
+    pub(crate) fn read_marks(&self, me: &UserId) -> Result<Vec<(ReadMark, i64)>, JournalError> {
+        let mut marks = vec![];
         for channel in self.channels()? {
-            self.mark_read(&channel.id)?;
+            let channel = channel.id;
+            if let Some((until, seen)) = self.store().read_until(&channel, me)? {
+                marks.push((ReadMark { channel, until }, seen));
+            }
         }
-        Ok(())
+        Ok(marks)
+    }
+
+    /// Returns whether anything is not new any more.
+    pub(crate) fn read_elsewhere(
+        &self,
+        me: &UserId,
+        marks: &[ReadMark],
+    ) -> Result<bool, JournalError> {
+        let mut changed = false;
+        for mark in marks {
+            changed |= self.store().read_up_to(mark, me)?;
+        }
+        Ok(changed)
+    }
+
+    /// For someone who has just come: what was said before them is not news.
+    pub fn begin_from_here(&self) -> Result<(), JournalError> {
+        Ok(self.store().come_now()?)
     }
 
     /// Only mentions are told about in a muted channel. It is a choice of this
@@ -230,7 +342,8 @@ fn starts_with_name(text: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{Body, ChannelKind, Role};
+    use aravan_protocol::testkit::Actor;
+    use aravan_protocol::{Body, ChannelKind, Hlc, Role, VerifiedEvent};
 
     use super::*;
     use crate::testchat::{CHANNEL, Chat, NOW, message};
@@ -284,6 +397,99 @@ mod tests {
         chat.journal.mark_read_up_to(&next).unwrap();
         chat.journal.mark_read_up_to(&seen).unwrap();
         assert_eq!(unread_in(&chat, games), (0, 0));
+    }
+
+    /// What a computer would say about this channel to another one of its owner.
+    fn mark(chat: &Chat, channel: ChannelId) -> ReadMark {
+        let marks = chat.journal.read_marks(&chat.anya.user.id()).unwrap();
+        let mut marks = marks.into_iter().map(|(mark, _)| mark);
+        marks.find(|mark| mark.channel == channel).unwrap()
+    }
+
+    fn take(chat: &Chat, mark: ReadMark) -> bool {
+        let me = chat.anya.user.id();
+        chat.journal.read_elsewhere(&me, &[mark]).unwrap()
+    }
+
+    /// Borya has written it without a network, so it comes later than others.
+    fn from_another_computer(
+        chat: &mut Chat,
+        channel: ChannelId,
+        body: Body,
+        at: Hlc,
+    ) -> VerifiedEvent {
+        let mut computer = Actor::new(2, 3);
+        chat.give(&[computer.add_device(chat.group, 4_000)]);
+        computer.emit_at(chat.group, Some(channel), body, at)
+    }
+
+    #[test]
+    fn mark_is_the_last_message_before_anything_new() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        let me = chat.anya.user.id();
+        assert_eq!(chat.journal.read_marks(&me).unwrap(), []);
+        let first = chat.emit(false, Some(games), message("раз"));
+        let second = chat.emit(false, Some(games), message("два"));
+        chat.emit(false, Some(games), message("три"));
+        chat.journal.mark_read_up_to(&second).unwrap();
+        assert_eq!(mark(&chat, games).until.1, second);
+
+        // Written earlier, and nobody has seen it.
+        let late = Hlc {
+            ms: chat.now - 15,
+            c: 0,
+        };
+        let body = message("из поезда");
+        let late = from_another_computer(&mut chat, games, body, late);
+        chat.give(&[late]);
+        assert_eq!(mark(&chat, games).until.1, first);
+        chat.journal.mark_read(&games).unwrap();
+        assert!(mark(&chat, games).until.0.ms >= chat.now);
+    }
+
+    #[test]
+    fn mark_from_elsewhere_covers_only_what_was_before_it() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        for text in ["раз", "два", "три"] {
+            chat.emit(false, Some(games), message(text));
+        }
+        let at = |ms| ReadMark {
+            channel: games,
+            until: (Hlc { ms, c: 0 }, EventId([0xFF; 32])),
+        };
+        let second = chat.now - 10;
+        assert!(take(&chat, at(second)));
+        assert_eq!(unread_in(&chat, games), (1, 0));
+        assert!(!take(&chat, at(second)), "nothing new in it");
+        assert!(!take(&chat, at(0)));
+        assert_eq!(unread_in(&chat, games), (1, 0));
+        assert!(take(&chat, at(u64::MAX)));
+        assert_eq!(unread_in(&chat, games), (0, 0));
+        let nowhere = ReadMark {
+            channel: ChannelId(EventId([9; 32])),
+            ..at(u64::MAX)
+        };
+        assert!(!take(&chat, nowhere));
+    }
+
+    /// It has come after a message that nobody has read yet.
+    #[test]
+    fn mark_does_not_jump_over_a_later_message() {
+        let mut chat = Chat::new();
+        let games = games(&mut chat);
+        chat.emit(false, Some(games), message("раз"));
+        let first = chat.now;
+        chat.emit(false, Some(games), message("новое"));
+        let at = Hlc { ms: first, c: 1 };
+        let body = message("из поезда");
+        let late = from_another_computer(&mut chat, games, body, at);
+        let until = late.order_key();
+        chat.give(&[late]);
+        let channel = games;
+        assert!(take(&chat, ReadMark { channel, until }));
+        assert_eq!(unread_in(&chat, games), (2, 0));
     }
 
     #[test]

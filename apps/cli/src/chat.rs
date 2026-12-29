@@ -9,10 +9,11 @@ use aravan_core::room::Seated;
 use aravan_core::screen::Source;
 use aravan_core::view::{Decision, Message, clean, short_id};
 use aravan_core::{Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Role, Ticket, UserId};
+use aravan_protocol::{BlobHash, ChannelId, ChannelKind, DeviceId, EventId, Ticket, UserId};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
 
+use crate::roles::role_of;
 use crate::screen::Cinema;
 use crate::text;
 
@@ -26,7 +27,7 @@ const HELP: &str = "\
   /file    отправить файл: /file и путь к нему, можно просто перетащить его сюда
   /save    скачать файл и сохранить: /save 1, номера стоят перед файлами
   /check   что о файле говорит VirusTotal: /check 1
-  /block   удалить файл у всех и больше не пускать, для админа: /block 1
+  /block   удалить файл у всех и больше не пускать: /block 1
   /join    зайти в голосовую комнату: /join или /join и её название
   /leave   выйти из неё
   /rooms   кто где сидит, а /room болталка создаст новую комнату
@@ -40,10 +41,13 @@ const HELP: &str = "\
   /stop    перестать показывать
   /watch   смотреть экран друга: /watch Боря, а просто /watch закончит
   /device  ссылка, чтобы войти на своём новом компьютере
+  /computers твои компьютеры
   /phrase  твои 24 слова, а /phrase done сотрёт их отсюда, когда запишешь
   /stolen  что решали с других твоих компьютеров, если какой-то украли
            а если украли у друга, админ наберёт /stolen Боря
   /people  кто в группе
+  /roles   какие есть роли и что они разрешают
+  /role    дать другу роль: /role Боря админ, а просто /role Боря её заберёт
   /peers   кто сейчас на связи и как
   /network как этот компьютер видно из интернета
   /quit    выйти";
@@ -90,6 +94,9 @@ pub struct Chat<'a> {
     downloads: PathBuf,
     /// Are saved when they come.
     asked: HashSet<BlobHash>,
+    /// What the person has read about friends. Their computers go on calling,
+    /// and it is the same at every call.
+    warned: HashSet<String>,
     pub muted: bool,
     pub deaf: bool,
     /// Friends in the voice rooms, as the person has seen them last.
@@ -122,6 +129,7 @@ pub async fn run(core: &Core, input: &mut Input, downloads: PathBuf) -> Result<(
         files: vec![],
         downloads,
         asked: HashSet::new(),
+        warned: HashSet::new(),
         muted: false,
         deaf: false,
         seats: BTreeMap::new(),
@@ -204,6 +212,19 @@ impl Chat<'_> {
                 println!("Открой эту ссылку на новом компьютере командой recover:");
                 println!("{}", self.core.device_link().await?);
             }
+            "/computers" => {
+                for computer in self.core.computers().await? {
+                    let state = match (computer.is_this, computer.is_online) {
+                        (true, _) => ", этот компьютер",
+                        (_, true) => ", в сети",
+                        _ => "",
+                    };
+                    println!(
+                        "  {}{state}",
+                        computer.name.as_deref().unwrap_or("Без имени")
+                    );
+                }
+            }
             "/phrase" => match self.core.phrase()? {
                 Some(words) => {
                     self.has_shown_words = true;
@@ -227,11 +248,10 @@ impl Chat<'_> {
                     .await?;
             }
             "/people" => {
+                let roles = self.core.roles().await?;
                 for person in self.core.people().await? {
-                    let role = match person.role {
-                        Role::Admin => ", админ",
-                        Role::Member => "",
-                    };
+                    let role = role_of(&person, &roles).map(|role| format!(", {role}"));
+                    let role = role.unwrap_or_default();
                     let state = if person.suspended {
                         ", приостановлен"
                     } else {
@@ -311,7 +331,10 @@ impl Chat<'_> {
                 }
             }
             command if command.starts_with('/') => {
-                if !self.enter_voice(command).await? && !self.enter_screen(command).await? {
+                let known = self.enter_roles(command).await?
+                    || self.enter_voice(command).await?
+                    || self.enter_screen(command).await?;
+                if !known {
                     println!("{HELP}");
                 }
             }
@@ -474,8 +497,9 @@ impl Chat<'_> {
             | CoreEvent::WrongClock { user, .. }
             | CoreEvent::LogForked { user, .. } => {
                 let name = self.name(user).await?;
-                self.warn(&event, &name);
+                self.warn_once(&event, &name);
             }
+            CoreEvent::NotWelcome(_) => self.warn_once(&event, ""),
             CoreEvent::File(hash) => {
                 if let Err(e) = self.file_came(hash).await {
                     println!("{}", text::explain(&e));
@@ -484,18 +508,23 @@ impl Chat<'_> {
             CoreEvent::Presence => self.show_seats().await?,
             CoreEvent::Viewers => self.show_viewers().await?,
             // Everything is on the screen anyway.
-            CoreEvent::Notice(_) => {}
-            CoreEvent::NotWelcome(_)
-            | CoreEvent::Failed(_)
+            CoreEvent::Notice(_) | CoreEvent::Read => {}
+            CoreEvent::Failed(_)
             | CoreEvent::FilesFailed(_)
             | CoreEvent::SoundTrouble(_)
-            | CoreEvent::ScreenEnded => self.warn(&event, ""),
+            | CoreEvent::RoomTakenOver
+            | CoreEvent::ScreenEnded => {
+                if let Some(text) = aravan_words::trouble(&event, "") {
+                    println!("* {text}");
+                }
+            }
         }
         Ok(())
     }
 
-    fn warn(&self, event: &CoreEvent, name: &str) {
-        if let Some(text) = aravan_words::trouble(event, name) {
+    fn warn_once(&mut self, event: &CoreEvent, name: &str) {
+        let text = aravan_words::trouble(event, name);
+        if let Some(text) = text.filter(|text| self.warned.insert(text.clone())) {
             println!("* {text}");
         }
     }

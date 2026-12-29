@@ -10,11 +10,14 @@
 
 use std::collections::BTreeSet;
 
+use super::claim::Claim;
 use super::cuts::Cut;
 use super::{Place, Reject, Timeline};
 use crate::body::{Admission, Body, Closings, MAX_CLOSINGS, Role};
-use crate::event::VerifiedEvent;
+use crate::event::{EventContent, VerifiedEvent};
 use crate::ids::{DeviceId, EventId, UserId};
+use crate::invite::Pass;
+use crate::rights::{Right, Rights};
 
 /// How someone has become a member.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -64,10 +67,197 @@ impl Closing {
     }
 }
 
+/// Permission for one person to join, see `invite.create`.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Invite {
+    pub author: UserId,
+    /// Where it was made.
+    pub device: DeviceId,
+    pub issued_ms: u64,
+    pub expires_ms: u64,
+    /// Who has come in with it.
+    pub guest: Option<UserId>,
+    door: Option<Door>,
+    /// By its author, who is not an admin.
+    is_cancelled: bool,
+}
+
+impl Invite {
+    /// The event that has let the guest in.
+    pub fn door(&self) -> Option<EventId> {
+        self.door.map(|door| door.id)
+    }
+}
+
 impl Timeline {
-    /// What the program of an admin has to say about invites before it writes
+    pub(super) fn make_invite(&mut self, claim: &Claim, expires_ms: u64) {
+        let content = &claim.event.content;
+        // It may stand behind the door now, see `is_by_a_member`.
+        let used = self.opened_before.get(&claim.event.id).copied();
+        let invite = Invite {
+            author: content.author,
+            device: content.device,
+            issued_ms: content.hlc.ms,
+            expires_ms,
+            guest: used.map(|(guest, _)| guest),
+            door: used.map(|(_, door)| door),
+            is_cancelled: false,
+        };
+        self.invites.insert(claim.event.id, invite);
+    }
+
+    /// By their author, who is not an admin. That says nothing about who has come
+    /// in before.
+    pub(super) fn cancel_invites(
+        &mut self,
+        invites: &[(EventId, Option<EventId>)],
+    ) -> Result<(), Reject> {
+        for (id, _) in invites {
+            let invite = self.invites.get_mut(id).ok_or(Reject::UnknownInvite)?;
+            invite.is_cancelled = true;
+        }
+        Ok(())
+    }
+
+    /// Whether somebody can still come in with this invite, if it is not too
+    /// late.
+    pub fn check_invite(&self, id: &EventId) -> Result<(), Reject> {
+        let invite = self.invites.get(id).ok_or(Reject::UnknownInvite)?;
+        if invite.guest.is_none()
+            && let Some(closing) = self.cuts.closing(id)
+        {
+            return Err(closing.reason());
+        }
+        self.require_open(invite)
+    }
+
+    /// Whether the invite lets someone in as long as no admin has spoken about it.
+    fn require_open(&self, invite: &Invite) -> Result<(), Reject> {
+        if invite.guest.is_some() {
+            return Err(Reject::InviteUsed);
+        }
+        if invite.is_cancelled {
+            return Err(Reject::InviteRevoked);
+        }
+        match self.rights(&invite.author).has(Right::Invite) {
+            true => Ok(()),
+            false => Err(Reject::BadInvite),
+        }
+    }
+
+    /// The invite says who may come in. Whoever opens the door only says when, so
+    /// it does not matter what becomes of them, and not even whether they have
+    /// ever been a member: otherwise their friends could throw the guest out by
+    /// throwing them out. A stranger cannot use that, because the program of a
+    /// member does not talk to strangers.
+    pub(super) fn open_door(
+        &mut self,
+        claim: &Claim,
+        at: &Place,
+        user: UserId,
+        pass: &Pass,
+    ) -> Result<(), Reject> {
+        let EventContent {
+            author,
+            device,
+            seq,
+            hlc,
+            ..
+        } = claim.event.content;
+        if !self.owns(&author, &device) {
+            return Err(Reject::BadDevice);
+        }
+        let id = claim.event.id;
+        let closing = self.cuts.closing(&pass.invite);
+        let is_confirmed = closing.is_some_and(|closing| closing.door == Some(id));
+        // As good as if the admin had added the person. The invite may be void by
+        // now: its author may have said that it was made on a stolen device.
+        let is_decided = is_confirmed && closing.is_some_and(|closing| closing.is_decided);
+        let made = claim.invite;
+        let was_good = || is_confirmed && made.is_some_and(|made| self.is_by_a_member(made));
+        let invite = self.invites.get(&pass.invite);
+        if invite.is_none() && !is_decided && !was_good() {
+            return Err(Reject::UnknownInvite);
+        }
+        let inviter = made.filter(|_| claim.is_signed);
+        let inviter = inviter.map(|made| (made.content.author, made.content.device));
+        let inviter = inviter.filter(|(user, device)| self.owns(user, device));
+        let inviter = inviter.ok_or(Reject::BadInvite)?;
+        if !is_confirmed {
+            if let Some(closing) = closing {
+                return Err(closing.reason());
+            }
+            if let Some(invite) = invite {
+                self.require_open(invite)?;
+                if hlc.ms > invite.expires_ms {
+                    return Err(Reject::InviteExpired);
+                }
+            }
+        }
+        let door = Door {
+            id,
+            author,
+            device,
+            seq,
+        };
+        match self.invites.get_mut(&pass.invite) {
+            Some(invite) => {
+                invite.guest = Some(user);
+                invite.door = Some(door);
+            }
+            None => {
+                self.opened_before.insert(pass.invite, (user, door));
+            }
+        }
+        // Without the invite nobody could check the pass.
+        self.doors.extend([(author, device), inviter]);
+        self.standings.add(user, Entrance::Invite(pass.invite));
+        self.let_in(user, Entrance::Invite(pass.invite));
+        // The invite is spent all the same. Otherwise this person could leave
+        // "before that" and throw out whoever has come in with it since.
+        if self.members.contains_key(&user) {
+            return Err(Reject::AlreadyMember);
+        }
+        self.set_member(at, user, Role::Member, false);
+        Ok(())
+    }
+
+    /// Whether the author of an invite that does not count was one of us when
+    /// they made it. An admin who has not heard of it may have moved it behind
+    /// some decision, or somebody has let the guest in before the news that the
+    /// author may not invite any more. That is no reason to throw out whom
+    /// another admin has seen coming in. What a thief has made is another matter.
+    fn is_by_a_member(&self, invite: &VerifiedEvent) -> bool {
+        let time = Place::from(invite.order_key());
+        self.changes.contains_key(&invite.content.author)
+            && !self.cuts.is_cut_off(&invite.content, &time)
+    }
+
+    pub(super) fn close_invites(
+        &mut self,
+        claim: &Claim,
+        at: &Place,
+        invites: &[(EventId, Option<EventId>)],
+        is_decided: bool,
+    ) {
+        let EventContent { author, device, .. } = claim.event.content;
+        let closing = |door| Closing {
+            door,
+            is_decided,
+            author,
+            device,
+            rank: self.ranks[&author].clone(),
+            at: at.clone(),
+        };
+        let closings = invites.iter().map(|(id, door)| (*id, closing(*door)));
+        let closings = closings.collect();
+        self.decide(claim, at, Cut::Invites(closings));
+    }
+
+    /// What the program of `author` has to say about invites before it writes
     /// this decision, or at any time if there is none. `events` are those from
-    /// which the timeline was built. Empty if `author` is not an admin.
+    /// which the timeline was built. Whoever is not an admin has something to say
+    /// only about their own ones.
     pub fn about_invites(
         &self,
         events: &[VerifiedEvent],
@@ -86,29 +276,37 @@ impl Timeline {
         };
         let known = without.as_ref().unwrap_or(self);
         if !known.ranks.contains_key(author) {
-            return vec![];
+            let own = known.own_to_cancel(author, decision);
+            return parts(own, |invites| Body::InviteClose { invites });
         }
         let mut seen = known.not_said_by(author);
+        seen.extend(known.dead());
         let mut closed = vec![];
         match decision {
+            Some(Body::MemberRole {
+                user,
+                role: Role::Admin,
+                ..
+            }) => closed.extend(known.way_in(author, user)),
             Some(
-                Body::MemberRemove { user, .. }
+                decision @ (Body::MemberRemove { user, .. }
                 | Body::MemberSuspend {
                     user,
                     suspended: true,
                     ..
                 }
-                | Body::MemberRole {
-                    user,
-                    role: Role::Member,
-                    ..
-                },
+                | Body::MemberRole { user, .. }),
             ) => {
                 let is_theirs = |by: &UserId, _: &DeviceId| by == user;
-                seen.extend(known.unused(is_theirs));
+                let rights = match decision {
+                    Body::MemberRole { role, .. } => known.roles.rights(*role, None),
+                    _ => Rights::NONE,
+                };
+                if !rights.has(Right::Invite) {
+                    seen.extend(known.unused(is_theirs));
+                }
                 closed.extend(known.kept_in_reserve(is_theirs));
             }
-            Some(Body::MemberRole { user, .. }) => closed.extend(known.way_in(author, user)),
             Some(Body::DeviceRevoke {
                 user,
                 device,
@@ -123,18 +321,43 @@ impl Timeline {
                         && event.content.seq > *last_valid_seq
                 });
                 closed.extend(known.opened_by(by_thief));
-                closed.sort();
-                closed.dedup();
             }
             _ => {}
         }
-        let seen = seen.chunks(MAX_CLOSINGS).map(|part| Body::InviteSeen {
-            invites: part.to_vec(),
+        let mut say = parts(seen, |invites| Body::InviteSeen { invites });
+        say.extend(parts(closed, |invites| Body::InviteClose { invites }));
+        say
+    }
+
+    /// Those who leave or give up a device do not leave links behind. Who still
+    /// has them is not known, and one day the right to invite may come back.
+    fn own_to_cancel(&self, author: &UserId, decision: Option<&Body>) -> Closings {
+        if !self.rights(author).has(Right::Invite) {
+            return vec![];
+        }
+        let mut own = match decision {
+            Some(Body::MemberRemove { user, .. }) if user == author => {
+                self.unused(|by, _| by == author)
+            }
+            Some(Body::DeviceRevoke { user, device, .. }) if user == author => {
+                self.unused(|by, on| (by, on) == (user, device))
+            }
+            _ => vec![],
+        };
+        own.retain(|(id, _)| !self.invites[id].is_cancelled);
+        own
+    }
+
+    /// The invites that let nobody in any more, while no admin has said so yet:
+    /// their author has cancelled them or may not invite now. The time on the
+    /// event that opens the door could still be from before that.
+    fn dead(&self) -> Closings {
+        let unused = self.unused(|_, _| true).into_iter();
+        let dead = unused.filter(|(id, _)| {
+            let invite = &self.invites[id];
+            invite.is_cancelled || !self.rights(&invite.author).has(Right::Invite)
         });
-        let closed = closed.chunks(MAX_CLOSINGS).map(|part| Body::InviteClose {
-            invites: part.to_vec(),
-        });
-        seen.chain(closed).collect()
+        dead.collect()
     }
 
     /// Those who have come in with an invite while this admin has not said so yet.
@@ -162,7 +385,7 @@ impl Timeline {
     }
 
     /// The invites that this person has made and nobody has used. An admin who was
-    /// offline may be wrong about that, so it is not a decision.
+    /// offline may be wrong about that, so for them it is not a decision.
     fn unused(&self, is_theirs: impl Fn(&UserId, &DeviceId) -> bool) -> Closings {
         let unused = self.invites.iter().filter(|(id, invite)| {
             invite.door.is_none()
@@ -188,8 +411,13 @@ impl Timeline {
     fn way_in(&self, author: &UserId, user: &UserId) -> Closings {
         let said = self.said_by(author, |closing| closing.is_decided);
         let entrances = self.entrances.get(user).into_iter().flatten();
+        let door = |id| match self.invites.get(id) {
+            Some(invite) => invite.door(),
+            // The invite is void, but another admin has decided that they stay.
+            None => self.cuts.closing(id)?.door,
+        };
         let invites = entrances.filter_map(|way| match way {
-            Entrance::Invite(id) if !said.contains(id) => Some((*id, self.invites.get(id)?.door())),
+            Entrance::Invite(id) if !said.contains(id) => Some((*id, door(id))),
             _ => None,
         });
         invites.collect()
@@ -227,3 +455,14 @@ impl Timeline {
         undone.collect()
     }
 }
+
+/// As many events as it takes.
+fn parts(mut invites: Closings, say: impl Fn(Closings) -> Body) -> Vec<Body> {
+    invites.sort();
+    invites.dedup();
+    let parts = invites.chunks(MAX_CLOSINGS);
+    parts.map(|part| say(part.to_vec())).collect()
+}
+
+#[cfg(test)]
+mod tests;

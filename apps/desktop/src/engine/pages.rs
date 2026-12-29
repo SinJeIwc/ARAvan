@@ -5,7 +5,8 @@ use aravan_core::{Core, CoreError};
 use aravan_protocol::{ChannelId, EventId, OrderKey};
 use aravan_ui::link::{Message, Part, Update};
 
-use super::{Worker, shown};
+use super::Worker;
+use super::news::shown;
 
 /// Even one-line messages fill the tallest screen.
 const PAGE: usize = 100;

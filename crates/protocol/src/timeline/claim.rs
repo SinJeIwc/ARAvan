@@ -14,21 +14,23 @@ pub(super) struct Claim<'a> {
     /// The person has signed it with their own key: a thief cannot do that, and
     /// it does not matter what has become of the device.
     pub is_by_owner: bool,
+    /// The invite with which someone comes in here, whether it counts or not.
+    pub invite: Option<&'a VerifiedEvent>,
 }
 
-/// The keys of all invites, whoever has made them.
-pub(super) type InviteKeys = BTreeMap<EventId, [u8; 32]>;
+/// All invites, whoever has made them, with their keys.
+type Invites<'a> = BTreeMap<EventId, (&'a VerifiedEvent, [u8; 32])>;
 
 impl<'a> Claim<'a> {
     pub fn all(group: GroupId, events: Vec<&'a VerifiedEvent>) -> Vec<Claim<'a>> {
         let read = |event: &'a VerifiedEvent| (event, event.body());
         let events: Vec<_> = events.into_iter().map(read).collect();
-        let key = |(event, body): &(&VerifiedEvent, Result<Body, BodyError>)| match body {
-            Ok(Body::InviteCreate { key, .. }) => Some((event.id, *key)),
+        let made = |(event, body): &(&'a VerifiedEvent, Result<Body, BodyError>)| match body {
+            Ok(Body::InviteCreate { key, .. }) => Some((event.id, (*event, *key))),
             _ => None,
         };
-        let keys: InviteKeys = events.iter().filter_map(key).collect();
-        let claim = |(event, body)| Claim::new(group, event, body, &keys);
+        let invites: Invites = events.iter().filter_map(made).collect();
+        let claim = |(event, body)| Claim::new(group, event, body, &invites);
         events.into_iter().map(claim).collect()
     }
 
@@ -36,9 +38,16 @@ impl<'a> Claim<'a> {
         group: GroupId,
         event: &'a VerifiedEvent,
         body: Result<Body, BodyError>,
-        invites: &InviteKeys,
+        invites: &Invites<'a>,
     ) -> Claim<'a> {
         let EventContent { author, device, .. } = event.content;
+        let invite = match &body {
+            Ok(Body::MemberAdd {
+                via: Admission::Invite(pass),
+                ..
+            }) => invites.get(&pass.invite),
+            _ => None,
+        };
         let is_ours = event.content.group == group && event.content.channel.is_none();
         let is_signed = match &body {
             Ok(Body::GroupCreate { cert, .. } | Body::DeviceAdd { cert }) => {
@@ -47,10 +56,7 @@ impl<'a> Claim<'a> {
             Ok(Body::MemberAdd {
                 user,
                 via: Admission::Invite(pass),
-            }) => {
-                let key = invites.get(&pass.invite);
-                key.is_some_and(|key| pass.is_for(*user, device, key))
-            }
+            }) => invite.is_some_and(|(_, key)| pass.is_for(*user, device, key)),
             _ => false,
         };
         let is_by_owner = match &body {
@@ -59,7 +65,7 @@ impl<'a> Claim<'a> {
                 | Body::MemberRemove { user, .. }
                 | Body::MemberRole {
                     user,
-                    role: Role::Member,
+                    role: Role::Member | Role::Own(_),
                     ..
                 }),
             ) => *user == author && body.is_signed_by_owner(&event.content),
@@ -71,6 +77,7 @@ impl<'a> Claim<'a> {
             body,
             is_signed: is_signed && is_ours,
             is_by_owner: is_by_owner && is_ours,
+            invite: invite.map(|(event, _)| *event),
         }
     }
 

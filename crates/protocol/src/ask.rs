@@ -28,6 +28,9 @@ pub enum Ask {
         /// The same as in [`crate::Screen`].
         take: u32,
         codecs: Codecs,
+        /// So many pictures the monitor shows in a second, 0 if the one who
+        /// asks does not know. More of them would be work for nothing.
+        fps: u16,
     },
 }
 
@@ -119,9 +122,9 @@ mod tests {
             assert!(bytes.len() <= MAX_ASK_BYTES);
             assert_eq!(Ask::decode(&bytes), Some(ask));
         }
-        let (take, codecs) = (300, Codecs::H264);
-        let ask = Ask::Screen { take, codecs };
-        assert_eq!(ask.encode(), [4, 0xAC, 2, 1]);
+        let (take, codecs, fps) = (300, Codecs::H264, 144);
+        let ask = Ask::Screen { take, codecs, fps };
+        assert_eq!(ask.encode(), [4, 0xAC, 2, 1, 0x90, 1]);
         assert_eq!(Ask::decode(&ask.encode()), Some(ask));
         assert_eq!(Ask::decode(&[]), None);
         assert_eq!(Ask::decode(&[9; 40]), None);

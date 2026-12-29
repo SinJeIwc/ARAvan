@@ -1,12 +1,22 @@
 //! Who is in the group, what they may do, and who can still come in.
 
-use aravan_core::view;
-use aravan_core::{Core, CoreError};
+use aravan_core::{Core, CoreError, journal, view};
 use aravan_protocol::{EventId, UserId};
-use aravan_ui::link::{Decision, Deed, Invite, Standing, Update};
+use aravan_ui::link::{Decision, Deed, Invite, RoleChange, Standing, Update};
 use aravan_words::{decision, explain};
 
 use super::Worker;
+
+/// The screens know nothing about the core, so they have a word of their own
+/// for the same.
+pub(super) fn role_change(change: RoleChange) -> journal::RoleChange {
+    match change {
+        RoleChange::Create { card, holders } => journal::RoleChange::Create { card, holders },
+        RoleChange::Edit { role, card } => journal::RoleChange::Edit { role, card },
+        RoleChange::Delete(role) => journal::RoleChange::Delete(role),
+        RoleChange::Give { user, role } => journal::RoleChange::Give { user, role },
+    }
+}
 
 impl Worker {
     pub(super) async fn tell_invites(&self, core: &Core) -> Result<(), CoreError> {
@@ -38,7 +48,7 @@ impl Worker {
         let done = match deed {
             Deed::StepDown => core.step_down(words).await,
             Deed::Leave => core.leave(words).await,
-            Deed::CutOffThisComputer => core.revoke(core.node().device(), Some(words)).await,
+            Deed::CutOff(computer) => core.revoke(computer, Some(words)).await,
             Deed::Disown(decision) => disown(core, core.user(), decision, Some(words)).await,
         };
         let trouble = done.err().map(|e| explain(&e));

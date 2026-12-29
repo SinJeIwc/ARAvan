@@ -8,6 +8,7 @@ mod files;
 mod frame;
 mod hub;
 mod join;
+mod own;
 mod pictures;
 mod reach;
 mod screen;
@@ -289,6 +290,16 @@ impl Node {
         decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
     ) -> Result<(), NodeError> {
         self.hub.decide(owner, decisions).await
+    }
+
+    /// See [`Hub::write_with`].
+    pub(crate) async fn write_with(
+        &self,
+        write: impl FnOnce(&mut Journal, &Identity, u64) -> Result<Vec<VerifiedEvent>, JournalError>
+        + Send
+        + 'static,
+    ) -> Result<Vec<VerifiedEvent>, NodeError> {
+        self.hub.write_with(write).await
     }
 
     /// Connects to a device. Returns when both sides have agreed to talk; the

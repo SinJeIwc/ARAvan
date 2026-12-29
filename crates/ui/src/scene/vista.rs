@@ -33,8 +33,8 @@ pub struct Vista {
 enum View {
     Scene(Scene),
     Picture(Arc<Picture>),
-    /// The very same that is outside the window, and it moves together with it.
-    Outside(Entity<Landscape>),
+    /// Perhaps the very same that is outside the window.
+    Living(Entity<Landscape>),
 }
 
 impl Vista {
@@ -47,7 +47,12 @@ impl Vista {
     }
 
     pub fn outside(cx: &App) -> Option<Vista> {
-        view::outside(cx).map(|landscape| Vista::of(View::Outside(landscape)))
+        view::outside(cx).map(Vista::living)
+    }
+
+    /// Whoever shows it has to be drawn anew when the landscape is.
+    pub fn living(landscape: Entity<Landscape>) -> Vista {
+        Vista::of(View::Living(landscape))
     }
 
     fn of(view: View) -> Vista {
@@ -102,7 +107,7 @@ impl RenderOnce for Vista {
                 let below = || Words::below(1. - easel.pixels(LETTERS), easel.width);
                 let words = words.or_else(|| self.lettered.then(below));
                 match &self.view {
-                    View::Outside(landscape) => {
+                    View::Living(landscape) => {
                         landscape.read(cx).paint_in_small(words, &mut easel);
                     }
                     View::Scene(scene) => {

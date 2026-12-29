@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use aravan_protocol::{ChannelId, EventId, OrderKey};
+use aravan_protocol::{ChannelId, ChannelLook, EventId, OrderKey};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -23,7 +23,8 @@ use super::{GroupScreen, id};
 use crate::controls::Choice;
 use crate::link::{Command, Message};
 use crate::look::face::face;
-use crate::look::{Look, dp, gives_way};
+use crate::look::signs::Emblem;
+use crate::look::{Ground, Look, dp, gives_way};
 use crate::words;
 use crate::words::search as say;
 
@@ -72,7 +73,7 @@ pub struct Hit {
     face: Arc<RenderImage>,
     author: SharedString,
     /// The name of the channel when it may be another one.
-    place: Option<SharedString>,
+    place: Option<(SharedString, ChannelLook)>,
     when: SharedString,
     text: SharedString,
     marks: Vec<Range<usize>>,
@@ -249,13 +250,21 @@ impl Search {
     fn hit(&self, at: usize, hit: &Hit, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme();
         let is_chosen = at == self.chosen;
-        let place = hit.place.clone().map(|place| {
-            div()
+        let place = hit.place.clone().map(|(place, look)| {
+            let emblem = Emblem {
+                look,
+                for_voice: false,
+                ground: Ground::Sheet,
+                usual: theme.muted_foreground,
+            };
+            let place = div().min_w_0().truncate().child(words::in_channel(&place));
+            h_flex()
                 .flex_shrink_1()
                 .min_w_0()
-                .truncate()
+                .gap(dp(5.))
                 .text_color(theme.muted_foreground)
-                .child(words::in_channel(&place))
+                .child(emblem.draw(("hit-sign", at), 14., cx))
+                .child(place)
         });
         let about = h_flex()
             .w_full()
@@ -450,7 +459,8 @@ impl Render for Search {
 
 impl Hit {
     fn label(&self) -> SharedString {
-        let place = self.place.as_ref().map(|place| words::in_channel(place));
+        let place = self.place.as_ref();
+        let place = place.map(|(place, _)| words::in_channel(place));
         let place = place.map(|place| format!(" {place}")).unwrap_or_default();
         format!("{}{place}, {}: {}", self.author, self.when, self.text).into()
     }
@@ -469,7 +479,7 @@ impl GroupScreen {
             order: message.order(),
             face: self.faces.read(cx).of(message.author),
             author: self.name_of(message.author),
-            place: place.map(|place| place.name.clone().into()),
+            place: place.map(|place| (place.name.clone().into(), place.look)),
             when: words::moment(&at, ZonedDateTime::now().date()).into(),
             text: text.into(),
             marks,

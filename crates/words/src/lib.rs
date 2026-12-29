@@ -13,10 +13,11 @@ use aravan_core::net::{JoinError, NodeError};
 use aravan_core::screen::ScreenError;
 use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
-use aravan_core::view::Decision;
+use aravan_core::view::{Decision, clean_line};
 use aravan_core::{CoreError, CoreEvent};
 use aravan_protocol::{
     Body, BodyError, Closings, JoinRefusal, MAX_ATTACHMENTS, PROTOCOL_VERSION, Reject, Role,
+    RoleCard,
 };
 
 pub use network::{Network, network};
@@ -72,13 +73,20 @@ pub fn explain(error: &CoreError) -> String {
 
 /// What was decided about the group: "удаление: Вася".
 pub fn decision(decision: &Decision) -> String {
+    let role_named = |what, card: &RoleCard| format!("{what} «{}»", clean_line(&card.name));
     let what = match &decision.what {
         Body::MemberAdd { .. } => "новый человек в группе",
         Body::MemberRemove { .. } => "удаление",
         Body::MemberRole { role, .. } => match role {
             Role::Admin => "назначение админом",
-            Role::Member => "больше не админ",
+            Role::Member => "снята роль",
+            Role::Own(_) => "выдана роль",
         },
+        Body::MemberSeen { .. } => "отметка, что уже написано",
+        Body::RoleCreate(card) => return role_named("новая роль", card),
+        Body::RoleEdit { role: None, .. } => "изменены права всех друзей",
+        Body::RoleEdit { card, .. } => return role_named("изменена роль", card),
+        Body::RoleDelete { .. } => "удалена роль",
         Body::MemberSuspend { suspended, .. } => match suspended {
             true => "приостановка",
             false => "конец приостановки",
@@ -177,6 +185,8 @@ fn node(error: &NodeError) -> String {
             Reject::Suspended => "Тебя приостановили, писать пока нельзя.".into(),
             Reject::NotMember | Reject::BadDevice => "Ты больше не в этой группе.".into(),
             Reject::NotAdmin => "Это может только админ.".into(),
+            Reject::NotAllowed => "Тебе это не разрешили. Попроси админа.".into(),
+            Reject::UnknownRole => "Такой роли больше нет.".into(),
             Reject::NotSenior => {
                 "Этот человек стал админом раньше тебя, решать за него ты не можешь.".into()
             }
@@ -186,7 +196,7 @@ fn node(error: &NodeError) -> String {
             Reject::UnknownInvite => "Такого приглашения нет.".into(),
             Reject::InviteExpired => "Приглашение уже устарело.".into(),
             Reject::BadInvite => {
-                "Это приглашение и так не действует: тот, кто его сделал, больше не админ.".into()
+                "Это приглашение и так не действует: тот, кто его сделал, больше не может приглашать.".into()
             }
             Reject::AlreadyMember => "Этот человек уже в группе.".into(),
             Reject::NotConfirmed => {
@@ -270,12 +280,14 @@ pub fn trouble(event: &CoreEvent, name: &str) -> Option<String> {
             format!("Колонки не работают, поэтому ничего не слышно. Причина: {e}")
         }
         CoreEvent::ScreenEnded => "Показ закончился: этого окна больше нет.".into(),
+        CoreEvent::RoomTakenOver => "Теперь ты в комнате с другого своего компьютера.".into(),
         CoreEvent::Message(_)
         | CoreEvent::MessageChanged(_)
         | CoreEvent::Notice(_)
         | CoreEvent::File(_)
         | CoreEvent::Files
         | CoreEvent::GroupChanged
+        | CoreEvent::Read
         | CoreEvent::Presence
         | CoreEvent::Viewers
         | CoreEvent::PeerConnected(_)
@@ -323,35 +335,69 @@ mod tests {
     use aravan_core::net::{JoinError, NodeError};
     use aravan_core::store::StoreError;
     use aravan_core::view::Decision;
-    use aravan_protocol::{Body, BodyError, DeviceId, EventId, JoinRefusal, Reject, UserId};
+    use aravan_protocol::{
+        Body, BodyError, DeviceId, EventId, JoinRefusal, Reject, Role, RoleCard, RoleId, Seen,
+        UserId,
+    };
 
     use super::{clock, decision, explain, size};
 
     #[test]
+    fn words_about_roles_in_words() {
+        let card = |name: &str| RoleCard {
+            name: name.into(),
+            ..RoleCard::default()
+        };
+        let role = RoleId(EventId([1; 32]));
+        let given = |role| Body::MemberRole {
+            user: UserId([2; 32]),
+            role,
+            seen: Seen::default(),
+            owner_sig: None,
+        };
+        let edited = |role| Body::RoleEdit {
+            role,
+            card: card("сто\nрож"),
+        };
+        for (what, about, words) in [
+            (given(Role::Admin), "Боря", "назначение админом: Боря"),
+            (given(Role::Member), "Боря", "снята роль: Боря"),
+            (given(Role::Own(role)), "Боря", "выдана роль: Боря"),
+            (Body::RoleCreate(card("сторож")), "", "новая роль «сторож»"),
+            (edited(Some(role)), "", "изменена роль «сто рож»"),
+            (edited(None), "", "изменены права всех друзей"),
+            (Body::RoleDelete { role }, "", "удалена роль"),
+        ] {
+            assert_eq!(say(what, about), words);
+        }
+    }
+
+    fn say(what: Body, about: &str) -> String {
+        decision(&Decision {
+            id: EventId([1; 32]),
+            author: UserId([2; 32]),
+            about: about.split_whitespace().map(str::to_string).collect(),
+            device: DeviceId([3; 32]),
+            seq: 4,
+            at_ms: 5,
+            what,
+        })
+    }
+
+    #[test]
     fn words_about_invites_in_words() {
         let id = EventId([1; 32]);
-        let say = |what: Body, about: &[&str]| {
-            decision(&Decision {
-                id,
-                author: UserId([2; 32]),
-                about: about.iter().map(|name| name.to_string()).collect(),
-                device: DeviceId([3; 32]),
-                seq: 4,
-                at_ms: 5,
-                what,
-            })
-        };
         let seen = |doors: &[Option<EventId>]| Body::InviteSeen {
             invites: doors.iter().map(|door| (id, *door)).collect(),
         };
-        let used = say(seen(&[None, Some(id)]), &["Гена"]);
+        let used = say(seen(&[None, Some(id)]), "Гена");
         assert_eq!(used, "кто вошёл по приглашению: Гена");
         assert_eq!(
-            say(seen(&[None]), &[]),
+            say(seen(&[None]), ""),
             "закрыты приглашения, по которым никто не вошёл"
         );
         let invites = vec![(id, None)];
-        let cancelled = say(Body::InviteClose { invites }, &[]);
+        let cancelled = say(Body::InviteClose { invites }, "");
         assert_eq!(cancelled, "отмена приглашения");
     }
 

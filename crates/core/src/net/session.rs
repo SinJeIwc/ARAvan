@@ -15,7 +15,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep_until, timeout};
 
 use super::hub::{Guest, Hub, close};
-use super::{SessionEnd, ahead, ask, device_of, frame, pictures, voice};
+use super::{SessionEnd, ahead, ask, device_of, frame, own, pictures, voice};
 use crate::CoreEvent;
 use crate::journal::Journal;
 
@@ -213,6 +213,8 @@ enum Out {
     Message(SyncMsg),
     /// What our person is doing.
     Presence,
+    /// What our other computer should know.
+    Own,
     /// Also ends an answer to `Want`: this is all we have.
     Have,
 }
@@ -342,8 +344,22 @@ impl Session {
         let mut question = 0;
         // We owe the peer an answer.
         let mut answering = false;
+        // What the computers of one person tell each other.
+        let mut own = self.hub.own.subscribe();
+        let mut tells_own = true;
+        let mut told = own::Told::default();
+        let mut heard = own::Heard::default();
 
         loop {
+            // Both have the same messages, so both mean the same by "read".
+            let is_even = !hungry && deadline.is_none();
+            let learn = self.hub.learn(self.device, session, &mut heard, is_even);
+            learn.await?;
+            // The messages go first.
+            if is_even && tells_own && !news.has_changed().unwrap_or(false) {
+                tells_own = false;
+                outbox.push_back(Out::Own);
+            }
             let waits_for_turn = hungry && deadline.is_none();
             tokio::select! {
                 message = self.from_peer.recv() => {
@@ -407,6 +423,7 @@ impl Session {
                         SyncMsg::Presence(presence) => {
                             self.hub.see(self.device, session, presence).await;
                         }
+                        SyncMsg::Own(own) => heard.add(own)?,
                         SyncMsg::Hello { .. } | SyncMsg::Incompatible { .. } => {
                             return Err(SessionEnd::BadPeer("a second greeting"));
                         }
@@ -435,7 +452,8 @@ impl Session {
                 }
                 slot = self.to_peer.clone().reserve_owned(), if !outbox.is_empty() => {
                     let slot = slot.map_err(|_| SessionEnd::Closed)?;
-                    if let Some(message) = self.next(&mut outbox, &mut announced).await? {
+                    let message = self.next(&mut outbox, &mut announced, &mut told).await?;
+                    if let Some(message) = message {
                         self.sent += 1;
                         match &message {
                             SyncMsg::Have { is_last: true, .. } => answering = false,
@@ -452,6 +470,7 @@ impl Session {
                 changed = news.changed() => {
                     changed.map_err(|_| SessionEnd::Stopped)?;
                     news.mark_unchanged();
+                    tells_own = true;
                     let ours = self.hub.offer().await?;
                     let mut fresh = announced.missing_from(&ours);
                     announced = ours;
@@ -475,6 +494,10 @@ impl Session {
                     if !outbox.iter().any(|out| matches!(out, Out::Presence)) {
                         outbox.push_front(Out::Presence);
                     }
+                }
+                changed = own.changed() => {
+                    changed.map_err(|_| SessionEnd::Stopped)?;
+                    tells_own = true;
                 }
                 changed = self.written.changed(), if deadline.is_some() => {
                     changed.map_err(|_| SessionEnd::Closed)?;
@@ -512,6 +535,7 @@ impl Session {
         &self,
         outbox: &mut VecDeque<Out>,
         announced: &mut VersionVector,
+        told: &mut own::Told,
     ) -> Result<Option<SyncMsg>, SessionEnd> {
         let first_of = |messages: Vec<SyncMsg>, outbox: &mut VecDeque<Out>| {
             let mut messages = messages.into_iter();
@@ -527,6 +551,10 @@ impl Session {
             Some(Out::Presence) => {
                 let presence = self.hub.presence.borrow().clone();
                 Ok(Some(SyncMsg::Presence(presence)))
+            }
+            Some(Out::Own) => {
+                let own = self.hub.news_for(self.device, told).await?;
+                Ok(own.map(SyncMsg::Own))
             }
             Some(Out::Want(ranges)) => Ok(Some(SyncMsg::Want(ranges))),
             Some(Out::Have) => {

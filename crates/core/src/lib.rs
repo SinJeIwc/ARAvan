@@ -18,7 +18,7 @@ pub mod view;
 
 use aravan_protocol::{BlobHash, DeviceId, EventId, ProtocolVersion, UserId};
 
-pub use api::{Config, Core, CoreError, Peer, Standing};
+pub use api::{Computer, Config, Core, CoreError, Others, Peer, Standing, system_name};
 pub use aravan_media::sound;
 
 /// What the interface may want to react to.
@@ -39,8 +39,12 @@ pub enum CoreEvent {
     /// Channels, people or their rights have changed; messages may have
     /// appeared or disappeared with them.
     GroupChanged,
+    /// The person has read something at another computer.
+    Read,
     /// Someone has entered or left a voice room, or begun to write.
     Presence,
+    /// The person has entered a room at another computer, so we have left ours.
+    RoomTakenOver,
     /// We are in a room, but something is wrong with a device. The other one
     /// works.
     SoundTrouble(sound::Trouble),

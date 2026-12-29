@@ -217,6 +217,20 @@ pub fn written(colour: Hsla, on: Ground, cx: &App) -> Hsla {
     legible(colour, hardest, MUTED + MARGIN)
 }
 
+/// What a small label of this colour lies on, and the ink on it. The sheet
+/// shines through a little. On the landscape there may be anything behind, so
+/// nothing does.
+pub fn label(colour: Hsla, on: Ground, cx: &App) -> (Hsla, Hsla) {
+    match on {
+        Ground::Sheet => {
+            let paper = colour.opacity(0.24);
+            let under = over(paper, cx.global::<Wardrobe>().hardest);
+            (paper, legible(colour, under, MUTED + MARGIN))
+        }
+        Ground::Air => with_words(colour),
+    }
+}
+
 /// The wall and the floor of a tile in a voice room, made of the colour that is
 /// the person's own. White words are read on both.
 pub fn tile(own: Hsla) -> (Hsla, Hsla) {
@@ -469,8 +483,8 @@ pub(super) fn faint(dark: bool) -> f32 {
     if dark { 0.5 } else { 0.62 }
 }
 
-/// This colour and the one to write on it.
-fn with_words(colour: Hsla) -> (Hsla, Hsla) {
+/// This colour, and the one to write on it.
+pub fn with_words(colour: Hsla) -> (Hsla, Hsla) {
     // White is read well on anything darker than that, and what is lighter can
     // only become lighter still.
     let words = match brightness(colour) > 0.18 {
@@ -699,6 +713,25 @@ mod tests {
             0x000000, 0xffffff, 0xffff00, 0x0000ff, 0xff0000, 0x00ff00, 0xff00ff, 0x808080,
             0x15101f, 0xfbf8f3,
         ];
+        for number in crate::look::signs::tones() {
+            for (ground, papers) in [(Ground::Sheet, &papers[..]), (Ground::Air, &air)] {
+                let colour = crate::look::signs::colour(number, ground, cx).unwrap();
+                for paper in papers {
+                    let read = contrast(colour, *paper);
+                    assert!(read >= 4.5, "{whose}: icon {number} {ground:?} {read}");
+                }
+            }
+            let (paint, ink) = with_words(crate::look::signs::tone(number).unwrap());
+            assert!(contrast(ink, paint) >= 4.5, "{whose}: sign {number}");
+            for (ground, papers) in [(Ground::Sheet, &papers[..]), (Ground::Air, &air)] {
+                let tone = crate::look::signs::role_tone(number);
+                let (paint, ink) = label(tone, ground, cx);
+                for paper in papers {
+                    let read = contrast(ink, over(paint, *paper));
+                    assert!(read >= 4.5, "{whose}: role {number} {ground:?} {read}");
+                }
+            }
+        }
         for (n, from) in paints.into_iter().enumerate() {
             for to in paints[n..].iter().copied() {
                 let colours = [from, to].map(|colour| rgb(colour).into());

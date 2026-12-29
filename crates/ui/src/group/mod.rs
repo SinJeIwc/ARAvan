@@ -25,7 +25,7 @@ mod way;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-use aravan_protocol::{ChannelId, UserId};
+use aravan_protocol::{ChannelId, Right, UserId};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::h_flex;
 use gpui_kit::component::input::{self, Escape};
@@ -42,6 +42,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use self::cargo::Cargo;
 use self::composer::Composer;
 use self::feed::Feed;
+pub use self::feed::local;
 use self::gallery::Gallery;
 use self::moments::Moment;
 use self::reactions::Choosing;
@@ -51,12 +52,12 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Channel, Command, Group, Person, Question, Unread, Voice};
+use crate::link::{Channel, Command, Group, Person, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::options::{self, Options, Tab};
 use crate::room;
-use crate::scene::{Landscape, Walker};
+use crate::scene::{Landscape, Place, Walker};
 use crate::secret::Secret;
 
 /// The panel to the right of the messages, where one searches.
@@ -103,6 +104,8 @@ pub struct GroupScreen {
     unread: Option<HashMap<ChannelId, Unread>>,
     faces: Entity<Faces>,
     channel: Option<ChannelId>,
+    /// The room that the person has turned to since they looked at a channel.
+    in_room: Option<ChannelId>,
     feed: Feed,
     rows: Entity<MessageScrollerState>,
     composer: Composer,
@@ -170,7 +173,7 @@ impl GroupScreen {
             }),
             cx.observe(&options, |_, _, cx| cx.notify()),
             cx.subscribe_in(&options, window, |this, _, event, window, cx| match event {
-                options::Event::Invite => this.show_secret(Question::Invite, window, cx),
+                options::Event::Invite => this.invite(window, cx),
             }),
             cx.observe(&landscape, |this, _, cx| {
                 if this.lively {
@@ -188,6 +191,7 @@ impl GroupScreen {
             unread: None,
             faces,
             channel: None,
+            in_room: None,
             feed: Feed::default(),
             rows,
             composer,
@@ -269,6 +273,19 @@ impl GroupScreen {
 
     pub fn name(&self) -> SharedString {
         self.group.name.clone().into()
+    }
+
+    /// What is outside the window here, and which one from the top it is among
+    /// the channels and the rooms.
+    pub fn outside(&self) -> Option<(Place, usize)> {
+        let in_room = self.in_room.filter(|_| self.in_room == self.around.room);
+        let channels = &self.group.channels;
+        let mut rooms = self.group.rooms.iter().enumerate();
+        if let Some((at, room)) = rooms.find(|(_, room)| Some(room.id) == in_room) {
+            return Some((Place::of(&room.id, room.look), channels.len() + at));
+        }
+        let (id, at) = self.open_channel()?;
+        Some((Place::of(&id, channels[at].look), at))
     }
 
     /// The open channel and which one it is from the top.
@@ -421,8 +438,9 @@ impl GroupScreen {
         self.group.name_of(id)
     }
 
-    fn am_admin(&self) -> bool {
-        self.person(self.group.me).is_some_and(|me| me.admin)
+    /// Whoever is not heard by the others cannot do anything at all.
+    fn may(&self, right: Right) -> bool {
+        self.may_write() && self.group.may(right)
     }
 
     fn current(&self) -> Option<&Channel> {
@@ -461,8 +479,16 @@ impl GroupScreen {
             };
             return self.leave_options(visit, window, cx);
         }
+        self.come_back(cx);
         self.open(channel, window, cx);
         cx.emit(Event::Talk);
+    }
+
+    /// From a room to the messages.
+    fn come_back(&mut self, cx: &mut Context<Self>) {
+        if self.in_room.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn open(&mut self, channel: ChannelId, window: &mut Window, cx: &mut Context<Self>) {
@@ -481,6 +507,7 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) {
         self.stop_going();
+        self.come_back(cx);
         self.close_viewer(window, cx);
         self.keep_draft(cx);
         let old = self.open_channel();
@@ -668,7 +695,7 @@ impl Render for GroupScreen {
 }
 
 /// A stable name for an element that shows something with a hash.
-pub fn id(kind: &'static str, hash: &[u8; 32]) -> ElementId {
+pub(crate) fn id(kind: &'static str, hash: &[u8; 32]) -> ElementId {
     let mut start = [0; 8];
     start.copy_from_slice(&hash[..8]);
     (kind, u64::from_be_bytes(start)).into()

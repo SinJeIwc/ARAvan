@@ -1,5 +1,9 @@
 //! What an admin may do with friends who do not exist.
 
+use aravan_protocol::{Right, RoleCard, RoleId};
+use aravan_ui::link::RoleChange;
+
+use super::voice::device;
 use super::*;
 
 const HOUR: u64 = 3_600_000;
@@ -14,6 +18,48 @@ pub fn standing() -> Standing {
         Some("unwelcome") => Standing::Unwelcome,
         _ => Standing::Member,
     }
+}
+
+fn own(n: u8) -> RoleId {
+    RoleId(EventId([n; 32]))
+}
+
+pub fn roles() -> Vec<(RoleId, RoleCard)> {
+    let guide = [Right::DropPlaces, Right::Invite];
+    let role = |name: &str, colour, rights| RoleCard {
+        name: name.into(),
+        colour,
+        rights: Rights::of(rights),
+    };
+    vec![
+        (own(231), role("Проводник", 1, &guide)),
+        (own(232), role("Летописец", 6, &[])),
+    ]
+}
+
+pub fn role_of(n: u8, am_admin: bool) -> Role {
+    match n {
+        1 => Role::Admin,
+        2 => Role::Own(own(231)),
+        7 => Role::Own(own(232)),
+        ME if am_admin => Role::Admin,
+        _ => Role::Member,
+    }
+}
+
+pub fn computers() -> Vec<Computer> {
+    let computer = |n, name: &str, days: u64, is_online| Computer {
+        device: device(n),
+        name: Some(name.into()),
+        added_ms: now() - days * 24 * HOUR,
+        is_this: n == ME,
+        is_online,
+    };
+    vec![
+        computer(ME, "Windows", 31, true),
+        computer(61, "Mac", 2, true),
+        computer(62, "Windows", 90, false),
+    ]
 }
 
 pub fn gone() -> Vec<(UserId, String)> {
@@ -58,12 +104,55 @@ impl History {
         self.tell(Update::Group(self.group.clone()));
     }
 
+    fn give(&mut self, role: Role, holders: &[UserId]) {
+        for person in &mut self.group.people {
+            if holders.contains(&person.id) {
+                person.role = role;
+            }
+        }
+    }
+
+    fn change_role(&mut self, change: RoleChange) {
+        let roles = &mut self.group.roles;
+        match change {
+            RoleChange::Create { card, holders } => {
+                let role = own(233 + roles.len() as u8);
+                roles.push((role, card));
+                self.give(Role::Own(role), &holders);
+            }
+            RoleChange::Edit { role: None, card } => self.group.everyone = card.rights,
+            RoleChange::Edit { role, card } => {
+                let found = roles.iter_mut().find(|(own, _)| Some(*own) == role);
+                if let Some((_, old)) = found {
+                    *old = card;
+                }
+            }
+            RoleChange::Delete(role) => {
+                roles.retain(|(own, _)| *own != role);
+                let people = self.group.people.iter();
+                let had = people.filter(|person| person.role == Role::Own(role));
+                let had: Vec<_> = had.map(|person| person.id).collect();
+                self.give(Role::Member, &had);
+            }
+            RoleChange::Give { user, role } => self.give(role, &[user]),
+        }
+    }
+
     pub fn manage(&mut self, order: Command) {
         match order {
-            Command::SetAdmin { user, admin } => self.person(user, |person| person.admin = admin),
+            Command::GiveRole { user, role } => self.person(user, |person| person.role = role),
+            Command::ChangeRoles(changes) => {
+                for change in changes {
+                    self.change_role(change);
+                }
+                self.tell(Update::Group(self.group.clone()));
+                self.tell(Update::RolesSaved);
+            }
             Command::Suspend { user, suspended } => self.person(user, |person| {
                 person.suspended = suspended;
-                person.admin &= !suspended;
+                if person.is_admin() {
+                    person.role = Role::Member;
+                }
             }),
             Command::Remove(user) => {
                 let people = &mut self.group.people;
@@ -72,25 +161,39 @@ impl History {
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
-            Command::AddChannel(name) => {
+            Command::AddChannel {
+                name,
+                for_voice: false,
+                look,
+            } => {
                 self.talks.push(vec![]);
                 let id = channel(self.group.channels.len());
                 self.group.channels.push(Channel {
                     id,
                     name,
+                    look,
                     muted: false,
                 });
                 self.tell(Update::Group(self.group.clone()));
                 self.tell(Update::Show(id));
             }
-            Command::RenameChannel { channel, name } => {
+            Command::ChangeChannel {
+                channel,
+                name,
+                look,
+            } => {
                 let Group {
                     channels, rooms, ..
                 } = &mut self.group;
-                let channels = channels.iter_mut().map(|it| (it.id, &mut it.name));
-                let rooms = rooms.iter_mut().map(|it| (it.id, &mut it.name));
-                if let Some((_, old)) = channels.chain(rooms).find(|(id, _)| *id == channel) {
-                    *old = name;
+                let channels = channels
+                    .iter_mut()
+                    .map(|it| (it.id, &mut it.name, &mut it.look));
+                let rooms = rooms
+                    .iter_mut()
+                    .map(|it| (it.id, &mut it.name, &mut it.look));
+                let mut all = channels.chain(rooms);
+                if let Some((_, old, worn)) = all.find(|(id, ..)| *id == channel) {
+                    (*old, *worn) = (name, look);
                 }
                 self.tell(Update::Group(self.group.clone()));
             }
@@ -116,9 +219,19 @@ impl History {
                 self.tell(Update::Sworn { trouble });
                 match deed {
                     _ if !is_long => {}
-                    Deed::StepDown => self.person(user(ME), |me| me.admin = false),
+                    Deed::StepDown => {
+                        self.group.can = self.group.everyone;
+                        self.person(user(ME), |me| me.role = Role::Member);
+                    }
                     Deed::Leave => self.stand(Standing::Out),
-                    Deed::CutOffThisComputer => self.stand(Standing::CutOff),
+                    Deed::CutOff(computer) if computer == device(ME) => {
+                        self.stand(Standing::CutOff);
+                    }
+                    Deed::CutOff(computer) => {
+                        let mine = &mut self.group.computers;
+                        mine.retain(|other| other.device != computer);
+                        self.tell(Update::Group(self.group.clone()));
+                    }
                     Deed::Disown(id) => self.decisions.retain(|made| made.id != id),
                 }
             }

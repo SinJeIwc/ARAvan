@@ -9,6 +9,7 @@ use gpui_kit::{
     App, Context, Div, EventEmitter, Hsla, RenderImage, SharedString, Styled as _, Window, div,
 };
 
+use crate::badge::Badge;
 use crate::guise::{Finery, Frame, Guise, Layer};
 use crate::link::Group;
 use crate::look::face::{face, hand_out, read};
@@ -74,6 +75,7 @@ pub struct Faces {
     /// `None` while the picture is being read, and for ever if it is not one.
     pictures: HashMap<BlobHash, Option<Arc<RenderImage>>>,
     looks: HashMap<UserId, Look>,
+    badges: HashMap<UserId, Badge>,
     finery: Finery,
 }
 
@@ -313,6 +315,11 @@ impl Faces {
         self.finery.nick(name, &self.guise(user), place, seen, cx)
     }
 
+    /// Their role, if they have one.
+    pub fn badge(&self, user: UserId) -> Option<&Badge> {
+        self.badges.get(&user)
+    }
+
     // ---------- news ----------
 
     pub fn meet(&mut self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
@@ -323,6 +330,9 @@ impl Faces {
         let looks = people.iter();
         let looks = looks.filter_map(|person| Some((person.id, person.look.clone()?)));
         self.looks = looks.collect();
+        let badges = people.iter();
+        let badges = badges.filter_map(|person| Some((person.id, Badge::of(person, group)?)));
+        self.badges = badges.collect();
         let ids: Vec<_> = people.iter().map(|person| person.id).collect();
         self.drawn = hand_out(&ids);
         self.chosen.clear();

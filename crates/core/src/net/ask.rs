@@ -85,8 +85,8 @@ async fn answer_one(
 ) -> Option<()> {
     let question = timeout(hub.config.patience, frame::read(&mut recv, MAX_ASK_BYTES));
     let question = Ask::decode(&question.await.ok()?.ok()??)?;
-    if let Ask::Screen { take, codecs } = question {
-        screen::perform(hub, device, (send, recv), (take, codecs), turn).await;
+    if let Ask::Screen { take, codecs, fps } = question {
+        screen::perform(hub, device, (send, recv), (take, codecs, fps), turn).await;
         return Some(());
     }
     // The peer may stop reading in the middle.

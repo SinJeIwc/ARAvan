@@ -5,8 +5,8 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
-use aravan_protocol::{Look, OrderKey};
-use aravan_ui::link::File;
+use aravan_protocol::{ChannelKind, ChannelLook, EventId, Look, OrderKey, Role};
+use aravan_ui::link::{File, Group, Message, Person, Question};
 use aravan_ui::look::{Set, Sheet, Taste};
 use tokio::time::timeout;
 
@@ -15,6 +15,7 @@ use crate::taste;
 
 use super::*;
 
+mod attention;
 #[path = "../../../../crates/media/tests/common/board.rs"]
 #[allow(dead_code, reason = "we need only a part of it")]
 mod board;
@@ -55,6 +56,7 @@ impl Home {
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
             screens: Screens::none(),
+            computer: "Windows".into(),
             net: NetConfig {
                 network: Network::Local,
                 known: known.iter().map(|core| core.node().addr()).collect(),
@@ -71,6 +73,7 @@ struct Hand {
     keys: Mutex<HashSet<u8>>,
     /// Like on a system that does not tell about keys.
     is_hidden: bool,
+    idle: Mutex<Option<Duration>>,
 }
 
 impl Fingers for Hand {
@@ -81,6 +84,10 @@ impl Fingers for Hand {
     fn is_down(&self, key: u8) -> bool {
         self.keys.lock().unwrap().contains(&key)
     }
+
+    fn idle(&self) -> Option<Duration> {
+        *self.idle.lock().unwrap()
+    }
 }
 
 impl Hand {
@@ -90,6 +97,10 @@ impl Hand {
 
     fn release(&self, key: u8) {
         self.keys.lock().unwrap().remove(&key);
+    }
+
+    fn rest(&self, minutes: Option<u64>) {
+        *self.idle.lock().unwrap() = minutes.map(|n| Duration::from_secs(n * 60));
     }
 }
 
@@ -191,6 +202,14 @@ fn order(link: &Link, command: Command) {
     assert!(link.commands.send(command).is_ok());
 }
 
+fn new_channel(name: &str, for_voice: bool) -> Command {
+    Command::AddChannel {
+        name: name.into(),
+        for_voice,
+        look: ChannelLook::default(),
+    }
+}
+
 fn send(link: &Link, channel: ChannelId, text: &str) {
     order(
         link,
@@ -220,6 +239,9 @@ struct Gear {
     screens: Screens,
     /// Only Anya has one.
     hand: Arc<Hand>,
+    /// How many pictures her monitor shows. Her window says it at once, when
+    /// there is no group yet.
+    monitor: Option<u32>,
 }
 
 impl Default for Gear {
@@ -228,6 +250,7 @@ impl Default for Gear {
             sound: Arc::new(NoSound),
             screens: Screens::none(),
             hand: Arc::default(),
+            monitor: None,
         }
     }
 }
@@ -247,6 +270,7 @@ async fn friends_with(anya: &Home, gear: Gear) -> (Program, Link, Core, ChannelI
     let config = with_gear(anya.config(&[&borya]));
     let program = start_with(config, anya, gear.hand);
     let mut link = program.engine.attach();
+    order(&link, Command::Monitor(gear.monitor));
     let (invite, name) = (borya.invite().await.unwrap(), "Аня".into());
     order(&link, Command::Join { link: invite, name });
     let group = group(&mut link).await;
@@ -356,7 +380,7 @@ async fn created_group_opens_and_is_there_after_a_restart() {
     assert_eq!(created.name, "Наши");
     assert_eq!(created.channels[0].name, "общий");
     let me = &created.people[0];
-    assert!(me.id == created.me && me.name == "Аня" && me.admin && me.online);
+    assert!(me.id == created.me && me.name == "Аня" && me.is_admin() && me.online);
     let channel = created.channels[0].id;
     send(&link, channel, "привет");
     assert_eq!(message(&mut link).await.text.unwrap(), "привет");
@@ -651,7 +675,7 @@ async fn channel_from_a_notice_is_shown_in_the_next_window() {
     let mut link = program.engine.attach();
     create(&link);
     let channel = group(&mut link).await.channels[0].id;
-    order(&link, Command::AddChannel("игры".into()));
+    order(&link, new_channel("игры", false));
     let shown = |update| match update {
         Update::Show(channel) => Some(channel),
         _ => None,

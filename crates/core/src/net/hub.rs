@@ -35,6 +35,9 @@ pub(crate) struct Hub {
     pub shows: Shows,
     /// What our person is doing, for the friends.
     pub presence: watch::Sender<Presence>,
+    /// Whether our person is at this computer. Also changes when they have
+    /// read something.
+    pub own: watch::Sender<bool>,
     pub identity: Identity,
     pub config: NetConfig,
     pub events: broadcast::Sender<CoreEvent>,
@@ -74,6 +77,8 @@ struct Live {
     guest: Option<Guest>,
     /// What the friend is doing. `None` until they have told it.
     presence: Option<Presence>,
+    /// This is another computer of our person, and they are sitting at it.
+    is_used: bool,
 }
 
 /// Someone who can be asked for files.
@@ -117,6 +122,7 @@ impl Hub {
             voices: Voices::new(sound),
             shows: Shows::new(screens),
             presence: watch::Sender::default(),
+            own: watch::Sender::default(),
             suspended: Arc::new(Mutex::new(journal.suspended_devices())),
             desk: Desk::new(journal),
             identity,
@@ -207,16 +213,31 @@ impl Hub {
         owner: Option<UserKey>,
         decisions: impl FnOnce(&mut Journal) -> Vec<Body> + Send + 'static,
     ) -> Result<(), NodeError> {
+        let decide = move |journal: &mut Journal, identity: &Identity, now_ms| {
+            let bodies = decisions(journal);
+            journal.write_all(identity, owner.as_ref(), None, bodies, now_ms)
+        };
+        self.write_with(decide).await?;
+        Ok(())
+    }
+
+    /// The same for events that the journal puts together itself. Returns them.
+    pub async fn write_with(
+        &self,
+        write: impl FnOnce(&mut Journal, &Identity, u64) -> Result<Vec<VerifiedEvent>, JournalError>
+        + Send
+        + 'static,
+    ) -> Result<Vec<VerifiedEvent>, NodeError> {
         let (identity, now_ms) = (self.identity.clone(), self.now_ms());
         let write = move |journal: &mut Journal| {
-            let bodies = decisions(journal);
-            let mut events = journal.write_all(&identity, owner.as_ref(), None, bodies, now_ms)?;
+            let written = write(journal, &identity, now_ms)?;
+            let mut events = written.clone();
             events.extend(journal.confirm_guests(&identity, now_ms)?);
-            News::of_own(journal, &events)
+            Ok((written, News::of_own(journal, &events)?))
         };
-        let news = self.try_journal(write).await?;
+        let (written, news) = self.try_journal(write).await?;
         self.announce(news).await;
-        Ok(())
+        Ok(written)
     }
 
     /// If we are an admin: from now on whoever has a link that was used cannot
@@ -274,6 +295,8 @@ impl Hub {
         }
         if news.members {
             self.look_who_is_suspended().await;
+            // A computer of ours may have come in.
+            self.tell_own();
         }
         if news.group {
             self.people.send_modify(|count| *count += 1);
@@ -386,6 +409,7 @@ impl Hub {
         if was_in == presence {
             return;
         }
+        self.leave_lost_room().await;
         let room = |presence: &Presence| presence.room.as_ref().map(|seat| seat.channel);
         let ours = self.voices.room();
         if room(&presence) != room(&was_in) {
@@ -397,6 +421,20 @@ impl Hub {
             }
         }
         self.emit(CoreEvent::Presence);
+    }
+
+    pub fn see_used(&self, device: DeviceId, session: u64, is_used: bool) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let live = sessions.get_mut(&device);
+        if let Some(live) = live.filter(|live| live.session == session) {
+            live.is_used = is_used;
+        }
+    }
+
+    /// Whether our person is sitting at another computer.
+    pub fn is_used_elsewhere(&self) -> bool {
+        let sessions = self.sessions.lock().unwrap();
+        sessions.values().any(|live| live.is_used)
     }
 
     pub fn seat(&self, device: &DeviceId) -> Option<Seat> {
@@ -557,6 +595,7 @@ impl Hub {
                     pieces: Arc::new(Semaphore::new(LANES)),
                     guest,
                     presence,
+                    is_used: false,
                 },
             )
             .is_none();
@@ -720,6 +759,12 @@ mod tests {
             let config = NetConfig::default();
             let founding = Founding::new((config.now_ms)()).unwrap();
             let journal = Journal::create(store, &founding, "g").unwrap();
+            let seqs = |store: &Store| {
+                let mut seqs = vec![];
+                store.for_each(|e, _| seqs.push(e.content.seq)).unwrap();
+                seqs
+            };
+            let before = seqs(journal.store());
             let channel = Some(journal.channels().unwrap()[0].id);
             let db = &journal.store().db;
             let pages: i64 = db
@@ -746,12 +791,7 @@ mod tests {
             assert!(second.is_err(), "wrote after a failed write");
             hub.desk.stop().await;
 
-            let store = Store::open(&path).unwrap();
-            let mut seqs = vec![];
-            store
-                .for_each(|event, _| seqs.push(event.content.seq))
-                .unwrap();
-            assert_eq!(seqs, [1, 2]);
+            assert_eq!(seqs(&Store::open(&path).unwrap()), before);
         }
     }
 }

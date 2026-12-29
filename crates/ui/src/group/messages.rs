@@ -1,6 +1,6 @@
 //! The channel itself: its name, the messages and what can be done with them.
 
-use aravan_protocol::EventId;
+use aravan_protocol::{EventId, Right};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{SelectableText, TestSupportExt as _};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -22,6 +22,7 @@ use super::text::{free, links};
 use super::{GroupScreen, id};
 use crate::guise::Layer;
 use crate::link::{Channel, Command, File, Message, Reply};
+use crate::look::signs::Emblem;
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
 use crate::words::group as say;
@@ -43,6 +44,15 @@ struct Can {
 impl GroupScreen {
     pub fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let name = self.current().map(|channel| channel.name.clone());
+        let emblem = self.current().map(|channel| {
+            let emblem = Emblem {
+                look: channel.look,
+                for_voice: false,
+                ground: Ground::Sheet,
+                usual: cx.theme().muted_foreground,
+            };
+            emblem.draw("header-sign", 24., cx)
+        });
         let online = self.group.people.iter().filter(|person| person.online);
         let about = h_flex()
             .items_baseline()
@@ -76,6 +86,7 @@ impl GroupScreen {
             .pl(dp(24.))
             .pr(dp(16.))
             .gap(dp(4.))
+            .children(emblem.map(|emblem| div().flex_none().pr(dp(7.)).child(emblem)))
             .child(about)
             .child(self.magnifier(cx))
             .children(self.current().map(|channel| self.bell(channel, cx)))
@@ -120,7 +131,10 @@ impl GroupScreen {
 
     fn feed(&self, cx: &mut Context<Self>) -> AnyElement {
         let empty = match self.current() {
-            None => Some((say::NO_CHANNELS, say::NO_CHANNELS_ABOUT)),
+            None => Some((
+                say::NO_CHANNELS,
+                say::no_channels(self.may(Right::MakePlaces)),
+            )),
             Some(_) if self.feed.loaded && self.feed.messages().is_empty() => {
                 Some((say::EMPTY, say::EMPTY_ABOUT))
             }
@@ -437,7 +451,12 @@ impl GroupScreen {
         let place = (Layer::Group, Ground::Sheet);
         let (faces, seen) = (self.faces.read(cx), self.presence(message.id, cx));
         let nick = faces.nick((message.author, name.clone()), place, seen, cx);
+        // In a script the names are in a narrow column.
+        let has_room = look::taste(cx).talk != Talk::Dense;
+        let badge = faces.badge(message.author).filter(|_| has_room);
+        let badge = badge.map(|badge| badge.draw(message.author, Ground::Sheet, cx));
         h_flex()
+            .max_w_full()
             .items_baseline()
             .gap(dp(8.))
             .child(
@@ -450,6 +469,7 @@ impl GroupScreen {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(nick),
             )
+            .children(badge)
             .child(
                 div()
                     .flex_none()
@@ -578,7 +598,7 @@ impl GroupScreen {
             text,
             reply: writes,
             edit: writes && mine,
-            delete: writes && (mine || self.am_admin()),
+            delete: writes && (mine || self.may(Right::Clean)),
         })
     }
 

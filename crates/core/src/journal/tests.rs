@@ -1,6 +1,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod dropped_channels;
+
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{
@@ -106,7 +108,7 @@ fn new_group_has_a_founder_and_a_channel() {
         .map(|(id, _)| journal.store().event(id).unwrap().unwrap().0)
         .map(|e| e.content.kind)
         .collect();
-    assert_eq!(kinds, ["group.create", "channel.create"]);
+    assert_eq!(kinds, ["group.create", "role.edit", "channel.create"]);
 }
 
 /// If the power goes out right after a message is sent, its number must
@@ -999,6 +1001,21 @@ fn has_text(journal: &Journal, event: &VerifiedEvent) -> bool {
     event.raw.body.is_some()
 }
 
+fn is_in_files(dir: &std::path::Path, text: &str) -> bool {
+    let files = std::fs::read_dir(dir).unwrap();
+    let mut paths = files.map(|file| file.unwrap().path());
+    paths.any(|path| {
+        // There are only page numbers in it, and SQLite keeps it locked.
+        if path.extension().is_some_and(|name| name == "db-shm") {
+            return false;
+        }
+        let bytes = std::fs::read(path).unwrap();
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    })
+}
+
 /// Looks for the text in the files themselves, as a curious person would.
 #[test]
 fn deleted_text_is_not_in_the_files() {
@@ -1006,20 +1023,7 @@ fn deleted_text_is_not_in_the_files() {
     let store = Store::open(&dir.path().join("history.db")).unwrap();
     let (mut journal, anya) = founded(store);
     let mut write = |body| journal.write(&anya, CHANNEL, body, NOW).unwrap();
-    let is_in_files = |text: &str| {
-        let files = std::fs::read_dir(dir.path()).unwrap();
-        let mut paths = files.map(|file| file.unwrap().path());
-        paths.any(|path| {
-            // There are only page numbers in it, and SQLite keeps it locked.
-            if path.extension().is_some_and(|name| name == "db-shm") {
-                return false;
-            }
-            let bytes = std::fs::read(path).unwrap();
-            bytes
-                .windows(text.len())
-                .any(|part| part == text.as_bytes())
-        })
-    };
+    let is_in_files = |text: &str| is_in_files(dir.path(), text);
     // One is short and lies among others, one takes many pages.
     let long = "длинная тайна ".repeat(300);
     let secrets = ["пароль от сейфа", &long, "другой пароль"];

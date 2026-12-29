@@ -31,6 +31,8 @@ pub struct Cinema {
     question: JoinSet<Result<Show, CoreError>>,
     film: JoinSet<()>,
     volume: watch::Sender<f32>,
+    /// So many pictures in a second the monitor shows.
+    fps: watch::Sender<Option<u32>>,
 }
 
 /// What the person wants to show, and how.
@@ -63,6 +65,7 @@ impl Default for Cinema {
             question: JoinSet::new(),
             film: JoinSet::new(),
             volume: watch::Sender::new(1.0),
+            fps: watch::Sender::new(None),
         }
     }
 }
@@ -191,15 +194,17 @@ impl Worker {
         let Some(of) = whom else { return };
         self.cinema.volume.send_replace(1.0);
         let volume = self.cinema.volume.subscribe();
+        let mut fps = self.cinema.fps.subscribe();
         let (screen, pictures) = watch::channel(None);
         self.tell(Update::Film(Film { of, pictures }));
         let asker = self.asker();
         self.cinema.film.spawn(async move {
-            match core.watch(of).await {
+            let monitor = *fps.borrow_and_update();
+            match core.watch(of, monitor).await {
                 Ok(watching) => {
                     // The program may be closed before the film is over.
                     drop(core);
-                    play(watching, screen, volume).await;
+                    play(watching, screen, (volume, fps)).await;
                 }
                 Err(e) => answer(
                     &asker,
@@ -215,11 +220,19 @@ impl Worker {
     pub fn set_film_volume(&self, volume: f32) {
         self.cinema.volume.send_replace(volume);
     }
+
+    pub fn set_monitor(&self, fps: Option<u32>) {
+        self.cinema.fps.send_replace(fps);
+    }
 }
 
 type Projector = watch::Sender<Option<Arc<RenderImage>>>;
 
-async fn play(mut watching: Watching, screen: Projector, mut volume: watch::Receiver<f32>) {
+async fn play(
+    mut watching: Watching,
+    screen: Projector,
+    (mut volume, mut fps): (watch::Receiver<f32>, watch::Receiver<Option<u32>>),
+) {
     loop {
         tokio::select! {
             picture = watching.picture() => {
@@ -229,6 +242,7 @@ async fn play(mut watching: Watching, screen: Projector, mut volume: watch::Rece
                 screen.send_replace(drawn);
             }
             Ok(()) = volume.changed() => watching.set_volume(*volume.borrow_and_update()),
+            Ok(()) = fps.changed() => watching.set_fps(*fps.borrow_and_update()),
             // The window is closed or watches something else.
             () = screen.closed() => return,
         }

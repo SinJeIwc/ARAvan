@@ -137,10 +137,11 @@ pub struct Friend {
     pub home: Home,
 }
 
-fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Config {
+pub fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Config {
     Config {
         sound: Arc::new(booth.clone()),
         screens: Screens::over(Arc::new(board.clone())),
+        computer: "Windows".into(),
         ..home.config(known)
     }
 }
@@ -182,7 +183,9 @@ pub async fn friends(names: &[&str]) -> Vec<Friend> {
 }
 
 pub async fn room(friends: &[Friend]) -> ChannelId {
-    let id = friends[0].core.add_channel("болталка", ChannelKind::Voice);
+    let id = friends[0]
+        .core
+        .add_channel("болталка", ChannelKind::Voice, ChannelLook::default());
     let id = id.await.unwrap();
     for friend in friends {
         eventually("the room", || async {
@@ -481,6 +484,11 @@ pub struct Stranger {
 impl Stranger {
     pub async fn instead_of(friend: Friend, to: &Core) -> Stranger {
         let Friend { core, home, .. } = friend;
+        Stranger::at(core, &home, to).await
+    }
+
+    /// Takes the place of the program at this computer.
+    pub async fn at(core: Core, home: &Home, to: &Core) -> Stranger {
         core.stop().await;
         let identity = Keys::load(&*home.keys).unwrap().unwrap().identity;
         let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
@@ -524,14 +532,14 @@ impl Stranger {
         }
     }
 
-    async fn say(&mut self, message: &SyncMsg) {
+    pub async fn say(&mut self, message: &SyncMsg) {
         let bytes = message.encode().unwrap();
         let len = (bytes.len() as u32).to_le_bytes();
         self.send.write_all(&len).await.unwrap();
         self.send.write_all(&bytes).await.unwrap();
     }
 
-    async fn hear(&mut self) -> SyncMsg {
+    pub async fn hear(&mut self) -> SyncMsg {
         let mut len = [0; 4];
         self.recv.read_exact(&mut len).await.unwrap();
         let mut bytes = vec![0; u32::from_le_bytes(len) as usize];
@@ -540,20 +548,31 @@ impl Stranger {
     }
 
     pub async fn sit(&mut self, channel: ChannelId, take: u32) {
-        self.take_seat(channel, take, None).await;
+        self.take_seat(channel, take, None, 0).await;
+    }
+
+    pub async fn sit_since(&mut self, channel: ChannelId, since_ms: u64) {
+        self.take_seat(channel, 1, None, since_ms).await;
     }
 
     pub async fn sit_and_show(&mut self, channel: ChannelId, take: u32, screen: Screen) {
-        self.take_seat(channel, take, Some(screen)).await;
+        self.take_seat(channel, take, Some(screen), 0).await;
     }
 
-    async fn take_seat(&mut self, channel: ChannelId, take: u32, screen: Option<Screen>) {
+    async fn take_seat(
+        &mut self,
+        channel: ChannelId,
+        take: u32,
+        screen: Option<Screen>,
+        since_ms: u64,
+    ) {
         let room = Some(Seat {
             channel,
             take,
             muted: false,
             deaf: false,
             screen,
+            since_ms,
         });
         let presence = Presence { typing: None, room };
         self.say(&SyncMsg::Presence(presence)).await;

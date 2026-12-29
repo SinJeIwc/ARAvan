@@ -19,9 +19,14 @@ struct Hall {
 
 /// Both sit in a room, and there is a board to show.
 async fn hall() -> Hall {
+    hall_with(None).await
+}
+
+async fn hall_with(monitor: Option<u32>) -> Hall {
     let (home, board) = (Home::new(), Board::new(SIZE.0, SIZE.1));
     let gear = Gear {
         screens: Screens::over(Arc::new(board.clone())),
+        monitor,
         ..Gear::default()
     };
     let (program, mut link, borya, _) = friends_with(&home, gear).await;
@@ -92,6 +97,24 @@ impl Hall {
         assert!(film.of == of);
         film
     }
+}
+
+/// Another monitor may be quicker, and the film goes on there.
+#[tokio::test(flavor = "multi_thread")]
+async fn friend_shows_no_more_than_the_monitor_can() {
+    let mut hall = hall_with(Some(30)).await;
+    let mut film = hall.film().await;
+    film.pictures.changed().await.unwrap();
+    let made = async |fps| {
+        let viewers = hall.borya.viewers().await.unwrap();
+        let mut pictures = viewers.iter().filter_map(|viewer| viewer.picture);
+        pictures.any(|picture| picture.fps == fps)
+    };
+    eventually("a slow film", async || made(30).await).await;
+    order(&hall.link, Command::Monitor(Some(144)));
+    eventually("a quick film", async || made(60).await).await;
+    hall.board.draw(5);
+    eventually("the same film", async || number(&mut film) == Some(5)).await;
 }
 
 async fn film(link: &mut Link) -> Film {
@@ -167,7 +190,7 @@ async fn viewers_are_told() {
     eventually("the screen", async || hall.is_shown().await).await;
     let mut seats = hall.borya.rooms().await.unwrap().into_iter();
     let shown = seats.find(|seat| seat.screen.is_some()).unwrap().device;
-    let mut watching = hall.borya.watch(shown).await.unwrap();
+    let mut watching = hall.borya.watch(shown, None).await.unwrap();
     let viewers = hall.viewers().await;
     assert!(viewers.len() == 1 && viewers[0].user == hall.borya.user());
     hall.board.draw(1);

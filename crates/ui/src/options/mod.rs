@@ -3,13 +3,14 @@
 //! [`Tab`] and a [`Page`](page::Page).
 
 mod about;
+mod computers;
 mod friends;
 mod look;
 mod me;
 mod oath;
 mod page;
 pub mod parts;
-mod safety;
+mod roles;
 mod sound;
 mod space;
 mod unsaved;
@@ -18,7 +19,7 @@ mod ways;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use aravan_protocol::UserId;
+use aravan_protocol::{Right, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -31,11 +32,12 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::about::AboutPage;
+use self::computers::ComputersPage;
 use self::friends::FriendsPage;
 use self::look::LookPage;
 use self::me::MePage;
 use self::page::Leaf;
-use self::safety::SafetyPage;
+use self::roles::RolesPage;
 use self::sound::SoundPage;
 use self::space::SpacePage;
 use self::unsaved::{ROOM, Unsaved};
@@ -56,36 +58,44 @@ const TURN: SpringConfig = SpringConfig::new(230., 26., 1.);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Me,
-    Safety,
+    Computers,
     Look,
     Sound,
     Space,
     Friends,
+    Roles,
     Ways,
     About,
 }
 
 impl Tab {
     /// As they stand in the list.
-    const ALL: [Tab; 8] = [
+    const ALL: [Tab; 9] = [
         Tab::Me,
-        Tab::Safety,
+        Tab::Computers,
         Tab::Look,
         Tab::Sound,
         Tab::Space,
         Tab::Friends,
+        Tab::Roles,
         Tab::Ways,
         Tab::About,
     ];
 
+    /// Whether it is there for somebody who has these rights.
+    fn is_for(self, group: &Group) -> bool {
+        self != Tab::Roles || group.may(Right::Judge)
+    }
+
     fn id(self) -> &'static str {
         match self {
             Tab::Me => "me-tab",
-            Tab::Safety => "safety-tab",
+            Tab::Computers => "computers-tab",
             Tab::Look => "look-tab",
             Tab::Sound => "sound-tab",
             Tab::Space => "space-tab",
             Tab::Friends => "friends-tab",
+            Tab::Roles => "roles-tab",
             Tab::Ways => "ways-tab",
             Tab::About => "about-tab",
         }
@@ -94,11 +104,12 @@ impl Tab {
     fn icon(self) -> IconName {
         match self {
             Tab::Me => IconName::UserRound,
-            Tab::Safety => IconName::ShieldCheck,
+            Tab::Computers => IconName::Laptop,
             Tab::Look => IconName::Palette,
             Tab::Sound => IconName::AudioLines,
             Tab::Space => IconName::HardDrive,
             Tab::Friends => IconName::UsersRound,
+            Tab::Roles => IconName::BadgeCheck,
             Tab::Ways => IconName::Waypoints,
             Tab::About => IconName::Info,
         }
@@ -115,6 +126,11 @@ impl Tab {
         };
         Some((42., caption(words, cx).into_any_element()))
     }
+}
+
+fn tabs(group: &Group) -> Vec<Tab> {
+    let all = Tab::ALL.into_iter();
+    all.filter(|tab| tab.is_for(group)).collect()
 }
 
 pub enum Event {
@@ -134,6 +150,8 @@ pub struct Options {
     me: Entity<MePage>,
     friends: Entity<FriendsPage>,
     faces: Entity<Faces>,
+    /// Those that the person may open.
+    tabs: Vec<Tab>,
     is_open: bool,
     /// The same one is there next time.
     tab: Tab,
@@ -164,20 +182,26 @@ impl Options {
             cx.new(|_| FriendsPage::new(group, commands, faces))
         };
         let me = cx.new(|cx| MePage::new(faces.clone(), scroll.clone(), window, cx));
-        let safety = cx.new(|_| SafetyPage::new(group.clone(), commands.clone()));
+        let computers = cx.new(|_| ComputersPage::new(group.clone(), commands.clone()));
         let look = cx.new(|cx| LookPage::new(commands.clone(), window, cx));
         let sound = cx.new(|cx| SoundPage::new(commands.clone(), level, window, cx));
         let space = cx.new(|_| SpacePage::new(commands.clone()));
+        let roles = {
+            let (group, commands, faces) = (group.clone(), commands.clone(), faces.clone());
+            cx.new(|cx| RolesPage::new(group, commands, faces, window, cx))
+        };
+        let tabs = tabs(&group);
         let ways = cx.new(|_| WaysPage::new(group, commands.clone(), faces.clone()));
         let about = cx.new(|_| AboutPage::new(commands));
         let pages = Tab::ALL.map(|tab| -> (Tab, Box<dyn Leaf>) {
             let page: Box<dyn Leaf> = match tab {
                 Tab::Me => Box::new(me.clone()),
-                Tab::Safety => Box::new(safety.clone()),
+                Tab::Computers => Box::new(computers.clone()),
                 Tab::Look => Box::new(look.clone()),
                 Tab::Sound => Box::new(sound.clone()),
                 Tab::Space => Box::new(space.clone()),
                 Tab::Friends => Box::new(friends.clone()),
+                Tab::Roles => Box::new(roles.clone()),
                 Tab::Ways => Box::new(ways.clone()),
                 Tab::About => Box::new(about.clone()),
             };
@@ -194,6 +218,7 @@ impl Options {
             me,
             friends,
             faces,
+            tabs,
             is_open: false,
             tab: Tab::Me,
             moments: Moments::default(),
@@ -285,9 +310,16 @@ impl Options {
         self.is_open && self.page().keeps_keys(cx)
     }
 
-    pub fn regroup(&self, group: &Group, cx: &mut Context<Self>) {
+    pub fn regroup(&mut self, group: &Group, window: &mut Window, cx: &mut Context<Self>) {
         for (_, page) in &self.pages {
             page.regroup(group, cx);
+        }
+        self.tabs = tabs(group);
+        if !self.tabs.contains(&self.tab) {
+            match self.is_open {
+                true => self.show(Some(Tab::Friends), window, cx),
+                false => self.tab = Tab::Friends,
+            }
         }
         cx.notify();
     }
@@ -305,9 +337,11 @@ impl Options {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let chosen = options.read(cx).tab;
-        let tabs = Choice::new("tab", say::TITLE, chosen, Tab::ALL, say::tab, turn);
-        let rows = Tab::ALL.map(|tab| (tab.icon(), tab.above(cx)));
+        let Options { tab, tabs, .. } = options.read(cx);
+        let (chosen, tabs) = (*tab, tabs.clone());
+        let rows = tabs.iter().map(|tab| (tab.icon(), tab.above(cx)));
+        let rows: Vec<_> = rows.collect();
+        let tabs = Choice::new("tab", say::TITLE, chosen, tabs, say::tab, turn);
         tabs.list(rows, window, cx)
     }
 

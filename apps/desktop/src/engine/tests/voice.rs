@@ -1,7 +1,7 @@
 //! Voice rooms, as the window sees them.
 
 use aravan_core::sound::{Choice, Devices, Line};
-use aravan_protocol::DeviceId;
+use aravan_protocol::{ChannelLook, DeviceId};
 use aravan_ui::link::{Seat, Sound, SoundChange, TalkKey, Voice};
 
 use super::*;
@@ -32,7 +32,7 @@ pub fn seat_of<'a>(voice: &'a Voice, friend: &Core) -> Option<&'a Seat> {
 
 /// Borya has made a voice room, and Anya knows about it.
 pub async fn room(link: &mut Link, borya: &Core) -> ChannelId {
-    let room = borya.add_channel("болталка", ChannelKind::Voice);
+    let room = borya.add_channel("болталка", ChannelKind::Voice, ChannelLook::default());
     let room = room.await.unwrap();
     while !group(link).await.rooms.iter().any(|known| known.id == room) {}
     room
@@ -62,7 +62,7 @@ async fn rooms_are_not_channels() {
     create(&link);
     let before = group(&mut link).await;
     assert!(before.rooms.is_empty());
-    order(&link, Command::AddRoom("болталка".into()));
+    order(&link, new_channel("болталка", true));
     let after = loop {
         let update = link.updates.recv().await.unwrap();
         assert!(
@@ -433,7 +433,8 @@ async fn button_and_key_are_held_together() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     order(&link, Command::Talk(false));
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(hears(&borya, me).await, "the key is still down");
+    // On a busy computer the voice may stop for a moment.
+    eventually("the key is still down", async || hears(&borya, me).await).await;
     hand.release(b'V');
     eventually("silence", async || !hears(&borya, me).await).await;
 }

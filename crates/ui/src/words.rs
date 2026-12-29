@@ -8,19 +8,24 @@ use crate::link::Quality;
 pub const APP: &str = "ARAvan";
 
 pub mod welcome {
+    use crate::link::Others;
+
     pub const HELLO: &str = "Собирай своих";
     pub const ABOUT: &str = "Сервера у ARAvan нет: компьютеры друзей связываются напрямую, \
          и переписка хранится только у вас.";
     pub const CREATE: &str = "Создать группу";
     pub const JOIN: &str = "У меня есть ссылка";
-    pub const RECOVER: &str = "Вернуться по 24 словам";
+    pub const RECOVER: &str = "Я уже в группе";
     pub const BACK: &str = "Назад";
 
     pub const CREATE_ABOUT: &str = "Дальше ты сможешь позвать друзей ссылкой.";
     pub const JOIN_ABOUT: &str = "Ссылку присылает тот, кто создал группу. Пока ты входишь, \
          кто-нибудь из друзей должен быть в сети.";
-    pub const RECOVER_ABOUT: &str = "Попроси друга из группы прислать ссылку для твоего \
-         устройства и введи свои 24 слова.";
+    pub const RECOVER_ABOUT: &str = "Введи свои 24 слова и вставь ссылку для нового \
+         компьютера.";
+    pub const WHERE_LINK: &str = "Где взять ссылку";
+    pub const WHERE_LINK_ABOUT: &str = "На старом компьютере, в настройках, на вкладке «Мои \
+         компьютеры». Если его под рукой нет, такую же ссылку у себя скопирует любой друг.";
 
     pub const GROUP: &str = "Название группы";
     pub const GROUP_EXAMPLE: &str = "Наши";
@@ -33,7 +38,22 @@ pub mod welcome {
 
     pub const DO_CREATE: &str = "Создать";
     pub const DO_JOIN: &str = "Войти";
-    pub const DO_RECOVER: &str = "Вернуться";
+    pub const OTHERS: &str = "Что стало со старым компьютером?";
+
+    /// The answer, and what follows from it.
+    pub fn others(others: Others) -> [&'static str; 2] {
+        match others {
+            Others::Kept => [
+                "Он у меня",
+                "Останется в группе, и сидеть можно будет с обоих.",
+            ],
+            Others::Gone => [
+                "Его украли или он сломан",
+                "Отключится от группы сразу, как только войдёшь здесь.",
+            ],
+        }
+    }
+
     pub const SEARCHING: &str = "Ищу, кто сейчас в сети…";
     pub const GO_BACK: &str = "Назад к группе";
     pub const GIVES_UP: &str = "Вернуться в прежнюю группу после этого можно будет только по 24 \
@@ -79,7 +99,24 @@ pub mod group {
         "Вместе с ним у всех пропадёт и переписка. Вернуть её не получится.";
     pub const DELETE_ROOM_ABOUT: &str = "Те, кто сейчас в ней говорит, сразу из неё выйдут.";
     pub const NO_CHANNELS: &str = "Каналов не осталось";
-    pub const NO_CHANNELS_ABOUT: &str = "Создай новый в списке слева, и можно писать дальше.";
+
+    /// `makes` if the person may create one.
+    pub fn no_channels(makes: bool) -> &'static str {
+        match makes {
+            true => "Создай новый в списке слева, и можно писать дальше.",
+            false => "Новый может создать тот, кому это разрешили.",
+        }
+    }
+
+    pub fn delete_place(name: &str, is_room: bool) -> String {
+        let what = if is_room {
+            "комнату"
+        } else {
+            "канал"
+        };
+        format!("Удалить {what} «{name}»?")
+    }
+
     pub const INVITE: &str = "Позвать друга";
 
     pub const ONLINE: &str = "в сети";
@@ -129,16 +166,15 @@ pub mod group {
     pub const NOT_A_PICTURE: &str = "Это не похоже на картинку. Подойдут PNG, JPEG, WebP и GIF.";
     pub const TOO_LARGE: &str = "Эта картинка слишком большая. Уменьши её и попробуй ещё раз.";
     pub const NOT_READ: &str = "Не получается открыть этот файл.";
-    pub const DEVICE: &str = "Войти на другом компьютере";
 
     pub const INVITE_ABOUT: &str = "Отправь эту ссылку другу лично. По ней войдёт один человек, \
          и живёт она семь дней.";
-    pub const DEVICE_ABOUT: &str = "Открой ARAvan на том компьютере, выбери «Вернуться по 24 \
-         словам» и вставь туда эту ссылку.";
+
     pub const COPIED: &str = "Скопировано";
 }
 
 pub mod room {
+    pub const TAKEN_OVER: &str = "Теперь ты в комнате с другого своего компьютера.";
     pub const ROOMS: &str = "Комнаты";
     pub const NEW: &str = "Новая комната";
     pub const NAME: &str = "Название комнаты";
@@ -336,7 +372,7 @@ pub mod files {
     pub const BLOCK_ABOUT: &str =
         "Он сотрётся у всех в группе, и прислать его снова никто не сможет.";
     pub const DO_BLOCK: &str = "Запретить";
-    pub const BLOCKED: &str = "админ запретил этот файл";
+    pub const BLOCKED: &str = "этот файл запрещён в группе";
     pub const WAITS: &str = "ждёт, когда друг будет в сети";
 
     /// `danger` is what the file is, in a few words.
@@ -472,6 +508,64 @@ pub mod reactions {
 
     pub fn count(emoji: &str, count: usize, who: &str) -> String {
         format!("{emoji} {count}: {who}")
+    }
+}
+
+/// How the icons, the colours and the places of the channels are called.
+pub mod signs {
+    use crate::look::signs::nth;
+
+    pub const ICON: &str = "Иконка";
+    pub const TONE: &str = "Цвет";
+    pub const PLACE: &str = "Место за окном";
+    pub const USUAL: &str = "как обычно";
+
+    pub fn icon(number: u8) -> Option<&'static str> {
+        const NAMES: [&str; 18] = [
+            "разговор",
+            "солнце",
+            "игра",
+            "кино",
+            "музыка",
+            "палатка",
+            "огонь",
+            "сердце",
+            "звезда",
+            "чашка",
+            "мяч",
+            "машина",
+            "лапа",
+            "книга",
+            "код",
+            "фотоаппарат",
+            "луна",
+            "листок",
+        ];
+        nth(&NAMES, number)
+    }
+
+    pub fn tone(number: u8) -> Option<&'static str> {
+        const NAMES: [&str; 8] = [
+            "песочный",
+            "коралловый",
+            "розовый",
+            "сиреневый",
+            "голубой",
+            "бирюзовый",
+            "зелёный",
+            "жёлтый",
+        ];
+        nth(&NAMES, number)
+    }
+
+    /// What is on the sign, for those who cannot see it.
+    pub fn worn(icon: u8, tone: u8) -> String {
+        let known = [self::icon(icon), self::tone(tone)];
+        let known: Vec<_> = known.into_iter().flatten().collect();
+        match known.is_empty() {
+            true => USUAL.into(),
+            false => known.join(", "),
+        }
     }
 }
 
@@ -631,12 +725,7 @@ pub mod household {
     use crate::link::Automatic;
 
     pub const YOU: &str = "это ты";
-    pub const ADMIN: &str = "админ";
 
-    pub const MAKE_ADMIN: &str = "Сделать админом";
-    pub const MAKE_ADMIN_ABOUT: &str = "Сможет звать друзей и решать о них";
-    pub const UNMAKE_ADMIN: &str = "Больше не админ";
-    pub const UNMAKE_ADMIN_ABOUT: &str = "Останется в группе, как все";
     pub const SUSPEND: &str = "Приостановить";
     pub const SUSPEND_ABOUT: &str = "Читать сможет, писать и говорить нет";
     pub const RETURN: &str = "Вернуть";
@@ -742,13 +831,14 @@ pub mod household {
     }
 
     pub const STOLEN: &str = "Компьютер украли или он потерялся";
-    pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Вернуться по 24 словам» и введи свои \
-                                    слова. Старый сразу отключится от группы, а переписка \
+    pub const STOLEN_ABOUT: &str = "Сядь за другой, выбери «Я уже в группе», введи свои 24 слова \
+                                    и скажи, что старый украли. Он сразу отключится, а переписка \
                                     приедет от друзей.";
     pub const INFECTED: &str = "Здесь завёлся вирус";
     pub const INFECTED_ABOUT: &str = "Не вводи слова на этом компьютере, вирус их подсмотрит. \
-                                      Вернись по ним с чистого, и этот отключится сам. Пока \
-                                      чистого нет, попроси админа приостановить тебя.";
+                                      Войди по ним с чистого и скажи, что старый сломан, тогда \
+                                      этот отключится сам. Пока чистого нет, попроси админа \
+                                      приостановить тебя.";
     pub const OWN_DECISIONS: &str = "Решения с других твоих компьютеров";
     pub const OWN_DECISIONS_MORE: &str = "Что с ними делать";
     pub const OWN_DECISIONS_ABOUT: &str = "Если чего-то ты не решал, отмени самое первое такое.";
@@ -763,8 +853,8 @@ pub mod household {
 
     pub const STEP_DOWN_DETAILS: &str = "Звать друзей и решать о них ты больше не сможешь. Вернуть \
                                          права сможет только другой админ.";
-    pub const CUT_OFF_DETAILS: &str = "Писать и говорить отсюда больше не получится. Вернуться \
-                                       можно по 24 словам, с этого компьютера или с другого.";
+    pub const CUT_OFF_DETAILS: &str = "Писать и говорить с него больше не получится, пока там \
+                                       снова не введут 24 слова.";
     pub const LEAVE_DETAILS: &str = "Твои сообщения останутся у друзей, а новых ты не увидишь. \
                                      Вернуться можно по новой ссылке.";
     pub const DISOWN_OWN_ABOUT: &str = "Пропадёт и всё, что потом написано с того компьютера, а \
@@ -785,7 +875,7 @@ pub mod household {
     pub const COME_BACK: &str = "Вернуться";
     pub const START_OVER: &str = "Начать заново";
 
-    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Безопасность».";
+    pub const ABOUT_ONESELF: &str = "Всё, что решают о себе, лежит на вкладке «Мои компьютеры».";
     pub const IS_SENIOR: &str =
         "Этот человек стал админом раньше тебя, поэтому решать о нём ты не можешь.";
 
@@ -850,22 +940,26 @@ pub mod options {
     pub fn tab(tab: Tab) -> &'static str {
         match tab {
             Tab::Me => "Профиль",
-            Tab::Safety => "Безопасность",
+            Tab::Computers => "Мои компьютеры",
             Tab::Look => "Внешний вид",
             Tab::Sound => "Звук и голос",
             Tab::Space => "Файлы и место",
             Tab::Friends => "Друзья",
+            Tab::Roles => "Роли",
             Tab::Ways => "Связь",
             Tab::About => "О программе",
         }
     }
 
     pub const ME_LEAD: &str = "Таким тебя видят друзья. Пробуй спокойно: им ничего не уйдёт, пока не нажмёшь «Сохранить».";
-    pub const SAFETY_LEAD: &str = "Что делать в плохой день и что можно решить о себе.";
+    pub const COMPUTERS_LEAD: &str = "Можно сидеть сразу с нескольких. Переписка и профиль у них \
+                                      общие, а внешний вид и звук у каждого свои.";
     pub const LOOK_LEAD: &str = "Меняется сразу и только у тебя.";
     pub const SOUND_LEAD: &str = "Те же настройки открываются из голосовой комнаты.";
     pub const SPACE_LEAD: &str =
         "Программа хранит у себя то, что ты открывал, и сама убирает старое.";
+    pub const ROLES_LEAD: &str =
+        "Роль даёт права и подпись возле имени. У каждого друга одна роль.";
     pub const WAYS_LEAD: &str = "Компьютеры друзей говорят друг с другом сами, без сервера.";
     pub const ABOUT_LEAD: &str = "Мессенджер для своих, без сервера посередине.";
 
@@ -876,6 +970,143 @@ pub mod options {
 
     pub const LICENCE: &str = "Программа свободная, под лицензией GPL-3.0: её код можно читать, менять и отдавать дальше.";
     pub const START: &str = "Запуск";
+}
+
+/// Those that belong to the person.
+pub mod computers {
+    use gpui_kit::SharedString;
+    use jiff::civil::Date;
+
+    pub const COME_IN: &str = "Войти на другом компьютере";
+    pub const THIS: &str = "Этот компьютер";
+    pub const ANOTHER: &str = "Другой твой компьютер";
+    /// It has not said it yet.
+    pub const NAMELESS: &str = "Компьютер без имени";
+
+    pub fn online(is_online: bool) -> &'static str {
+        match is_online {
+            true => "в сети",
+            false => "не в сети",
+        }
+    }
+
+    pub fn added(day: Date, today: Date) -> String {
+        format!("добавлен {}", super::day(day, today).to_lowercase())
+    }
+
+    pub fn called(name: Option<&str>) -> SharedString {
+        name.unwrap_or(NAMELESS).to_string().into()
+    }
+
+    pub fn cut_off(name: &str) -> String {
+        format!("Отключить «{name}»?")
+    }
+
+    pub const ONE_MORE: &str = "Добавить ещё один";
+    pub const ONE_MORE_ABOUT: &str = "Поставь ARAvan на другой компьютер, выбери «Я уже в \
+                                      группе», вставь ссылку и введи свои 24 слова. Там же \
+                                      спросят, что стало со старым: остаётся у тебя или его \
+                                      украли. Украденный отключится сразу.";
+    pub const COPY_LINK: &str = "Скопировать ссылку";
+    pub const WHY_WORDS: &str = "Почему нужны 24 слова";
+    pub const WHY_WORDS_ABOUT: &str = "Они доказывают, что это ты, а не кто-то с твоей ссылкой. \
+                                       С компьютера они стираются, как только записаны, поэтому \
+                                       украсть их вместе с ним нельзя. Отключить свой компьютер \
+                                       тоже можно только с ними.";
+    pub const BAD_DAY: &str = "Если случилась беда";
+}
+
+/// Who may do what.
+pub mod roles {
+    use aravan_protocol::Right;
+
+    pub const ROLES: &str = "Роли";
+    pub const FOUNDER: &str = "Создатель";
+    pub const ADMIN: &str = "Админ";
+    pub const EVERYONE: &str = "Все друзья";
+    /// On the card of a friend.
+    pub const NONE: &str = "Без роли";
+    pub const ROLE_OF_FRIEND: &str = "Роль, меняется сразу";
+
+    pub const NEW: &str = "Новая роль";
+    pub const NAME: &str = "Имя роли";
+    pub const COLOUR: &str = "Цвет роли";
+    pub const HOLDERS: &str = "У кого она";
+    pub const NO_HOLDERS: &str = "Дать её пока некому.";
+    pub const DELETE: &str = "Удалить роль";
+
+    pub const FOUNDER_ABOUT: &str = "Тот, кто создал группу. Может всё, и убрать его не может \
+                                     никто. Второго создателя не бывает.";
+    pub const ADMIN_ABOUT: &str = "Может всё. Не может убрать только создателя и тех, кто стал \
+                                   админом раньше.";
+    pub const EVERYONE_ABOUT: &str = "То, что можно каждому, и новичку тоже. Писать, говорить и \
+                                      слать файлы можно и так.";
+
+    pub const PLACES: &str = "Каналы и комнаты";
+    pub const PEOPLE: &str = "Люди";
+    pub const ORDER: &str = "Порядок";
+
+    pub const NOT_ALL: &str = "Почему не всё можно включить";
+    pub const NOT_ALL_ABOUT: &str = "Убирать людей и раздавать роли может только админ. Так вор, \
+                                     который сел за компьютер друга, не выгонит всех остальных. \
+                                     Поэтому в своих ролях этих прав нет.";
+    pub const FOR_ALL: &str = "Это и так можно каждому.";
+
+    /// What it is called, and what it means.
+    pub fn right(right: Right) -> [&'static str; 2] {
+        match right {
+            Right::MakePlaces => ["Создавать и менять", "Имя, иконка, цвет и место за окном."],
+            Right::DropPlaces => [
+                "Удалять",
+                "Вместе с каналом у всех пропадает его переписка.",
+            ],
+            Right::Invite => [
+                "Приглашать друзей",
+                "Создавать ссылки и отменять свои. Одна ссылка пускает одного человека.",
+            ],
+            Right::Judge => [
+                "Решать о людях и ролях",
+                "Приостанавливать, убирать и раздавать роли всем, кроме тех, кто стал админом \
+                 раньше.",
+            ],
+            Right::Clean => [
+                "Удалять чужие сообщения",
+                "На их месте останется пометка, что сообщение удалено.",
+            ],
+            Right::BlockFiles => ["Запрещать файлы", "Запрещённый файл стирается у всех."],
+            Right::MakeStories => [
+                "Создавать и менять события",
+                "Добавлять свои снимки может каждый и без этого.",
+            ],
+        }
+    }
+
+    pub const UNSAVED: &str = "Роли изменены, у друзей пока всё по-старому";
+    pub const NAMELESS: &str = "Роли нужно имя";
+    pub const SAVING: &str = "Сохраняю…";
+    pub const SAVED: &str = "Новые права уже действуют";
+
+    /// `why` is a sentence.
+    pub fn not_saved(why: &str) -> String {
+        format!("Роли не сохранены. {why}")
+    }
+
+    pub fn delete(name: &str) -> String {
+        format!("{DELETE} «{name}»?")
+    }
+
+    pub const DELETE_ABOUT: &str = "Все, у кого она была, останутся в группе без роли. Для друзей \
+                                    это случится, когда сохранишь.";
+
+    pub const DO_MAKE_ADMIN: &str = "Сделать админом";
+
+    pub fn make_admin(name: &str) -> String {
+        format!("{DO_MAKE_ADMIN}: {name}?")
+    }
+
+    pub const MAKE_ADMIN_ABOUT: &str = "Сможет всё: приглашать и убирать людей, раздавать роли, \
+                                        удалять каналы и чужие сообщения. Забрать права потом \
+                                        сможешь ты и те, кто стал админом раньше тебя.";
 }
 
 /// How friends see the person.

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::{EVENT_SCHEMA_V, EventContent};
 use crate::hlc::Hlc;
-use crate::ids::{BlobHash, DeviceId, EventId, GroupId, UserId};
+use crate::ids::{BlobHash, DeviceId, EventId, GroupId, RoleId, UserId};
 use crate::invite::Pass;
 use crate::keys::{DOMAIN_OWNER, DeviceCert, Signature, UserKey, verify_sig};
+use crate::rights::RoleCard;
 use crate::timeline::MAX_DEVICES;
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -17,6 +18,7 @@ pub const MAX_MIME_BYTES: usize = 128;
 pub const MAX_EMOJI_BYTES: usize = 32;
 /// Signs and not bytes, so that it is the same for every alphabet.
 pub const MAX_STATUS_SIGNS: usize = 40;
+pub const MAX_ROLE_SIGNS: usize = 32;
 pub const MAX_MENTIONS: usize = 50;
 pub const MAX_ATTACHMENTS: usize = 10;
 /// Invites closed by one event. Whoever has more to close writes several.
@@ -25,7 +27,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 21] = [
+pub const KINDS: [&str; 27] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -47,6 +49,12 @@ pub const KINDS: [&str; 21] = [
     "profile.update",
     "file.block",
     "profile.look",
+    "role.create",
+    "role.edit",
+    "role.delete",
+    "member.seen",
+    "channel.look",
+    "profile.device",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -77,6 +85,9 @@ pub enum BodyError {
 pub enum Role {
     Member,
     Admin,
+    /// One that the group has made for itself. If it is deleted or unknown, that is
+    /// as good as `Member`.
+    Own(RoleId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -131,6 +142,16 @@ pub struct Look {
     /// What the others see when this person enters a voice room.
     pub entrance: u16,
     pub status: String,
+}
+
+/// How a channel looks to everyone. The numbers are in docs/protocol; zero is as
+/// usual, and so is one that a program does not know.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub struct ChannelLook {
+    pub icon: u8,
+    pub colour: u8,
+    /// Outside the window while the channel is open.
+    pub place: u8,
 }
 
 /// Variants go in the order of [`KINDS`]; the fields are the wire format.
@@ -232,6 +253,27 @@ pub enum Body {
         hash: BlobHash,
     },
     ProfileLook(Look),
+    RoleCreate(RoleCard),
+    RoleEdit {
+        /// `None` is what everyone may do. It has neither a name nor a colour.
+        role: Option<RoleId>,
+        card: RoleCard,
+    },
+    RoleDelete {
+        role: RoleId,
+    },
+    /// What the admin has seen of this person so far. Written after taking a right
+    /// away: whatever turns up later was not written before that.
+    MemberSeen {
+        user: UserId,
+        seen: Seen,
+    },
+    ChannelLook(ChannelLook),
+    /// What the person sees in the list of their computers. It is about the one
+    /// that writes it.
+    ProfileDevice {
+        name: String,
+    },
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -358,6 +400,10 @@ impl Body {
                 | Body::InviteCreate { .. }
                 | Body::InviteSeen { .. }
                 | Body::InviteClose { .. }
+                | Body::RoleCreate(_)
+                | Body::RoleEdit { .. }
+                | Body::RoleDelete { .. }
+                | Body::MemberSeen { .. }
         )
     }
 
@@ -366,6 +412,7 @@ impl Body {
             Body::GroupCreate { name, .. }
             | Body::ChannelCreate { name, .. }
             | Body::ChannelRename { name }
+            | Body::ProfileDevice { name }
             | Body::ProfileUpdate { name, .. } => limit("name", name.len(), MAX_NAME_BYTES),
             Body::MessageCreate {
                 text,
@@ -389,8 +436,12 @@ impl Body {
             Body::ProfileLook(look) => {
                 limit("status", look.status.chars().count(), MAX_STATUS_SIGNS)
             }
+            Body::RoleCreate(card) | Body::RoleEdit { card, .. } => {
+                limit("name", card.name.chars().count(), MAX_ROLE_SIGNS)
+            }
             Body::MemberRemove { seen, .. }
             | Body::MemberRole { seen, .. }
+            | Body::MemberSeen { seen, .. }
             | Body::MemberSuspend { seen, .. } => limit("devices", seen.devices.len(), MAX_DEVICES),
             Body::InviteSeen { invites } | Body::InviteClose { invites } => {
                 limit("invites", invites.len(), MAX_CLOSINGS)
@@ -400,8 +451,10 @@ impl Body {
             | Body::MemberAdd { .. }
             | Body::InviteCreate { .. }
             | Body::ChannelDelete
+            | Body::ChannelLook(_)
             | Body::MessageDelete { .. }
             | Body::FileBlock { .. }
+            | Body::RoleDelete { .. }
             | Body::Erased
             | Body::Unknown => Ok(()),
         }
@@ -410,7 +463,7 @@ impl Body {
 
 /// Tells a control event apart even if its body cannot be decoded.
 pub fn is_control_kind(kind: &str) -> bool {
-    KINDS[..10].contains(&kind)
+    KINDS[..10].contains(&kind) || KINDS[21..25].contains(&kind)
 }
 
 fn has_target(kind: &str) -> bool {
@@ -511,7 +564,13 @@ mod tests {
                 "reaction.remove",
                 "profile.update",
                 "file.block",
-                "profile.look"
+                "profile.look",
+                "role.create",
+                "role.edit",
+                "role.delete",
+                "member.seen",
+                "channel.look",
+                "profile.device",
             ]
         );
     }
@@ -570,12 +629,17 @@ mod tests {
             mentions: vec![],
             attachments: vec![file],
         };
+        let seen = |devices| Seen {
+            devices: vec![(DeviceId([2; 32]), 1); devices],
+        };
         let suspend = |devices| Body::MemberSuspend {
             user: UserId([1; 32]),
             suspended: true,
-            seen: Seen {
-                devices: vec![(DeviceId([2; 32]), 1); devices],
-            },
+            seen: seen(devices),
+        };
+        let role = |signs| RoleCard {
+            name: "я".repeat(signs),
+            ..RoleCard::default()
         };
         let message = |text: usize, mentions: usize, attachments: usize| Body::MessageCreate {
             text: "a".repeat(text),
@@ -594,6 +658,9 @@ mod tests {
                 kind: ChannelKind::Text,
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ChannelRename {
+                name: "a".repeat(n),
+            }),
+            pair("name", MAX_NAME_BYTES, &|n| Body::ProfileDevice {
                 name: "a".repeat(n),
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ProfileUpdate {
@@ -624,7 +691,16 @@ mod tests {
             }),
             pair("name", MAX_FILE_NAME_BYTES, &|n| with(file(n, 0))),
             pair("mime", MAX_MIME_BYTES, &|n| with(file(0, n))),
+            pair("name", MAX_ROLE_SIGNS, &|n| Body::RoleCreate(role(n))),
+            pair("name", MAX_ROLE_SIGNS, &|n| Body::RoleEdit {
+                role: None,
+                card: role(n),
+            }),
             pair("devices", MAX_DEVICES, &suspend),
+            pair("devices", MAX_DEVICES, &|n| Body::MemberSeen {
+                user: UserId([1; 32]),
+                seen: seen(n),
+            }),
             pair("invites", MAX_CLOSINGS, &|n| Body::InviteSeen {
                 invites: vec![(target, Some(target)); n],
             }),
@@ -708,7 +784,7 @@ mod tests {
     fn control_kinds_are_flagged() {
         for body in sample_bodies() {
             let kind = body.seal(SALT).unwrap().kind;
-            let control = ["group.", "device.", "member.", "invite."]
+            let control = ["group.", "device.", "member.", "invite.", "role."]
                 .iter()
                 .any(|p| kind.starts_with(p));
             assert_eq!(body.is_control(), control, "{kind}");

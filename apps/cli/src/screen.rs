@@ -102,7 +102,7 @@ impl Chat<'_> {
             println!("{name} ничего не показывает.");
             return Ok(());
         };
-        let watching = self.core.watch(shown.device).await?;
+        let watching = self.core.watch(shown.device, None).await?;
         self.cinema = Some(Cinema(tokio::spawn(tell(watching, name.into()))));
         println!("Подключаюсь к экрану. Закончить: /watch");
         Ok(())

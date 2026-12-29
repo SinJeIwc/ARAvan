@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Update};
+use aravan_ui::link::{Command, Others, Update};
 use common::{Desk, group, open};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{ScrollDelta, TestAppContext, VisualTestContext, point, px};
@@ -159,18 +159,61 @@ fn erased(desk: &mut Desk) -> Option<bool> {
 #[gpui_kit::test]
 fn returning_takes_the_words_and_does_not_show_them(cx: &mut TestAppContext) {
     let mut desk = outside(cx);
+    // The usual size: the button has to be there without looking for it.
+    desk.resize(1180., 760.);
     desk.click("recover");
     desk.write("один два три");
     desk.press("enter");
     desk.write("aravan://device/abc");
-    desk.press("enter");
-    let Command::Recover { phrase, link } = &desk.orders()[1] else {
+    desk.click(KEPT);
+    let bottom = desk.see("go").unwrap().bounds().bottom();
+    assert!(bottom < gpui_kit::px(740.), "{bottom:?}");
+    desk.click("go");
+    let Command::Recover { phrase, link, .. } = &desk.orders()[1] else {
         panic!("not a recovery");
     };
     assert_eq!(phrase, "один два три");
     assert_eq!(link, "aravan://device/abc");
     desk.hear(Update::Group(group()));
     assert_eq!(desk.label("channel-name").unwrap(), "общий");
+}
+
+/// What has become of the old computer.
+const KEPT: (&str, usize) = ("others", 0);
+const GONE: (&str, usize) = ("others", 1);
+
+/// A thief keeps the computer if nobody asks, and a wrong guess cuts off one
+/// that is in use.
+#[gpui_kit::test]
+fn coming_back_asks_about_the_old_one(cx: &mut TestAppContext) {
+    let mut desk = outside(cx);
+    desk.resize(1180., 760.);
+    desk.click("recover");
+    desk.write("один два три");
+    desk.press("enter");
+    desk.write("aravan://device/abc");
+    desk.press("enter");
+    assert!(desk.orders().is_empty(), "there is no answer yet");
+    assert_eq!(desk.see("go").unwrap().disabled(), Some(true));
+    for answer in [KEPT, GONE] {
+        assert_eq!(desk.is_chosen(answer), Some(false));
+    }
+    for (answer, expected) in [(GONE, Others::Gone), (KEPT, Others::Kept)] {
+        desk.click(answer);
+        assert_eq!(desk.is_chosen(answer), Some(true));
+        desk.click("go");
+        let orders = desk.orders();
+        let [_, Command::Recover { others, .. }] = &orders[..] else {
+            panic!("not a recovery");
+        };
+        assert!(*others == expected);
+        // It has not worked, and nothing has to be written again.
+        desk.hear(Update::Outside {
+            trouble: Some("Никто не отвечает.".into()),
+            has_group: false,
+        });
+        assert_eq!(desk.is_chosen(answer), Some(true));
+    }
 }
 
 #[gpui_kit::test]

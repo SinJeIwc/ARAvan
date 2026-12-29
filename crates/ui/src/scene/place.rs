@@ -4,10 +4,11 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::LazyLock;
 
-use aravan_protocol::ChannelId;
+use aravan_protocol::{ChannelId, ChannelLook};
 use serde::{Deserialize, Serialize};
 
 use super::LAYERS;
+use crate::look::signs::nth;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -50,9 +51,16 @@ impl Place {
         Place::Steppe,
     ];
 
-    /// All friends see a channel in the same place.
-    pub fn of(channel: &ChannelId) -> Place {
-        Place::ALL[usize::from(channel.0.0[0]) % Place::ALL.len()]
+    /// All friends see a channel in the same place, and if nobody has chosen
+    /// one, it is still always the same.
+    pub fn of(channel: &ChannelId, look: ChannelLook) -> Place {
+        let own = Place::ALL[usize::from(channel.0.0[0]) % Place::ALL.len()];
+        nth(&Place::ALL, look.place).unwrap_or(own)
+    }
+
+    /// In the look of a channel.
+    pub fn number(self) -> u8 {
+        self as u8 + 1
     }
 
     pub fn weather(self) -> Weather {

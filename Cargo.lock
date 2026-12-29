@@ -442,6 +442,7 @@ dependencies = [
  "gpui-kit",
  "image",
  "kessel-video",
+ "objc2-core-graphics",
  "semver",
  "tempfile",
  "thiserror 2.0.24",

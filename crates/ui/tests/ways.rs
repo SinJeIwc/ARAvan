@@ -99,3 +99,15 @@ fn verdict_is_told(cx: &mut TestAppContext) {
     desk.hear(Update::Network(check(true)));
     assert!(desk.see("fits-a-node").is_some());
 }
+
+#[gpui_kit::test]
+fn own_computer_is_not_a_friend(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    desk.hear(Update::Paths(vec![Path {
+        user: user(common::ME),
+        direct: true,
+        rtt_ms: Some(2),
+    }]));
+    let label = desk.label(id("way", user(common::ME).0)).unwrap();
+    assert_eq!(label, "Другой твой компьютер, напрямую, 2 мс");
+}

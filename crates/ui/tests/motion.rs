@@ -4,6 +4,7 @@ mod common;
 
 use std::collections::HashMap;
 
+use aravan_protocol::ChannelLook;
 use aravan_ui::link::{Channel, Message, Part, Update};
 use aravan_ui::look;
 use aravan_ui::motion::Motion;
@@ -185,6 +186,7 @@ fn channel_mark_slides_to_the_chosen_channel(cx: &mut TestAppContext) {
     group.channels.push(Channel {
         id: channel_id(3),
         name: "кино".into(),
+        look: ChannelLook::default(),
         muted: false,
     });
     desk.hear(Update::Group(group));

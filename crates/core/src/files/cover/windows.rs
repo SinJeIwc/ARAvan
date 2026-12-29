@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 
-use image::{DynamicImage, ImageFormat};
+use image::DynamicImage;
 use windows::Storage::FileProperties::{ThumbnailMode, ThumbnailOptions, ThumbnailType};
 use windows::Storage::StorageFile;
 use windows::Storage::Streams::DataReader;
@@ -20,7 +20,8 @@ pub fn cover(film: PathBuf) -> Option<DynamicImage> {
     let ask = move || drop(tell.send(picture(&HSTRING::from(film.as_path()))));
     thread::Builder::new().spawn(ask).ok()?;
     let picture = told.recv_timeout(PATIENCE).ok()?.ok()??;
-    image::load_from_memory_with_format(&picture, ImageFormat::Bmp).ok()
+    // A new one is a bitmap, and one that Explorer has shown before is a JPEG.
+    image::load_from_memory(&picture).ok()
 }
 
 fn picture(film: &HSTRING) -> Result<Option<Vec<u8>>> {

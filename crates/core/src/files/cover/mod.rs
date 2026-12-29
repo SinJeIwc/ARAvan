@@ -56,6 +56,18 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
+    /// The system keeps covers that it has made before, in another format.
+    #[test]
+    fn cover_is_the_same_the_second_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("фильм.mp4");
+        std::fs::write(&film, FILM).unwrap();
+        for time in 1..=4 {
+            assert!(cover(&film).is_some(), "time {time}");
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        }
+    }
+
     #[test]
     fn what_is_not_a_film_has_no_cover() {
         let dir = tempfile::tempdir().unwrap();

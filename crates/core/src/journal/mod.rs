@@ -713,8 +713,12 @@ impl Journal {
         self.files_changed |= kinds.any(|kind| matches!(kind, "channel.delete" | "file.block"));
         self.judge(out)?;
         let mut erased = BTreeSet::new();
-        for channel in &out.dropped {
-            erased.extend(self.store.erase_channel(channel)?);
+        if !out.dropped.is_empty() {
+            // The rest of the batch may have taken away the right to delete.
+            let deleted = self.store.deleted_channels()?.into_iter();
+            for channel in deleted.filter(|channel| out.dropped.contains(channel)) {
+                erased.extend(self.store.erase_channel(&channel)?);
+            }
         }
         for message in &out.touched {
             erased.extend(self.store.erase_deleted(message)?);

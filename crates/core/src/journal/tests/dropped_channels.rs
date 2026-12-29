@@ -1,7 +1,7 @@
 //! What was written in a channel goes with it.
 
 use super::*;
-use aravan_protocol::{Attachment, BlobHash};
+use aravan_protocol::{Attachment, BlobHash, Right, Rights, RoleCard, RoleId};
 
 fn channel(name: &str) -> Body {
     let (name, kind) = (name.into(), ChannelKind::Text);
@@ -156,4 +156,58 @@ fn newcomer_does_not_get_the_texts_of_a_deleted_channel() {
     assert_eq!(statuses(&new), statuses(&old));
     assert_eq!(new.have(), old.have());
     assert!(!has_text(&new, &said) && !has_text(&new, &edited));
+}
+
+fn may_drop(may: bool) -> RoleCard {
+    RoleCard {
+        name: "Проводник".into(),
+        colour: 1,
+        rights: Rights::default().with(Right::DropPlaces, may),
+    }
+}
+
+/// Borya has deleted the channel when the right to do it was gone already. The
+/// texts of the others stay, no matter how the news comes.
+#[test]
+fn deletion_without_the_right_erases_nothing_in_any_batch() {
+    let (group, mut anya, mut borya, events) = two_member_group();
+    let role = anya.emit(group, None, Body::RoleCreate(may_drop(true)), 3_000);
+    let given = Body::MemberRole {
+        user: borya.user.id(),
+        role: Role::Own(RoleId(role.id)),
+        seen: borya.seen(),
+        owner_sig: None,
+    };
+    let given = anya.emit(group, None, given, 3_100);
+    let said = anya.emit(group, CHANNEL, message("не потеряй"), 4_000);
+    let edited = Body::RoleEdit {
+        role: Some(RoleId(role.id)),
+        card: may_drop(false),
+    };
+    let taken = anya.emit(group, None, edited, 5_000);
+    let seen = Body::MemberSeen {
+        user: borya.user.id(),
+        seen: borya.seen(),
+    };
+    let seen = anya.emit(group, None, seen, 5_001);
+    let deleted = borya.emit(group, CHANNEL, Body::ChannelDelete, 6_000);
+
+    let before = [events, vec![role, given, said.clone()]].concat();
+    let news = vec![taken, seen, deleted.clone()];
+    let everything = [before.clone(), news.clone()].concat();
+    let one_by_one = everything.iter().map(|event| vec![event.clone()]).collect();
+    for batches in [one_by_one, vec![before, news], vec![everything]] {
+        let mut journal = watcher(group);
+        for batch in &batches {
+            give(&mut journal, batch);
+        }
+        let batches = batches.len();
+        assert_eq!(
+            status(&journal, &deleted),
+            Some(Stored::Rejected),
+            "{batches}"
+        );
+        assert!(has_text(&journal, &said), "{batches}");
+        assert_judged(&journal);
+    }
 }

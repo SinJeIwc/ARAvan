@@ -309,6 +309,7 @@ pub mod files {
     use crate::link::File;
 
     pub const FETCH: &str = "Загрузить";
+    pub const STOP: &str = "Отменить загрузку";
     pub const KEEP: &str = "Сохранить на компьютер";
     pub const PLAY: &str = "Открыть в плеере";
     pub const BACK: &str = "Назад";

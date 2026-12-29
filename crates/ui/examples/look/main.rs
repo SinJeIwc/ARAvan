@@ -764,6 +764,10 @@ impl History {
                     self.tell(Update::Files(vec![(hash, Delivery::Coming(0))]));
                 }
             }
+            Command::Stop(hash) => {
+                self.coming.remove(&hash);
+                self.tell(Update::Files(vec![(hash, Delivery::Absent)]));
+            }
             Command::LookInside(path) if path.ends_with("котик.jpg") => {
                 self.tell(Update::Disguised {
                     path,

@@ -650,6 +650,7 @@ impl Worker {
             } => core.react(message, &emoji, put).await?,
             Command::Fetch(file) => self.fetch(&core, file).await?,
             Command::Take(file) => self.take(&core, file).await?,
+            Command::Stop(file) => self.stop_file(&core, file).await?,
             Command::LookInside(path) => self.porter.look_inside(path, self.asker()),
             Command::See(picture) => self.see(&core, picture).await?,
             Command::Save {

@@ -9,14 +9,14 @@ use aravan_protocol::{BlobHash, EventId, UserId};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
-use gpui_kit::component::{ActiveTheme as _, Icon};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Bounds, ClickEvent, Context, Corners, ObjectFit, Pixels, RenderImage, SharedString,
     Task, Window, div, img, point, px, relative, size,
 };
 
-use super::cargo::{Going, Load, share};
+use super::cargo::{self, Going, Load, share};
 use super::mosaic::mosaic;
 use super::{GroupScreen, id};
 use crate::link::{Command, Delivery, File, Shape};
@@ -146,8 +146,7 @@ fn guess(shape: Shape) -> (u32, u32) {
 /// How far the pictures of a message have come. Those that nobody has asked
 /// for are not on their way.
 struct Course {
-    absent: Vec<BlobHash>,
-    /// Of the absent ones.
+    /// Of those that are not here.
     photos: usize,
     films: usize,
     size: u64,
@@ -159,6 +158,10 @@ struct Course {
 }
 
 impl Course {
+    fn leaves_some(&self) -> bool {
+        self.photos + self.films > 0
+    }
+
     fn going(&self) -> Going {
         match (self.comes, self.waits) {
             (true, _) => Going::Comes(share(self.come, self.all)),
@@ -219,7 +222,6 @@ impl GroupScreen {
 
     fn course(&self, files: &[File]) -> Course {
         let mut course = Course {
-            absent: vec![],
             photos: 0,
             films: 0,
             size: 0,
@@ -238,7 +240,6 @@ impl GroupScreen {
                         &mut course.photos
                     }) += 1;
                     course.size = course.size.saturating_add(file.size);
-                    course.absent.push(file.hash);
                     continue;
                 }
                 Delivery::Waiting => {
@@ -284,7 +285,7 @@ impl GroupScreen {
         let course = self.course(files);
         let hashes: Vec<_> = files.iter().map(|file| file.hash).collect();
         let way = self.travel(Load::Pack(message), &hashes, course.going(), cx);
-        let has_plate = course.going() != Going::There || !course.absent.is_empty();
+        let has_plate = course.going() != Going::There || course.leaves_some();
         let tiles: Vec<_> = files
             .iter()
             .zip(places)
@@ -342,9 +343,9 @@ impl GroupScreen {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (back, air) = (look::plate(), look::air(cx));
-        let id = id("pack", &message.0);
+        let (stop, id) = (id("pack-stop", &message.0), id("pack", &message.0));
         let plate = match course.going() {
-            Going::There if course.absent.is_empty() => return None,
+            Going::There if !course.leaves_some() => return None,
             Going::There => {
                 let what = say::pack(course.photos, course.films);
                 let paint = ButtonCustomVariant::new(cx)
@@ -375,12 +376,31 @@ impl GroupScreen {
                     Going::Comes(_) => say::come(course.come, course.all).into(),
                     _ => self.waits_for(author),
                 };
-                div()
+                let paint = ButtonCustomVariant::new(cx)
+                    .color(back.opacity(0.))
+                    .foreground(air.text)
+                    .hover_foreground(air.text)
+                    .hover(air.text.opacity(0.16))
+                    .active(air.text.opacity(0.24));
+                let stop = cargo::stop(stop)
+                    .custom(paint)
+                    .flex_none()
+                    .rounded_full()
+                    .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                        // The pictures are behind it.
+                        cx.stop_propagation();
+                        if click.click_count() < 2 {
+                            this.stop_pack(message);
+                        }
+                    }));
+                h_flex()
                     .id(id)
                     .test_support()
                     .aria_label(words.clone())
                     .max_w_full()
-                    .px(dp(15.))
+                    .gap(dp(6.))
+                    .pl(dp(15.))
+                    .pr(dp(8.))
                     .py(dp(8.))
                     .rounded(dp(21.))
                     .bg(back)
@@ -388,7 +408,8 @@ impl GroupScreen {
                     .text_size(dp(14.))
                     .line_height(dp(20.))
                     .text_center()
-                    .child(words)
+                    .child(div().min_w_0().child(words))
+                    .child(stop)
                     .into_any_element()
             }
         };
@@ -408,14 +429,24 @@ impl GroupScreen {
         Some(middle.into_any_element())
     }
 
+    /// Those pictures of a message that are where `is_there` says.
+    fn pictures_where(&self, message: EventId, is_there: fn(Delivery) -> bool) -> Vec<BlobHash> {
+        let files = self.feed.get(message).into_iter();
+        let files = files.flat_map(|message| &message.files);
+        let files = files.filter(|file| self.is_picture(file) && is_there(self.delivery(file)));
+        files.map(|file| file.hash).collect()
+    }
+
     fn load_pack(&self, message: EventId) {
-        let Some(message) = self.feed.get(message) else {
-            return;
-        };
-        let files = message.files.iter().filter(|file| self.is_picture(file));
-        let files: Vec<_> = files.cloned().collect();
-        for file in self.course(&files).absent {
+        for file in self.pictures_where(message, |delivery| delivery == Delivery::Absent) {
             self.send(Command::Fetch(file));
+        }
+    }
+
+    fn stop_pack(&self, message: EventId) {
+        let is_coming = |delivery| matches!(delivery, Delivery::Waiting | Delivery::Coming(_));
+        for file in self.pictures_where(message, is_coming) {
+            self.send(Command::Stop(file));
         }
     }
 

@@ -84,6 +84,9 @@ pub enum Command {
     /// [`Update::Saved`], unless the file turns out to be dangerous and the
     /// person has not been told so.
     Take(File),
+    /// The person does not wait for this file any more. What has come of it
+    /// goes away.
+    Stop(BlobHash),
     /// Is this what it is called? Answered with [`Update::Disguised`] if not.
     LookInside(PathBuf),
     /// Answered with [`Update::Seen`] as soon as the picture is here.

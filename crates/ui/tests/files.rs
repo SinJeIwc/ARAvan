@@ -955,3 +955,76 @@ fn picture_is_fetched_from_the_viewer_too(cx: &mut TestAppContext) {
     desk.click("viewer-fetch");
     assert!(fetched(&mut desk) == [photos[1].hash]);
 }
+
+fn stopped(desk: &mut Desk) -> Vec<BlobHash> {
+    let orders = desk.orders().into_iter();
+    let stopped = orders.filter_map(|order| match order {
+        Command::Stop(hash) => Some(hash),
+        _ => None,
+    });
+    stopped.collect()
+}
+
+#[gpui_kit::test]
+fn file_on_its_way_can_be_called_off(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let film = file("фильм.mkv", 3 << 30);
+    show(&mut desk, &film, Delivery::Absent);
+    let stop = button("file-stop", &film);
+    assert!(desk.see(stop.clone()).is_none());
+    for delivery in [Delivery::Waiting, Delivery::Coming(MB)] {
+        tell(&mut desk, &film, delivery);
+        desk.click(stop.clone());
+        assert!(stopped(&mut desk) == [film.hash]);
+    }
+    tell(&mut desk, &film, Delivery::Here);
+    assert!(desk.see(stop.clone()).is_none());
+
+    let banned = File {
+        blocked: true,
+        ..film
+    };
+    show(&mut desk, &banned, Delivery::Waiting);
+    assert!(desk.see(stop).is_none());
+}
+
+/// One button comes in the place of the other, right under the mouse.
+#[gpui_kit::test]
+fn double_click_on_a_card_does_one_thing(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let film = file("фильм.mkv", 3 << 30);
+    show(&mut desk, &film, Delivery::Absent);
+    let at = |desk: &mut Desk, kind| {
+        let button = desk.see(button(kind, &film)).unwrap();
+        button.bounds().center()
+    };
+    let fetch = at(&mut desk, "file-fetch");
+    desk.click_at(fetch, 2);
+    assert!(desk.orders().is_empty(), "the second click is not a press");
+    tell(&mut desk, &film, Delivery::Waiting);
+    let stop = at(&mut desk, "file-stop");
+    desk.click_at(stop, 2);
+    assert!(desk.orders().is_empty());
+}
+
+#[gpui_kit::test]
+fn pictures_on_their_way_can_be_called_off(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let (message, photos) = five();
+    show_all(&mut desk, &message, Delivery::Absent);
+    let stop = id("pack-stop", message.id.0);
+    assert!(desk.see(stop.clone()).is_none());
+    let all = photos.iter().map(|file| (file.hash, Delivery::Waiting));
+    desk.hear(Update::Files(all.collect()));
+    tell(&mut desk, &photos[0], Delivery::Here);
+    tell(&mut desk, &photos[1], Delivery::Coming(MB));
+    tell(&mut desk, &photos[2], Delivery::Absent);
+    desk.click(stop.clone());
+    let left = [1, 3, 4].map(|n: usize| photos[n].hash);
+    assert!(stopped(&mut desk) == left, "what is here stays");
+    for hash in left {
+        desk.hear(Update::Files(vec![(hash, Delivery::Absent)]));
+    }
+    assert!(desk.see(stop).is_none());
+    assert_eq!(desk.label(pack(&message)).unwrap(), "4 фото, 14 МБ");
+}

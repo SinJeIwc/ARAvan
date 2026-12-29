@@ -11,7 +11,9 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{App, ClickEvent, Context, FontWeight, SharedString, WeakEntity, Window, div};
+use gpui_kit::{
+    App, ClickEvent, Context, ElementId, FontWeight, SharedString, WeakEntity, Window, div,
+};
 
 use super::moments::Moment;
 use super::{GroupScreen, id};
@@ -116,6 +118,17 @@ fn hop(seconds: f32) -> f32 {
         left -= 2. * leap / GRAVITY;
     }
     height.max(0.)
+}
+
+/// For what is on its way.
+pub fn stop(id: ElementId) -> Button {
+    Button::new(id)
+        .active(gives_way)
+        .ghost()
+        .size(dp(24.))
+        .icon(IconName::X)
+        .accessibility_label(say::STOP)
+        .tooltip(say::STOP)
 }
 
 impl GroupScreen {
@@ -271,11 +284,26 @@ impl GroupScreen {
                 .h(dp(26.))
                 .px(dp(12.))
                 .label(say::FETCH)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                     // The card is behind it.
                     cx.stop_propagation();
-                    this.send(Command::Take(taken.clone()));
+                    if click.click_count() < 2 {
+                        this.send(Command::Take(taken.clone()));
+                    }
                 }))
+        });
+        let is_coming = matches!(delivery, Delivery::Waiting | Delivery::Coming(_));
+        let stop = (is_coming && !file.blocked).then(|| {
+            let hash = file.hash;
+            stop(id("file-stop", &hash.0)).on_click(cx.listener(
+                move |this, click: &ClickEvent, _, _| {
+                    // It comes in the place of the other one, right under the
+                    // mouse of whoever clicks twice.
+                    if click.click_count() < 2 {
+                        this.send(Command::Stop(hash));
+                    }
+                },
+            ))
         });
         let alarm = disguise.map(|_| {
             let id = id("disguise", &file.hash.0);
@@ -290,7 +318,10 @@ impl GroupScreen {
             .items_start()
             .gap(dp(10.))
             .pl(dp(14.))
-            .pr(dp(if more.is_some() { 8. } else { 14. }))
+            .pr(dp(match more.is_some() || stop.is_some() {
+                true => 8.,
+                false => 14.,
+            }))
             .pt(dp(8.))
             .pb(dp(10.))
             .line_height(dp(24.))
@@ -298,6 +329,7 @@ impl GroupScreen {
             .children(size)
             .children(alarm)
             .children(fetch)
+            .children(stop)
             .children(more);
         let about = about.map(|about| {
             div()

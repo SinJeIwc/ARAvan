@@ -532,3 +532,59 @@ async fn blocked_file_is_told_as_blocked() {
     order(&link, Command::Block(file.hash));
     while !message(&mut link).await.files[0].blocked {}
 }
+
+/// Until the window hears that it is so with a file.
+async fn becomes(link: &mut Link, file: BlobHash, delivery: Delivery) {
+    hear(link, |update| match update {
+        Update::Files(files) => files.contains(&(file, delivery)).then_some(()),
+        _ => None,
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_can_be_called_off() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    borya.stop().await;
+    order(&link, Command::Take(file.clone()));
+    becomes(&mut link, file.hash, Delivery::Waiting).await;
+    order(&link, Command::Stop(file.hash));
+    becomes(&mut link, file.hash, Delivery::Absent).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn called_off_file_does_not_get_into_downloads() {
+    let (home, table) = (Home::new(), Home::new());
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let song = write(&table, "песня.mp3", b"la la la");
+    borya
+        .send_files(channel, "", None, vec![song])
+        .await
+        .unwrap();
+    let file = message(&mut link).await.files.remove(0);
+    order(&link, Command::Take(file.clone()));
+    order(&link, Command::Stop(file.hash));
+    // Now only to look at it here.
+    order(&link, Command::Fetch(file.hash));
+    becomes(&mut link, file.hash, Delivery::Here).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(everything_in(&home.downloads()).is_empty());
+}
+
+/// It has come while the person was pressing. Nobody else may have it.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_that_is_here_cannot_be_called_off() {
+    let home = Home::new();
+    let (mut program, link, file) = kept(&home, "песня.mp3", b"la la la").await;
+    order(&link, Command::Stop(file.hash));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    save(&link, &file, None, Then::Open);
+    assert!(matches!(errand(&mut program).await, Errand::Open(_)));
+}

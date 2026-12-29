@@ -163,6 +163,15 @@ impl Worker {
         self.put_away(core).await
     }
 
+    pub(super) async fn stop_file(&mut self, core: &Core, file: BlobHash) -> Result<(), CoreError> {
+        // It may have come while the person was pressing.
+        if core.file(file) == FileState::Here {
+            return Ok(());
+        }
+        self.taken.retain(|taken| taken.file.hash != file);
+        core.choose_file(file, Choice::Drop).await
+    }
+
     /// Whatever has come of the taken files goes into the downloads.
     pub(super) async fn put_away(&mut self, core: &Arc<Core>) -> Result<(), CoreError> {
         for mut taken in std::mem::take(&mut self.taken) {

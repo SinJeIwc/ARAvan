@@ -509,13 +509,13 @@ mod tests {
     #[test]
     fn hello_starts_the_same_in_every_version() {
         let mut bytes = hello("0.1.0").encode().unwrap();
-        assert_eq!(bytes[..3], [0, 3, 1]);
-        bytes[1] = 4;
+        assert_eq!(bytes[..3], [0, 4, 0]);
+        bytes[1] = 5;
         bytes.extend([1, 2, 3]);
         let SyncMsg::Hello { version, .. } = SyncMsg::decode(&bytes).unwrap() else {
             panic!("not a Hello");
         };
-        assert_eq!(version.major, 4);
+        assert_eq!(version.major, 5);
     }
 
     /// Every pair: a message exactly at a limit, the same message one over it.

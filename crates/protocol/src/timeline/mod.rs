@@ -12,19 +12,21 @@ mod claim;
 mod cuts;
 mod doors;
 mod order;
+mod roles;
 mod standing;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::body::{Admission, Body, Role, Seen, is_control_kind};
 use crate::event::{EventContent, VerifiedEvent};
-use crate::ids::{DeviceId, EventId, GroupId, UserId};
+use crate::ids::{DeviceId, EventId, GroupId, RoleId, UserId};
 use crate::invite::Pass;
 use claim::Claim;
 pub use cuts::Place;
 use cuts::{Cut, Cuts, Decision, DeviceCut, PersonCut, Start, Turn};
 use doors::{Closing, Door, Entrance};
 use order::Order;
+use roles::Roles;
 use standing::{OwnWords, Standings, last_before};
 
 /// Devices of one person over the whole life of the group, revoked ones
@@ -52,6 +54,10 @@ pub enum Reject {
     NotMember,
     #[error("only an admin may do this")]
     NotAdmin,
+    #[error("the role of the author does not allow this")]
+    NotAllowed,
+    #[error("there is no such role")]
+    UnknownRole,
     #[error("the other one has been an admin for longer")]
     NotSenior,
     #[error("the author is suspended")]
@@ -131,7 +137,10 @@ impl Invite {
 #[derive(Clone, Debug)]
 pub struct Timeline {
     group: GroupId,
+    /// Who has created the group and is an admin since this place.
+    genesis: Option<(UserId, Place)>,
     members: BTreeMap<UserId, Member>,
+    roles: Roles,
     /// Since when the admins are admins.
     ranks: BTreeMap<UserId, Place>,
     /// From when to when those who no longer are used to be admins.
@@ -197,7 +206,9 @@ impl Timeline {
     fn fold(group: GroupId, order: &Order, cuts: Cuts) -> Timeline {
         let mut timeline = Timeline {
             group,
+            genesis: None,
             members: BTreeMap::new(),
+            roles: Roles::default(),
             ranks: BTreeMap::new(),
             past_ranks: BTreeMap::new(),
             entrances: BTreeMap::new(),
@@ -331,6 +342,7 @@ impl Timeline {
             self.devices.get(user) != old.devices.get(user)
                 || self.changes.get(user) != old.changes.get(user)
                 || self.cuts.about(user) != old.cuts.about(user)
+                || self.rights_over_time(user) != old.rights_over_time(user)
         }));
         let events = self.verdicts.keys().chain(old.verdicts.keys());
         let changed = |id: &&EventId| self.verdicts.get(id) != old.verdicts.get(id);
@@ -363,6 +375,7 @@ impl Timeline {
             self.standings.promote(&author, at, |_| true);
             self.let_in(author, Entrance::ByAdmin);
             self.set_member(at, author, Role::Admin, false);
+            self.genesis = Some((author, at.clone()));
             return Ok(());
         }
         if self.changes.is_empty() {
@@ -449,19 +462,6 @@ impl Timeline {
             }
             Body::MemberRole {
                 user,
-                role: role @ Role::Member,
-                seen,
-                ..
-            } => {
-                self.cut_off(claim, at, *user, seen)?;
-                if let Some(rank) = self.rank_over(&author, user) {
-                    self.standings.demote(user, at, &rank);
-                }
-                let member = self.members.get(user).ok_or(Reject::NotMember)?;
-                self.set_member(at, *user, *role, member.suspended);
-            }
-            Body::MemberRole {
-                user,
                 role: role @ Role::Admin,
                 ..
             } => {
@@ -480,6 +480,20 @@ impl Timeline {
                 }
                 self.set_member(at, *user, *role, false);
             }
+            Body::MemberRole {
+                user, role, seen, ..
+            } => {
+                self.cut_off(claim, at, *user, seen)?;
+                if let Some(rank) = self.rank_over(&author, user) {
+                    self.standings.demote(user, at, &rank);
+                }
+                let member = self.members.get(user).ok_or(Reject::NotMember)?;
+                self.set_member(at, *user, *role, member.suspended);
+            }
+            Body::MemberSeen { user, seen } => {
+                self.cut_off(claim, at, *user, seen)?;
+                self.members.get(user).ok_or(Reject::NotMember)?;
+            }
             Body::MemberSuspend {
                 user,
                 suspended: true,
@@ -492,8 +506,12 @@ impl Timeline {
                 if let Some(rank) = self.rank_over(&author, user) {
                     self.standings.suspend(user, at, &rank);
                 }
-                self.members.get(user).ok_or(Reject::NotMember)?;
-                self.set_member(at, *user, Role::Member, true);
+                let member = self.members.get(user).ok_or(Reject::NotMember)?;
+                let role = match member.role {
+                    Role::Admin => Role::Member,
+                    role => role,
+                };
+                self.set_member(at, *user, role, true);
             }
             Body::MemberSuspend {
                 user,
@@ -521,6 +539,13 @@ impl Timeline {
             Body::InviteClose { invites } => {
                 self.close_invites(claim, at, invites, true);
             }
+            Body::RoleCreate(card) => self.roles.create(at, RoleId(claim.event.id), card),
+            Body::RoleEdit { role: None, card } => self.roles.allow_everyone(at, card.rights),
+            Body::RoleEdit {
+                role: Some(role),
+                card,
+            } => self.roles.change(at, *role, Some(card))?,
+            Body::RoleDelete { role } => self.roles.change(at, *role, None)?,
             _ => unreachable!("build passes only control events, the rest is handled above"),
         }
         Ok(())
@@ -776,7 +801,7 @@ impl Timeline {
             Role::Admin => {
                 self.ranks.entry(user).or_insert_with(|| at.clone());
             }
-            Role::Member => self.end_rank(at, user),
+            Role::Member | Role::Own(_) => self.end_rank(at, user),
         }
         let status = if suspended {
             Status::Suspended(role)

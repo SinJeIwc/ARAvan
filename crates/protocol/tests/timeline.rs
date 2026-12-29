@@ -1836,14 +1836,29 @@ fn future_hlc_orders_the_same_everywhere() {
     assert_eq!(status, Status::Active(Role::Member));
 }
 
-/// A busy group: joins, an invite used twice, role changes, a suspension, a
-/// revoked device, removals, two of them at the same moment.
+/// A busy group: joins, an invite used twice, role changes, a role of its own, a
+/// suspension, a revoked device, removals, two of them at the same moment.
 fn scenario() -> (GroupId, Vec<VerifiedEvent>) {
     let (g, mut anya, mut borya, mut events) = two_member_group();
     let (mut vasya, gena) = (Actor::new(3, 3), Actor::new(4, 4));
     let (ticket, created) = anya.invite(g, 3_500, 5);
     let same = Hlc { ms: 9_000, c: 0 };
+    let card = |rights| RoleCard {
+        name: "проводник".into(),
+        colour: 1,
+        rights,
+    };
+    let made = anya.emit(g, None, Body::RoleCreate(card(Rights::ALL)), 3_600);
+    let own = RoleId(made.id);
+    let edit = |role, rights| {
+        let card = card(rights);
+        Body::RoleEdit { role, card }
+    };
     events.extend([
+        made,
+        anya.emit(g, None, role(&borya, Role::Own(own)), 3_700),
+        borya.emit(g, None, edit(Some(own), Rights::NONE), 3_800),
+        anya.emit(g, None, edit(None, Rights::NONE), 3_900),
         created,
         borya.emit(g, None, join(&vasya, &ticket, &borya), 4_000),
         anya.emit(g, None, join(&gena, &ticket, &anya), 4_000),
@@ -1852,11 +1867,14 @@ fn scenario() -> (GroupId, Vec<VerifiedEvent>) {
         vasya.declare(g, remove(&vasya), 5_600),
         anya.emit(g, None, suspend(&vasya, false), 6_000),
         anya.emit(g, None, role(&borya, Role::Admin), 7_000),
+        borya.emit(g, None, edit(Some(own), Rights::OF_EVERYONE), 7_500),
         borya.emit(g, None, revoke(&vasya, 1), 8_000),
         vasya.declare(g, remove(&vasya), 8_500),
         borya.emit(g, None, remove(&vasya), 8_600),
+        anya.emit_at(g, None, Body::RoleDelete { role: own }, same),
         anya.emit_at(g, None, remove(&borya), same),
         borya.emit_at(g, None, remove(&anya), same),
+        borya.emit(g, None, edit(None, Rights::ALL), 9_100),
     ]);
     let mut new = Actor::new(2, 5);
     events.extend([
@@ -1879,6 +1897,7 @@ proptest! {
         delivered.extend(events.iter().take(dup).cloned());
         let (a, b) = (Timeline::build(*g, events), Timeline::build(*g, &delivered));
         prop_assert_eq!(a.members(), b.members());
+        prop_assert_eq!(a.roles(), b.roles());
         for e in events {
             let (user, device) = (e.content.author, e.content.device);
             for seq in 0..12 {
@@ -1887,6 +1906,7 @@ proptest! {
             for other in events {
                 let at = other.order_key().into();
                 prop_assert_eq!(a.status_at(&user, &at), b.status_at(&user, &at));
+                prop_assert_eq!(a.rights_at(&user, &at), b.rights_at(&user, &at));
             }
             prop_assert!(a.control_verdict(&e.id).is_some());
             prop_assert_eq!(a.control_verdict(&e.id), b.control_verdict(&e.id));

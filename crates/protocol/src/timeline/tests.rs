@@ -7,6 +7,7 @@ use proptest::prelude::*;
 use super::*;
 use crate::hlc::Hlc;
 use crate::invite::Ticket;
+use crate::rights::{Rights, RoleCard};
 use crate::testkit::Actor;
 
 /// Who, what, about whom, at what time, and how much of it they admit.
@@ -30,6 +31,7 @@ struct World {
     group: GroupId,
     people: Vec<Actor>,
     links: Vec<Ticket>,
+    roles: Vec<RoleId>,
     /// Who has let someone in with what, whether that counts or not.
     doors: Vec<(EventId, EventId)>,
     events: Vec<VerifiedEvent>,
@@ -52,8 +54,8 @@ const EVERYTHING: Powers = Powers {
 
 fn moves(people: impl Into<Option<Range<usize>>>) -> impl Strategy<Value = Vec<Move>> {
     let people = people.into().unwrap_or(0..PEOPLE.len());
-    let step = (people, 0u8..13, 0usize..PEOPLE.len(), 1u64..90, 0u64..12);
-    proptest::collection::vec(step, 1..40)
+    let step = (people, 0u8..18, 0usize..PEOPLE.len(), 1u64..90, 0u64..12);
+    proptest::collection::vec(step, 1..50)
 }
 
 impl World {
@@ -65,6 +67,7 @@ impl World {
             group,
             people: vec![],
             links: vec![],
+            roles: vec![],
             doors: vec![],
             events: vec![founded],
         };
@@ -125,6 +128,20 @@ impl World {
         let owner_sig = None;
         let has_key = (powers.keys)(who);
         let secret = self.links.len() as u8;
+        // Sometimes one that nobody has made.
+        let role = match self.roles.get(number as usize) {
+            Some(role) => *role,
+            None => RoleId(EventId([number as u8; 32])),
+        };
+        let card = RoleCard {
+            name: "роль".into(),
+            colour: 0,
+            rights: match number % 3 {
+                0 => Rights::NONE,
+                1 => Rights::OF_EVERYONE,
+                _ => Rights::ALL,
+            },
+        };
         let body = match what {
             0 => Body::MemberRemove {
                 user,
@@ -189,6 +206,19 @@ impl World {
                     },
                 }
             }
+            13 => Body::RoleCreate(card),
+            14 => Body::RoleEdit {
+                role: (number % 4 != 0).then_some(role),
+                card,
+            },
+            15 => Body::RoleDelete { role },
+            16 => Body::MemberRole {
+                user,
+                role: Role::Own(role),
+                seen,
+                owner_sig,
+            },
+            17 => Body::MemberSeen { user, seen },
             // Leaves, or says that a computer of theirs was stolen.
             _ => {
                 let own = &self.people[who];
@@ -224,6 +254,7 @@ impl World {
                     .push(who.emit_at(self.group, None, body, hlc(0)));
             }
         }
+        let is_role = matches!(body, Body::RoleCreate(_));
         let used = match &body {
             Body::MemberAdd {
                 via: Admission::Invite(pass),
@@ -243,6 +274,7 @@ impl World {
             false => who.emit_at(self.group, None, body, hlc(1)),
         };
         self.doors.extend(used.map(|invite| (invite, event.id)));
+        self.roles.extend(is_role.then_some(RoleId(event.id)));
         self.events.push(event);
     }
 
@@ -281,6 +313,7 @@ type Outcome<'a> = (
     &'a BTreeMap<UserId, Member>,
     &'a BTreeMap<UserId, Vec<(Place, Status)>>,
     &'a BTreeMap<EventId, Invite>,
+    &'a Roles,
     &'a BTreeMap<EventId, Result<(), Reject>>,
     &'a Vec<Decision>,
 );
@@ -290,6 +323,7 @@ fn outcome(t: &Timeline) -> Outcome<'_> {
         &t.members,
         &t.changes,
         &t.invites,
+        &t.roles,
         &t.verdicts,
         &t.decisions,
     )
@@ -349,6 +383,7 @@ proptest! {
         prop_assert_eq!(&t.members, &without_strangers.members);
         prop_assert_eq!(&t.changes, &without_strangers.changes);
         prop_assert_eq!(&t.invites, &without_strangers.invites);
+        prop_assert_eq!(&t.roles, &without_strangers.roles);
         for event in &world.events {
             let (with, without) = (t.verdicts.get(&event.id), without_strangers.verdicts.get(&event.id));
             prop_assert_eq!(with, without);
@@ -481,6 +516,7 @@ proptest! {
         let t = world.timeline();
         prop_assert_eq!(&t.members, &decided.members);
         prop_assert_eq!(&t.changes, &decided.changes);
+        prop_assert_eq!(&t.roles, &decided.roles);
         for event in &world.events[..count] {
             let (now, then) = (t.verdicts[&event.id], decided.verdicts[&event.id]);
             prop_assert_eq!(now.is_ok(), then.is_ok());

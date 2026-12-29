@@ -91,6 +91,11 @@ impl Timeline {
         let mut seen = known.not_said_by(author);
         let mut closed = vec![];
         match decision {
+            Some(Body::MemberRole {
+                user,
+                role: Role::Admin,
+                ..
+            }) => closed.extend(known.way_in(author, user)),
             Some(
                 Body::MemberRemove { user, .. }
                 | Body::MemberSuspend {
@@ -98,17 +103,12 @@ impl Timeline {
                     suspended: true,
                     ..
                 }
-                | Body::MemberRole {
-                    user,
-                    role: Role::Member,
-                    ..
-                },
+                | Body::MemberRole { user, .. },
             ) => {
                 let is_theirs = |by: &UserId, _: &DeviceId| by == user;
                 seen.extend(known.unused(is_theirs));
                 closed.extend(known.kept_in_reserve(is_theirs));
             }
-            Some(Body::MemberRole { user, .. }) => closed.extend(known.way_in(author, user)),
             Some(Body::DeviceRevoke {
                 user,
                 device,

@@ -79,8 +79,12 @@
 | `profile.update` | `name`, `avatar: Option<BlobHash>` | нет |
 | `file.block` | `hash: BlobHash` | нет |
 | `profile.look` | `frame: u16`, `colours: [[u8; 3]; 2]`, `shines: bool`, `entrance: u16`, `status` | нет |
+| `role.create` | `card: RoleCard` | нет |
+| `role.edit` | `role: Option<RoleId>`, `card: RoleCard` | нет |
+| `role.delete` | `role: RoleId` | нет |
+| `member.seen` | `user: UserId`, `seen: Seen` | нет |
 
-Перечисления кодируются числом: `Role` — `Member` 0, `Admin` 1; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite(Pass)` 1. Что такое `Pass`, написано в [рассказе о вступлении](joining.md).
+Перечисления кодируются числом: `Role` — `Member` 0, `Admin` 1, `Own(RoleId)` 2; `ChannelKind` — `Text` 0, `Voice` 1; `Admission` — `ByAdmin` 0, `Invite(Pass)` 1. Что такое `Pass`, написано в [рассказе о вступлении](joining.md), а что лежит в `RoleCard` — в [рассказе о ролях](roles.md).
 
 `Seen` — это то, что админ знал о человеке, когда решал. В нём одно поле `devices`, пары «устройство, номер последнего события». Зачем оно нужно, объясняется [здесь](group.md#почему-одного-времени-мало). Когда человека делают админом или возвращают после приостановки, `seen` ни на что не влияет.
 
@@ -103,6 +107,7 @@
 | эмодзи | 32 байта |
 | упоминаний в сообщении | 50 |
 | статус в `profile.look` | 40 знаков |
+| имя роли | 32 знака |
 | вложений в сообщении | 10 |
 | устройств в `seen` | 64 |
 | приглашений в `invite.seen` и `invite.close` | 128 |

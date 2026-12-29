@@ -230,7 +230,7 @@ impl Chat<'_> {
                 for person in self.core.people().await? {
                     let role = match person.role {
                         Role::Admin => ", админ",
-                        Role::Member => "",
+                        Role::Member | Role::Own(_) => "",
                     };
                     let state = if person.suspended {
                         ", приостановлен"

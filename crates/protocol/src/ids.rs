@@ -56,6 +56,16 @@ impl fmt::Debug for ChannelId {
     }
 }
 
+/// A role is named by the event that created it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RoleId(pub EventId);
+
+impl fmt::Debug for RoleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "RoleId({})", short_hex(&self.0.0))
+    }
+}
+
 impl BlobHash {
     pub fn of(bytes: &[u8]) -> BlobHash {
         BlobHash(*blake3::hash(bytes).as_bytes())

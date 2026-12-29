@@ -3,9 +3,10 @@
 use crate::body::{Admission, Attachment, Body, ChannelKind, Look, Role, SALT_BYTES, Seen};
 use crate::event::{EventContent, Head, SignedEvent, VerifiedEvent};
 use crate::hlc::{Hlc, HlcClock};
-use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId};
+use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId, RoleId};
 use crate::invite::{INVITE_TTL_MS, Ticket, invite_key};
 use crate::keys::{DOMAIN_OWNER, DeviceKey, UserKey};
+use crate::rights::{Right, Rights, RoleCard};
 use crate::timeline::Timeline;
 
 /// One person on one device.
@@ -187,6 +188,11 @@ pub fn sample_bodies() -> Vec<Body> {
     };
     let owner_sig = Some(user.sign(DOMAIN_OWNER, &[]));
     let emoji = String::from("🔥");
+    let card = RoleCard {
+        name: "проводник".into(),
+        colour: 5,
+        rights: Rights::of(&[Right::Invite, Right::Judge]),
+    };
     vec![
         Body::GroupCreate {
             nonce: [7; 16],
@@ -218,7 +224,7 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::MemberSuspend {
             user: user.id(),
             suspended: true,
-            seen,
+            seen: seen.clone(),
         },
         Body::InviteCreate {
             key: invite_key(&[5; 32]),
@@ -273,6 +279,18 @@ pub fn sample_bodies() -> Vec<Body> {
             entrance: 300,
             status: "в пути".into(),
         }),
+        Body::RoleCreate(card.clone()),
+        Body::RoleEdit {
+            role: Some(RoleId(target)),
+            card,
+        },
+        Body::RoleDelete {
+            role: RoleId(target),
+        },
+        Body::MemberSeen {
+            user: user.id(),
+            seen,
+        },
     ]
 }
 

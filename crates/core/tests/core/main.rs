@@ -1013,7 +1013,7 @@ async fn anybody_renames_a_channel() {
     let nameless = anya.rename_channel(games, " ").await;
     assert!(matches!(nameless, Err(CoreError::NoName)));
     let refused = borya.delete_channel(games).await;
-    assert!(matches!(refused, Err(e) if is(&e, Reject::NotAdmin)));
+    assert!(matches!(refused, Err(e) if is(&e, Reject::NotAllowed)));
 }
 
 /// No direct way between the two, like behind the worst home routers.

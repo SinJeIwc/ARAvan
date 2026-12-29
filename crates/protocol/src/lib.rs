@@ -9,6 +9,7 @@ pub mod invite;
 pub mod join;
 pub mod keys;
 pub mod pieces;
+pub mod rights;
 pub mod screen;
 pub mod sync;
 #[cfg(any(test, feature = "testkit"))]
@@ -27,6 +28,7 @@ pub use invite::*;
 pub use join::*;
 pub use keys::*;
 pub use pieces::*;
+pub use rights::*;
 pub use screen::*;
 pub use sync::*;
 pub use timeline::*;

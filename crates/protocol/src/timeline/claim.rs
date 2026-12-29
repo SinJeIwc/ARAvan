@@ -59,7 +59,7 @@ impl<'a> Claim<'a> {
                 | Body::MemberRemove { user, .. }
                 | Body::MemberRole {
                     user,
-                    role: Role::Member,
+                    role: Role::Member | Role::Own(_),
                     ..
                 }),
             ) => *user == author && body.is_signed_by_owner(&event.content),

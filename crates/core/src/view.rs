@@ -446,7 +446,7 @@ pub fn clean(text: &str) -> String {
 }
 
 /// The same for names, which take one line.
-pub(crate) fn clean_line(text: &str) -> String {
+pub fn clean_line(text: &str) -> String {
     let words = clean(text);
     words.split_whitespace().collect::<Vec<_>>().join(" ")
 }

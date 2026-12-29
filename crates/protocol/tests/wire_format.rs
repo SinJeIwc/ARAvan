@@ -25,6 +25,13 @@ fn lines() -> Vec<String> {
         let sealed = body.seal([8; SALT_BYTES]).unwrap();
         add(sealed.kind, &sealed.bytes);
     }
+    let own_role = Body::MemberRole {
+        user: user.id(),
+        role: Role::Own(RoleId(EventId([3; 32]))),
+        seen: Seen::default(),
+        owner_sig: None,
+    };
+    add("role.own", &own_role.seal([8; SALT_BYTES]).unwrap().bytes);
 
     let mut actor = Actor::new(1, 2);
     actor.head = Some(Head {

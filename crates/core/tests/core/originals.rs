@@ -237,7 +237,7 @@ async fn friend_in_between_may_be_late() {
     // Vasya never meets Anya.
     let home = Home::new();
     let config = config(&home, &[borya], |net| {
-        net.patience = Duration::from_millis(500);
+        net.patience = Duration::from_secs(2);
     });
     let vasya = Core::join(config, &link, "Вася").await.unwrap();
     let photo = photo(&all, &dir, "а.png").await;

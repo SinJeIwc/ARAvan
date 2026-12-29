@@ -458,7 +458,13 @@ impl GroupScreen {
         let moves = is_gif.then(|| badge("GIF"));
         let inside = match shown {
             Some(image) => {
-                let image = img(image).size_full().object_fit(ObjectFit::Cover);
+                let image = img(image)
+                    .object_fit(ObjectFit::Cover)
+                    .id(id("shown", &file.hash.0))
+                    .test_support()
+                    // Otherwise it takes the height that its own shape wants.
+                    .absolute()
+                    .size_full();
                 cornered(image, &corners).into_any_element()
             }
             None => {

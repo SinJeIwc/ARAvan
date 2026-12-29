@@ -532,6 +532,35 @@ fn loading_is_seen(cx: &mut TestAppContext) {
     assert_eq!(after, before, "the talk does not jump");
 }
 
+/// The sender has named one size, and the picture has another. Many tall ones
+/// are cut as well, or the message would not fit on the screen.
+#[gpui_kit::test]
+fn pictures_stay_in_their_frames(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let names = (1..=10).map(|n| format!("{n}.jpg"));
+    let photos: Vec<_> = names.map(|name| picture(&name, (3000, 2000))).collect();
+    let lie = picture("море.jpg", (3000, 2000));
+    let ten = Message {
+        files: photos.iter().map(|(photo, _)| photo.clone()).collect(),
+        ..said(BORYA, 0, "")
+    };
+    let one = Message {
+        files: vec![lie.0.clone()],
+        ..said(BORYA, 1, "")
+    };
+    let files = ten.files.iter().chain(&one.files);
+    let here = files.map(|file| (file.hash, Delivery::Here));
+    desk.hear(Update::Files(here.collect()));
+    desk.resize(1000., 1400.);
+    desk.page(1, vec![ten, one], true);
+    for (file, small) in photos.iter().chain([&lie]) {
+        seen(&mut desk, *small, Some(photo(150, 400)));
+        let frame = desk.see(frame(file)).unwrap().bounds();
+        let shown = desk.see(id("shown", file.hash.0)).unwrap().bounds();
+        assert_eq!(shown, frame, "{}", file.name);
+    }
+}
+
 /// What is left out by the first press, or has been erased since.
 #[gpui_kit::test]
 fn the_rest_can_be_loaded_too(cx: &mut TestAppContext) {

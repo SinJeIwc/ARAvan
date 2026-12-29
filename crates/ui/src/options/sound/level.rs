@@ -125,3 +125,35 @@ impl Render for Level {
             .children(mark)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn bar_does_not_work_for_nobody(cx: &mut TestAppContext) {
+        cx.update(look::init);
+        let bar = cx.new(|cx| Level::new(cx));
+        let times = Rc::new(Cell::new(0));
+        let counted = times.clone();
+        let count = move |_, _: &mut App| counted.set(counted.get() + 1);
+        let _watching = cx.update(|cx| cx.observe(&bar, count));
+        let speak = |loud, cx: &mut TestAppContext| {
+            bar.update(cx, |bar, cx| bar.hear(loud, cx));
+            times.set(0);
+            for _ in 0..20 {
+                cx.executor().advance_clock(FRAME);
+                cx.run_until_parked();
+            }
+            times.get()
+        };
+        assert_eq!(speak(0.8, cx), 0);
+        bar.update(cx, |bar, cx| bar.show(true, cx));
+        assert!(speak(0.3, cx) > 5);
+    }
+}

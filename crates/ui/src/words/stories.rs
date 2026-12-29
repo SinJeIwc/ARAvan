@@ -38,6 +38,51 @@ pub const DELETE_ASK: &str = "Удалить «Истории»?";
 pub const DELETE_ABOUT: &str =
     "Вместе с ними у всех пропадут события и все снимки. Вернуть их не получится.";
 
+pub const TIGHT: &str = "На диске меньше 5 ГБ, поэтому снимки приезжают только маленькими \
+     копиями. Освободи место, и остальное догрузится само.";
+pub const GATHER: &str = "Перенести";
+
+/// Two friends have made the album without seeing each other.
+pub fn strays(shots: usize) -> String {
+    let (your, words) = match shots % 10 == 1 && shots % 100 != 11 {
+        true => ("Твой", "лежит"),
+        false => ("Твои", "лежат"),
+    };
+    let shots = count(shots, 0);
+    format!("«Истории» создали двое сразу. {your} {shots} {words} отдельно от общих.")
+}
+
+// ---------- where the album lives ----------
+
+pub const KEEP_MORE: &str = "Чем они отличаются";
+pub const KEEP_ABOUT: &str = "Обычно снимки целиком лежат у каждого: сломается один компьютер, и \
+     ничего не пропадёт. Маленькая копия весит раз в тридцать меньше, а снимок целиком приедет, \
+     когда ты его откроешь. С этого компьютера он уйдёт, только если его хранят ещё хотя бы двое. \
+     В место под файлы «Истории» не входят.";
+
+pub fn keep(originals: bool) -> &'static str {
+    match originals {
+        true => "Снимки целиком",
+        false => "Маленькие копии",
+    }
+}
+
+pub fn taken_here(bytes: u64, coming: usize) -> String {
+    let size = super::files::size(bytes);
+    match coming {
+        0 => format!("Сейчас занято {size}."),
+        _ => format!("Сейчас занято {size}, ещё в пути {}.", count(coming, 0)),
+    }
+}
+
+/// What it is about in the settings, where it is also about the chat.
+pub const WASH_ALWAYS_ABOUT: &str = "Телефон записывает в снимок точные координаты. Программа их \
+     вырежет, когда ты отправляешь снимок в чат или в «Истории», чтобы вместе с фотографией не \
+     разошёлся чей-нибудь адрес. Сама картинка не меняется.";
+
+/// In the menu of a picture in the chat.
+pub const FROM_CHAT: &str = "Добавить в «Истории»";
+
 // ---------- adding photos ----------
 
 pub const ADD_ABOUT: &str = "Хоть один, хоть сразу сотню. По событиям программа разложит их сама.";

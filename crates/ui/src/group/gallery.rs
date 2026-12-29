@@ -10,8 +10,8 @@ use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants};
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Bounds, ClickEvent, Context, Corners, ObjectFit, Pixels, RenderImage,
-    SharedString, Window, div, img, point, px, relative, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, MouseButton, ObjectFit, Pixels,
+    RenderImage, SharedString, Window, div, img, point, px, relative, size,
 };
 
 use super::cargo::{self, Going, Load, share};
@@ -415,6 +415,7 @@ impl GroupScreen {
             }
         };
         let hash = file.hash;
+        let pointed = (message, file.clone());
         cornered(div(), &corners)
             .id(id("picture", &hash.0))
             .test_support()
@@ -429,6 +430,12 @@ impl GroupScreen {
                     this.press(message, hash, window, cx);
                 }
             }))
+            // The menu belongs to the message and does not know which of its
+            // pictures is meant.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, _, _| this.pointed = Some(pointed.clone())),
+            )
             .child(inside)
             .children(film)
             .children(moves)

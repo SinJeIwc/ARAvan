@@ -395,3 +395,44 @@ fn film_says_who_keeps_it(cx: &mut TestAppContext) {
     kept(&mut desk, &[]);
     assert_eq!(desk.label(only).unwrap(), "хранишь только ты");
 }
+
+#[gpui_kit::test]
+fn strays_are_offered_to_move(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, seaside());
+    desk.click("stories");
+    desk.settle();
+    assert!(desk.see("strays").is_none(), "there is one album");
+    // Two friends have made it without seeing each other.
+    let strays = |strays| {
+        let album = Album {
+            strays,
+            ..seaside()
+        };
+        Update::Album(Some(album.into()))
+    };
+    desk.hear(strays(12));
+    let told = desk.label("strays").unwrap();
+    assert!(told.contains("Твои 12 снимков"), "{told}");
+    desk.orders();
+    desk.click("gather");
+    let gathers = |order: &Command| matches!(order, Command::GatherStrays);
+    assert!(desk.orders().iter().any(gathers));
+    desk.hear(strays(0));
+    assert!(desk.see("strays").is_none(), "they are with the others");
+}
+
+#[gpui_kit::test]
+fn full_disk_is_said_in_the_album(cx: &mut TestAppContext) {
+    let mut desk = open_with(cx, seaside());
+    desk.click("stories");
+    desk.settle();
+    assert!(desk.see("tight").is_none());
+    let album = Album {
+        is_tight: true,
+        ..seaside()
+    };
+    desk.hear(Update::Album(Some(album.into())));
+    assert!(desk.label("tight").unwrap().contains("5 ГБ"));
+    // It does not hide the photos.
+    assert!(desk.see(("stop", 0usize)).is_some());
+}

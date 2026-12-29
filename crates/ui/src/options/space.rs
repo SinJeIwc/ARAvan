@@ -6,17 +6,17 @@ use std::time::Duration;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, SharedString, Task, Window, div};
+use gpui_kit::{AnyElement, App, Context, Hsla, SharedString, Task, Window, div};
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
 use super::parts::title_and;
-use crate::controls::Choice;
+use crate::controls::{Choice, toggle};
 use crate::hint::hint;
-use crate::link::{Automatic, Command, Space, Update};
+use crate::link::{AlbumSpace, Automatic, Command, Space, Update};
 use crate::look::dp;
 use crate::words::files::size;
-use crate::words::{household as say, options};
+use crate::words::{household as say, options, stories};
 
 const EVERY: Duration = Duration::from_secs(2);
 
@@ -28,6 +28,7 @@ pub struct SpacePage {
     commands: UnboundedSender<Command>,
     /// `None` until the program has told.
     space: Option<Space>,
+    has_album: bool,
     asking: Option<Task<()>>,
 }
 
@@ -36,8 +37,36 @@ impl SpacePage {
         SpacePage {
             commands,
             space: None,
+            has_album: false,
             asking: None,
         }
+    }
+
+    /// Of the shared photos. They are not counted in the limit above.
+    fn album(&self, size: AlbumSpace, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let this = cx.weak_entity();
+        let keep = Choice::new(
+            "originals",
+            stories::STORIES,
+            size.originals,
+            [true, false],
+            stories::keep,
+            move |originals, _, cx| {
+                let _ = this.update(cx, |this, _| this.send(Command::KeepOriginals(originals)));
+            },
+        );
+        let more = hint("about-album", stories::KEEP_MORE, stories::KEEP_ABOUT, cx);
+        let coming = if size.originals { size.coming } else { 0 };
+        let (muted, plain) = (cx.theme().muted_foreground, cx.theme().foreground);
+        let taken = stories::taken_here(size.taken, coming);
+        let taken = line("album-taken", taken, muted);
+        let tight = (size.is_tight).then(|| line("tight", stories::TIGHT.into(), plain));
+        v_flex()
+            .child(title_and(stories::STORIES, more))
+            .child(keep.segments(window, cx))
+            .child(taken)
+            .children(tight)
+            .into_any_element()
     }
 
     fn send(&self, command: Command) {
@@ -69,11 +98,26 @@ impl Page for SpacePage {
     }
 
     fn hear(&mut self, update: &Update, _: &mut Window, cx: &mut Context<Self>) {
-        if let Update::Space(space) = update {
-            self.space = Some(*space);
-            cx.notify();
+        match update {
+            Update::Space(space) => self.space = Some(*space),
+            Update::Album(album) => self.has_album = album.is_some(),
+            _ => return,
         }
+        cx.notify();
     }
+}
+
+fn line(id: &'static str, words: String, colour: Hsla) -> AnyElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(words.clone())
+        .pt(dp(10.))
+        .text_size(dp(13.))
+        .line_height(dp(19.))
+        .text_color(colour)
+        .child(words)
+        .into_any_element()
 }
 
 impl Render for SpacePage {
@@ -85,7 +129,8 @@ impl Render for SpacePage {
             taken,
             limit,
             automatic,
-            ..
+            washes,
+            album,
         } = space;
         let this = cx.weak_entity();
         let come = Choice::new(
@@ -115,21 +160,32 @@ impl Render for SpacePage {
                 let _ = this.update(cx, |this, _| this.send(Command::GiveSpace(bytes)));
             },
         );
-        let taken = say::taken(taken);
-        let taken = div()
-            .id("taken")
-            .test_support()
-            .aria_label(taken.clone())
-            .pt(dp(10.))
-            .text_size(dp(13.))
-            .text_color(cx.theme().muted_foreground)
-            .child(taken);
+        let taken = line("taken", say::taken(taken), cx.theme().muted_foreground);
         let more = hint("about-space", say::SPACE_MORE, say::SPACE_ABOUT, cx);
+        let album = (self.has_album).then(|| self.album(album, window, cx));
+        let this = cx.weak_entity();
+        let wash = toggle(
+            "washes",
+            stories::WASH,
+            Some(hint(
+                "about-washes",
+                stories::WASH,
+                stories::WASH_ALWAYS_ABOUT,
+                cx,
+            )),
+            washes,
+            Some(move |on, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, _| this.send(Command::Wash(on)));
+            }),
+            cx,
+        );
         v_flex()
             .child(title_and(say::AUTOMATIC, about))
             .child(come.segments(window, cx))
             .child(title_and(say::SPACE, more))
             .child(choice.pills(window, cx))
             .child(taken)
+            .children(album)
+            .child(div().pt(dp(22.)).child(wash))
     }
 }

@@ -356,6 +356,7 @@ async fn window_settles_where_the_album_lives() {
         first = space(Command::AskSpace).await;
     }
     assert!(first.washes && first.album.originals);
+    assert_eq!(first.taken, 0, "there is nothing in the chat");
     let small = space(Command::KeepOriginals(false)).await;
     assert!(!small.album.originals && small.washes);
     assert!(!space(Command::Wash(false)).await.washes);

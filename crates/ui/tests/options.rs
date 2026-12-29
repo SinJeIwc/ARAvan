@@ -4,7 +4,7 @@ mod common;
 
 use aravan_ui::link::{AlbumSpace, Automatic, Command, Sound, Space, TalkKey, Update};
 use common::{
-    BORYA, Desk, FIRE, ME, channel_id, id, open_group, open_rooms, said, seat, tab, voice,
+    BORYA, Desk, FIRE, ME, album, channel_id, id, open_group, open_rooms, said, seat, tab, voice,
 };
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent, TestAppContext, point, px};
@@ -289,4 +289,72 @@ fn autostart_is_a_switch(cx: &mut TestAppContext) {
         desk.click("autostart");
         assert!(matches!(desk.orders()[..], [Command::Autostart(new)] if new != on));
     }
+}
+
+const GB: u64 = 1 << 30;
+
+fn space_with(album: AlbumSpace) -> Update {
+    Update::Space(Space {
+        taken: GB,
+        limit: 10 * GB,
+        automatic: Automatic::Nothing,
+        washes: true,
+        album,
+    })
+}
+
+#[gpui_kit::test]
+fn size_of_the_album_is_apart(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.open_tab(tab::SPACE);
+    let size = AlbumSpace {
+        taken: 3 * GB,
+        coming: 12,
+        is_tight: false,
+        originals: true,
+    };
+    desk.hear(space_with(size));
+    assert!(desk.see("album-taken").is_none(), "there is no album yet");
+    desk.hear(Update::Album(Some(album::album(vec![], vec![]).into())));
+    assert_eq!(desk.label("taken").unwrap(), "Сейчас занято 1 ГБ.");
+    let told = desk.label("album-taken").unwrap();
+    assert_eq!(told, "Сейчас занято 3 ГБ, ещё в пути 12 снимков.");
+    desk.orders();
+    desk.click(("originals", 1usize));
+    let small = |order: &Command| matches!(order, Command::KeepOriginals(false));
+    assert!(desk.orders().iter().any(small));
+    let album = AlbumSpace {
+        coming: 0,
+        originals: false,
+        ..size
+    };
+    desk.hear(space_with(album));
+    assert_eq!(desk.label("album-taken").unwrap(), "Сейчас занято 3 ГБ.");
+}
+
+#[gpui_kit::test]
+fn little_space_is_said(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.hear(Update::Album(Some(album::album(vec![], vec![]).into())));
+    desk.open_tab(tab::SPACE);
+    let size = AlbumSpace {
+        originals: true,
+        ..AlbumSpace::default()
+    };
+    desk.hear(space_with(size));
+    assert!(desk.see("tight").is_none());
+    let is_tight = true;
+    desk.hear(space_with(AlbumSpace { is_tight, ..size }));
+    assert!(desk.label("tight").unwrap().contains("5 ГБ"));
+}
+
+#[gpui_kit::test]
+fn place_of_a_photo_is_taken_out_unless_told(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.open_tab(tab::SPACE);
+    desk.hear(space_with(AlbumSpace::default()));
+    desk.orders();
+    desk.reach("washes");
+    let leaves = |order: &Command| matches!(order, Command::Wash(false));
+    assert!(desk.orders().iter().any(leaves));
 }

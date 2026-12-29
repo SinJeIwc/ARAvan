@@ -677,6 +677,7 @@ pub struct Check {
 /// What files take on this computer, in bytes.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Space {
+    /// Without the album.
     pub taken: u64,
     /// More than that is taken only by one's own files and by those that were
     /// asked for a moment ago.

@@ -43,6 +43,7 @@ icon_assets!(
         Image,
         ImageOff,
         ImagePlus,
+        Images,
         KeyRound,
         Laptop,
         Leaf,

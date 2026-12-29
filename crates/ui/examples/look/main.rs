@@ -573,8 +573,8 @@ impl History {
                 washes: true,
                 album: AlbumSpace {
                     taken: 5_046_586_573,
-                    coming: 0,
-                    is_tight: false,
+                    coming: 14,
+                    is_tight: std::env::args().any(|arg| arg == "--tight"),
                     originals: true,
                 },
             },

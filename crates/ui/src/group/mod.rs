@@ -54,7 +54,7 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Channel, Command, Group, Person, Unread, Voice};
+use crate::link::{Channel, Command, File, Group, Person, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::options::{self, Options, Tab};
@@ -127,6 +127,9 @@ pub struct GroupScreen {
     cargo: Cargo,
     pictures: Entity<Pictures>,
     viewer: Option<Viewer>,
+    /// The picture that was pressed last with the right button, and its
+    /// message.
+    pointed: Option<(EventId, File)>,
     choosing: Option<Choosing>,
     typing: Typing,
     way: Way,
@@ -225,6 +228,7 @@ impl GroupScreen {
             cargo: Cargo::default(),
             pictures,
             viewer: None,
+            pointed: None,
             choosing: None,
             typing: Typing::default(),
             way: Way::default(),

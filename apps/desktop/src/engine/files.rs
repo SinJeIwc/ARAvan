@@ -79,8 +79,9 @@ impl Worker {
     }
 
     pub(super) async fn tell_space(&self, core: &Core) -> Result<(), CoreError> {
+        let album = album::space(core).await?;
         self.tell(Update::Space(Space {
-            taken: core.files_size(),
+            taken: core.files_size().saturating_sub(album.taken),
             limit: core.file_limit().await?,
             automatic: match core.automatic().await? {
                 Automatic::Nothing => link::Automatic::Nothing,
@@ -88,7 +89,7 @@ impl Worker {
                 Automatic::Small => link::Automatic::Small,
             },
             washes: core.washes().await?,
-            album: album::space(core).await?,
+            album,
         }));
         Ok(())
     }

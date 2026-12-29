@@ -241,6 +241,11 @@ impl Desk<'_> {
         self.at(|window, cx| window.hover(id, cx));
     }
 
+    pub fn right_click(&mut self, id: impl Into<ElementId>) {
+        self.at(|window, cx| window.right_click(id, cx));
+        self.at(|_, _| ());
+    }
+
     /// Moves the mouse there and does not press.
     pub fn point(&mut self, x: f32, y: f32) {
         VisualTestContext::from_window(self.window, self.cx).simulate_mouse_move(

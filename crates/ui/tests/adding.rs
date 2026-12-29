@@ -5,11 +5,13 @@ mod common;
 use std::path::PathBuf;
 
 use aravan_protocol::{Right, StoryCard, Taken};
-use aravan_ui::link::{Adding, Album, Chosen, Command, Shot, Update, Where};
+use aravan_ui::link::{
+    Adding, Album, Chosen, Command, Delivery, File, Message, Shot, Update, Where,
+};
 use common::album::{
     AUGUST, HOUR, album, august, open_all, open_with, photo, story, story_id, taken, with_rights,
 };
-use common::{Desk, ME, notices};
+use common::{BORYA, Desk, ME, id, notices, open_group, said};
 use gpui_kit::TestAppContext;
 
 const DAY: i64 = 24 * HOUR;
@@ -406,4 +408,58 @@ fn batch_on_its_way_is_seen(cx: &mut TestAppContext) {
     adding.troubles = vec!["Мало места на диске.".into()];
     desk.hear(Update::Adding(adding));
     assert_eq!(notices(&mut desk), before + 1);
+}
+
+#[gpui_kit::test]
+fn picture_of_the_chat_goes_to_the_stories(cx: &mut TestAppContext) {
+    let offers = |desk: &mut Desk| desk.sees_label("Добавить в «Истории»");
+    let mut desk = open_group(cx);
+    let picture = |n: u8| photo(n, BORYA, SEA).file;
+    let (cat, dog) = (picture(1), picture(2));
+    let message = Message {
+        files: vec![cat.clone(), dog.clone()],
+        ..said(BORYA, 0, "смотрите")
+    };
+    let tile = |file: &File| id("picture", file.hash.0);
+    let (here, absent) = (Delivery::Here, Delivery::Absent);
+    desk.hear(Update::Files(vec![(cat.hash, absent), (dog.hash, here)]));
+    let answer = said(BORYA, 1, "красота");
+    desk.page(1, vec![message, answer.clone()], true);
+    desk.settle();
+    desk.right_click(tile(&dog));
+    desk.settle();
+    assert!(!offers(&mut desk), "there are no stories yet");
+    desk.press("escape");
+    desk.settle();
+
+    desk.hear(Update::Album(Some(summer().into())));
+    desk.right_click(tile(&cat));
+    desk.settle();
+    assert!(!offers(&mut desk), "it has not come");
+    desk.press("escape");
+    desk.settle();
+    desk.right_click(id("message", answer.id.0));
+    desk.settle();
+    assert!(desk.sees_label("Скопировать"));
+    assert!(!offers(&mut desk), "there is no picture in it");
+    desk.press("escape");
+    desk.settle();
+
+    desk.right_click(tile(&dog));
+    desk.settle();
+    desk.orders();
+    desk.click_label("Добавить в «Истории»");
+    desk.settle();
+    let orders = desk.orders();
+    let asked = orders.iter().find_map(|order| match order {
+        Command::ExamineFile { file, name } => Some((*file, name.clone())),
+        _ => None,
+    });
+    assert_eq!(asked, Some((dog.hash, dog.name)));
+    assert!(desk.see("cancel").is_some(), "the dialog is open");
+    let shots = vec![shot(1, at(AUGUST + 2, 9 * HOUR))];
+    desk.hear(Update::Shots { shots, left: 0 });
+    assert_eq!(target(&mut desk, 0), "Море");
+    let (_, shots, _) = add(&mut desk);
+    assert_eq!(places(&shots), [(1, Where::Story(story_id(SEA)))]);
 }

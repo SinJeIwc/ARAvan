@@ -1,6 +1,7 @@
 //! What made-up friends have photographed. With `--fresh` nobody has made the
 //! album yet, and with `--tight` the disk is almost full. With `--batch` some
-//! photos have been chosen already when the person wants to add them.
+//! photos have been chosen already when the person wants to add them. With
+//! `--strays` somebody else has made an album at the same moment.
 
 use aravan_protocol::{StoryCard, Taken};
 use aravan_ui::link::{self, Adding, Album, Photo, Story, Where};
@@ -236,6 +237,7 @@ pub fn first() -> Option<Album> {
         stories: stories.collect(),
         photos,
         is_tight: says("--tight"),
+        strays: if says("--strays") { 12 } else { 0 },
         ..empty()
     })
 }
@@ -342,6 +344,22 @@ impl History {
                     });
                 });
                 return Some(Command::AskSpace);
+            }
+            (Command::GatherStrays, Some(album)) => album.strays = 0,
+            (Command::ExamineFile { .. }, Some(_)) => {
+                let shots = chosen().into_iter().take(1).collect();
+                self.tell(Update::Shots { shots, left: 0 });
+                return None;
+            }
+            (Command::KeepOriginals(originals), _) => {
+                self.space.album.originals = originals;
+                self.tell(Update::Space(self.space));
+                return None;
+            }
+            (Command::Wash(washes), _) => {
+                self.space.washes = washes;
+                self.tell(Update::Space(self.space));
+                return None;
             }
             (Command::AddShots { stories, shots, .. }, Some(album)) => {
                 let new: Vec<_> = (0..stories.len())

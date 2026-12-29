@@ -22,7 +22,7 @@ use super::days::{self, Stop};
 use super::event::{count, hour_of, place_of, who};
 use super::months::months;
 use super::pile::{self, EDGE, PAPER, PILE, Piles};
-use super::{HEAD, Stories, when};
+use super::{Stories, when};
 use crate::link::{Album, Photo};
 use crate::look::{self, dp, solid};
 use crate::motion::{Motion, slide};
@@ -213,7 +213,7 @@ impl Stories {
         let calm = look::taste(cx).motion.allowed(cx) != Motion::All;
         let at = slide("road-at", aim, window, cx);
         let point = dp(1.).to_pixels(window.rem_size());
-        let high = (room.height / point - HEAD - LINE - ASIDE).max(0.);
+        let high = (room.height / point - LINE - ASIDE).max(0.);
         let scale = ((high - WORDS) / PILE[1]).clamp(0.4, 1.25);
         // The neighbours are seen whole.
         let half = PILE[0] * scale * SMALL / 2.;

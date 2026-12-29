@@ -10,6 +10,7 @@ mod fix;
 mod months;
 mod pile;
 mod road;
+mod signs;
 mod wall;
 pub mod when;
 
@@ -351,59 +352,42 @@ impl Stories {
 
     /// Asks where they go. Without files it asks for them first.
     pub fn add_photos(&mut self, files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.group.is_heard() || self.album.is_none() {
+        if !self.takes_photos() {
             return;
         }
         let into = match self.view {
             View::Event(story) => story,
             _ => None,
         };
-        let sorting = Sorting::ask(self.commands.clone(), self.places(into), window, cx);
-        self.sorting = sorting.downgrade();
+        let sorting = self.sort(into, window, cx);
         if !files.is_empty() {
             sorting.update(cx, |sorting, cx| sorting.examine(files, cx));
         }
     }
 
-    /// How far the photos of this person have come.
-    fn on_the_way(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        const WIDE: f32 = 190.;
-        let adding = self.adding.as_ref()?;
-        let air = look::air(cx);
-        let done = adding.done + adding.failed;
-        let words = SharedString::from(say::on_the_way(done, adding.all));
-        let part = done as f32 / adding.all.max(1) as f32;
-        let line = div()
-            .w(dp(WIDE))
-            .h(dp(5.))
-            .rounded_full()
-            .bg(air.hover)
-            .child(
-                div()
-                    .h_full()
-                    .w(dp(WIDE * part))
-                    .rounded_full()
-                    .bg(air.accent),
-            );
-        // Above the line of months.
-        let below = if self.view() == View::Road { 86. } else { 18. };
-        let sign = v_flex()
-            .id("on-the-way")
-            .test_support()
-            .aria_label(words.clone())
-            .absolute()
-            .right(dp(18.))
-            .bottom(dp(below))
-            .gap(dp(9.))
-            .px(dp(16.))
-            .py(dp(12.))
-            .rounded(cx.theme().radius_lg)
-            .bg(look::plate())
-            .shadow_lg()
-            .text_color(air.text)
-            .child(words)
-            .child(line);
-        Some(sign.into_any_element())
+    /// The same for a picture that somebody has sent to the chat.
+    pub fn add_file(&mut self, file: &File, window: &mut Window, cx: &mut Context<Self>) {
+        if self.takes_photos() {
+            self.sort(None, window, cx);
+            let (file, name) = (file.hash, file.name.clone());
+            let _ = self.commands.send(Command::ExamineFile { file, name });
+        }
+    }
+
+    /// There is an album, and this person may put something into it.
+    pub fn takes_photos(&self) -> bool {
+        self.group.is_heard() && self.album.is_some()
+    }
+
+    fn sort(
+        &mut self,
+        into: Option<EventId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Sorting> {
+        let sorting = Sorting::ask(self.commands.clone(), self.places(into), window, cx);
+        self.sorting = sorting.downgrade();
+        sorting
     }
 
     // ---------- photos ----------
@@ -819,10 +803,16 @@ impl Render for Stories {
                     .into_any_element()
             }
         };
+        let inside = v_flex()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .child(self.see_the_room(cx))
+            .child(inside);
         div().size_full().child(
             all.text_color(look::air(cx).text)
-                .child(self.see_the_room(cx))
                 .child(self.head(&album, room, window, cx))
+                .children(self.notes(&album, cx))
                 .child(inside)
                 .children(on_the_way)
                 .children(drop_here),

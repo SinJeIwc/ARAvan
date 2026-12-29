@@ -21,7 +21,7 @@ use super::reactions::Choosing;
 use super::text::{free, links};
 use super::{GroupScreen, id};
 use crate::guise::Layer;
-use crate::link::{Channel, Command, File, Message, Reply};
+use crate::link::{Channel, Command, Delivery, File, Message, Reply};
 use crate::look::signs::Emblem;
 use crate::look::{self, Ground, Look, Talk, dp, gives_way};
 use crate::words;
@@ -360,7 +360,11 @@ impl GroupScreen {
             .children(can.clone().map(|can| self.actions(can, mine, group, cx)));
         let line = match can {
             Some(can) => line
-                .context_menu(move |menu, _, _| menu_of(menu, &can, &screen))
+                .context_menu(move |menu, _, cx| {
+                    let picture = screen.update(cx, |screen, cx| screen.pointed_at(can.id, cx));
+                    let menu = with_picture(menu, picture.ok().flatten(), &screen);
+                    menu_of(menu, &can, &screen)
+                })
                 .into_any_element(),
             None => line.into_any_element(),
         };
@@ -603,6 +607,15 @@ impl GroupScreen {
         })
     }
 
+    /// The picture that was pressed with the right button, if it can go to the
+    /// album.
+    fn pointed_at(&mut self, message: EventId, cx: &App) -> Option<File> {
+        let (of, file) = self.pointed.take()?;
+        let is_here = self.delivery(&file) == Delivery::Here;
+        let is_wanted = self.stories.read(cx).takes_photos();
+        (of == message && is_here && is_wanted).then_some(file)
+    }
+
     /// Buttons that appear under the mouse.
     fn actions(
         &self,
@@ -661,6 +674,26 @@ pub fn in_words(text: &str, files: &[File]) -> String {
         true => words::files::gist(files),
         false => text.into(),
     }
+}
+
+fn with_picture(
+    menu: PopupMenu,
+    picture: Option<File>,
+    screen: &WeakEntity<GroupScreen>,
+) -> PopupMenu {
+    let Some(file) = picture else {
+        return menu;
+    };
+    let screen = screen.clone();
+    let add = PopupMenuItem::new(words::stories::FROM_CHAT)
+        .icon(IconName::ImagePlus)
+        .on_click(move |_, window, cx| {
+            let _ = screen.update(cx, |screen, cx| {
+                let stories = &screen.stories;
+                stories.update(cx, |stories, cx| stories.add_file(&file, window, cx));
+            });
+        });
+    menu.item(add).separator()
 }
 
 fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> PopupMenu {

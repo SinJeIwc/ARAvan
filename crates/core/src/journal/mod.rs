@@ -702,4 +702,6 @@ fn has_admin(timeline: &Timeline) -> bool {
 }
 
 #[cfg(test)]
+mod old;
+#[cfg(test)]
 mod tests;

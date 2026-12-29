@@ -519,6 +519,31 @@ mod tests {
         );
     }
 
+    /// The computers of two friends speak at their own pace.
+    #[test]
+    fn files_of_a_photo_that_came_before_the_album_are_needed() {
+        let mut chat = Chat::new();
+        let channel = album_made(&mut chat, true);
+        chat.emit(false, Some(channel), photo(None, 1));
+        let group = chat.journal.group();
+        let store = Store::open_in_memory().unwrap();
+        let mut friend = Journal::empty(store, group, DeviceId([0xEE; 32])).unwrap();
+        let missing = friend.have().missing_from(chat.journal.have());
+        let events = chat.journal.outgoing(&missing).unwrap();
+        let (last, first): (Vec<_>, Vec<_>) = events.into_iter().partition(|id| *id == channel.0);
+        let mut give = |ids: &[EventId]| {
+            let events = chat.journal.load(ids).unwrap();
+            assert!(!friend.receive(events, NOW).unwrap().incomplete);
+            let album = friend.album(&chat.anya.user.id()).unwrap();
+            (
+                friend.files_changed(),
+                album.map(|album| album.photos.len()),
+            )
+        };
+        assert_eq!(give(&first), (true, None));
+        assert_eq!(give(&last), (true, Some(1)));
+    }
+
     #[test]
     fn photo_in_a_chat_channel_is_nothing() {
         let mut chat = Chat::new();

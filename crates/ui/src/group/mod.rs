@@ -496,8 +496,35 @@ impl GroupScreen {
         match (self.searches, self.is_tuned(cx)) {
             (true, _) => self.close_search(window, cx),
             (_, true) => self.close_options(window, cx),
+            _ if self.has_stories(cx) => {
+                let is_heard = { &self.stories }.update(cx, |it, cx| it.press("escape", cx));
+                if !is_heard {
+                    cx.propagate();
+                }
+            }
             _ => cx.propagate(),
         }
+    }
+
+    /// Whether they are before the eyes.
+    fn has_stories(&self, cx: &App) -> bool {
+        let is_covered = self.is_tuned(cx) || self.around.covered || self.viewer.is_some();
+        !is_covered && self.stories.read(cx).shown().is_some()
+    }
+
+    fn press_in_stories(
+        &self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let press = &event.keystroke;
+        // A button that has the focus is pressed by this key itself.
+        let is_taken = press.key == "enter" && !self.focus.is_focused(window);
+        if press.modifiers.modified() || is_taken || !self.has_stories(cx) {
+            return false;
+        }
+        { &self.stories }.update(cx, |stories, cx| stories.press(&press.key, cx))
     }
 
     fn send(&self, command: Command) {
@@ -770,6 +797,8 @@ impl Render for GroupScreen {
                 if event.keystroke.key == "escape" {
                     cx.stop_propagation();
                     this.escape(window, cx);
+                } else if this.press_in_stories(event, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .on_action(cx.listener(|this, _: &input::Search, window, cx| {

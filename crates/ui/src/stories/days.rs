@@ -3,7 +3,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use aravan_protocol::{EventId, Taken};
+use gpui_kit::SharedString;
+use jiff::civil::Date;
 
+use super::when;
 use crate::link::{Album, Photo};
 
 pub struct Day {
@@ -29,10 +32,7 @@ pub fn days(album: &Album, wanted: impl Fn(&Photo) -> bool) -> Vec<Day> {
     }
     let known = known.into_iter().map(|(day, mut photos)| {
         // The rest of the day is as good a place as any if the hour is unknown.
-        photos.sort_by_key(|n| match album.photos[*n].taken {
-            Taken::Moment(second) => second,
-            _ => i64::MAX,
-        });
+        photos.sort_by_key(|n| when::second(album.photos[*n].taken));
         Day {
             day: Some(day),
             photos,
@@ -49,18 +49,33 @@ pub fn days(album: &Album, wanted: impl Fn(&Photo) -> bool) -> Vec<Day> {
 /// An event on the road.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stop {
+    pub id: EventId,
     /// Its number in the album.
     pub story: usize,
     /// The first day and the last one, if there is anything to know them from.
     pub days: Option<(i32, i32)>,
+    /// If nobody knows its days, it is where it was made.
+    pub begins: i32,
+}
+
+impl Stop {
+    pub fn days_in_words(&self, today: Date) -> Option<SharedString> {
+        let (first, last) = self.days?;
+        let days = (when::date_of(first)?, when::date_of(last)?);
+        Some(when::span(days, today).into())
+    }
 }
 
 /// All events from the first one to the last one.
 pub fn road(album: &Album) -> Vec<Stop> {
     let stories = album.stories.iter().enumerate();
-    let mut stops: BTreeMap<EventId, Stop> = stories
-        .map(|(story, it)| (it.id, Stop { story, days: None }))
-        .collect();
+    let stops = stories.map(|(story, it)| Stop {
+        id: it.id,
+        story,
+        days: None,
+        begins: day_of_making(it.made_ms),
+    });
+    let mut stops: BTreeMap<EventId, Stop> = stops.map(|stop| (stop.id, stop)).collect();
     for photo in &album.photos {
         let stop = photo.story.and_then(|story| stops.get_mut(&story));
         let day = photo.taken.day().filter(|_| photo.taken.is_real());
@@ -77,19 +92,23 @@ pub fn road(album: &Album) -> Vec<Stop> {
             let last = stop.days.map_or(first, |(_, last)| last.max(first));
             stop.days = Some((first, last));
         }
+        stop.begins = stop.days.map_or(stop.begins, |(first, _)| first);
     }
     stops.sort_by_key(|stop| {
         let made = album.stories[stop.story].made_ms;
-        let begins = stop.days.map(|(first, _)| i64::from(first));
-        (begins.unwrap_or(day_of_making(made)), made, stop.story)
+        (stop.begins, made, stop.story)
     });
     stops
 }
 
-/// The place of an event that nobody knows the days of.
-fn day_of_making(ms: u64) -> i64 {
+/// A clock may be wrong, but the line of months needs a day of a calendar.
+fn day_of_making(ms: u64) -> i32 {
     const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-    (ms / DAY_MS) as i64
+    let day = i32::try_from(ms / DAY_MS).unwrap_or(i32::MAX);
+    match Taken::Day(day).is_real() {
+        true => day,
+        false => 0,
+    }
 }
 
 #[cfg(test)]

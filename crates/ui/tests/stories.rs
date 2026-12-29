@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use aravan_protocol::{ChannelId, Right, Rights, Taken};
 use aravan_ui::link::{Album, Command, Delivery, Photo, PhotoChange, Shape, Standing, Update};
 use common::album::{
-    ALBUM, AUGUST, HOUR, album, four, frame, open_with, photo, photo_id, story, story_id, taken,
-    with_rights,
+    ALBUM, AUGUST, HOUR, album, august, four, frame, open_all, open_with, photo, photo_id, story,
+    story_id, taken, with_rights,
 };
 use common::{BORYA, Desk, ME, VASYA, channel_id, group, id, open_group, tab, unread, user};
 use gpui_kit::TestAppContext;
@@ -185,11 +185,6 @@ fn without(gone: &[u8]) -> Album {
     album
 }
 
-fn open_all(desk: &mut Desk) {
-    desk.click("stories");
-    desk.settle();
-}
-
 fn viewed(desk: &mut Desk) -> String {
     desk.label("viewer").expect("nothing is viewed")
 }
@@ -206,7 +201,7 @@ fn album_opens_a_photo_and_goes_on(cx: &mut TestAppContext) {
     assert_eq!(desk.label("viewer-where").unwrap(), "2 из 4");
     assert_eq!(
         desk.label("viewer-when").unwrap(),
-        "3 августа, 10:00, «Море»"
+        august("3 августа, 10:00, «Море»")
     );
     let whole = photo(1, ME, 1).file.hash;
     let orders = desk.orders();

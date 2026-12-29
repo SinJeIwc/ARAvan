@@ -24,6 +24,18 @@ pub fn day_of(taken: Taken) -> Option<Date> {
     date_of(taken.day().filter(|_| taken.is_real())?)
 }
 
+/// To put photos in order. The end of a day is as good a place as any if the
+/// hour is unknown.
+pub fn second(taken: Taken) -> i64 {
+    match taken {
+        Taken::Moment(second) => second,
+        _ => match taken.day() {
+            Some(day) => (i64::from(day) + 1) * DAY - 1,
+            None => i64::MAX,
+        },
+    }
+}
+
 fn time_of(taken: Taken) -> Option<Time> {
     let Taken::Moment(second) = taken else {
         return None;

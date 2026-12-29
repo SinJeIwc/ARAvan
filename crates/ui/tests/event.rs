@@ -5,7 +5,8 @@ mod common;
 use aravan_protocol::{EventId, StoryCard};
 use aravan_ui::link::{Album, Command, Photo, Story, Update};
 use common::album::{
-    AUGUST, HOUR, album, four, frame, open_with, photo, story, story_id, taken, with_rights,
+    AUGUST, HOUR, album, august, four, frame, open_all, open_with, photo, story, story_id, taken,
+    with_rights,
 };
 use common::{Desk, ME, notices, open_group, user};
 use gpui_kit::TestAppContext;
@@ -58,13 +59,16 @@ fn event_is_divided_by_days(cx: &mut TestAppContext) {
     assert_eq!(desk.label("event").as_deref(), Some("Море"));
     // Unlike all photos together, it goes from the beginning to the end.
     let days = [
-        "3 августа, понедельник, 2 снимка",
-        "9 августа, воскресенье, 1 снимок",
-        "Без даты, 1 снимок",
+        august("3 августа, понедельник, 2 снимка"),
+        august("9 августа, воскресенье, 1 снимок"),
+        "Без даты, 1 снимок".into(),
     ];
     assert_eq!(titles(&mut desk), days);
     assert!(desk.see(frame(4)).is_none(), "it is of another event");
-    assert_eq!(desk.label("event-days").as_deref(), Some("3–9 августа"));
+    assert_eq!(
+        desk.label("event-days").as_deref(),
+        Some(&*august("3–9 августа"))
+    );
     assert_eq!(desk.label("event-count").as_deref(), Some("4 снимка"));
 
     // The viewer stays inside the event.
@@ -102,9 +106,11 @@ fn event_opens_from_all_photos_and_goes_back(cx: &mut TestAppContext) {
         ..taken(AUGUST + 2, 11 * HOUR, photo(5, ME, SEA))
     });
     let mut desk = open_with(cx, album);
-    desk.click("stories");
-    desk.settle();
-    assert_eq!(titles(&mut desk)[0], "5 августа, среда, Дача, Без события");
+    open_all(&mut desk);
+    assert_eq!(
+        titles(&mut desk)[0],
+        august("5 августа, среда, Дача, Без события")
+    );
     desk.click(("to-story", 0usize));
     desk.settle();
     assert_eq!(desk.label("event").as_deref(), Some("Дача"));
@@ -116,7 +122,7 @@ fn event_opens_from_all_photos_and_goes_back(cx: &mut TestAppContext) {
     desk.click(("to-story", 1usize));
     desk.settle();
     assert_eq!(desk.label("event").as_deref(), Some("Без события"));
-    assert_eq!(titles(&mut desk), ["5 августа, среда, 1 снимок"]);
+    assert_eq!(titles(&mut desk), [august("5 августа, среда, 1 снимок")]);
     assert!(
         desk.see("event-change").is_none(),
         "there is nothing to call"
@@ -163,8 +169,7 @@ fn deleting_an_event_says_that_photos_stay(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn new_event_has_a_name_a_day_and_a_place(cx: &mut TestAppContext) {
     let mut desk = open_with(cx, four());
-    desk.click("stories");
-    desk.settle();
+    open_all(&mut desk);
     desk.click("new-story");
     desk.settle();
     assert_eq!(desk.label("sign").as_deref(), Some("Новое событие"));

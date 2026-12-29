@@ -38,10 +38,20 @@ pub const DELETE_ASK: &str = "Удалить «Истории»?";
 pub const DELETE_ABOUT: &str =
     "Вместе с ними у всех пропадут события и все снимки. Вернуть их не получится.";
 
+// ---------- the road ----------
+
+pub const VIEW: &str = "Как показать";
+pub const ROAD: &str = "Дорога";
+pub const ALL: &str = "Все снимки";
+pub const WAY: &str = "События по порядку";
+pub const EARLIER: &str = "Предыдущее событие";
+pub const LATER: &str = "Следующее событие";
+
 // ---------- an event ----------
 
 pub const NEW_EVENT: &str = "Новое событие";
 pub const TO_ALL: &str = "Ко всем снимкам";
+pub const TO_ROAD: &str = "К дороге";
 pub const CHANGE_EVENT: &str = "Изменить событие";
 pub const SAVE_EVENT: &str = "Сохранить всё в папку";
 

@@ -250,6 +250,32 @@ impl Desk<'_> {
         self.at(|_, _| ());
     }
 
+    /// Turns the wheel over it. More than zero is away from the person.
+    pub fn wheel(&mut self, id: impl Into<ElementId>, lines: f32) {
+        self.at(|window, cx| {
+            let wheel = ScrollEvent {
+                position: window.find(id).bounds().center(),
+                delta: ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            };
+            window.dispatch_event(wheel.to_platform_input(), cx);
+        });
+    }
+
+    /// Presses, moves so far to the right and lets go.
+    pub fn pull(&mut self, from: Point<Pixels>, right: f32) {
+        let to = point(from.x + px(right), from.y);
+        let (left, modifiers) = (MouseButton::Left, Modifiers::default());
+        let mut window = VisualTestContext::from_window(self.window, self.cx);
+        window.simulate_mouse_down(from, left, modifiers);
+        for part in [0.3, 0.7, 1.] {
+            let on_the_way = point(from.x + px(right * part), from.y);
+            window.simulate_mouse_move(on_the_way, left, modifiers);
+        }
+        window.simulate_mouse_up(to, left, modifiers);
+        self.at(|_, _| ());
+    }
+
     /// Clicks a menu item or a field by what is written on it.
     pub fn click_label(&mut self, label: &str) {
         let place = self.at(|window, _| {

@@ -59,14 +59,14 @@ pub fn by_days(album: &Album, story: Option<EventId>) -> Vec<Part> {
     parts.collect()
 }
 
-fn count(album: &Album, photos: &[usize]) -> SharedString {
+pub fn count(album: &Album, photos: &[usize]) -> SharedString {
     let films = photos.iter().filter(|n| album.photos[**n].file.plays());
     let films = films.count();
     say::count(photos.len() - films, films).into()
 }
 
 /// Everybody who has added something, in the order of their first photos.
-fn who(album: &Album, story: Option<EventId>) -> Vec<UserId> {
+pub fn who(album: &Album, story: Option<EventId>) -> Vec<UserId> {
     let mut who = vec![];
     for photo in album.photos.iter().filter(|photo| photo.story == story) {
         if !who.contains(&photo.author) {
@@ -173,12 +173,8 @@ impl Stories {
     /// When it was, how much there is and who has been there.
     fn facts(&self, story: Option<EventId>, album: &Album, cx: &App) -> Div {
         let today = ZonedDateTime::now().date();
-        let known = |stop: &days::Stop| Some(album.stories[stop.story].id) == story;
-        let stop = days::road(album).into_iter().find(known);
-        let days = stop.and_then(|stop| stop.days).and_then(|(first, last)| {
-            let days = (when::date_of(first)?, when::date_of(last)?);
-            Some(when::span(days, today))
-        });
+        let stop = self.road.middle().filter(|_| story.is_some());
+        let days = stop.and_then(|(_, stop)| stop.days_in_words(today));
         let photos: Vec<_> = self.wall_here().photos().collect();
         let count = match photos.is_empty() {
             true => say::NO_PHOTOS.into(),
@@ -194,28 +190,43 @@ impl Stories {
         };
         let who = who(album, story);
         let names: Vec<_> = who.iter().map(|user| self.group.name_of(*user)).collect();
-        let faces = who.iter().enumerate().map(|(at, user)| {
+        let faces = h_flex()
+            .id("event-who")
+            .test_support()
+            .aria_label(names.join(", "))
+            .flex_none()
+            .child(self.faces_of(&who, FACE, cx));
+        h_flex()
+            .h(dp(FACE + RIM * 2.))
+            .gap(dp(14.))
+            .overflow_hidden()
+            .children(days.map(|days| fact("event-days", days)))
+            .child(fact("event-count", count))
+            .children((!who.is_empty()).then_some(faces))
+    }
+
+    /// One over another, and a number if there are too many.
+    pub fn faces_of(&self, who: &[UserId], size: f32, cx: &App) -> Div {
+        const MOST: usize = 6;
+        let shown = if who.len() > MOST {
+            MOST - 1
+        } else {
+            who.len()
+        };
+        let faces = who[..shown].iter().enumerate().map(|(at, user)| {
             div()
                 .flex_none()
                 .when(at > 0, |face| face.ml(dp(-OVER)))
                 .p(dp(RIM))
                 .rounded_full()
                 .bg(look::paper())
-                .child(face(self.faces.read(cx).of(*user), FACE))
+                .child(face(self.faces.read(cx).of(*user), size))
         });
-        let faces = h_flex()
-            .id("event-who")
-            .test_support()
-            .aria_label(names.join(", "))
-            .flex_none()
-            .children(faces);
-        h_flex()
-            .h(dp(FACE + RIM * 2.))
-            .gap(dp(14.))
-            .overflow_hidden()
-            .children(days.map(|days| fact("event-days", days.into())))
-            .child(fact("event-count", count))
-            .children((!who.is_empty()).then_some(faces))
+        let more = (who.len() > shown).then(|| {
+            let more = format!("+{}", who.len() - shown);
+            div().ml(dp(6.)).child(more)
+        });
+        h_flex().flex_none().children(faces).children(more)
     }
 
     /// What lies on the cover: back on the left, and the rest on the right.
@@ -237,7 +248,7 @@ impl Stories {
         };
         let back = on_view("event-back")
             .icon(IconName::ChevronLeft)
-            .label(say::TO_ALL)
+            .label(self.way_back())
             .h(dp(BUTTON))
             .px(dp(14.))
             .rounded_full()

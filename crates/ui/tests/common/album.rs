@@ -107,3 +107,19 @@ pub fn with_rights(rights: &[Right]) -> Update {
     group.can = Rights::of(rights);
     Update::Group(group)
 }
+
+/// The window names the year only when it is not the current one.
+pub fn august(words: &str) -> String {
+    match jiff::ZonedDateTime::now().year() {
+        2026 => words.into(),
+        _ => words.replace("августа", "августа 2026"),
+    }
+}
+
+/// From the road to all photos.
+pub fn open_all(desk: &mut Desk) {
+    desk.click("stories");
+    desk.settle();
+    desk.click(("stories-view", 1usize));
+    desk.settle();
+}

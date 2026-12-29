@@ -5,6 +5,9 @@ mod card;
 mod days;
 mod event;
 mod fix;
+mod months;
+mod pile;
+mod road;
 mod wall;
 pub mod when;
 
@@ -19,15 +22,17 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, App, Bounds, Context, Div, Entity, EventEmitter, FontWeight, Pixels, RenderImage,
-    SharedString, Subscription, Window, canvas, div, px,
+    SharedString, Size, Subscription, Window, canvas, div, px,
 };
 use jiff::ZonedDateTime;
 use jiff::civil::Date;
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::fix::Fixing;
+use self::road::Road;
 use self::wall::{About, Link, Part, Wall};
 use crate::board::Ask;
+use crate::controls::Choice;
 use crate::faces::Faces;
 use crate::link::{Album, Command, Delivery, File, Group, Photo, Update};
 use crate::look::{self, Look as _, dp, gives_way, solid};
@@ -41,9 +46,13 @@ pub enum Event {
     View(EventId),
 }
 
+/// How high the bar at the top is, in points.
+const HEAD: f32 = 62.;
+
 /// What is before the eyes.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
+    Road,
     All,
     /// `None` is for those that belong nowhere.
     Event(Option<EventId>),
@@ -57,6 +66,11 @@ pub struct Stories {
     group: Group,
     album: Option<Arc<Album>>,
     view: View,
+    /// Where the way back from an event leads to.
+    home: View,
+    road: Road,
+    /// How large all of this is, as soon as it has been drawn once.
+    room: Option<Size<Pixels>>,
     /// With everything on it, scrolled to where the person has left it.
     all: Wall,
     /// With the photos of the open event.
@@ -99,7 +113,10 @@ impl Stories {
             pictures,
             group,
             album: None,
-            view: View::All,
+            view: View::Road,
+            home: View::Road,
+            road: Road::default(),
+            room: None,
             all: Wall::default(),
             inside: Wall::default(),
             deliveries: HashMap::new(),
@@ -123,10 +140,18 @@ impl Stories {
         if let View::Event(story) = self.view
             && !self.has(story)
         {
-            self.view = View::All;
+            self.view = self.home;
         }
         self.fill();
         cx.notify();
+    }
+
+    /// Without events there is no road.
+    fn view(&self) -> View {
+        match self.view {
+            View::Road if self.road.is_empty() => View::All,
+            view => view,
+        }
     }
 
     /// Whether there is such an event, or photos that belong nowhere.
@@ -141,7 +166,9 @@ impl Stories {
         let Some(album) = &self.album else {
             return;
         };
-        match self.view {
+        self.road.fill(album);
+        match self.view() {
+            View::Road => {}
             View::All => self.all.fill(everything(album), album),
             View::Event(story) => self.inside.fill(event::by_days(album, story), album),
         }
@@ -149,45 +176,63 @@ impl Stories {
 
     fn wall_here(&self) -> &Wall {
         match self.view {
-            View::All => &self.all,
             View::Event(_) => &self.inside,
+            _ => &self.all,
         }
     }
 
     fn wall_here_mut(&mut self) -> &mut Wall {
         match self.view {
-            View::All => &mut self.all,
             View::Event(_) => &mut self.inside,
+            _ => &mut self.all,
         }
+    }
+
+    fn show(&mut self, view: View, cx: &mut Context<Self>) {
+        self.view = view;
+        self.fill();
+        cx.notify();
     }
 
     pub fn open_event(&mut self, story: Option<EventId>, cx: &mut Context<Self>) {
         if self.has(story) {
-            self.view = View::Event(story);
+            // The way back is to where this event is on the road.
+            if let Some(story) = story {
+                self.road.go_to(story);
+            }
             self.inside = Wall::default();
-            self.fill();
-            cx.notify();
+            self.show(View::Event(story), cx);
         }
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
-        self.view = View::All;
-        self.fill();
-        cx.notify();
+        self.show(self.home, cx);
+    }
+
+    fn way_back(&self) -> &'static str {
+        match self.home {
+            View::Road if !self.road.is_empty() => say::TO_ROAD,
+            _ => say::TO_ALL,
+        }
+    }
+
+    /// `false` if this key means nothing here.
+    pub fn press(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match (self.view(), key) {
+            (View::Event(_), "escape") => self.go_back(cx),
+            (View::Road, key) => return self.walk_by_key(key, cx),
+            _ => return false,
+        }
+        true
     }
 
     /// What is outside the window, with the hour if the event has its own, and
     /// which stop on the road it is.
     pub fn spot(&self) -> (Place, Option<Hour>, usize) {
-        let here = self.album.as_ref().and_then(|album| {
-            let View::Event(Some(story)) = self.view else {
-                return None;
-            };
-            let road = days::road(album);
-            let at = road
-                .iter()
-                .position(|stop| album.stories[stop.story].id == story)?;
-            let story = &album.stories[road[at].story];
+        let is_far = matches!(self.view(), View::All | View::Event(None));
+        let here = self.album.as_ref().filter(|_| !is_far).and_then(|album| {
+            let (at, stop) = self.road.middle()?;
+            let story = &album.stories[stop.story];
             Some((event::place_of(story), event::hour_of(story), at + 1))
         });
         here.unwrap_or((Place::Dunes, None, 0))
@@ -234,6 +279,10 @@ impl Stories {
     }
 
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        if !self.is_open {
+            self.home = View::Road;
+            self.road.go_to_the_end();
+        }
         self.is_open = self.album.is_some();
         self.go_back(cx);
     }
@@ -243,6 +292,7 @@ impl Stories {
         self.lively = false;
         self.keepers.clear();
         self.pictures.update(cx, Pictures::forget_all);
+        self.road.piles.forget(cx);
         self.landscape
             .update(cx, |landscape, cx| landscape.title(None, cx));
         cx.notify();
@@ -379,6 +429,23 @@ impl Stories {
 
     // ---------- the screen ----------
 
+    fn see_the_room(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let stories = cx.weak_entity();
+        let measure = move |bounds: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+            let (stories, room) = (stories.clone(), bounds.size);
+            // While the window is being drawn, nothing can ask to be redrawn.
+            cx.defer(move |cx| {
+                let _ = stories.update(cx, |this, cx| {
+                    if this.room != Some(room) {
+                        this.room = Some(room);
+                        cx.notify();
+                    }
+                });
+            });
+        };
+        canvas(measure, |_, _, _, _| ()).absolute().inset(px(0.))
+    }
+
     /// Words lie right on the landscape, and it has to know where.
     fn measure(&self) -> impl IntoElement + use<> {
         let landscape = self.landscape.clone();
@@ -391,7 +458,7 @@ impl Stories {
         canvas(measure, |_, _, _, _| ()).absolute().inset(px(0.))
     }
 
-    fn new_story(&self, cx: &Context<Self>) -> Option<Button> {
+    fn new_story(&self, is_short: bool, cx: &Context<Self>) -> Option<Button> {
         let air = look::air(cx);
         let paint = air.button(cx).color(air.hover).foreground(air.text);
         let button = Button::new("new-story")
@@ -399,28 +466,65 @@ impl Stories {
             .custom(paint)
             .bg(air.hover)
             .icon(IconName::Plus)
-            .label(say::EVENT)
-            .h(dp(38.))
-            .px(dp(16.))
             .on_click(cx.listener(|this, _, window, cx| this.ask_for_event(window, cx)));
-        self.may_make().then_some(button)
+        self.may_make()
+            .then(|| worded(button, say::EVENT, is_short))
     }
 
-    fn add(&self, cx: &App) -> Option<Button> {
+    fn add(&self, is_short: bool, cx: &App) -> Option<Button> {
         let air = look::air(cx);
-        let button = solid("add-photos", (air.accent, air.on_accent), cx)
-            .icon(IconName::ImagePlus)
-            .label(say::ADD)
-            .h(dp(38.))
-            .px(dp(16.));
-        self.group.is_heard().then_some(button)
+        let button = solid("add-photos", (air.accent, air.on_accent), cx).icon(IconName::ImagePlus);
+        self.group
+            .is_heard()
+            .then(|| worded(button, say::ADD, is_short))
     }
 
-    fn head(&self, album: &Album, cx: &Context<Self>) -> Div {
+    /// The road or all photos.
+    fn views(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let choose = cx.listener(|this, view: &View, _, cx| {
+            this.home = *view;
+            this.show(*view, cx);
+        });
+        let views = Choice::new(
+            "stories-view",
+            say::VIEW,
+            self.view(),
+            [View::Road, View::All],
+            |view| match view {
+                View::Road => say::ROAD,
+                _ => say::ALL,
+            },
+            move |view, window, cx| choose(&view, window, cx),
+        );
+        let theme = cx.theme();
+        let (back, round) = (theme.panel(), theme.radius);
+        // They look the way they do on a sheet, so they lie on a small one.
+        div()
+            .flex_none()
+            .w(dp(212.))
+            .rounded(round)
+            .bg(back)
+            .child(views.segments(window, cx))
+            .into_any_element()
+    }
+
+    fn head(
+        &self,
+        album: &Album,
+        room: Size<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let has_road = !self.road.is_empty();
+        let views = has_road.then(|| self.views(window, cx));
+        let wide = room.width / dp(1.).to_pixels(window.rem_size());
+        // All that is written here needs that much.
+        let (is_short, is_narrow) = (wide < 810., wide < 520.);
         let air = look::air(cx);
         let films = album.photos.iter().filter(|photo| photo.file.plays());
         let films = films.count();
         let all = album.photos.len();
+        let has_count = !is_short || !has_road;
         let title = div()
             .flex_none()
             .text_size(dp(24.))
@@ -432,20 +536,21 @@ impl Stories {
             .min_w_0()
             .truncate()
             .text_color(air.muted)
-            .children((all > 0).then(|| say::count(all - films, films)));
+            .children((all > 0 && has_count).then(|| say::count(all - films, films)));
         let buttons = h_flex()
             .flex_none()
             .gap(dp(8.))
-            .children(self.new_story(cx))
-            .children(self.add(cx));
+            .children(self.new_story(is_short, cx))
+            .children(self.add(is_narrow, cx));
         h_flex()
             .relative()
             .flex_none()
-            .h(dp(62.))
+            .h(dp(HEAD))
             .px(dp(16.))
             .gap(dp(16.))
             .child(self.measure())
-            .child(title)
+            .children((!is_narrow || !has_road).then_some(title))
+            .children(views)
             .child(count)
             .children((all > 0).then_some(buttons))
     }
@@ -485,8 +590,8 @@ impl Stories {
                     .justify_center()
                     .pt(dp(10.))
                     .gap(dp(8.))
-                    .children(self.new_story(cx))
-                    .children(self.add(cx)),
+                    .children(self.new_story(false, cx))
+                    .children(self.add(false, cx)),
             );
         v_flex()
             .id("album-empty")
@@ -501,6 +606,19 @@ impl Stories {
             .child(div().flex_1())
             .child(div().flex_1())
             .into_any_element()
+    }
+}
+
+/// A button of the header. In a narrow window there is only its icon.
+fn worded(button: Button, words: &'static str, is_short: bool) -> Button {
+    let button = button.h(dp(38.));
+    match is_short {
+        true => button
+            .w(dp(42.))
+            .p_0()
+            .accessibility_label(words)
+            .tooltip(words),
+        false => button.label(words).px(dp(16.)),
     }
 }
 
@@ -561,9 +679,11 @@ impl Render for Stories {
             let album = div().id("album").test_support().aria_label(say::STORIES);
             return div().size_full().child(album.size_full().child(event));
         }
-        let inside = match is_empty {
-            true => self.invitation(cx),
-            false => {
+        let room = self.room.unwrap_or_else(|| window.viewport_size());
+        let inside = match (is_empty, self.view()) {
+            (true, _) => self.invitation(cx),
+            (_, View::Road) => self.road(&album, room, window, cx),
+            _ => {
                 let theme = cx.theme();
                 v_flex()
                     .flex_1()
@@ -583,7 +703,8 @@ impl Render for Stories {
                 .aria_label(say::STORIES)
                 .size_full()
                 .text_color(look::air(cx).text)
-                .child(self.head(&album, cx))
+                .child(self.see_the_room(cx))
+                .child(self.head(&album, room, window, cx))
                 .child(inside),
         )
     }

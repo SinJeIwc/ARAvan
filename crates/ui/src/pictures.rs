@@ -151,8 +151,25 @@ impl Pictures {
         }
     }
 
+    /// Whoever drags the wall from one end to the other passes thousands. Those
+    /// are not read, and are asked for once more if the person comes back.
+    fn next_in_sight(&mut self) -> Option<(BlobHash, Arc<[u8]>)> {
+        while let Some((hash, bytes)) = self.queue.pop_front() {
+            let waits = |picture: &&Picture| matches!(picture.shown, Shown::Wait);
+            let Some(picture) = self.all.get(&hash).filter(waits) else {
+                continue;
+            };
+            // What stands beside the screen is drawn before its frame begins.
+            if picture.drawn + 1 >= self.frame {
+                return Some((hash, bytes));
+            }
+            self.all.remove(&hash);
+        }
+        None
+    }
+
     fn read_the_next(&mut self, cx: &mut Context<Self>) {
-        self.reading = self.queue.pop_front().map(|(hash, bytes)| {
+        self.reading = self.next_in_sight().map(|(hash, bytes)| {
             let reading = cx
                 .background_executor()
                 .spawn(async move { in_chat(&bytes, SHAPES) });
@@ -180,10 +197,48 @@ pub fn small_of(file: &File) -> Option<BlobHash> {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::{AppContext as _, TestAppContext};
     use tokio::sync::mpsc::unbounded_channel;
 
     use super::*;
     use crate::look::face::shown;
+
+    /// Whoever drags the wall from one end to the other passes thousands.
+    #[gpui_kit::test]
+    fn what_was_scrolled_past_is_not_read(cx: &mut TestAppContext) {
+        const PASSED: u8 = 40;
+        let mut picture = std::io::Cursor::new(vec![]);
+        let small = image::RgbImage::new(8, 8);
+        small
+            .write_to(&mut picture, image::ImageFormat::Png)
+            .unwrap();
+        let bytes: Arc<[u8]> = picture.into_inner().into();
+        let (commands, mut asked) = unbounded_channel();
+        let pictures = cx.new(|_| Pictures::new(commands));
+        let hash = |n: u8| BlobHash([n; 32]);
+        pictures.update(cx, |all, cx| {
+            for n in 0..=PASSED {
+                all.forget_the_old();
+                all.show(hash(n));
+            }
+            // And the last one stays before the eyes.
+            all.forget_the_old();
+            all.show(hash(PASSED));
+            for n in 0..=PASSED {
+                all.come(hash(n), Some(bytes.clone()), cx);
+            }
+        });
+        cx.run_until_parked();
+        pictures.update(cx, |all, _| {
+            let is_read = |n: &u8| matches!(all.known(hash(*n)), Some(Shown::Ready(_)));
+            let read: Vec<_> = (0..=PASSED).filter(is_read).collect();
+            assert_eq!(read, [PASSED], "only the one before the eyes");
+            while asked.try_recv().is_ok() {}
+            all.show(hash(0));
+            let again = asked.try_recv();
+            assert!(matches!(again, Ok(Command::See(it)) if it == hash(0)));
+        });
+    }
 
     #[test]
     fn far_pictures_are_forgotten() {

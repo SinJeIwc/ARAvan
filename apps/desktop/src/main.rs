@@ -8,6 +8,7 @@ mod autostart;
 mod diary;
 mod engine;
 mod fingers;
+mod firewall;
 mod notices;
 mod program;
 mod single;
@@ -26,7 +27,7 @@ use tokio::sync::watch;
 
 use crate::args::Args;
 use crate::diary::Diary;
-use crate::engine::{Engine, Reports, Source};
+use crate::engine::{Computer, Engine, Reports, Source};
 use crate::fingers::Keyboard;
 use crate::program::Start;
 use crate::single::{Call, Claim};
@@ -67,8 +68,12 @@ fn run() -> Result<(), String> {
         return leave(&args.homes());
     }
     let (background, after_update) = (args.background, args.after_update);
-    let autostart = args.autostart();
-    let downloads = args.downloads();
+    let computer = Computer {
+        autostart: args.autostart(),
+        fingers: Arc::new(Keyboard),
+        firewall: Arc::new(firewall::System),
+        downloads: args.downloads(),
+    };
     let config = args.config()?;
     let door = match after_update {
         true => single::wait(&config.data_dir, LAST_WORDS),
@@ -105,10 +110,7 @@ fn run() -> Result<(), String> {
         errands: errand,
         air,
     };
-    let keyboard = Arc::new(Keyboard);
-    let engine = Engine::start(
-        config, autostart, keyboard, downloads, diary, versions, reports,
-    );
+    let engine = Engine::start(config, computer, diary, versions, reports);
     program::run(Start {
         taste,
         engine: engine.map_err(|e| e.to_string())?,

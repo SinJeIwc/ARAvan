@@ -4,9 +4,11 @@
 use std::net::{IpAddr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::time::Duration;
 
+use iroh::Watcher as _;
 use iroh::unstable_net_report::NetReport;
-use iroh::{Endpoint, Watcher as _};
 use tokio::time::{Instant, timeout_at};
+
+use super::guess::Doors;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Reach {
@@ -14,8 +16,8 @@ pub enum Reach {
     Unknown,
     /// Only the web works here. Everything goes through a relay.
     Blocked,
-    /// The router shows another door to everyone, so two of a kind do not find
-    /// each other.
+    /// The router shows another door to everyone, so friends have to guess
+    /// where to knock.
     Strict,
     /// A direct connection works almost always, if both sides try at once.
     Usual,
@@ -44,7 +46,7 @@ struct Seen {
     relay: Option<Duration>,
     /// Where our packets leave from.
     own: Option<IpAddr>,
-    /// Everything we tell our friends.
+    /// Everything we tell our friends, without the guesses.
     doors: Vec<SocketAddr>,
 }
 
@@ -85,7 +87,7 @@ fn own_address(outside: SocketAddrV4) -> Option<IpAddr> {
     socket.local_addr().ok().map(|own| own.ip())
 }
 
-fn look(endpoint: &Endpoint, report: &NetReport) -> Seen {
+fn look(doors: &Doors, report: &NetReport) -> Seen {
     let relays = report.relay_latency.iter();
     Seen {
         udp: report.has_udp(),
@@ -94,8 +96,12 @@ fn look(endpoint: &Endpoint, report: &NetReport) -> Seen {
         varies: report.mapping_varies_by_dest_ipv4,
         relay: relays.map(|(_, _, latency)| latency).min(),
         own: report.global_v4.and_then(own_address),
-        doors: endpoint.addr().ip_addrs().copied().collect(),
+        doors: doors.real(),
     }
+}
+
+pub(super) fn here(doors: &Doors, report: &NetReport) -> Surroundings {
+    judge(&look(doors, report))
 }
 
 pub(super) fn nobody_around() -> Surroundings {
@@ -104,13 +110,13 @@ pub(super) fn nobody_around() -> Surroundings {
 
 /// iroh asks the relays from time to time anyway. We wait for its answer, but
 /// not for ever.
-pub(super) async fn look_around(endpoint: &Endpoint, patience: Duration) -> Surroundings {
+pub(super) async fn look_around(doors: &Doors, patience: Duration) -> Surroundings {
     let until = Instant::now() + patience;
-    let mut reports = endpoint.net_report();
+    let mut reports = doors.endpoint.net_report();
     let mut seen = Seen::default();
     loop {
         if let Some(report) = reports.get() {
-            seen = look(endpoint, &report);
+            seen = look(doors, &report);
             if seen.is_enough() {
                 break;
             }

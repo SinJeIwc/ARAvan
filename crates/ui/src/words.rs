@@ -810,6 +810,17 @@ pub mod household {
     pub const NOBODY: &str = "Сейчас никого нет в сети.";
     pub const DIRECT: &str = "напрямую";
     pub const RELAYED: &str = "через ретранслятор";
+    pub const WALL: &str = "Windows не пускает к тебе друзей";
+    pub const WALL_ABOUT: &str = "В брандмауэре стоит запрет для ARAvan. Он появляется, если в \
+                                  окне Windows про доступ к сети нажать «Отмена». С ним труднее \
+                                  соединиться напрямую. Можно его убрать: Windows переспросит, а \
+                                  ARAvan уберёт только свой запрет.";
+    pub const WALL_PASS: &str = "Разрешить";
+    pub const WALL_ASKING: &str = "Жду, что ответит Windows…";
+    pub const WALL_OPENED: &str = "Готово, Windows больше не мешает";
+    pub const NOT_PASSED: &str = "Не получилось убрать запрет. Его можно снять и самому: в Windows \
+                                  найди «Разрешение взаимодействия с приложением через брандмауэр» \
+                                  и отметь там ARAvan.";
     pub const INTERNET: &str = "Твой интернет";
     pub const CHECK: &str = "Проверить интернет";
     pub const CHECK_ABOUT: &str = "Получится ли соединяться напрямую";

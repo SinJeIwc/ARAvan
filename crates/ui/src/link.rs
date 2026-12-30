@@ -216,6 +216,11 @@ pub enum Command {
     AskPaths,
     /// Answered with [`Update::Network`] in a few seconds.
     CheckNetwork,
+    /// Answered with [`Update::Firewall`].
+    AskFirewall,
+    /// The system asks the person whether it may be done, and that may take
+    /// them a while. Answered with [`Update::Firewall`].
+    PassFirewall,
     /// Answered with [`Update::Space`].
     AskSpace,
     /// So many bytes are for files from now on. Answered with
@@ -523,6 +528,7 @@ pub enum Update {
     /// Of everyone who is online.
     Paths(Vec<Path>),
     Network(Check),
+    Firewall(Firewall),
     Space(Space),
     /// Without a trouble, it is done.
     Sworn {
@@ -546,6 +552,14 @@ pub enum Update {
     /// Of this program.
     Version(String),
     News(News),
+}
+
+/// What the firewall of this computer does when a friend writes to us first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Firewall {
+    LetsIn,
+    /// Somebody has forbidden it, most likely by accident.
+    TurnsAway,
 }
 
 /// Which messages of a channel these are.

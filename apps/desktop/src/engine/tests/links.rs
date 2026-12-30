@@ -1,7 +1,7 @@
 //! How friends are connected and what the program writes about itself.
 
 use aravan_protocol::ProtocolVersion;
-use aravan_ui::link::{Automatic, Path, Space};
+use aravan_ui::link::{self, Automatic, Path, Space};
 use tokio::time::sleep;
 
 use super::*;
@@ -42,6 +42,44 @@ async fn network_is_checked() {
         _ => None,
     });
     assert_eq!(check.await.verdict, "Проверить не вышло");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn firewall_is_passed_when_the_person_wants_it() {
+    let home = Home::new();
+    let wall = Arc::new(Wall {
+        is_shut: true.into(),
+        answers: vec![Passed::Refused, Passed::Failed, Passed::Yes].into(),
+    });
+    let computer = Computer {
+        firewall: wall.clone(),
+        ..computer(&home)
+    };
+    let program = launch(home.config(&[]), &home, computer, None);
+    let mut link = program.engine.attach();
+    // What the window hears, and whether something was wrong.
+    let answer = async |link: &mut Link, command| {
+        order(link, command);
+        let mut trouble = false;
+        let firewall = hear(link, |update| match update {
+            Update::Firewall(firewall) => Some(firewall),
+            Update::Trouble(_) => {
+                trouble = true;
+                None
+            }
+            _ => None,
+        });
+        (firewall.await, trouble)
+    };
+    use link::Firewall::{LetsIn, TurnsAway};
+    let told = answer(&mut link, Command::AskFirewall).await;
+    assert_eq!(told, (TurnsAway, false));
+    assert_eq!(wall.answers.lock().unwrap().len(), 3, "only looking");
+    for expected in [(TurnsAway, false), (TurnsAway, true), (LetsIn, false)] {
+        assert_eq!(answer(&mut link, Command::PassFirewall).await, expected);
+    }
+    let told = answer(&mut link, Command::AskFirewall).await;
+    assert_eq!(told, (LetsIn, false));
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -515,7 +515,7 @@ impl Render for AppWindow {
             (None, Screen::Waiting) => (None, div().into_any_element()),
             (None, Screen::Welcome(welcome)) => (None, middle(welcome.clone())),
             (None, Screen::Group(group)) => {
-                let name = group.read(cx).name();
+                let name = group.read(cx).title(cx);
                 if self.side(window, cx) != group.read(cx).around().side {
                     cx.defer_in(window, Self::arrange);
                 }
@@ -572,7 +572,7 @@ impl Render for AppWindow {
                     .gap(dp(16.))
                     // The first screen has a large one.
                     .children((!first).then(|| self.badge.clone()))
-                    .children(name.map(|name| div().truncate().text_color(air.muted).child(name))),
+                    .children(name),
             )
             .children(news);
         v_flex()

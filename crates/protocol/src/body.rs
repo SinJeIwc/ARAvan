@@ -28,7 +28,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 34] = [
+pub const KINDS: [&str; 35] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -63,6 +63,7 @@ pub const KINDS: [&str; 34] = [
     "photo.edit",
     "photo.delete",
     "story.cover",
+    "group.rename",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -317,6 +318,9 @@ pub enum Body {
         target: EventId,
         cover: Option<Cover>,
     },
+    GroupRename {
+        name: String,
+    },
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -453,6 +457,7 @@ impl Body {
     fn check_limits(&self) -> Result<(), BodyError> {
         match self {
             Body::GroupCreate { name, .. }
+            | Body::GroupRename { name }
             | Body::ChannelCreate { name, .. }
             | Body::ChannelRename { name }
             | Body::ProfileDevice { name }
@@ -537,7 +542,7 @@ fn has_target(kind: &str) -> bool {
 pub fn is_erasable(kind: &str) -> bool {
     // An older program lets a kind that it does not know pass without a body.
     // If we did not, the logs with such an event could not be taken from it.
-    let is_newer = kind == "story.cover" || !KINDS.contains(&kind);
+    let is_newer = matches!(kind, "story.cover" | "group.rename") || !KINDS.contains(&kind);
     matches!(kind, "message.create" | "message.edit" | "photo.add") || is_newer
 }
 
@@ -654,6 +659,7 @@ mod tests {
                 "photo.edit",
                 "photo.delete",
                 "story.cover",
+                "group.rename",
             ]
         );
     }
@@ -752,6 +758,9 @@ mod tests {
                 kind: ChannelKind::Text,
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ChannelRename {
+                name: "a".repeat(n),
+            }),
+            pair("name", MAX_NAME_BYTES, &|n| Body::GroupRename {
                 name: "a".repeat(n),
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ProfileDevice {
@@ -897,7 +906,8 @@ mod tests {
     fn control_kinds_are_flagged() {
         for body in sample_bodies() {
             let kind = body.seal(SALT).unwrap().kind;
-            let control = ["group.", "device.", "member.", "invite.", "role."]
+            // Its name does not decide who is in the group.
+            let control = ["group.create", "device.", "member.", "invite.", "role."]
                 .iter()
                 .any(|p| kind.starts_with(p));
             assert_eq!(body.is_control(), control, "{kind}");

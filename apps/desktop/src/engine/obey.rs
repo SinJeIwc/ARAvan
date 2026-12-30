@@ -202,6 +202,7 @@ impl Worker {
                 self.tell_space(&core).await?;
             }
             Command::SetName(name) => core.set_name(&name).await?,
+            Command::RenameGroup(name) => core.rename_group(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
             Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,

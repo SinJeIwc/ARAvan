@@ -186,6 +186,15 @@ impl Core {
         self.read(|journal| journal.group_name()).await
     }
 
+    /// Nothing is written if it is called so already.
+    pub async fn rename_group(&self, name: &str) -> Result<(), CoreError> {
+        let name = named(name)?;
+        if self.group_name().await? != name {
+            self.write(None, Body::GroupRename { name }).await?;
+        }
+        Ok(())
+    }
+
     pub async fn people(&self) -> Result<Vec<Person>, CoreError> {
         self.read(|journal| journal.people()).await
     }

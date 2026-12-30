@@ -127,13 +127,18 @@ pub(crate) const END: [u8; 45] = [0xFF; 45];
 
 impl Journal {
     pub fn group_name(&self) -> Result<String, JournalError> {
-        let created =
-            format!("{RARE} AND kind = 'group.create' AND status = ?1 ORDER BY pos LIMIT 1");
-        let found = self.store().select(&created, [ACCEPTED])?;
-        Ok(match found.first().map(|(event, _)| event.body()) {
-            Some(Ok(Body::GroupCreate { name, .. })) => clean_line(&name),
-            _ => String::new(),
-        })
+        let called = format!(
+            "{RARE} AND kind IN ('group.create', 'group.rename') AND status = ?1
+             ORDER BY pos DESC"
+        );
+        let called = self.store().select(&called, [ACCEPTED])?.into_iter();
+        let mut names = called.filter_map(|(event, _)| match event.body() {
+            Ok(Body::GroupCreate { name, .. } | Body::GroupRename { name }) => {
+                Some(clean_line(&name)).filter(|name| !name.is_empty())
+            }
+            _ => None,
+        });
+        Ok(names.next().unwrap_or_default())
     }
 
     /// Channels in the order they were created, without the deleted ones. The
@@ -608,6 +613,35 @@ mod tests {
         chat.emit(true, None, removed);
         chat.say(false, "я ещё тут");
         assert_eq!(chat.texts(), some(&["моё"]));
+    }
+
+    #[test]
+    fn group_is_called_what_it_was_called_last() {
+        let mut chat = Chat::new();
+        let first = chat.journal.group_name().unwrap();
+        let called = |name: &str| Body::GroupRename { name: name.into() };
+        chat.emit(false, None, called("Чужая"));
+        assert_eq!(chat.journal.group_name().unwrap(), first);
+        chat.emit(true, None, called("Поход"));
+        chat.emit(true, None, called(" Поход \n на Алай "));
+        assert_eq!(chat.journal.group_name().unwrap(), "Поход на Алай");
+    }
+
+    /// A program of a friend may have written nothing readable, or a friend with
+    /// protocol 4.0 has passed it on without its body.
+    #[test]
+    fn name_that_cannot_be_read_does_not_count() {
+        let mut chat = Chat::new();
+        let called = |name: &str| Body::GroupRename { name: name.into() };
+        chat.emit(true, None, called("Поход"));
+        chat.emit(true, None, called(" \u{202E}"));
+        let lost = chat.anya.emit(chat.group, None, called("Горы"), 90_000);
+        let raw = aravan_protocol::SignedEvent {
+            body: None,
+            ..lost.raw.clone()
+        };
+        chat.give(&[raw.verify().unwrap()]);
+        assert_eq!(chat.journal.group_name().unwrap(), "Поход");
     }
 
     #[test]

@@ -154,3 +154,31 @@ async fn others_do_not_change_roles() {
     }
     assert_eq!(borya.roles().await.unwrap(), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn group_is_renamed_by_the_founder_and_by_those_who_may() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    knows(&anya, 2).await;
+    assert!(borya.rename_group("Поход").await.is_err());
+    assert!(matches!(
+        anya.rename_group(" ").await,
+        Err(CoreError::NoName)
+    ));
+
+    anya.rename_group(" Поход ").await.unwrap();
+    eventually("the new name", || async {
+        borya.group_name().await.unwrap() == "Поход"
+    })
+    .await;
+
+    let rights = everyone(&[Right::NameGroup]);
+    anya.change_roles(vec![rights]).await.unwrap();
+    eventually("the right", || may(&borya, Right::NameGroup)).await;
+    borya.rename_group("Горы").await.unwrap();
+    eventually("the name by a friend", || async {
+        anya.group_name().await.unwrap() == "Горы"
+    })
+    .await;
+}

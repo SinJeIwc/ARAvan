@@ -191,6 +191,7 @@ pub enum Command {
     Wash(bool),
     /// How the friends call us from now on.
     SetName(String),
+    RenameGroup(String),
     /// Sit down in this voice room, and leave the one before it.
     Enter(ChannelId),
     Leave,

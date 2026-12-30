@@ -754,6 +754,9 @@ pub mod household {
 
     pub const YOU: &str = "это ты";
 
+    pub const RENAME: &str = "Переименовать группу";
+    pub const RENAME_ABOUT: &str = "Новое название увидят все";
+
     pub const SUSPEND: &str = "Приостановить";
     pub const SUSPEND_ABOUT: &str = "Читать сможет, писать и говорить нет";
     pub const RETURN: &str = "Вернуть";
@@ -1101,6 +1104,7 @@ pub mod roles {
                 "Удалять чужие сообщения",
                 "На их месте останется пометка, что сообщение удалено.",
             ],
+            Right::NameGroup => ["Менять название группы", "Новое название увидят все."],
             Right::BlockFiles => ["Запрещать файлы", "Запрещённый файл стирается у всех."],
             Right::MakeStories => [
                 "Создавать и менять события",

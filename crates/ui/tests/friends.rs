@@ -2,8 +2,8 @@
 
 mod common;
 
-use aravan_protocol::{EventId, Rights, Role};
-use aravan_ui::link::{Command, Decision, Group, Invite, Question, Update};
+use aravan_protocol::{EventId, Right, Rights, Role};
+use aravan_ui::link::{Command, Decision, Group, Invite, Question, Standing, Update};
 use common::{BORYA, Desk, ME, VASYA, id, led_by_me, open, open_group, person, tab, user};
 use gpui_kit::{ElementId, TestAppContext};
 
@@ -274,4 +274,69 @@ fn one_can_look_at_what_the_gone_have_decided(cx: &mut TestAppContext) {
     desk.click("ask-decisions");
     let orders = desk.orders();
     assert!(matches!(orders[..], [Command::AskDecisions(u)] if u == user(7)));
+}
+
+// ---------- what the group is called ----------
+
+const RENAME: &str = "Переименовать группу";
+
+fn new_names(desk: &mut Desk) -> Vec<String> {
+    let orders = desk.orders().into_iter();
+    let names = orders.filter_map(|order| match order {
+        Command::RenameGroup(name) => Some(name),
+        _ => None,
+    });
+    names.collect()
+}
+
+fn open_as(cx: &mut TestAppContext, group: Group) -> Desk<'_> {
+    let mut desk = open(cx);
+    desk.resize(1500., 1200.);
+    desk.hear(Update::Group(group));
+    desk.page(1, vec![], true);
+    desk.orders();
+    desk
+}
+
+#[gpui_kit::test]
+fn founder_renames_the_group(cx: &mut TestAppContext) {
+    let mut desk = open_as(cx, led_by_me());
+    desk.click("group-name");
+    desk.settle();
+    let field = desk.see("name-field").unwrap();
+    assert_eq!(field.value().unwrap(), "Наши", "the name is there already");
+    desk.write("Поход ");
+    desk.press("enter");
+    desk.settle();
+    assert_eq!(new_names(&mut desk), ["Поход"]);
+    assert!(desk.see("name-field").is_none());
+
+    // The same name is not worth telling the friends about.
+    desk.open_tab(tab::FRIENDS);
+    desk.click_label(RENAME);
+    desk.settle();
+    desk.click("done");
+    desk.settle();
+    assert!(new_names(&mut desk).is_empty());
+}
+
+#[gpui_kit::test]
+fn friend_renames_the_group_if_they_may(cx: &mut TestAppContext) {
+    let mut allowed = common::group();
+    let mut desk = open_as(cx, allowed.clone());
+    desk.open_tab(tab::FRIENDS);
+    assert!(desk.see("group-name").is_none());
+    assert!(!desk.sees_label(RENAME));
+
+    allowed.can = Rights::of(&[Right::NameGroup]);
+    desk.hear(Update::Group(allowed.clone()));
+    desk.settle();
+    assert!(desk.see("group-name").is_some());
+    assert!(desk.sees_label(RENAME));
+
+    allowed.standing = Standing::Suspended;
+    desk.hear(Update::Group(allowed));
+    desk.settle();
+    assert!(desk.see("group-name").is_none());
+    assert!(!desk.sees_label(RENAME));
 }

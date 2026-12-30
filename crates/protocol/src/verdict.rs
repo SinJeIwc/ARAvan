@@ -60,10 +60,13 @@ impl Timeline {
         }
         let body = event.body().map_err(|_| Reject::BadBody)?;
 
+        // The body may be gone, and then only the kind tells.
+        let renames_group = event.content.kind == "group.rename";
         let needs_channel = match &body {
             Body::Unknown => return Ok(Verdict::AcceptHidden),
             // The timeline was built without it, so nobody has judged it.
             body if body.is_control() => return Err(Reject::NoGroup),
+            _ if renames_group => false,
             Body::ChannelCreate { .. }
             | Body::ProfileUpdate { .. }
             | Body::ProfileLook(_)
@@ -79,6 +82,7 @@ impl Timeline {
 
         let may = |right| self.rights_at(author, &place).has(right);
         let needed = match &body {
+            _ if renames_group => Some(Right::NameGroup),
             Body::ChannelCreate { .. } | Body::ChannelRename { .. } | Body::ChannelLook(_) => {
                 Some(Right::MakePlaces)
             }
@@ -182,6 +186,10 @@ mod tests {
         }
     }
 
+    fn called(name: &str) -> Body {
+        Body::GroupRename { name: name.into() }
+    }
+
     /// One valid content event of every kind, with the channel it needs.
     fn content_events() -> Vec<(Option<ChannelId>, Body)> {
         let (hash, emoji) = (BlobHash([4; 32]), String::from("🔥"));
@@ -222,6 +230,7 @@ mod tests {
                 },
             ),
             (None, profile()),
+            (None, called("Поход")),
             (None, Body::FileBlock { hash }),
             (None, Body::ProfileLook(Look::default())),
             (CHANNEL, Body::ChannelLook(ChannelLook::default())),
@@ -279,6 +288,43 @@ mod tests {
         let rejected = Verdict::Reject(Reject::NotAllowed);
         assert_eq!(t.verdict(&before, None), rejected);
         assert_eq!(t.verdict(&after, None), Verdict::Accept);
+    }
+
+    /// Nobody could do that before, so it has to be allowed first.
+    #[test]
+    fn group_is_renamed_by_those_who_may() {
+        let (g, mut anya, mut borya, mut events) = two_member_group();
+        let early = borya.emit(g, None, called("Поход"), 4_000);
+        let by_admin = anya.emit(g, None, called("Поход"), 4_000);
+        let card = RoleCard {
+            rights: Rights::of(&[Right::NameGroup]),
+            ..RoleCard::default()
+        };
+        events.push(anya.emit(g, None, Body::RoleEdit { role: None, card }, 5_000));
+        let late = borya.emit(g, None, called("Поход"), 6_000);
+        let elsewhere = borya.emit(g, CHANNEL, called("Поход"), 6_000);
+        let t = Timeline::build(g, &events);
+        let not_allowed = Verdict::Reject(Reject::NotAllowed);
+        assert_eq!(t.verdict(&early, None), not_allowed);
+        assert_eq!(t.verdict(&by_admin, None), Verdict::Accept);
+        assert_eq!(t.verdict(&late, None), Verdict::Accept);
+        let in_channel = Verdict::Reject(Reject::ChannelNotAllowed);
+        assert_eq!(t.verdict(&elsewhere, None), in_channel);
+    }
+
+    /// A friend with 4.0 may pass it on without its body.
+    #[test]
+    fn new_name_of_the_group_is_judged_without_its_body_too() {
+        let (g, mut anya, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let without = |actor: &mut Actor| {
+            let whole = actor.emit(g, None, called("Поход"), 4_000);
+            let mut raw = whole.raw.clone();
+            raw.body = None;
+            t.verdict(&raw.verify().unwrap(), None)
+        };
+        assert_eq!(without(&mut anya), Verdict::Accept);
+        assert_eq!(without(&mut borya), Verdict::Reject(Reject::NotAllowed));
     }
 
     #[test]

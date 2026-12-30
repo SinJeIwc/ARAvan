@@ -339,6 +339,9 @@ pub fn sample_bodies() -> Vec<Body> {
                 photo: Some(target),
             }),
         },
+        Body::GroupRename {
+            name: "Поход".into(),
+        },
     ]
 }
 

@@ -334,6 +334,7 @@ mod tests {
             ("message.create", true),
             ("message.edit", true),
             ("poll.create", true),
+            ("story.cover", true),
             ("message.delete", false),
             ("member.add", false),
             ("invite.close", false),

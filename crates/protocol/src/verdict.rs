@@ -99,13 +99,17 @@ impl Timeline {
             (None, _) => Ok(Verdict::Accept),
         };
         match body {
+            Body::Erased if event.content.kind == "story.cover" => {
+                about_target(Some(Right::MakeStories))
+            }
             Body::MessageEdit { .. } | Body::Erased => about_target(None),
             Body::MessageDelete { .. } | Body::PhotoDelete { .. } => {
                 about_target(Some(Right::Clean))
             }
-            Body::StoryEdit { .. } | Body::StoryDelete { .. } | Body::PhotoEdit { .. } => {
-                about_target(Some(Right::MakeStories))
-            }
+            Body::StoryEdit { .. }
+            | Body::StoryCover { .. }
+            | Body::StoryDelete { .. }
+            | Body::PhotoEdit { .. } => about_target(Some(Right::MakeStories)),
             _ => Ok(Verdict::Accept),
         }
     }
@@ -146,8 +150,15 @@ mod tests {
         photo.next().expect("a photo among the samples")
     }
 
+    fn cover() -> Body {
+        Body::StoryCover {
+            target: TARGET,
+            cover: None,
+        }
+    }
+
     /// Everything that changes what is in the album already.
-    fn album_changes() -> [Body; 4] {
+    fn album_changes() -> [Body; 5] {
         [
             Body::StoryEdit {
                 target: TARGET,
@@ -160,6 +171,7 @@ mod tests {
                 taken: Taken::Unknown,
             },
             Body::PhotoDelete { target: TARGET },
+            cover(),
         ]
     }
 
@@ -393,19 +405,19 @@ mod tests {
                 vec![],
                 Verdict::Reject(Reject::NotAllowed),
                 accept,
-                [foreign; 4],
+                [foreign; 5],
             ),
             (
                 vec![Right::MakeStories],
                 accept,
                 accept,
-                [accept, accept, accept, foreign],
+                [accept, accept, accept, foreign, accept],
             ),
             (
                 vec![Right::Clean],
                 Verdict::Reject(Reject::NotAllowed),
                 accept,
-                [foreign, foreign, foreign, accept],
+                [foreign, foreign, foreign, accept, foreign],
             ),
         ] {
             let (g, mut anya, mut borya, mut events) = two_member_group();
@@ -533,11 +545,14 @@ mod tests {
             borya.emit(g, CHANNEL, edited.clone(), 4_000),
             borya.emit(g, CHANNEL, photo(), 4_000),
             borya.emit(g, None, photo(), 4_000),
+            borya.emit(g, CHANNEL, cover(), 4_000),
             anya.emit(g, CHANNEL, edited, 4_000),
+            // Admins may choose a cover for others.
+            anya.emit(g, CHANNEL, cover(), 4_000),
             vasya.emit(g, CHANNEL, said, 4_000),
         ];
         // Those who have erased it do not know that it made no sense.
-        let by_borya = all[..5].iter();
+        let by_borya = all[..6].iter();
         let broken = by_borya.map(|event| borya.alter(event, |_, body| body.truncate(18)));
         let broken: Vec<_> = broken.collect();
         let mut verdicts = vec![];

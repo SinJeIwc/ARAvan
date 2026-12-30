@@ -9,7 +9,7 @@ use crate::ids::{BlobHash, BodyHash, ChannelId, EventId, GroupId, RoleId};
 use crate::invite::{INVITE_TTL_MS, Ticket, invite_key};
 use crate::keys::{DOMAIN_OWNER, DeviceKey, UserKey};
 use crate::rights::{Right, Rights, RoleCard};
-use crate::stories::{StoryCard, Taken};
+use crate::stories::{Cover, StoryCard, Taken};
 use crate::timeline::Timeline;
 
 /// One person on one device.
@@ -332,6 +332,13 @@ pub fn sample_bodies() -> Vec<Body> {
             taken: Taken::Day(20_624),
         },
         Body::PhotoDelete { target },
+        Body::StoryCover {
+            target,
+            cover: Some(Cover {
+                picture: hash,
+                photo: Some(target),
+            }),
+        },
     ]
 }
 

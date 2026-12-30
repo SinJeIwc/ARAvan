@@ -14,6 +14,10 @@ const SIDE: u32 = 640;
 /// Not more than this is sent for each picture.
 pub const MAX_PREVIEW_BYTES: usize = 100 * 1024;
 
+/// The first one that fits is taken. Only after all of them does the picture
+/// become smaller still.
+const QUALITIES: [u8; 3] = [85, 75, 60];
+
 pub struct Preview {
     pub picture: Vec<u8>,
     /// Width and height of the big one.
@@ -48,10 +52,7 @@ pub fn drawn(file: Vec<u8>) -> Option<Vec<u8>> {
     if image.color().has_alpha() {
         return encode(&image, ImageFormat::Png);
     }
-    let mut bytes = vec![];
-    let encoder = JpegEncoder::new_with_quality(&mut bytes, SHOWN_QUALITY);
-    image.write_with_encoder(encoder).ok()?;
-    Some(bytes)
+    jpeg(&image, SHOWN_QUALITY)
 }
 
 fn open(file: &[u8]) -> Option<DynamicImage> {
@@ -76,19 +77,42 @@ pub fn shrink(image: &DynamicImage, pixels: (u32, u32)) -> Option<Preview> {
     let has_alpha = image.color().has_alpha();
     let mut side = SIDE;
     loop {
-        let small = match image.width().max(image.height()) > side {
-            true => image.resize(side, side, FilterType::Triangle),
-            false => image.clone(),
-        };
-        let picture = match has_alpha {
-            true => encode(&small, ImageFormat::Png)?,
-            false => encode(&small.into_rgb8().into(), ImageFormat::Jpeg)?,
-        };
-        if picture.len() <= MAX_PREVIEW_BYTES {
-            return Some(Preview { picture, pixels });
+        let small = lessen(image, side);
+        if has_alpha {
+            let picture = encode(&small, ImageFormat::Png)?;
+            if picture.len() <= MAX_PREVIEW_BYTES {
+                return Some(Preview { picture, pixels });
+            }
+        } else {
+            let small = small.into_rgb8().into();
+            for quality in QUALITIES {
+                let picture = jpeg(&small, quality)?;
+                if picture.len() <= MAX_PREVIEW_BYTES {
+                    return Some(Preview { picture, pixels });
+                }
+            }
         }
-        side /= 2;
+        side = side * 3 / 4;
     }
+}
+
+fn lessen(image: &DynamicImage, side: u32) -> DynamicImage {
+    let longer = image.width().max(image.height());
+    if longer <= side {
+        return image.clone();
+    }
+    // The sharp way is slow on a photo from a phone, so most of it is done the
+    // fast way.
+    let near = (longer >= side * 4).then(|| image.thumbnail(side * 2, side * 2));
+    let image = near.as_ref().unwrap_or(image);
+    image.resize(side, side, FilterType::Lanczos3)
+}
+
+fn jpeg(image: &DynamicImage, quality: u8) -> Option<Vec<u8>> {
+    let mut bytes = vec![];
+    let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
+    image.write_with_encoder(encoder).ok()?;
+    Some(bytes)
 }
 
 fn encode(image: &DynamicImage, format: ImageFormat) -> Option<Vec<u8>> {
@@ -132,6 +156,31 @@ mod tests {
                 assert!((was - is).abs() < 0.05, "{was} and {is}");
             }
         }
+    }
+
+    /// Grass, sand and leaves take a lot of bytes. It is better to lose a
+    /// little everywhere than to become twice as small.
+    #[test]
+    fn grainy_photo_stays_large() {
+        let mut photo = noise(640, 480);
+        let faint = |part: u8| 90 + part / 4;
+        photo.pixels_mut().for_each(|dot| dot.0 = dot.0.map(faint));
+        let made = preview(&file(photo, ImageFormat::Png)).unwrap();
+        assert!(made.picture.len() <= MAX_PREVIEW_BYTES);
+        let small = image::load_from_memory(&made.picture).unwrap();
+        assert_eq!((small.width(), small.height()), (640, 480));
+    }
+
+    /// As large as those of phones, with lines as thin as can still be seen.
+    #[test]
+    fn thin_lines_are_seen_in_the_preview() {
+        let line = |x: u32| if x % 20 < 10 { 40 } else { 200 };
+        let photo = RgbImage::from_fn(4000, 400, |x, _| Rgb([line(x); 3]));
+        let made = preview(&file(photo, ImageFormat::Png)).unwrap();
+        let small = image::load_from_memory(&made.picture).unwrap().into_luma8();
+        let row = (100..540).map(|x| f32::from(small.get_pixel(x, 30).0[0]));
+        let far: f32 = row.map(|grey| (grey - 120.).abs()).sum::<f32>() / 440.;
+        assert!(far > 54., "{far} of 80");
     }
 
     #[test]

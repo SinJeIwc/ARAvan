@@ -67,6 +67,8 @@ pub enum CoreError {
     Unknown,
     #[error("the picture is over the size limit")]
     PictureTooLarge,
+    #[error("it is not a picture")]
+    NotAPicture,
     #[error("there is nothing in the name")]
     NoName,
     #[error("a message can have at most {MAX_ATTACHMENTS} files")]

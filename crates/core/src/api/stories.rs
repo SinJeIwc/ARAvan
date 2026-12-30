@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{
-    Attachment, BlobHash, Body, ChannelId, ChannelKind, ChannelLook, EventId, StoryCard, Taken,
-    UserId,
+    Attachment, BlobHash, Body, ChannelId, ChannelKind, ChannelLook, Cover, EventId, StoryCard,
+    Taken, UserId,
 };
 
 use super::files::{put_small_copy, small_copy};
@@ -79,6 +79,41 @@ impl Core {
     /// Its photos stay in the album.
     pub async fn delete_story(&self, story: EventId) -> Result<(), CoreError> {
         self.put(Body::StoryDelete { target: story }).await?;
+        Ok(())
+    }
+
+    /// What everybody sees on the event from now on. `photo` is the one that the
+    /// picture was cut out of: if it is deleted, the cover goes with it.
+    pub async fn set_cover(
+        &self,
+        story: EventId,
+        picture: Vec<u8>,
+        photo: Option<EventId>,
+    ) -> Result<(), CoreError> {
+        let shelf = self.node.files().shelf.clone();
+        let put = move || {
+            let small = preview(&picture).ok_or(CoreError::NotAPicture)?;
+            Ok::<_, CoreError>(shelf.add(&mut &small.picture[..])?)
+        };
+        // Until the event is written, only this says that it is needed.
+        let held = blocking(put).await?;
+        let cover = Some(Cover {
+            picture: held.hash,
+            photo,
+        });
+        let target = story;
+        let written = self.put(Body::StoryCover { target, cover }).await;
+        drop(held);
+        if written.is_err() {
+            self.node.files().look_again();
+        }
+        written.map(drop)
+    }
+
+    /// The photos of the event lie on it again.
+    pub async fn drop_cover(&self, story: EventId) -> Result<(), CoreError> {
+        let (target, cover) = (story, None);
+        self.put(Body::StoryCover { target, cover }).await?;
         Ok(())
     }
 

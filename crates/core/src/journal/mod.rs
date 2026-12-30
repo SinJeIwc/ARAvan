@@ -713,11 +713,18 @@ impl Journal {
 
     /// The last part of a step that has begun with [`Store::begin`].
     fn finish(&mut self, out: &mut Received) -> Result<(), JournalError> {
-        // Files come and go with a channel, and go with those who had no right
-        // to send.
+        // Files come and go with a channel, covers do with an event of the
+        // album, and all go with those who had no right to send.
         self.files_changed |= out.group_changed;
         let mut kinds = out.new.iter().map(|event| event.content.kind.as_str());
-        let of_files = ["channel.create", "channel.delete", "file.block"];
+        let of_files = [
+            "channel.create",
+            "channel.delete",
+            "file.block",
+            "story.create",
+            "story.cover",
+            "story.delete",
+        ];
         self.files_changed |= kinds.any(|kind| of_files.contains(&kind));
         self.judge(out)?;
         let mut erased = BTreeSet::new();

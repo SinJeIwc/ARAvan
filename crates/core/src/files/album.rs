@@ -80,6 +80,20 @@ impl Journal {
         let (mut wanted, mut files) = (vec![], AlbumFiles::default());
         let mut twice = HashSet::new();
         for album in self.albums()? {
+            for cover in self.stories(&album.id)?.iter().filter_map(|it| it.cover) {
+                let hash = cover.picture;
+                files.all.insert(hash);
+                files.previews.insert(hash);
+                if twice.insert(hash) {
+                    let most = MAX_PREVIEW_BYTES as u64;
+                    wanted.push(Wanted {
+                        hash,
+                        size: now.here.size(&hash).unwrap_or(most),
+                        has_place: true,
+                        is_slow: false,
+                    });
+                }
+            }
             let of_album = params![&album.id.0.0[..], Stored::Accepted as i64];
             let mut rows = query.query(of_album).map_err(StoreError::from)?;
             while let Some(row) = rows.next().map_err(StoreError::from)? {
@@ -166,7 +180,7 @@ impl Original {
 
 #[cfg(test)]
 mod tests {
-    use aravan_protocol::{Attachment, Body, ChannelId, ChannelKind, Taken};
+    use aravan_protocol::{Attachment, Body, ChannelId, ChannelKind, Cover, StoryCard, Taken};
 
     use super::super::index::Lying;
     use super::*;
@@ -259,6 +273,33 @@ mod tests {
         assert!(come.contains(&(2, false)) && come.contains(&(3, false)));
         assert_eq!(numbers(&album.leaving), [0; 0]);
         assert_eq!(numbers(&album.kept), [1, 2, 3, 4]);
+    }
+
+    /// Like small copies they come to everybody.
+    #[test]
+    fn chosen_cover_comes_until_there_is_another() {
+        let mut chat = Chat::new();
+        let album = place(&mut chat, ChannelKind::Stories);
+        let made =
+            |chat: &mut Chat| chat.emit(true, album, Body::StoryCreate(StoryCard::default()));
+        let (sea, hills) = (made(&mut chat), made(&mut chat));
+        let choose = |chat: &mut Chat, target, n| {
+            let cover = Some(Cover {
+                picture: hash(n),
+                photo: None,
+            });
+            chat.emit(true, album, Body::StoryCover { target, cover });
+            let (come, files) = wanted(chat, &[], &[]);
+            assert!(come.iter().all(|(_, is_slow)| !is_slow));
+            assert_eq!(numbers(&files.all), numbers(&files.previews));
+            numbers(&files.all)
+        };
+        assert_eq!(choose(&mut chat, sea, 50), [50]);
+        assert_eq!(choose(&mut chat, hills, 51), [50, 51]);
+        assert_eq!(choose(&mut chat, sea, 52), [51, 52]);
+        chat.emit(true, album, Body::StoryDelete { target: hills });
+        chat.emit(true, None, Body::FileBlock { hash: hash(52) });
+        assert_eq!(wanted(&chat, &[], &[]).0, []);
     }
 
     #[test]

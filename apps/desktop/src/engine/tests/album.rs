@@ -362,8 +362,16 @@ async fn window_knows_where_photos_are() {
         photo.filter(|photo| files[photo] == Delivery::Here)
     });
     let hash = here.await;
-    order(&link, Command::AskKeepers(hash));
+    // Once, on a busy computer, nobody had it yet: a friend may still be
+    // looking through the photos or calling again.
+    let commands = link.commands.clone();
+    let ask = || assert!(commands.send(Command::AskKeepers(hash)).is_ok());
+    ask();
     let by = hear(&mut link, |update| match update {
+        Update::Keepers { file, by } if file == hash && by.is_empty() => {
+            ask();
+            None
+        }
         Update::Keepers { file, by } => (file == hash).then_some(by),
         _ => None,
     });

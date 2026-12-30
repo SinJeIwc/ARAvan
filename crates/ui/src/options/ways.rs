@@ -174,6 +174,8 @@ impl WaysPage {
             };
             let button = Button::new("pass-firewall")
                 .active(gives_way)
+                .h(dp(38.))
+                .px(dp(16.))
                 .primary()
                 .label(label)
                 .disabled(is_asking)

@@ -548,6 +548,8 @@ struct History {
     coming: HashMap<BlobHash, (u64, u64)>,
     /// Files and their small pictures.
     here: HashSet<BlobHash>,
+    /// Covers that were chosen here.
+    covers: HashMap<BlobHash, Vec<u8>>,
     /// Pictures the window waits for.
     awaited: HashSet<BlobHash>,
     unread: HashMap<ChannelId, Unread>,
@@ -590,6 +592,7 @@ impl History {
             last: (0, 0),
             coming: HashMap::new(),
             here: HashSet::new(),
+            covers: HashMap::new(),
             awaited: HashSet::new(),
             album: album::first(),
             invites: household::invites(),
@@ -694,6 +697,11 @@ impl History {
     }
 
     fn see(&mut self, hash: BlobHash) {
+        if let Some(cover) = self.covers.get(&hash) {
+            let bytes = Some(cover.clone().into());
+            let picture = hash;
+            return self.tell(Update::Seen { picture, bytes });
+        }
         if !self.here.contains(&hash) {
             self.awaited.insert(hash);
             return;

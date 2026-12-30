@@ -35,6 +35,7 @@ pub fn story(n: u8, name: &str) -> Story {
             name: name.into(),
             ..StoryCard::default()
         },
+        cover: None,
         made_ms: NOON + u64::from(n),
     }
 }

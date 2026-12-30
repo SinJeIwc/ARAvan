@@ -180,6 +180,13 @@ pub const NEW_EVENT: &str = "Новое событие";
 pub const TO_ALL: &str = "Ко всем снимкам";
 pub const TO_ROAD: &str = "К дороге";
 pub const CHANGE_EVENT: &str = "Изменить событие";
+pub const CHANGE_COVER: &str = "Сменить обложку";
+pub const MAKE_COVER: &str = "Сделать обложкой";
+pub const COVER: &str = "Обложка";
+pub const COVER_FROM_FILE: &str = "С компьютера";
+pub const COVER_NO_PHOTOS: &str = "В этом событии пока нет снимков. Можно взять любую картинку.";
+pub const USUAL_COVER: &str = "Вернуть обычную";
+pub const SET_COVER: &str = "Поставить";
 pub const SAVE_EVENT: &str = "Сохранить всё в папку";
 
 pub const NAME: &str = "Как назвать";

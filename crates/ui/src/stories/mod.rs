@@ -4,6 +4,7 @@
 mod adding;
 mod arrange;
 mod card;
+mod cover;
 mod days;
 mod event;
 mod fix;
@@ -13,6 +14,8 @@ mod road;
 mod signs;
 mod wall;
 pub mod when;
+
+pub use pile::{PAPER, PICTURE as PRINT};
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -33,6 +36,7 @@ use jiff::civil::Date;
 use tokio::sync::mpsc::UnboundedSender;
 
 use self::adding::{Known, Sorting};
+use self::cover::Covering;
 use self::fix::Fixing;
 use self::road::Road;
 use self::wall::{About, Link, Part, Wall};
@@ -88,6 +92,8 @@ pub struct Stories {
     asked: HashSet<BlobHash>,
     /// The dialog where photos are sorted, while it is open.
     sorting: WeakEntity<Sorting>,
+    /// The one where a cover is chosen.
+    covering: WeakEntity<Covering>,
     /// The batches that are on their way.
     adding: Option<Adding>,
     /// They are in the middle of the window, unless the settings lie there.
@@ -134,6 +140,7 @@ impl Stories {
             keepers: HashMap::new(),
             asked: HashSet::new(),
             sorting: WeakEntity::new_invalid(),
+            covering: WeakEntity::new_invalid(),
             adding: None,
             is_open: false,
             lively: false,
@@ -291,6 +298,11 @@ impl Stories {
             }
             Update::Seen { picture, bytes } => {
                 let (picture, bytes) = (*picture, bytes.clone());
+                if let Some(bytes) = bytes.clone() {
+                    let _ = self.covering.update(cx, |covering, cx| {
+                        covering.come(picture, bytes, window, cx);
+                    });
+                }
                 return self
                     .pictures
                     .update(cx, |all, cx| all.come(picture, bytes, cx));

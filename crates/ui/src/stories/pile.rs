@@ -18,7 +18,7 @@ pub const PILE: [f32; 2] = [290., 250.];
 /// wider.
 pub const PAPER: [f32; 2] = [216., 176.];
 pub const EDGE: f32 = 8.;
-const PICTURE: [f32; 2] = [200., 142.];
+pub const PICTURE: [f32; 2] = [200., 142.];
 const ROUND: f32 = 5.;
 
 /// How far from the middle each lies and how it is turned. The first one is
@@ -76,10 +76,17 @@ impl Piles {
     ) {
         let (of, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
         self.wide = wide;
+        if photos.is_empty() {
+            // Those that were there have been deleted.
+            if let Some(old) = self.all.remove(&story) {
+                drop_image(old.image, cx);
+            }
+            return;
+        }
         let Some(wait) = self.wait(story, &of, wide) else {
             return;
         };
-        if photos.is_empty() || self.making.is_some() {
+        if self.making.is_some() {
             return;
         }
         let background = cx.background_executor().clone();

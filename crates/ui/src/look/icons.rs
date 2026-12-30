@@ -27,6 +27,7 @@ icon_assets!(
         CirclePlay,
         Code,
         Coffee,
+        Crop,
         Crown,
         Download,
         Eye,
@@ -69,6 +70,7 @@ icon_assets!(
         RadioTower,
         RefreshCw,
         Reply,
+        RotateCwSquare,
         ScreenShare,
         ScreenShareOff,
         ScrollText,
@@ -91,6 +93,7 @@ icon_assets!(
         Volleyball,
         Volume2,
         VolumeX,
+        Wallpaper,
         Waypoints,
         X,
         Zap

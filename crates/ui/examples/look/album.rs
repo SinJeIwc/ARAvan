@@ -5,7 +5,7 @@
 //! `--years` it all has happened again and again, and there are 5000 photos;
 //! with `--busy` a friend adds more, so the window hears about it all the time.
 
-use aravan_protocol::{StoryCard, Taken};
+use aravan_protocol::{BlobHash, Cover, StoryCard, Taken};
 use aravan_ui::link::{self, Adding, Album, Photo, Story, Where};
 use jiff::civil::date;
 
@@ -266,6 +266,7 @@ pub fn first() -> Option<Album> {
                     place: *place,
                     hour: *hour,
                 },
+                cover: None,
                 made_ms: now() - (11_000 - n as u64) * 3_600_000,
             }
         });
@@ -351,6 +352,7 @@ impl History {
                     id,
                     author: user(ME),
                     card,
+                    cover: None,
                     made_ms: now(),
                 });
                 shown = Some(Update::ShowStory(id));
@@ -358,6 +360,16 @@ impl History {
             (Command::ChangeStory { story, card }, Some(album)) => {
                 let story = album.stories.iter_mut().find(|it| it.id == story);
                 story.into_iter().for_each(|it| it.card = card.clone());
+            }
+            (Command::SetCover { story, cover }, Some(album)) => {
+                let story = album.stories.iter_mut().find(|it| it.id == story);
+                let cover = cover.map(|new| {
+                    let picture = BlobHash([200 + self.covers.len() as u8; 32]);
+                    self.covers.insert(picture, new.picture);
+                    let photo = new.photo;
+                    Cover { picture, photo }
+                });
+                story.into_iter().for_each(|it| it.cover = cover);
             }
             (Command::DeleteStory(story), Some(album)) => {
                 album.stories.retain(|it| it.id != story);
@@ -418,6 +430,7 @@ impl History {
                     id: *id,
                     author: user(ME),
                     card,
+                    cover: None,
                     made_ms: now(),
                 }));
                 let names = batch();

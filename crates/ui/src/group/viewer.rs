@@ -346,6 +346,20 @@ impl GroupScreen {
                 },
             ))
         });
+        let cover = photo
+            .as_ref()
+            .filter(|it| self.stories.read(cx).may_cover(it));
+        let cover = cover.and_then(|photo| Some((photo.story?, photo.id)));
+        let cover = cover.map(|(story, id)| {
+            icon("viewer-cover", IconName::Wallpaper, stories::MAKE_COVER).on_click(cx.listener(
+                move |this, _, window, cx| {
+                    let stories = this.stories.clone();
+                    stories.update(cx, |stories, cx| {
+                        stories.choose_cover(story, Some(id), window, cx);
+                    });
+                },
+            ))
+        });
         let delete = id.filter(|_| deleted).map(|id| {
             icon("viewer-delete", IconName::Trash, stories::DELETE_PHOTO).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -416,6 +430,7 @@ impl GroupScreen {
             // A click beside a button is a mistake.
             .on_click(|_, _, cx| cx.stop_propagation())
             .child(about)
+            .children(cover)
             .children(change)
             .children(delete)
             .children(deeds)

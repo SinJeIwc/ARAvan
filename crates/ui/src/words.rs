@@ -1154,6 +1154,7 @@ pub mod me {
 
     pub const PICTURE: &str = "Фотография";
     pub const CHOOSE_PICTURE: &str = "Выбрать";
+    pub const CROP_PICTURE: &str = "Обрезать";
     pub const DRAWN_PICTURE: &str = "Вернуть рисунок";
     pub const TWO_COLOURS: &str = "Цвета имени и рамки";
     pub const OWN_NAME: &str = "Как тебя зовут";
@@ -1213,6 +1214,21 @@ pub mod me {
 }
 
 pub mod stories;
+
+pub mod crop {
+    pub const NEARER: &str = "Увеличение";
+    pub const TURN: &str = "Повернуть";
+    pub const DONE: &str = "Готово";
+
+    pub fn times(zoom: f32) -> String {
+        format!("×{zoom:.1}").replace('.', ",")
+    }
+
+    /// For those who do not see it.
+    pub fn area(zoom: f32) -> String {
+        format!("Картинка под рамкой, {}", times(zoom))
+    }
+}
 
 pub mod tray {
     pub const OPEN: &str = "Открыть";

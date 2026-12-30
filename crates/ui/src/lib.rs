@@ -5,6 +5,7 @@
 mod badge;
 mod board;
 mod controls;
+mod crop;
 mod faces;
 mod files;
 mod group;

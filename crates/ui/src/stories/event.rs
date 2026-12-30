@@ -266,6 +266,11 @@ impl Stories {
             icon("event-change", IconName::Pencil, say::CHANGE_EVENT)
                 .on_click(cx.listener(move |this, _, window, cx| this.change_event(id, window, cx)))
         });
+        let cover = id.filter(|_| change.is_some()).map(|id| {
+            icon("event-cover", IconName::Wallpaper, say::CHANGE_COVER).on_click(
+                cx.listener(move |this, _, window, cx| this.choose_cover(id, None, window, cx)),
+            )
+        });
         let add = solid("add-photos", (theme.primary, theme.primary_foreground), cx)
             .icon(IconName::ImagePlus)
             .label(say::ADD)
@@ -276,12 +281,13 @@ impl Stories {
         let has_photos = self.wall_here().photos().next().is_some();
         let mut deeds = vec![back.into_any_element(), div().flex_1().into_any_element()];
         deeds.extend(has_photos.then(|| save.into_any_element()));
+        deeds.extend(cover.map(IntoElement::into_any_element));
         deeds.extend(change.map(IntoElement::into_any_element));
         deeds.extend(add.map(IntoElement::into_any_element));
         deeds
     }
 
-    fn may_change_event(&self, story: &Story) -> bool {
+    pub(super) fn may_change_event(&self, story: &Story) -> bool {
         self.group.is_heard() && (story.author == self.group.me || self.may_make())
     }
 

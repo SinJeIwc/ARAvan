@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use aravan_protocol::{StoryCard, Taken};
-use aravan_ui::link::{Adding, Album, Chosen, Delivery, PhotoChange, Shot, Where};
+use aravan_ui::link::{Adding, Album, Chosen, Delivery, NewCover, PhotoChange, Shot, Where};
 
 use super::files::{png, write};
 use super::*;
@@ -116,6 +116,42 @@ async fn stories_open_when_they_are_made() {
         _ => None,
     });
     assert_eq!(shown.await, story.stories[0].id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn event_gets_a_cover_and_loses_it() {
+    let home = Home::new();
+    let (_program, mut link) = with_stories(&home).await;
+    order(&link, Command::AddStory(card("Море")));
+    let made = album(&mut link, |album| !album.stories.is_empty()).await;
+    let story = made.stories[0].id;
+    let set = |link: &Link, picture: &[u8]| {
+        let picture = picture.to_vec();
+        let cover = Some(NewCover {
+            picture,
+            photo: None,
+        });
+        order(link, Command::SetCover { story, cover });
+    };
+    set(&link, &png(40));
+    let covered = album(&mut link, |album| album.stories[0].cover.is_some()).await;
+    let cover = covered.stories[0].cover.unwrap();
+    assert_eq!(cover.photo, None);
+    order(&link, Command::See(cover.picture));
+    let seen = hear(&mut link, |update| match update {
+        Update::Seen { picture, bytes } => (picture == cover.picture).then_some(bytes),
+        _ => None,
+    });
+    assert!(seen.await.is_some());
+
+    set(&link, b"not a picture");
+    let trouble = hear(&mut link, |update| match update {
+        Update::Failed { text, .. } => Some(text),
+        _ => None,
+    });
+    assert_eq!(trouble.await, "Это не похоже на картинку.");
+    order(&link, Command::SetCover { story, cover: None });
+    album(&mut link, |album| album.stories[0].cover.is_none()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

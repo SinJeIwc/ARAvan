@@ -487,6 +487,7 @@ fn shown(album: album::Album, is_tight: bool) -> link::Album {
         id: story.id,
         author: story.author,
         card: story.card,
+        cover: story.cover,
         made_ms: story.made_ms,
     });
     let photos = album.photos.into_iter().map(|photo| link::Photo {

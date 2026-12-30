@@ -18,7 +18,7 @@ use image::{
 /// The largest size on the screen is 96 points, and screens may be doubled.
 const SHOWN: u32 = 192;
 /// What is sent to friends.
-const SENT: u32 = 256;
+pub(crate) const SENT: u32 = 256;
 /// A photo of 50 megapixels.
 const MAX_FILE_SIDE: u32 = 12_000;
 const MAX_FILE_MEMORY: u64 = 256 * 1024 * 1024;
@@ -232,24 +232,21 @@ fn frames(bytes: &[u8], memory: usize) -> Option<Arc<RenderImage>> {
     (frames.len() > 1).then(|| Arc::new(RenderImage::new(frames)))
 }
 
-/// Makes an avatar of a file: a small square without the place and the time
-/// that phones write into photos.
-pub fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
-    let picture = square(open(file)?, SENT);
+/// What is sent to friends, made of a small square. The place and the time that
+/// phones write into photos are not there.
+pub fn avatar(picture: RgbaImage) -> Option<Vec<u8>> {
     if picture.pixels().any(|dot| dot.0[3] < 255) {
         let mut png = vec![];
         let written = picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png);
         if written.is_ok() && png.len() <= MAX_AVATAR_BYTES {
-            return Ok(png);
+            return Some(png);
         }
     }
     let mut jpeg = vec![];
     let opaque = DynamicImage::ImageRgba8(picture).into_rgb8();
     let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
-    opaque
-        .write_with_encoder(encoder)
-        .map_err(|_| Unfit::NotAPicture)?;
-    Ok(jpeg)
+    opaque.write_with_encoder(encoder).ok()?;
+    Some(jpeg)
 }
 
 /// Opens a file that the person has chosen.
@@ -316,7 +313,7 @@ pub(crate) fn shown(picture: RgbaImage) -> Arc<RenderImage> {
 }
 
 /// That is how GPUI wants it.
-fn blue_first(mut picture: RgbaImage) -> RgbaImage {
+pub(crate) fn blue_first(mut picture: RgbaImage) -> RgbaImage {
     for Rgba([r, _, b, _]) in picture.pixels_mut() {
         std::mem::swap(r, b);
     }
@@ -329,6 +326,7 @@ pub(crate) mod tests {
     use image::ImageEncoder;
 
     use super::*;
+    use crate::crop::{Piece, Source};
 
     const RED: Rgba<u8> = Rgba([220, 30, 30, 255]);
     const BLUE: Rgba<u8> = Rgba([30, 30, 220, 255]);
@@ -387,6 +385,12 @@ pub(crate) mod tests {
         assert_eq!((width(0.), width(500.)), (1, 192));
         assert_eq!(face.fit(33.9).id, face.fit(34.).id, "it is made only once");
         assert_eq!(face.images().len(), 6);
+    }
+
+    /// As if the person has chosen a file and changed nothing.
+    fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
+        let whole = Piece::new(Source::open(file)?);
+        Ok(avatar(whole.picture(crate::crop::Frame::Round).unwrap()).unwrap())
     }
 
     #[test]

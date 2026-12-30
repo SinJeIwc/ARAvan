@@ -592,12 +592,11 @@ impl Stories {
 }
 
 impl Lie {
-    /// Of the pile in the middle, in the pixels of the monitor. A little more
-    /// or less is not worth painting it anew.
+    /// Of the pile in the middle, in the pixels of the monitor. Exactly as
+    /// many as it takes, or the video card would make it softer.
     fn wide_pile(&self, window: &Window) -> u32 {
-        const STEP: u32 = 32;
         let wide = self.point * PILE[0] * self.scale * window.scale_factor();
-        (f32::from(wide) as u32).next_multiple_of(STEP).min(1_600)
+        (f32::from(wide).round() as u32).clamp(1, 1_600)
     }
 }
 

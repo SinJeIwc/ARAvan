@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aravan_protocol::{BlobHash, EventId};
 use gpui_kit::{Context, RenderImage, Task};
@@ -31,12 +32,16 @@ const FALLS: f32 = 7.;
 const SOFT: f32 = 13.;
 /// How many piles stay ready.
 const KEPT: usize = 12;
+/// A window that is being resized would want a new pile for every pixel.
+const SETTLES: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct Piles {
     all: HashMap<EventId, Pile>,
     /// One after another: the person sees only a few of them.
     making: Option<Task<()>>,
+    /// What was asked for last.
+    wide: u32,
 }
 
 struct Pile {
@@ -50,6 +55,16 @@ impl Piles {
         Some(self.all.get(&story)?.image.clone())
     }
 
+    /// How long to wait before making it, or nothing if it is ready. A pile of
+    /// another width can be looked at in the meantime.
+    fn wait(&self, story: EventId, of: &[BlobHash], wide: u32) -> Option<Duration> {
+        match self.all.get(&story).filter(|pile| pile.of == of) {
+            Some(pile) if pile.wide == wide => None,
+            Some(_) => Some(SETTLES),
+            None => Some(Duration::ZERO),
+        }
+    }
+
     /// Begins to make it, unless it is ready or something else is being made.
     /// `wide` is in pixels.
     pub fn make(
@@ -60,16 +75,30 @@ impl Piles {
         cx: &mut Context<Stories>,
     ) {
         let (of, photos): (Vec<_>, Vec<_>) = photos.into_iter().unzip();
-        let known = self.all.get(&story);
-        let is_ready = known.is_some_and(|pile| pile.of == of && pile.wide == wide);
-        if is_ready || photos.is_empty() || self.making.is_some() {
+        self.wide = wide;
+        let Some(wait) = self.wait(story, &of, wide) else {
+            return;
+        };
+        if photos.is_empty() || self.making.is_some() {
             return;
         }
-        let making = cx
-            .background_executor()
-            .spawn(async move { lay(&photos, wide) });
+        let background = cx.background_executor().clone();
         self.making = Some(cx.spawn(async move |stories, cx| {
-            let image = making.await;
+            if !wait.is_zero() {
+                background.timer(wait).await;
+                let settled = stories.update(cx, |stories, cx| {
+                    let piles = &mut stories.road.piles;
+                    if piles.wide != wide {
+                        piles.making = None;
+                        cx.notify();
+                    }
+                    piles.wide == wide
+                });
+                if !settled.unwrap_or(false) {
+                    return;
+                }
+            }
+            let image = background.spawn(async move { lay(&photos, wide) }).await;
             let _ = stories.update(cx, |stories, cx| {
                 let piles = &mut stories.road.piles;
                 piles.making = None;
@@ -114,7 +143,7 @@ fn lay(photos: &[Arc<RenderImage>], wide: u32) -> Arc<RenderImage> {
     });
     let mut photos: Vec<_> = photos.collect();
     photos.reverse();
-    let high = (PILE[1] * point) as u32;
+    let high = (PILE[1] * point).round() as u32;
     let pile = RgbaImage::from_fn(wide, high, |x, y| {
         let x = (x as f32 + 0.5) / point - PILE[0] / 2.;
         let y = (y as f32 + 0.5) / point - PILE[1] / 2.;
@@ -139,7 +168,7 @@ fn printed(photo: &RenderImage, point: f32) -> Option<RgbaImage> {
     let high = ((width as f32 / shape) as u32).clamp(1, height);
     let seen = crop_imm(&photo, (width - wide) / 2, (height - high) / 2, wide, high);
     let [wide, high] = PICTURE.map(|side| ((side * point) as u32).max(1));
-    Some(resize(&*seen, wide, high, FilterType::Triangle))
+    Some(resize(&*seen, wide, high, FilterType::CatmullRom))
 }
 
 struct Print {
@@ -180,31 +209,38 @@ impl Print {
         [x * cos + y * sin, y * cos - x * sin]
     }
 
-    /// Between four pixels, or the turned lines would be jagged.
+    /// Between sixteen pixels. Four would be enough for the turned lines not
+    /// to be jagged, but the photo would become soft.
     fn at(&self, x: f32, y: f32) -> [f32; 3] {
         let (width, height) = self.photo.dimensions();
-        let (x, y) = (
-            x.clamp(0., width as f32 - 1.),
-            y.clamp(0., height as f32 - 1.),
-        );
-        let (left, top) = (x as u32, y as u32);
-        let (right, bottom) = ((left + 1).min(width - 1), (top + 1).min(height - 1));
-        let pixel = |x, y| self.photo.get_pixel(x, y).0;
-        let corners = [
-            pixel(left, top),
-            pixel(right, top),
-            pixel(left, bottom),
-            pixel(right, bottom),
-        ];
-        let (x, y) = (x.fract(), y.fract());
-        let shares = [(1. - x) * (1. - y), x * (1. - y), (1. - x) * y, x * y];
-        std::array::from_fn(|part| {
-            let parts = corners.iter().zip(shares);
-            parts
-                .map(|(pixel, share)| f32::from(pixel[part]) * share)
-                .sum()
-        })
+        let (across, down) = (shares(x.rem_euclid(1.)), shares(y.rem_euclid(1.)));
+        let near = |place: f32, n: usize, side: u32| {
+            (place.floor() + n as f32 - 1.).clamp(0., side as f32 - 1.) as u32
+        };
+        let mut colour = [0.; 3];
+        for (row, down) in down.into_iter().enumerate() {
+            for (column, across) in across.into_iter().enumerate() {
+                let (x, y) = (near(x, column, width), near(y, row, height));
+                let pixel = self.photo.get_pixel(x, y).0;
+                for (sum, part) in colour.iter_mut().zip(pixel) {
+                    *sum += f32::from(part) * across * down;
+                }
+            }
+        }
+        colour.map(|part| part.clamp(0., 255.))
     }
+}
+
+/// How much of four pixels in a row is in a place between the middle ones:
+/// the curve of Catmull and Rom.
+fn shares(t: f32) -> [f32; 4] {
+    let (t2, t3) = (t * t, t * t * t);
+    [
+        (2. * t2 - t - t3) / 2.,
+        (3. * t3 - 5. * t2 + 2.) / 2.,
+        (4. * t2 + t - 3. * t3) / 2.,
+        (t3 - t2) / 2.,
+    ]
 }
 
 /// From a point to the edge of a rounded rectangle around zero. Inside it is
@@ -255,6 +291,35 @@ mod tests {
         assert_eq!(corner, 0, "nothing is seen beside it");
         let [blue, .., shadow] = pixel(&pile, 0., PAPER[1] / 2. + 6.);
         assert!(blue == 0 && (20..110).contains(&shadow), "{shadow}");
+    }
+
+    #[test]
+    fn pile_waits_while_the_window_is_being_resized() {
+        let (story, photo) = (EventId([1; 32]), BlobHash::of(b"photo"));
+        let mut piles = Piles::default();
+        assert_eq!(piles.wait(story, &[photo], WIDE), Some(Duration::ZERO));
+        let image = shown(RgbaImage::new(1, 1));
+        let (of, wide) = (vec![photo], WIDE);
+        piles.all.insert(story, Pile { of, wide, image });
+        assert_eq!(piles.wait(story, &[photo], WIDE), None);
+        assert_eq!(piles.wait(story, &[photo], WIDE + 1), Some(SETTLES));
+        let others = [photo, BlobHash::of(b"another")];
+        assert_eq!(piles.wait(story, &others, WIDE), Some(Duration::ZERO));
+    }
+
+    /// Every photo is turned a little, and that must not make it soft.
+    #[test]
+    fn turned_photo_stays_sharp() {
+        let stripe = |x: u32| if x % 4 < 2 { 40 } else { 200 };
+        let photo = RgbaImage::from_fn(400, 284, |x, _| {
+            let grey = stripe(x);
+            Rgba([grey, grey, grey, 255])
+        });
+        let pile = lay(&[shown(photo)], WIDE);
+        let row = (-120..120).map(|x| f32::from(pixel(&pile, x as f32 / 2., -10.)[0]));
+        let far: f32 = row.map(|grey| (grey - 120.).abs()).sum::<f32>() / 240.;
+        // Between four pixels it would be 42.
+        assert!(far > 50., "{far} of 80");
     }
 
     #[test]

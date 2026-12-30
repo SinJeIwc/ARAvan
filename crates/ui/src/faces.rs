@@ -2,17 +2,14 @@
 //! chosen nothing has a drawn picture and a colour of their own.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use aravan_protocol::{BlobHash, Look, UserId};
-use gpui_kit::{
-    App, Context, Div, EventEmitter, Hsla, RenderImage, SharedString, Styled as _, Window, div,
-};
+use gpui_kit::{App, Context, Div, EventEmitter, Hsla, SharedString, Styled as _, Window, div};
 
 use crate::badge::Badge;
 use crate::guise::{Finery, Frame, Guise, Layer};
 use crate::link::Group;
-use crate::look::face::{face, hand_out, read};
+use crate::look::face::{Face, face, hand_out, read};
 use crate::look::{Ground, dp};
 use crate::words::me as say;
 
@@ -37,7 +34,7 @@ pub struct Draft {
 #[derive(Clone, PartialEq)]
 pub enum Portrait {
     /// As it is shown here, and as it is sent.
-    New(Arc<RenderImage>, Vec<u8>),
+    New(Face, Vec<u8>),
     /// The one that the program draws.
     Drawn,
 }
@@ -46,7 +43,7 @@ pub enum Portrait {
 pub struct Trial {
     pub name: SharedString,
     pub guise: Guise,
-    face: Arc<RenderImage>,
+    face: Face,
 }
 
 /// What the friends have been told, until the group says the same.
@@ -70,10 +67,10 @@ pub struct Faces {
     me: Option<(UserId, SharedString)>,
     draft: Option<Draft>,
     told: Told,
-    drawn: BTreeMap<UserId, Arc<RenderImage>>,
+    drawn: BTreeMap<UserId, Face>,
     chosen: HashMap<UserId, BlobHash>,
     /// `None` while the picture is being read, and for ever if it is not one.
-    pictures: HashMap<BlobHash, Option<Arc<RenderImage>>>,
+    pictures: HashMap<BlobHash, Option<Face>>,
     looks: HashMap<UserId, Look>,
     badges: HashMap<UserId, Badge>,
     finery: Finery,
@@ -268,7 +265,7 @@ impl Faces {
 
     fn framed(
         &self,
-        picture: Arc<RenderImage>,
+        picture: Face,
         frame: (Frame, [Hsla; 2]),
         points: f32,
         layer: Layer,
@@ -279,7 +276,7 @@ impl Faces {
             .size(dp(points))
     }
 
-    pub fn of(&self, user: UserId) -> Arc<RenderImage> {
+    pub fn of(&self, user: UserId) -> Face {
         match self.told.picture.as_ref().filter(|_| self.is_me(user)) {
             Some(Portrait::New(picture, _)) => return picture.clone(),
             Some(Portrait::Drawn) => return self.drawn_for(user),
@@ -290,7 +287,7 @@ impl Faces {
             .unwrap_or_else(|| self.drawn_for(user))
     }
 
-    fn drawn_for(&self, user: UserId) -> Arc<RenderImage> {
+    fn drawn_for(&self, user: UserId) -> Face {
         let drawn = self.drawn.get(&user).cloned();
         drawn.unwrap_or_else(|| hand_out(&[user]).remove(&user).expect("one for one"))
     }
@@ -370,7 +367,9 @@ impl Faces {
             let used = chosen.values().any(|chosen| chosen == hash);
             if !used && let Some(picture) = picture.take() {
                 // Otherwise it would stay in the memory of the video card.
-                let _ = window.drop_image(picture);
+                for image in picture.images() {
+                    let _ = window.drop_image(image);
+                }
             }
             used
         });
@@ -379,7 +378,7 @@ impl Faces {
     }
 
     /// The picture that was told, if this is it: it has been read already.
-    fn come_back(&mut self, data: &[u8]) -> Option<Arc<RenderImage>> {
+    fn come_back(&mut self, data: &[u8]) -> Option<Face> {
         match self.told.picture.take() {
             Some(Portrait::New(picture, bytes)) if bytes == data => Some(picture),
             other => {
@@ -444,6 +443,10 @@ fn follow<T: PartialEq>(mine: &mut T, old: T, new: T) {
 fn give_back(picture: Option<Portrait>, cx: &mut Context<Faces>) {
     if let Some(Portrait::New(picture, _)) = picture {
         // Not right now: the window may be busy with this very change.
-        cx.defer(move |cx| cx.drop_image(picture, None));
+        cx.defer(move |cx| {
+            for image in picture.images() {
+                cx.drop_image(image, None);
+            }
+        });
     }
 }

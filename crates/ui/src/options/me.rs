@@ -4,7 +4,6 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{Look, MAX_STATUS_SIGNS};
@@ -16,9 +15,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, FontWeight, Pixels, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, px,
+    Anchor, AnyElement, App, Context, Entity, FontWeight, Pixels, ScrollHandle, SharedString,
+    Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient, point, px,
 };
 
 use super::page::Page;
@@ -27,7 +25,7 @@ use super::unsaved::Unsaved;
 use crate::controls::{Choice, toggle};
 use crate::faces::{Draft, Faces, Portrait};
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
-use crate::look::face::{Unfit, prepare, read};
+use crate::look::face::{Face, Unfit, prepare, read};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::{Moments, Motion};
 use crate::scene::{Vista, round_corners};
@@ -95,7 +93,7 @@ impl Page for MePage {
 }
 
 /// As it is shown here, and as it is sent.
-fn portrait(file: &[u8]) -> Result<(Arc<RenderImage>, Vec<u8>), Unfit> {
+fn portrait(file: &[u8]) -> Result<(Face, Vec<u8>), Unfit> {
     let bytes = prepare(file)?;
     let picture = read(&bytes).ok_or(Unfit::NotAPicture)?;
     Ok((picture, bytes))

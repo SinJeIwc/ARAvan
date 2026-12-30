@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use aravan_core::album::Album;
 use aravan_core::files::{Automatic, Choice, FileState};
+use aravan_core::net::SessionEnd;
 use aravan_core::{Shot, Source};
 use aravan_protocol::{StoryCard, Taken};
 
@@ -292,7 +293,12 @@ async fn strays_move_once() {
     assert_eq!(borya.gather_strays().await.unwrap(), 0);
 
     let addr = borya.node().addr();
-    anya.node().dial(addr).await.unwrap();
+    // Borya may call at the same moment, and one call is enough for both.
+    let call = anya.node().dial(addr).await;
+    assert!(
+        matches!(call, Ok(()) | Err(SessionEnd::Duplicate)),
+        "{call:?}"
+    );
     eventually("the first album", || async {
         album(&borya).await.author == anya.user()
     })

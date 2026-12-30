@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::{Event, Moment, RoomView, Tile, id};
 use crate::guise::{Arena, Layer, REACH};
 use crate::link::{Command, Room, Seat};
-use crate::look::face::face;
+use crate::look::face::{Face, face};
 use crate::look::signs::Emblem;
 use crate::look::{self, BAR, Ground, dp, gives_way, solid};
 use crate::motion::{Motion, sprung};
@@ -598,10 +598,14 @@ impl RoomView {
     }
 }
 
+/// A face is made anew for each of its sizes, so there are only a few.
+const STEP: f32 = 4.;
+
 /// How large a face is on a tile of this height, and how far from its bottom
 /// it stays, so that the frame does not touch the name.
 fn over_the_name(high: f32) -> (f32, f32) {
-    let points = ((high - NAME) / REACH).clamp(28., 64.);
+    let points = ((high - NAME) / REACH / STEP).floor() * STEP;
+    let points = points.clamp(28., 64.);
     let below = 2. * NAME + points * REACH - high;
     (points, below.max(12.))
 }
@@ -614,7 +618,7 @@ fn grown(mut place: Div, share: f32) -> Div {
     place
 }
 
-fn face_of(picture: std::sync::Arc<gpui_kit::RenderImage>, points: f32) -> gpui_kit::Img {
+fn face_of(picture: Face, points: f32) -> gpui_kit::Img {
     face(picture, points).size_full()
 }
 

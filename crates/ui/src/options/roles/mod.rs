@@ -34,7 +34,8 @@ use crate::words::stories::STORIES;
 use crate::words::{options, roles as say, signs as called};
 
 /// They stand under these titles.
-const RIGHTS: [(&str, &[Right]); 4] = [
+const RIGHTS: [(&str, &[Right]); 5] = [
+    (options::GROUP, &[Right::NameGroup]),
     (say::PLACES, &[Right::MakePlaces, Right::DropPlaces]),
     (STORIES, &[Right::MakeStories]),
     (say::PEOPLE, &[Right::Invite, Right::Judge]),
@@ -45,6 +46,7 @@ fn name_of(right: Right) -> &'static str {
     match right {
         Right::MakePlaces => "may-make",
         Right::DropPlaces => "may-drop",
+        Right::NameGroup => "may-name-group",
         Right::Invite => "may-invite",
         Right::Judge => "may-judge",
         Right::Clean => "may-clean",

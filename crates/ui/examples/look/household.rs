@@ -203,6 +203,10 @@ impl History {
                 self.tell(Update::Group(self.group.clone()));
             }
             Command::SetName(name) => self.person(user(ME), |me| me.name = name),
+            Command::RenameGroup(name) => {
+                self.group.name = name;
+                self.tell(Update::Group(self.group.clone()));
+            }
             Command::AskInvites => self.tell(Update::Invites(self.invites.clone())),
             Command::CancelInvite(id) => {
                 self.invites.retain(|invite| invite.id != id);

@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ids::{BlobHash, EventId};
+
 pub const MAX_STORY_SIGNS: usize = 60;
 
 const DAY_SECONDS: i64 = 24 * 60 * 60;
@@ -17,6 +19,14 @@ pub struct StoryCard {
     pub day: Option<i32>,
     pub place: u8,
     pub hour: u8,
+}
+
+/// A picture that somebody has chosen for an event instead of the usual one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Cover {
+    pub picture: BlobHash,
+    /// The photo that it was cut out of. If that is deleted, so is the cover.
+    pub photo: Option<EventId>,
 }
 
 /// When a photo was taken, by the clock of the one who took it. There is no time

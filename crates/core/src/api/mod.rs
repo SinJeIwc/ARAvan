@@ -67,6 +67,8 @@ pub enum CoreError {
     Unknown,
     #[error("the picture is over the size limit")]
     PictureTooLarge,
+    #[error("it is not a picture")]
+    NotAPicture,
     #[error("there is nothing in the name")]
     NoName,
     #[error("a message can have at most {MAX_ATTACHMENTS} files")]
@@ -182,6 +184,15 @@ impl Core {
 
     pub async fn group_name(&self) -> Result<String, CoreError> {
         self.read(|journal| journal.group_name()).await
+    }
+
+    /// Nothing is written if it is called so already.
+    pub async fn rename_group(&self, name: &str) -> Result<(), CoreError> {
+        let name = named(name)?;
+        if self.group_name().await? != name {
+            self.write(None, Body::GroupRename { name }).await?;
+        }
+        Ok(())
     }
 
     pub async fn people(&self) -> Result<Vec<Person>, CoreError> {

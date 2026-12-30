@@ -522,6 +522,16 @@ async fn unwelcome_can_found_a_group() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn new_name_of_the_group_comes_to_the_window() {
+    let home = Home::new();
+    let (_program, mut link, borya, []) = admin_and(&home, []).await;
+    order(&link, Command::RenameGroup(" Поход ".into()));
+    until(&mut link, |group| group.name == "Поход").await;
+    borya.rename_group("Горы").await.unwrap();
+    until(&mut link, |group| group.name == "Горы").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn names_are_changed() {
     let home = Home::new();
     let (_program, mut link, borya, []) = admin_and(&home, []).await;

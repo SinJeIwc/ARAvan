@@ -10,7 +10,8 @@ use crate::chat::Chat;
 const ADMIN: &str = "админ";
 
 /// Stories are not here yet, so nobody has to know of that right.
-const RIGHTS: [(Right, &str); 5] = [
+const RIGHTS: [(Right, &str); 6] = [
+    (Right::NameGroup, "менять название группы"),
     (Right::MakePlaces, "создавать и менять каналы"),
     (Right::DropPlaces, "удалять каналы"),
     (Right::Invite, "приглашать друзей"),

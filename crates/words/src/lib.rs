@@ -36,6 +36,7 @@ pub fn explain(error: &CoreError) -> String {
         }
         CoreError::Unknown => "Такого сообщения, человека или комнаты нет.".into(),
         CoreError::PictureTooLarge => "Картинка слишком большая.".into(),
+        CoreError::NotAPicture => "Это не похоже на картинку.".into(),
         CoreError::NoName => "Имя не может быть пустым.".into(),
         CoreError::TooManyFiles => {
             format!("В одном сообщении может быть не больше {MAX_ATTACHMENTS} файлов.")
@@ -468,6 +469,7 @@ mod tests {
             CoreError::KeysLost,
             CoreError::Unknown,
             CoreError::PictureTooLarge,
+            CoreError::NotAPicture,
             CoreError::TooManyFiles,
             CoreError::FileBlocked,
             CoreError::NoFile,

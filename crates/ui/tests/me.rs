@@ -367,6 +367,10 @@ fn choose(desk: &mut Desk, file: std::path::PathBuf) {
     desk.click("choose-picture");
     desk.cx.simulate_path_prompt_response(|_| Some(vec![file]));
     desk.settle();
+    if desk.see("crop").is_some() {
+        desk.click("done");
+        desk.settle();
+    }
 }
 
 #[gpui_kit::test]
@@ -438,6 +442,8 @@ fn picture_dropped_on_the_name_is_tried_on(cx: &mut TestAppContext) {
     window.simulate_event(FileDropEvent::Submit { position });
     desk.settle();
     assert!(desk.see("me-tab").is_some());
+    desk.click("done");
+    desk.settle();
     let bar = desk.label("save-bar");
     assert_eq!(bar.as_deref(), Some("Не сохранено: фотография"));
     let mut orders = desk.orders().into_iter();
@@ -615,6 +621,8 @@ fn photo_that_is_being_prepared_is_asked_about(cx: &mut TestAppContext) {
     desk.settle();
     assert!(desk.see("options").is_some(), "the person has to decide");
     // It is ready by now.
+    desk.click("done");
+    desk.settle();
     desk.click("save-and-leave");
     let mut orders = desk.orders().into_iter();
     assert!(orders.any(|order| matches!(order, Command::Avatar(Some(_)))));

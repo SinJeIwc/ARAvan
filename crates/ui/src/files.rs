@@ -81,7 +81,7 @@ pub fn picture<V: 'static, T: Send + 'static>(
     prepare: fn(&[u8]) -> Result<T, Unfit>,
     window: &Window,
     cx: &mut Context<V>,
-    then: impl FnOnce(&mut V, Option<T>, &mut Context<V>) + 'static,
+    then: impl FnOnce(&mut V, Option<T>, &mut Window, &mut Context<V>) + 'static,
 ) -> Task<()> {
     let prepared = cx
         .background_executor()
@@ -92,7 +92,7 @@ pub fn picture<V: 'static, T: Send + 'static>(
             let prepared = prepared.map_err(|why| {
                 window.push_notification(Notification::error(why), cx);
             });
-            then(view, prepared.ok(), cx);
+            then(view, prepared.ok(), window, cx);
         });
     })
 }

@@ -17,6 +17,7 @@ mod reactions;
 mod search;
 mod sidebar;
 mod text;
+pub mod title;
 mod typing;
 mod viewer;
 mod voice;
@@ -305,8 +306,9 @@ impl GroupScreen {
         window.viewport_size().width > (ROOMY + room).to_pixels(window.rem_size())
     }
 
-    pub fn name(&self) -> SharedString {
-        self.group.name.clone().into()
+    /// What the group is called, for the bar over the window.
+    pub fn title(&self, cx: &App) -> AnyElement {
+        title::title(&self.group, &self.commands, cx)
     }
 
     pub fn outside(&self, cx: &App) -> Option<Spot> {

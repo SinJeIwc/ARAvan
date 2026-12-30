@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::collections::hash_map::{Entry, HashMap};
 
 use aravan_protocol::{
-    Attachment, BlobHash, Body, ChannelId, ChannelKind, EventId, Hlc, StoryCard, Taken, UserId,
-    VerifiedEvent,
+    Attachment, BlobHash, Body, ChannelId, ChannelKind, Cover, EventId, Hlc, StoryCard, Taken,
+    UserId, VerifiedEvent,
 };
 use rusqlite::{Row, params};
 
@@ -20,6 +20,8 @@ pub struct Story {
     pub id: EventId,
     pub author: UserId,
     pub card: StoryCard,
+    /// Instead of the usual one.
+    pub cover: Option<Cover>,
     pub made_ms: u64,
 }
 
@@ -172,20 +174,43 @@ impl Journal {
             {
                 continue;
             }
+            let mut cover = None;
             for change in changes {
-                if let Body::StoryEdit { card: newer, .. } = change {
-                    card = newer;
+                match change {
+                    Body::StoryEdit { card: newer, .. } => card = newer,
+                    Body::StoryCover { cover: newer, .. } => cover = newer,
+                    _ => {}
                 }
             }
             card.name = clean_line(&card.name);
+            if let Some(chosen) = cover
+                && !self.may_be_shown(&chosen)?
+            {
+                cover = None;
+            }
             stories.push(Story {
                 id: event.id,
                 author: event.content.author,
                 card,
+                cover,
                 made_ms: event.content.hlc.ms,
             });
         }
         Ok(stories)
+    }
+
+    /// A photo that is deleted or blocked must not stay on the cover.
+    fn may_be_shown(&self, cover: &Cover) -> Result<bool, JournalError> {
+        if self.is_blocked(&cover.picture)? {
+            return Ok(false);
+        }
+        let Some(photo) = &cover.photo else {
+            return Ok(true);
+        };
+        match self.photo(photo)? {
+            Some((_, photo)) => Ok(!self.is_blocked(&photo.file.hash)?),
+            None => Ok(false),
+        }
     }
 
     fn photos(&self, channel: &ChannelId, stories: &[Story]) -> Result<Vec<Photo>, JournalError> {
@@ -459,6 +484,40 @@ mod tests {
     }
 
     #[test]
+    fn last_cover_counts_while_its_photo_is_there() {
+        let mut chat = Chat::new();
+        let channel = album_made(&mut chat, true);
+        let sea = chat.emit(false, Some(channel), Body::StoryCreate(card("Море")));
+        let first = chat.emit(true, Some(channel), photo(Some(sea), 1));
+        let of = |n: u8, photo| Cover {
+            picture: BlobHash([n; 32]),
+            photo,
+        };
+        let choose = |chat: &mut Chat, by_anya, cover| {
+            let body = Body::StoryCover { target: sea, cover };
+            chat.emit(by_anya, Some(channel), body);
+            assert!(chat.journal.files_changed());
+            album(chat).stories[0].cover
+        };
+        let (own, cut) = (Some(of(50, None)), Some(of(51, Some(first))));
+        assert_eq!(album(&chat).stories[0].cover, None);
+        assert_eq!(choose(&mut chat, false, own), own);
+        // Anya is an admin.
+        assert_eq!(choose(&mut chat, true, cut), cut);
+        chat.emit(true, Some(channel), Body::PhotoDelete { target: first });
+        assert_eq!(album(&chat).stories[0].cover, None, "nobody wants it seen");
+        assert_eq!(choose(&mut chat, false, own), own);
+        assert_eq!(choose(&mut chat, false, None), None);
+
+        let other = chat.emit(false, Some(channel), photo(Some(sea), 2));
+        let cut = Some(of(52, Some(other)));
+        assert_eq!(choose(&mut chat, false, cut), cut);
+        let hash = BlobHash([2; 32]);
+        chat.emit(true, None, Body::FileBlock { hash });
+        assert_eq!(album(&chat).stories[0].cover, None);
+    }
+
+    #[test]
     fn photos_of_a_deleted_story_stay() {
         let mut chat = Chat::new();
         let channel = album_made(&mut chat, true);
@@ -670,6 +729,10 @@ mod tests {
                         channels.push(album_made(&mut chat, *by_anya));
                         continue;
                     }
+                    6 if some(&stories).is_some() => Body::StoryCover {
+                        target: some(&stories).unwrap(),
+                        cover: Some(Cover { picture: BlobHash([n; 32]), photo: some(&photos) }),
+                    },
                     _ => photo(some(&stories), n % 5),
                 };
                 let is_photo = matches!(body, Body::PhotoAdd { .. });

@@ -322,18 +322,18 @@ impl Stories {
     /// Lays a few photos of the event one over another, as soon as all of them
     /// are here.
     fn print(&mut self, album: &Album, stop: usize, wide: u32, cx: &mut Context<Self>) {
-        let story = self.road.stops[stop].id;
-        let chosen = best(album, story);
-        let shown = self.pictures.update(cx, |all, _| {
-            let shown = chosen.into_iter().map(|small| (small, all.show(small)));
-            shown.collect::<Vec<_>>()
+        let stop = &self.road.stops[stop];
+        let (story, cover) = (stop.id, album.stories[stop.story].cover);
+        let photos = best(album, story, cover.and_then(|cover| cover.photo));
+        let (cover, photos) = self.pictures.update(cx, |all, _| {
+            // They come one after another, and this one is needed first.
+            let cover = cover.map(|cover| (cover.picture, all.show(cover.picture)));
+            let photos = photos.into_iter().map(|small| (small, all.show(small)));
+            (cover, photos.collect())
         });
-        if shown.iter().any(|(_, shown)| matches!(shown, Shown::Wait)) {
-            return;
+        if let Some(ready) = lying(cover, photos) {
+            self.road.piles.make(story, ready, wide, cx);
         }
-        let ready = shown.into_iter();
-        let ready = ready.filter_map(|(small, shown)| Some((small, shown.image()?)));
-        self.road.piles.make(story, ready.collect(), wide, cx);
     }
 
     fn stop(&self, album: &Album, n: usize, lie: &Lie, cx: &Context<Self>) -> AnyElement {
@@ -592,20 +592,36 @@ impl Stories {
 }
 
 impl Lie {
-    /// Of the pile in the middle, in the pixels of the monitor. A little more
-    /// or less is not worth painting it anew.
+    /// Of the pile in the middle, in the pixels of the monitor. Exactly as
+    /// many as it takes, or the video card would make it softer.
     fn wide_pile(&self, window: &Window) -> u32 {
-        const STEP: u32 = 32;
         let wide = self.point * PILE[0] * self.scale * window.scale_factor();
-        (f32::from(wide) as u32).next_multiple_of(STEP).min(1_600)
+        (f32::from(wide).round() as u32).clamp(1, 1_600)
     }
+}
+
+/// What the pile is made of, the upper one first. `None` as long as something
+/// is on its way.
+fn lying(
+    cover: Option<(BlobHash, Shown)>,
+    photos: Vec<(BlobHash, Shown)>,
+) -> Option<Vec<(BlobHash, Arc<RenderImage>)>> {
+    if photos.iter().any(|(_, shown)| matches!(shown, Shown::Wait)) {
+        return None;
+    }
+    // The friend who has the cover may be away, so nobody waits for it.
+    let all = cover.into_iter().chain(photos);
+    let ready = all.filter_map(|(small, shown)| Some((small, shown.image()?)));
+    Some(ready.take(pile::MOST).collect())
 }
 
 /// Small copies of the photos that lie in the pile, the upper one first. They
 /// are from all over the event, and films are only there if nothing else is.
-fn best(album: &Album, story: EventId) -> Vec<BlobHash> {
+/// The cover is cut out of the photo `besides`.
+pub(super) fn best(album: &Album, story: EventId, besides: Option<EventId>) -> Vec<BlobHash> {
     let mut photos: Vec<&Photo> = { album.photos.iter() }
-        .filter(|photo| photo.story == Some(story) && small_of(&photo.file).is_some())
+        .filter(|photo| photo.story == Some(story) && Some(photo.id) != besides)
+        .filter(|photo| small_of(&photo.file).is_some())
         .collect();
     if photos.iter().any(|photo| !photo.file.plays()) {
         photos.retain(|photo| !photo.file.plays());
@@ -646,4 +662,31 @@ fn blank(view: Vista, point: Pixels) -> AnyElement {
         .justify_center()
         .child(paper)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::look::face;
+
+    #[test]
+    fn cover_lies_above_the_photos() {
+        let small = |n| BlobHash([n; 32]);
+        let image = || Shown::Ready(face::shown(image::RgbaImage::new(8, 8)));
+        let photos = || [1, 2, 3].map(|n| (small(n), image())).to_vec();
+        let lie = |cover, photos| {
+            let all = lying(cover, photos)?.into_iter();
+            Some(all.map(|(BlobHash(hash), _)| hash[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(lie(None, photos()), Some(vec![1, 2, 3]));
+        let cover = |shown| Some((small(9), shown));
+        assert_eq!(lie(cover(image()), photos()), Some(vec![9, 1, 2]));
+        assert_eq!(lie(cover(image()), vec![]), Some(vec![9]));
+        // Nobody is online who has it, or it is no picture.
+        assert_eq!(lie(cover(Shown::Wait), photos()), Some(vec![1, 2, 3]));
+        assert_eq!(lie(cover(Shown::Unfit), photos()), Some(vec![1, 2, 3]));
+        // One of them comes a moment later.
+        let late = vec![(small(1), image()), (small(2), Shown::Wait)];
+        assert_eq!(lie(cover(image()), late), None);
+    }
 }

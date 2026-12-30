@@ -4,7 +4,6 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{Look, MAX_STATUS_SIGNS};
@@ -16,18 +15,18 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    Anchor, AnyElement, App, Context, Entity, FontWeight, Pixels, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient,
-    point, px,
+    Anchor, AnyElement, App, Context, Entity, FontWeight, Pixels, ScrollHandle, SharedString,
+    Subscription, Task, Window, canvas, div, linear_color_stop, linear_gradient, point, px,
 };
 
 use super::page::Page;
 use super::parts::{note, title};
 use super::unsaved::Unsaved;
 use crate::controls::{Choice, toggle};
+use crate::crop::{self, Piece, Source};
 use crate::faces::{Draft, Faces, Portrait};
 use crate::guise::{Arena, Entrance, Frame, Layer, bytes, paint};
-use crate::look::face::{Unfit, prepare, read};
+use crate::look::face::{avatar, read};
 use crate::look::{self, Ground, dp, gives_way};
 use crate::motion::{Moments, Motion};
 use crate::scene::{Vista, round_corners};
@@ -56,6 +55,8 @@ pub struct MePage {
     status: Entity<InputState>,
     /// The photo that has just been chosen.
     preparing: Option<Task<()>>,
+    /// What the new picture was cut out of, until it is saved.
+    piece: Option<Piece>,
     /// That of the sheet around it.
     scroll: ScrollHandle,
     glides: Moments<()>,
@@ -85,20 +86,21 @@ impl Page for MePage {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
+        self.piece = None;
         self.faces.update(cx, |faces, cx| faces.save(cx));
     }
 
     fn forget(&mut self, cx: &mut Context<Self>) {
         self.preparing = None;
+        self.piece = None;
         self.faces.update(cx, |faces, cx| faces.forget(cx));
     }
 }
 
 /// As it is shown here, and as it is sent.
-fn portrait(file: &[u8]) -> Result<(Arc<RenderImage>, Vec<u8>), Unfit> {
-    let bytes = prepare(file)?;
-    let picture = read(&bytes).ok_or(Unfit::NotAPicture)?;
-    Ok((picture, bytes))
+fn portrait(piece: &Piece) -> Option<Portrait> {
+    let bytes = avatar(piece.picture(crop::Frame::Round)?)?;
+    Some(Portrait::New(read(&bytes)?, bytes))
 }
 
 impl MePage {
@@ -149,6 +151,7 @@ impl MePage {
             name,
             status,
             preparing: None,
+            piece: None,
             scroll,
             glides: Moments::default(),
             from: px(0.),
@@ -175,16 +178,34 @@ impl MePage {
     }
 
     pub fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let prepared = files::picture(file, portrait, window, cx, |this, picture, cx| {
-            this.preparing = None;
-            if let Some((picture, bytes)) = picture {
-                let picture = Portrait::New(picture, bytes);
-                this.change(cx, |draft| draft.picture = Some(picture));
-            }
-            cx.notify();
-        });
-        self.preparing = Some(prepared);
+        let opened = files::picture(
+            file,
+            Source::open,
+            window,
+            cx,
+            |this, source, window, cx| {
+                this.preparing = None;
+                if let Some(source) = source {
+                    Self::crop(Piece::new(source), window, cx);
+                }
+                cx.notify();
+            },
+        );
+        self.preparing = Some(opened);
         cx.notify();
+    }
+
+    fn crop(piece: Piece, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let done = move |piece: Piece, _: &mut Window, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| {
+                let picture = portrait(&piece);
+                this.piece = Some(piece);
+                this.change(cx, |draft| draft.picture = picture);
+                cx.notify();
+            });
+        };
+        crop::ask(say::PICTURE, piece, crop::Frame::Round, done, window, cx);
     }
 
     fn write_status(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -376,6 +397,17 @@ impl MePage {
                 cx.listener(|_, _, window, cx| files::choose(window, cx, Self::take_picture)),
             );
         let has_picture = self.faces.read(cx).trial_has_picture();
+        let again = self.piece.clone().map(|piece| {
+            Button::new("crop-picture")
+                .active(gives_way)
+                .h(dp(42.))
+                .px(dp(16.))
+                .icon(IconName::Crop)
+                .label(say::CROP_PICTURE)
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    Self::crop(piece.clone(), window, cx);
+                }))
+        });
         let give_up = has_picture.then(|| {
             Button::new("no-picture")
                 .active(gives_way)
@@ -383,6 +415,7 @@ impl MePage {
                 .px(dp(16.))
                 .label(say::DRAWN_PICTURE)
                 .on_click(cx.listener(|this, _, _, cx| {
+                    this.piece = None;
                     this.change(cx, |draft| draft.picture = Some(Portrait::Drawn));
                 }))
         });
@@ -390,6 +423,7 @@ impl MePage {
             .flex_wrap()
             .gap(dp(10.))
             .child(choose)
+            .children(again)
             .children(give_up)
             .into_any_element()
     }

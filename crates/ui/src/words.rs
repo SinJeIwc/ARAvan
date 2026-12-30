@@ -754,6 +754,9 @@ pub mod household {
 
     pub const YOU: &str = "это ты";
 
+    pub const RENAME: &str = "Переименовать группу";
+    pub const RENAME_ABOUT: &str = "Новое название увидят все";
+
     pub const SUSPEND: &str = "Приостановить";
     pub const SUSPEND_ABOUT: &str = "Читать сможет, писать и говорить нет";
     pub const RETURN: &str = "Вернуть";
@@ -1112,6 +1115,7 @@ pub mod roles {
                 "Удалять чужие сообщения",
                 "На их месте останется пометка, что сообщение удалено.",
             ],
+            Right::NameGroup => ["Менять название группы", "Новое название увидят все."],
             Right::BlockFiles => ["Запрещать файлы", "Запрещённый файл стирается у всех."],
             Right::MakeStories => [
                 "Создавать и менять события",
@@ -1165,6 +1169,7 @@ pub mod me {
 
     pub const PICTURE: &str = "Фотография";
     pub const CHOOSE_PICTURE: &str = "Выбрать";
+    pub const CROP_PICTURE: &str = "Обрезать";
     pub const DRAWN_PICTURE: &str = "Вернуть рисунок";
     pub const TWO_COLOURS: &str = "Цвета имени и рамки";
     pub const OWN_NAME: &str = "Как тебя зовут";
@@ -1224,6 +1229,25 @@ pub mod me {
 }
 
 pub mod stories;
+
+pub mod crop {
+    pub const ZOOM: &str = "Увеличение";
+    pub const NEARER: &str = "Ближе";
+    pub const FARTHER: &str = "Дальше";
+    pub const TURN: &str = "Повернуть";
+    pub const PUT_BACK: &str = "Вернуть как было";
+    pub const DONE: &str = "Готово";
+    pub const SAMPLE: &str = "Так увидят друзья";
+
+    pub fn times(zoom: f32) -> String {
+        format!("×{zoom:.1}").replace('.', ",")
+    }
+
+    /// For those who do not see it.
+    pub fn area(zoom: f32) -> String {
+        format!("Рамка на картинке, {}", times(zoom))
+    }
+}
 
 pub mod tray {
     pub const OPEN: &str = "Открыть";

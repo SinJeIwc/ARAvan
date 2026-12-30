@@ -738,7 +738,8 @@ impl News {
                 (_, Some(target)) => CoreEvent::MessageChanged(target),
                 ("message.create", _) => CoreEvent::Message(event.id),
                 (kind, _) => {
-                    news.group |= kind.starts_with("channel.") || kind.starts_with("profile.");
+                    let about = kind.split('.').next().unwrap_or_default();
+                    news.group |= matches!(about, "channel" | "profile" | "group");
                     continue;
                 }
             };

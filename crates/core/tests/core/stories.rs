@@ -107,6 +107,37 @@ async fn photo_goes_to_a_friend_with_its_date() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cover_comes_to_a_friend() {
+    let (at_anya, at_borya) = (Home::new(), Home::new());
+    let anya = at_anya.create().await;
+    let borya = at_borya.join(&anya, "Боря").await;
+    anya.create_stories().await.unwrap();
+    let sea = anya.add_story(card("Море")).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let large = std::fs::read(picture(dir.path(), "море.png")).unwrap();
+    let junk = anya.set_cover(sea, b"MZ".to_vec(), None).await;
+    assert!(matches!(junk, Err(CoreError::NotAPicture)), "{junk:?}");
+    anya.set_cover(sea, large, None).await.unwrap();
+
+    let cover = async |core: &Core| {
+        let album = core.album().await.unwrap()?;
+        album.stories.first()?.cover
+    };
+    eventually("the cover", || async { cover(&borya).await.is_some() }).await;
+    let chosen = cover(&borya).await.unwrap().picture;
+    arrives(&borya, chosen).await;
+    let shown = borya.show_file(chosen).await.unwrap().unwrap();
+    assert!(shown.len() <= 100 * 1024, "{}", shown.len());
+
+    anya.drop_cover(sea).await.unwrap();
+    eventually("no cover", || async { cover(&borya).await.is_none() }).await;
+    eventually("no file", || async {
+        borya.file(chosen) != FileState::Here && anya.file(chosen) != FileState::Here
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn place_stays_in_a_photo_if_the_person_wants() {
     let core = Home::new().create().await;
     core.create_stories().await.unwrap();

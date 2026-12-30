@@ -1,7 +1,6 @@
 //! Looking for a message by its words.
 
 use std::ops::Range;
-use std::sync::Arc;
 use std::time::Duration;
 
 use aravan_protocol::{ChannelId, ChannelLook, EventId, OrderKey};
@@ -12,8 +11,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp
 use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, FontWeight, HighlightStyle, RenderImage, ScrollHandle,
-    SharedString, Subscription, Task, Window, div,
+    App, Context, Entity, EventEmitter, FontWeight, HighlightStyle, ScrollHandle, SharedString,
+    Subscription, Task, Window, div,
 };
 use jiff::ZonedDateTime;
 use tokio::sync::mpsc::UnboundedSender;
@@ -22,7 +21,7 @@ use super::feed::local;
 use super::{GroupScreen, id};
 use crate::controls::Choice;
 use crate::link::{Command, Message};
-use crate::look::face::face;
+use crate::look::face::{Face, face};
 use crate::look::signs::Emblem;
 use crate::look::{Ground, Look, dp, gives_way};
 use crate::words;
@@ -70,7 +69,7 @@ pub struct Hit {
     channel: ChannelId,
     id: EventId,
     order: OrderKey,
-    face: Arc<RenderImage>,
+    face: Face,
     author: SharedString,
     /// The name of the channel when it may be another one.
     place: Option<(SharedString, ChannelLook)>,

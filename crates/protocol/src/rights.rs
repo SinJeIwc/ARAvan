@@ -19,6 +19,8 @@ pub enum Right {
     /// Suspend and remove people and give them roles. Only admins may do that,
     /// so it means nothing in a role.
     Judge,
+    /// Call the group something else.
+    NameGroup,
 }
 
 /// A set of them. Those of a newer version that we do not know stay as they are.
@@ -76,7 +78,7 @@ pub struct RoleCard {
 mod tests {
     use super::*;
 
-    const EVERY: [Right; 7] = [
+    const EVERY: [Right; 8] = [
         Right::MakePlaces,
         Right::DropPlaces,
         Right::Invite,
@@ -84,6 +86,7 @@ mod tests {
         Right::BlockFiles,
         Right::MakeStories,
         Right::Judge,
+        Right::NameGroup,
     ];
 
     #[test]

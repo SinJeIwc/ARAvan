@@ -2,7 +2,7 @@
 
 use aravan_core::{Core, CoreError, Others};
 use aravan_protocol::ChannelKind;
-use aravan_ui::link::{self, Command, Question, Update};
+use aravan_ui::link::{self, Command, NewCover, Question, Update};
 use aravan_ui::words;
 use aravan_words::explain;
 
@@ -180,6 +180,10 @@ impl Worker {
             Command::AddStory(card) => self.add_story(&core, card).await?,
             Command::ChangeStory { story, card } => core.change_story(story, card).await?,
             Command::DeleteStory(story) => core.delete_story(story).await?,
+            Command::SetCover { story, cover } => match cover {
+                Some(NewCover { picture, photo }) => core.set_cover(story, picture, photo).await?,
+                None => core.drop_cover(story).await?,
+            },
             Command::Examine(paths) => self.examine(&core, paths),
             Command::ExamineFile { file, name } => self.examine_file(&core, file, name),
             Command::ForgetShots => self.gallery.forget_shots(),
@@ -202,6 +206,7 @@ impl Worker {
                 self.tell_space(&core).await?;
             }
             Command::SetName(name) => core.set_name(&name).await?,
+            Command::RenameGroup(name) => core.rename_group(&name).await?,
             Command::Enter(room) => self.enter_the_room(core, room),
             Command::Leave => self.leave_the_room(core),
             Command::Hush { muted, deaf } => self.hush(&core, muted, deaf).await?,

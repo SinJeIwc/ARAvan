@@ -328,14 +328,20 @@ impl LookPage {
     }
 
     fn take_picture(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        let prepared = files::picture(file, Picture::prepare, window, cx, |this, picture, cx| {
-            this.preparing = None;
-            if let Some(picture) = picture {
-                this.send(Command::Picture(picture));
-                look::change(cx, |taste| taste.picture = true);
-            }
-            cx.notify();
-        });
+        let prepared = files::picture(
+            file,
+            Picture::prepare,
+            window,
+            cx,
+            |this, picture, _, cx| {
+                this.preparing = None;
+                if let Some(picture) = picture {
+                    this.send(Command::Picture(picture));
+                    look::change(cx, |taste| taste.picture = true);
+                }
+                cx.notify();
+            },
+        );
         self.preparing = Some(prepared);
         cx.notify();
     }

@@ -7,8 +7,8 @@ mod photos;
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{
-    Admission, ChannelKind, EventId, Look, PROTOCOL_VERSION, ProtocolVersion, Reject, Role, Ticket,
-    VerifiedEvent,
+    Admission, BlobHash, ChannelKind, Cover, EventId, Look, PROTOCOL_VERSION, ProtocolVersion,
+    Reject, Role, StoryCard, Ticket, VerifiedEvent,
 };
 use proptest::prelude::*;
 
@@ -997,6 +997,41 @@ fn looks_kept_by_an_older_program_are_seen() {
     let people = journal.people().unwrap();
     let borya = people.iter().find(|person| person.user == borya.user.id());
     assert_eq!(borya.unwrap().look, Some(look));
+}
+
+/// 0.2.0 speaks 4.0 and only keeps the covers that friends choose.
+#[test]
+fn covers_kept_by_an_older_program_are_seen() {
+    let (group, mut anya, _, events) = two_member_group();
+    let made = Body::ChannelCreate {
+        name: "Истории".into(),
+        kind: ChannelKind::Stories,
+    };
+    let made = anya.emit(group, None, made, 4_000);
+    let channel = Some(ChannelId(made.id));
+    let story = Body::StoryCreate(StoryCard::default());
+    let story = anya.emit(group, channel, story, 4_001);
+    let cover = Some(Cover {
+        picture: BlobHash([7; 32]),
+        photo: None,
+    });
+    let chosen = Body::StoryCover {
+        target: story.id,
+        cover,
+    };
+    let chosen = anya.emit(group, channel, chosen, 4_002);
+    let mut journal = watcher(group);
+    give(&mut journal, &events);
+    give(&mut journal, &[made, story, chosen.clone()]);
+    let Journal { mut store, .. } = journal;
+    store.set_statuses(&[(chosen.id, Stored::Hidden)]).unwrap();
+    let old = ProtocolVersion { major: 4, minor: 0 };
+    store.set_judged_by(old).unwrap();
+
+    let own = DeviceId([0xEE; 32]);
+    let journal = Journal::open(store, own, NOW).unwrap().unwrap();
+    let album = journal.album(&anya.user.id()).unwrap().unwrap();
+    assert_eq!(album.stories[0].cover, cover);
 }
 
 fn edit(target: &VerifiedEvent, text: &str) -> Body {

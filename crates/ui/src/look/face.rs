@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::io::Cursor;
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use aravan_protocol::{MAX_AVATAR_BYTES, UserId};
-use gpui_kit::{Img, ObjectFit, RenderImage, Styled, StyledImage, img};
+use gpui_kit::{App, Img, ObjectFit, RenderImage, Styled, StyledImage, Window, img};
 use image::codecs::gif::GifDecoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
+use image::imageops::{FilterType, resize};
 use image::{
     AnimationDecoder, DynamicImage, Frame, ImageDecoder, ImageError, ImageFormat, ImageReader,
     Limits, Rgba, RgbaImage,
@@ -18,17 +18,75 @@ use image::{
 /// The largest size on the screen is 96 points, and screens may be doubled.
 const SHOWN: u32 = 192;
 /// What is sent to friends.
-const SENT: u32 = 256;
+pub(crate) const SENT: u32 = 256;
 /// A photo of 50 megapixels.
 const MAX_FILE_SIDE: u32 = 12_000;
 const MAX_FILE_MEMORY: u64 = 256 * 1024 * 1024;
 
-static DRAWN: LazyLock<Vec<(&str, Arc<RenderImage>)>> = LazyLock::new(|| {
+/// A picture of a person in every size that it has been shown at. The video
+/// card reads only four dots of it for each one on the screen, so a face larger
+/// than its place would come out ragged.
+#[derive(Clone, Debug)]
+pub struct Face(Arc<Sizes>);
+
+#[derive(Debug)]
+struct Sizes {
+    whole: Arc<RenderImage>,
+    /// By the side in pixels. Each is made of the whole one.
+    smaller: Mutex<BTreeMap<u32, Arc<RenderImage>>>,
+}
+
+impl Face {
+    fn new(picture: RgbaImage) -> Face {
+        Face(Arc::new(Sizes {
+            whole: shown(picture),
+            smaller: Default::default(),
+        }))
+    }
+
+    /// As large as its place, in pixels of the monitor.
+    pub fn fit(&self, side: f32) -> Arc<RenderImage> {
+        let side = (side.round() as u32).max(1);
+        if side >= SHOWN {
+            return self.0.whole.clone();
+        }
+        let mut smaller = self.0.smaller.lock().unwrap();
+        let made = smaller.entry(side);
+        made.or_insert_with(|| lessen(&self.0.whole, side)).clone()
+    }
+
+    /// All that the video card may have.
+    pub fn images(&self) -> Vec<Arc<RenderImage>> {
+        let smaller = self.0.smaller.lock().unwrap();
+        let all = std::iter::once(&self.0.whole).chain(smaller.values());
+        all.cloned().collect()
+    }
+}
+
+/// The same face, not one that looks the same.
+impl PartialEq for Face {
+    fn eq(&self, other: &Face) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn lessen(whole: &Arc<RenderImage>, side: u32) -> Arc<RenderImage> {
+    let size = whole.size(0);
+    let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+    let bytes = whole.as_bytes(0).map(<[u8]>::to_vec);
+    let Some(picture) = bytes.and_then(|bytes| RgbaImage::from_raw(width, height, bytes)) else {
+        return whole.clone();
+    };
+    let small = resize(&picture, side, side, FilterType::CatmullRom);
+    Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(small)]))
+}
+
+static DRAWN: LazyLock<Vec<(&str, Face)>> = LazyLock::new(|| {
     macro_rules! faces {
         ($($name:literal)*) => {
             vec![$((
                 $name,
-                shown(drawn_by_us(include_bytes!(concat!("../../assets/faces/", $name, ".png")))),
+                Face::new(drawn_by_us(include_bytes!(concat!("../../assets/faces/", $name, ".png")))),
             )),*]
         };
     }
@@ -44,23 +102,28 @@ pub enum Unfit {
 }
 
 /// A round picture of a person.
-pub fn face(picture: Arc<RenderImage>, points: f32) -> Img {
-    img(picture)
-        .size(super::dp(points))
+pub fn face(picture: Face, points: f32) -> Img {
+    let place = super::dp(points);
+    let fitting = move |window: &mut Window, _: &mut App| {
+        let side = place.to_pixels(window.rem_size()) * window.scale_factor();
+        Some(Ok(picture.fit(side.into())))
+    };
+    img(fitting)
+        .size(place)
         .flex_none()
         .rounded_full()
         .object_fit(ObjectFit::Cover)
 }
 
 /// A drawn picture by the name of its file.
-pub fn drawn(name: &str) -> Arc<RenderImage> {
+pub fn drawn(name: &str) -> Face {
     let found = DRAWN.iter().find(|(known, _)| *known == name);
     found.unwrap_or(&DRAWN[0]).1.clone()
 }
 
 /// Which drawn picture everyone gets. All friends see the same, and no two are
 /// alike while there are enough of them.
-pub fn hand_out(people: &[UserId]) -> BTreeMap<UserId, Arc<RenderImage>> {
+pub fn hand_out(people: &[UserId]) -> BTreeMap<UserId, Face> {
     let mut people = people.to_vec();
     people.sort();
     let mut taken = vec![false; DRAWN.len()];
@@ -76,9 +139,9 @@ pub fn hand_out(people: &[UserId]) -> BTreeMap<UserId, Arc<RenderImage>> {
 }
 
 /// Reads an avatar that a friend has sent. It may be anything at all.
-pub fn read(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+pub fn read(bytes: &[u8]) -> Option<Face> {
     let picture = decode(bytes, &[ImageFormat::Png, ImageFormat::Jpeg], 1024).ok()?;
-    Some(shown(square(picture, SHOWN)))
+    Some(Face::new(square(picture, SHOWN)))
 }
 
 /// Twice as large as the largest frame in the chat.
@@ -169,24 +232,21 @@ fn frames(bytes: &[u8], memory: usize) -> Option<Arc<RenderImage>> {
     (frames.len() > 1).then(|| Arc::new(RenderImage::new(frames)))
 }
 
-/// Makes an avatar of a file: a small square without the place and the time
-/// that phones write into photos.
-pub fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
-    let picture = square(open(file)?, SENT);
+/// What is sent to friends, made of a small square. The place and the time that
+/// phones write into photos are not there.
+pub fn avatar(picture: RgbaImage) -> Option<Vec<u8>> {
     if picture.pixels().any(|dot| dot.0[3] < 255) {
         let mut png = vec![];
         let written = picture.write_to(&mut Cursor::new(&mut png), ImageFormat::Png);
         if written.is_ok() && png.len() <= MAX_AVATAR_BYTES {
-            return Ok(png);
+            return Some(png);
         }
     }
     let mut jpeg = vec![];
     let opaque = DynamicImage::ImageRgba8(picture).into_rgb8();
     let encoder = JpegEncoder::new_with_quality(&mut jpeg, 88);
-    opaque
-        .write_with_encoder(encoder)
-        .map_err(|_| Unfit::NotAPicture)?;
-    Ok(jpeg)
+    opaque.write_with_encoder(encoder).ok()?;
+    Some(jpeg)
 }
 
 /// Opens a file that the person has chosen.
@@ -253,7 +313,7 @@ pub(crate) fn shown(picture: RgbaImage) -> Arc<RenderImage> {
 }
 
 /// That is how GPUI wants it.
-fn blue_first(mut picture: RgbaImage) -> RgbaImage {
+pub(crate) fn blue_first(mut picture: RgbaImage) -> RgbaImage {
     for Rgba([r, _, b, _]) in picture.pixels_mut() {
         std::mem::swap(r, b);
     }
@@ -266,6 +326,7 @@ pub(crate) mod tests {
     use image::ImageEncoder;
 
     use super::*;
+    use crate::crop::{Piece, Source};
 
     const RED: Rgba<u8> = Rgba([220, 30, 30, 255]);
     const BLUE: Rgba<u8> = Rgba([30, 30, 220, 255]);
@@ -294,16 +355,42 @@ pub(crate) mod tests {
         // All of them want the same picture.
         let people: Vec<_> = (0..DRAWN.len() as u8).map(|n| user(n * 16)).collect();
         let faces = hand_out(&people);
-        let mut ids: Vec<_> = faces.values().map(|face| face.id).collect();
+        let mut ids: Vec<_> = faces.values().map(|face| face.fit(192.).id).collect();
         ids.sort_by_key(|id| id.0);
         ids.dedup();
         assert_eq!(ids.len(), DRAWN.len());
         let mut reversed = people.clone();
         reversed.reverse();
         let same = hand_out(&reversed);
-        assert!(people.iter().all(|who| same[who].id == faces[who].id));
+        assert!(people.iter().all(|who| same[who] == faces[who]));
         let crowd: Vec<_> = (0..40).map(user).collect();
         assert_eq!(hand_out(&crowd).len(), 40);
+    }
+
+    /// The finest there is: a white dot beside a black one. From afar it is
+    /// grey, and whoever takes only some of the dots sees black or white.
+    #[test]
+    fn small_face_is_made_of_all_the_dots() {
+        let (black, white) = (Rgba([0, 0, 0, 255]), Rgba([255, 255, 255, 255]));
+        let dots = |x: u32, y: u32| [black, white][((x + y) % 2) as usize];
+        let face = Face::new(RgbaImage::from_fn(SHOWN, SHOWN, dots));
+        let width = |side: f32| i32::from(face.fit(side).size(0).width);
+        for side in [24., 34., 64., 96.] {
+            assert_eq!(width(side), side as i32, "the video card only copies it");
+            let small = face.fit(side);
+            let grey = |part: &u8| (120..=135).contains(part);
+            let mut dots = small.as_bytes(0).unwrap().chunks(4);
+            assert!(dots.all(|dot| dot[..3].iter().all(grey) && dot[3] == 255));
+        }
+        assert_eq!((width(0.), width(500.)), (1, 192));
+        assert_eq!(face.fit(33.9).id, face.fit(34.).id, "it is made only once");
+        assert_eq!(face.images().len(), 6);
+    }
+
+    /// As if the person has chosen a file and changed nothing.
+    fn prepare(file: &[u8]) -> Result<Vec<u8>, Unfit> {
+        let whole = Piece::new(Source::open(file)?);
+        Ok(avatar(whole.picture(crate::crop::Frame::Round).unwrap()).unwrap())
     }
 
     #[test]

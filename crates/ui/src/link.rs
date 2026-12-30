@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_protocol::{
-    BlobHash, ChannelId, ChannelLook, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights, Role,
-    RoleCard, RoleId, StoryCard, Taken, UserId,
+    BlobHash, ChannelId, ChannelLook, Cover, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights,
+    Role, RoleCard, RoleId, StoryCard, Taken, UserId,
 };
 use gpui_kit::{RenderImage, SharedString};
 use image::{Frame, RgbaImage};
@@ -144,6 +144,11 @@ pub enum Command {
     },
     /// Its photos stay in the album.
     DeleteStory(EventId),
+    /// `None` gives the usual cover back.
+    SetCover {
+        story: EventId,
+        cover: Option<NewCover>,
+    },
     /// Look at what is going to the album, also at everything in the folders.
     /// Answered with [`Update::Shots`], a few at a time.
     Examine(Vec<PathBuf>),
@@ -186,6 +191,7 @@ pub enum Command {
     Wash(bool),
     /// How the friends call us from now on.
     SetName(String),
+    RenameGroup(String),
     /// Sit down in this voice room, and leave the one before it.
     Enter(ChannelId),
     Leave,
@@ -258,7 +264,7 @@ pub enum Command {
         friend: UserId,
         volume: f32,
     },
-    /// A picture made by [`crate::look::face::prepare`], or nothing.
+    /// A picture made by [`crate::look::face::avatar`], or nothing.
     Avatar(Option<Vec<u8>>),
     /// What friends see besides the picture.
     Wear(Look),
@@ -768,7 +774,17 @@ pub struct Story {
     pub author: UserId,
     /// The numbers in it may be anything.
     pub card: StoryCard,
+    /// Somebody has chosen it instead of the usual one.
+    pub cover: Option<Cover>,
     pub made_ms: u64,
+}
+
+/// A picture that is made by [`crate::crop`].
+#[derive(Clone, PartialEq)]
+pub struct NewCover {
+    pub picture: Vec<u8>,
+    /// The photo of the album that it is cut out of.
+    pub photo: Option<EventId>,
 }
 
 /// A photo or a video.

@@ -14,12 +14,12 @@ use gpui_kit::{
 use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
-use super::parts::{self, Act, note, title, two_lines};
+use super::parts::{self, Act, note, two_lines};
 use super::roles::ask_about_an_admin;
 use crate::board::Ask;
 use crate::controls::Choice;
 use crate::faces::Faces;
-use crate::group;
+use crate::group::{self, title};
 use crate::guise::Layer;
 use crate::link::{Command, Decision, Group, Invite, Person, Question, Update};
 use crate::look::{self, Ground, dp, gives_way};
@@ -527,11 +527,25 @@ impl Render for FriendsPage {
             .into_iter()
             .map(|person| self.friend(person, window, cx))
             .collect();
+        let rename = title::may_rename(&self.group).then(|| {
+            let act = Act {
+                id: "rename-group",
+                icon: IconName::Pencil,
+                title: say::RENAME,
+                about: say::RENAME_ABOUT,
+            };
+            let ask = cx.listener(|this, _, window, cx| {
+                title::ask(&this.group.name, &this.commands, window, cx);
+            });
+            div().pb(dp(10.)).child(parts::acts([act.button(cx, ask)]))
+        });
         let all = v_flex()
             .pt(dp(18.))
+            .children(rename)
             .child(v_flex().gap(dp(4.)).children(people));
         let all = all.when(self.group.may(Right::Invite), |all| {
-            all.child(title(say::INVITES)).child(self.open_invites(cx))
+            all.child(parts::title(say::INVITES))
+                .child(self.open_invites(cx))
         });
         let gone: Vec<_> = self.group.gone.iter().map(|(gone, _)| *gone).collect();
         if gone.is_empty() || !self.judges() {
@@ -541,7 +555,7 @@ impl Render for FriendsPage {
             .into_iter()
             .map(|gone| self.friend(gone, window, cx))
             .collect();
-        all.child(title(say::GONE))
+        all.child(parts::title(say::GONE))
             .child(v_flex().gap(dp(4.)).children(gone))
     }
 }

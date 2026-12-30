@@ -8,7 +8,7 @@ use crate::ids::{BlobHash, DeviceId, EventId, GroupId, RoleId, UserId};
 use crate::invite::Pass;
 use crate::keys::{DOMAIN_OWNER, DeviceCert, Signature, UserKey, verify_sig};
 use crate::rights::RoleCard;
-use crate::stories::{MAX_STORY_SIGNS, StoryCard, Taken};
+use crate::stories::{Cover, MAX_STORY_SIGNS, StoryCard, Taken};
 use crate::timeline::MAX_DEVICES;
 
 pub const MAX_TEXT_BYTES: usize = 16 * 1024;
@@ -28,7 +28,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 33] = [
+pub const KINDS: [&str; 35] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -62,6 +62,8 @@ pub const KINDS: [&str; 33] = [
     "photo.add",
     "photo.edit",
     "photo.delete",
+    "story.cover",
+    "group.rename",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -311,6 +313,14 @@ pub enum Body {
     PhotoDelete {
         target: EventId,
     },
+    /// The last one counts. `None` gives the usual cover back.
+    StoryCover {
+        target: EventId,
+        cover: Option<Cover>,
+    },
+    GroupRename {
+        name: String,
+    },
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -447,6 +457,7 @@ impl Body {
     fn check_limits(&self) -> Result<(), BodyError> {
         match self {
             Body::GroupCreate { name, .. }
+            | Body::GroupRename { name }
             | Body::ChannelCreate { name, .. }
             | Body::ChannelRename { name }
             | Body::ProfileDevice { name }
@@ -496,6 +507,7 @@ impl Body {
             | Body::ChannelLook(_)
             | Body::MessageDelete { .. }
             | Body::StoryDelete { .. }
+            | Body::StoryCover { .. }
             | Body::PhotoDelete { .. }
             | Body::FileBlock { .. }
             | Body::RoleDelete { .. }
@@ -521,13 +533,17 @@ fn has_target(kind: &str) -> bool {
             | "story.delete"
             | "photo.edit"
             | "photo.delete"
+            | "story.cover"
     )
 }
 
 /// Whether an event may lose its body. Without the others nobody could tell
 /// who is in the group or what was deleted.
 pub fn is_erasable(kind: &str) -> bool {
-    matches!(kind, "message.create" | "message.edit" | "photo.add") || !KINDS.contains(&kind)
+    // An older program lets a kind that it does not know pass without a body.
+    // If we did not, the logs with such an event could not be taken from it.
+    let is_newer = matches!(kind, "story.cover" | "group.rename") || !KINDS.contains(&kind);
+    matches!(kind, "message.create" | "message.edit" | "photo.add") || is_newer
 }
 
 fn check_file(file: &Attachment) -> Result<(), BodyError> {
@@ -588,7 +604,8 @@ mod tests {
                 | Body::StoryEdit { target, .. }
                 | Body::StoryDelete { target }
                 | Body::PhotoEdit { target, .. }
-                | Body::PhotoDelete { target } => Some(target),
+                | Body::PhotoDelete { target }
+                | Body::StoryCover { target, .. } => Some(target),
                 _ => None,
             };
             assert_eq!(sealed.target, expected, "{}", sealed.kind);
@@ -641,6 +658,8 @@ mod tests {
                 "photo.add",
                 "photo.edit",
                 "photo.delete",
+                "story.cover",
+                "group.rename",
             ]
         );
     }
@@ -739,6 +758,9 @@ mod tests {
                 kind: ChannelKind::Text,
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ChannelRename {
+                name: "a".repeat(n),
+            }),
+            pair("name", MAX_NAME_BYTES, &|n| Body::GroupRename {
                 name: "a".repeat(n),
             }),
             pair("name", MAX_NAME_BYTES, &|n| Body::ProfileDevice {
@@ -884,7 +906,8 @@ mod tests {
     fn control_kinds_are_flagged() {
         for body in sample_bodies() {
             let kind = body.seal(SALT).unwrap().kind;
-            let control = ["group.", "device.", "member.", "invite.", "role."]
+            // Its name does not decide who is in the group.
+            let control = ["group.create", "device.", "member.", "invite.", "role."]
                 .iter()
                 .any(|p| kind.starts_with(p));
             assert_eq!(body.is_control(), control, "{kind}");

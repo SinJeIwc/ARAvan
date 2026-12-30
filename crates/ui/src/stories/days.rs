@@ -198,6 +198,7 @@ mod tests {
                     day: *day,
                     ..StoryCard::default()
                 },
+                cover: None,
                 made_ms: made * DAY as u64 * 1000,
             })
             .collect();

@@ -236,10 +236,10 @@ async fn friend_in_between_may_be_late() {
     let link = all[0].core.invite().await.unwrap();
     // Vasya never meets Anya.
     let home = Home::new();
-    let config = config(&home, &[borya], |net| {
-        net.patience = Duration::from_secs(2);
-    });
-    let vasya = Core::join(config, &link, "Вася").await.unwrap();
+    let vasya = Core::join(config(&home, &[borya], |_| {}), &link, "Вася").await;
+    vasya.unwrap().stop().await;
+    let hasty = config(&home, &[borya], |net| net.patience = Duration::from_secs(2));
+    let vasya = Core::open(hasty).await.unwrap().unwrap();
     let photo = photo(&all, &dir, "а.png").await;
     small_copy_arrives(&vasya, &photo).await;
     let original = photo.file.hash;

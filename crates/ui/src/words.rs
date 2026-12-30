@@ -1216,9 +1216,13 @@ pub mod me {
 pub mod stories;
 
 pub mod crop {
-    pub const NEARER: &str = "Увеличение";
+    pub const ZOOM: &str = "Увеличение";
+    pub const NEARER: &str = "Ближе";
+    pub const FARTHER: &str = "Дальше";
     pub const TURN: &str = "Повернуть";
+    pub const PUT_BACK: &str = "Вернуть как было";
     pub const DONE: &str = "Готово";
+    pub const SAMPLE: &str = "Так увидят друзья";
 
     pub fn times(zoom: f32) -> String {
         format!("×{zoom:.1}").replace('.', ",")
@@ -1226,7 +1230,7 @@ pub mod crop {
 
     /// For those who do not see it.
     pub fn area(zoom: f32) -> String {
-        format!("Картинка под рамкой, {}", times(zoom))
+        format!("Рамка на картинке, {}", times(zoom))
     }
 }
 

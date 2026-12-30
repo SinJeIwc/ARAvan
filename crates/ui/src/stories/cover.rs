@@ -69,9 +69,9 @@ pub struct Covering {
     _watching: [Subscription; 2],
 }
 
-const WIDE: f32 = 560.;
+const WIDE: f32 = 640.;
 /// Everything in the dialog except for the picture, and what is above it.
-const AROUND: f32 = 486.;
+const AROUND: f32 = 480.;
 /// One photo in the strip, and what is between two of them.
 const HIGH: f32 = 60.;
 const TILE: f32 = 84.;
@@ -489,7 +489,8 @@ impl Board for Covering {
                 entered(&(), window, cx);
                 false
             })
-            .child(body().child(self.crop.clone()).child(choice))
+            // In a low window what is below has to be scrolled to.
+            .child(body().child(choice).child(self.crop.clone()))
             .footer(
                 foot()
                     .children(usual)

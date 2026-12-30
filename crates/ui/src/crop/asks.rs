@@ -22,7 +22,7 @@ struct Asking {
     _watching: Subscription,
 }
 
-const WIDE: f32 = 480.;
+const WIDE: f32 = 640.;
 /// Everything in the dialog except for the picture, and what is above it.
 const AROUND: f32 = 400.;
 

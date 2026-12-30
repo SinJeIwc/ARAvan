@@ -779,7 +779,7 @@ fn scale(
     is_free: bool,
     cx: &App,
 ) -> AnyElement {
-    let (paint, muted) = (cx.theme().primary, cx.theme().muted_foreground);
+    let muted = cx.theme().muted_foreground;
     let label_and_more = h_flex()
         // The sign is taller than the words, and the next slider has none.
         .h(dp(20.))
@@ -801,14 +801,17 @@ fn scale(
         .min_w(dp(200.))
         .gap(dp(8.))
         .child(words)
-        .child(
-            Slider::new(state)
-                .accessibility_label(label)
-                .disabled(!is_free)
-                .bg(paint)
-                .text_color(paint),
-        )
+        .child(bare_slider(label, state, cx).disabled(!is_free))
         .into_any_element()
+}
+
+/// Without any words around it.
+pub fn bare_slider(label: &'static str, state: &Entity<SliderState>, cx: &App) -> Slider {
+    let paint = cx.theme().primary;
+    Slider::new(state)
+        .accessibility_label(label)
+        .bg(paint)
+        .text_color(paint)
 }
 
 /// Something that is on or off. Without `act` nobody can change it now. `more`

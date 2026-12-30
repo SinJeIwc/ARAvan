@@ -11,7 +11,7 @@ use crate::look::face::{Unfit, blue_first, open};
 
 /// Enough for the picture to be cut sharp, and little enough to turn it at once.
 const LARGEST: u32 = 2048;
-const SMALLEST: u32 = 256;
+const SMALLEST: u32 = 32;
 
 /// All sizes that it is shown at. The video card reads only four dots of a
 /// picture for each one on the screen, so what is seen small has to be small.
@@ -19,6 +19,8 @@ const SMALLEST: u32 = 256;
 pub struct Source {
     /// The first is the whole one, each next is half as large.
     sizes: Vec<Arc<RenderImage>>,
+    /// Nothing but its colours.
+    haze: Arc<RenderImage>,
 }
 
 impl Source {
@@ -45,10 +47,17 @@ impl Source {
             let half = |side: u32| (side / 2).max(1);
             all.push(thumbnail(last, half(last.width()), half(last.height())));
         }
+        let colours = resize(&all[all.len() - 1], 6, 6, FilterType::Triangle);
+        let haze = resize(&colours, 96, 96, FilterType::CatmullRom);
         let shown = |picture| Arc::new(RenderImage::new(smallvec::smallvec![Frame::new(picture)]));
         Source {
             sizes: all.into_iter().map(shown).collect(),
+            haze: shown(haze),
         }
+    }
+
+    pub fn haze(&self) -> Arc<RenderImage> {
+        self.haze.clone()
     }
 
     pub fn size(&self) -> [u32; 2] {
@@ -69,8 +78,8 @@ impl Source {
     }
 
     /// All that the video card may have.
-    pub fn images(self) -> Vec<Arc<RenderImage>> {
-        self.sizes
+    pub fn images(self) -> impl Iterator<Item = Arc<RenderImage>> {
+        self.sizes.into_iter().chain([self.haze])
     }
 
     /// By a quarter to the right.
@@ -160,7 +169,7 @@ mod tests {
             [wide(1_100.), wide(1_024.), wide(1_000.)],
             [2048, 1024, 1024]
         );
-        assert_eq!([wide(300.), wide(10.)], [512, 256]);
+        assert_eq!([wide(300.), wide(50.), wide(10.)], [512, 64, 32]);
         assert_eq!(size_of(&flag(8, 8).at(400.)), [8, 8]);
     }
 }

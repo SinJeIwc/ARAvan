@@ -270,13 +270,15 @@ impl Desk<'_> {
 
     /// Presses, moves so far to the right and lets go.
     pub fn pull(&mut self, from: Point<Pixels>, right: f32) {
-        let to = point(from.x + px(right), from.y);
+        self.drag(from, point(from.x + px(right), from.y));
+    }
+
+    pub fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let (left, modifiers) = (MouseButton::Left, Modifiers::default());
         let mut window = VisualTestContext::from_window(self.window, self.cx);
         window.simulate_mouse_down(from, left, modifiers);
         for part in [0.3, 0.7, 1.] {
-            let on_the_way = point(from.x + px(right * part), from.y);
-            window.simulate_mouse_move(on_the_way, left, modifiers);
+            window.simulate_mouse_move(from + (to - from) * part, left, modifiers);
         }
         window.simulate_mouse_up(to, left, modifiers);
         self.at(|_, _| ());
@@ -287,18 +289,7 @@ impl Desk<'_> {
         let place = |desk: &mut Self, id| desk.see(id).expect("not drawn").bounds().center();
         let from = place(self, what.into());
         let to = place(self, there.into());
-        let (left, modifiers) = (MouseButton::Left, Modifiers::default());
-        let mut window = VisualTestContext::from_window(self.window, self.cx);
-        window.simulate_mouse_down(from, left, modifiers);
-        for part in [0.3, 0.7, 1.] {
-            let on_the_way = point(
-                from.x + (to.x - from.x) * part,
-                from.y + (to.y - from.y) * part,
-            );
-            window.simulate_mouse_move(on_the_way, left, modifiers);
-        }
-        window.simulate_mouse_up(to, left, modifiers);
-        self.at(|_, _| ());
+        self.drag(from, to);
     }
 
     /// Drops files from another program on it.

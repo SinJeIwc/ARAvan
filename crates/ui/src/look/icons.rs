@@ -96,7 +96,9 @@ icon_assets!(
         Wallpaper,
         Waypoints,
         X,
-        Zap
+        Zap,
+        ZoomIn,
+        ZoomOut
     ]
 );
 

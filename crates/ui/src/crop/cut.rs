@@ -1,5 +1,4 @@
-//! Which part of a picture is inside the frame. The frame stands still, and the
-//! picture moves under it.
+//! Which part of a picture is inside the frame.
 
 use std::ops::RangeInclusive;
 
@@ -35,6 +34,13 @@ impl Cut {
         self.zoom
     }
 
+    /// The frame on the picture, in parts of that: the left top corner and the
+    /// size.
+    pub fn frame(&self, shapes: Shapes) -> ([f32; 2], [f32; 2]) {
+        let inside = self.inside(shapes);
+        ([0, 1].map(|k| self.middle[k] - inside[k] / 2.), inside)
+    }
+
     /// How wide and how high the inside of the frame is, in parts of the
     /// picture.
     fn inside(&self, shapes: Shapes) -> [f32; 2] {
@@ -52,10 +58,19 @@ impl Cut {
         Cut { middle, ..self }
     }
 
-    /// The picture goes so many frames to the right and down.
-    pub fn pulled(self, by: [f32; 2], shapes: Shapes) -> Cut {
+    /// The frame goes so far to the right and down, in parts of the picture.
+    pub fn moved(self, by: [f32; 2], shapes: Shapes) -> Cut {
+        self.aimed([0, 1].map(|k| self.middle[k] + by[k]), shapes)
+    }
+
+    /// The same in frames.
+    pub fn stepped(self, by: [f32; 2], shapes: Shapes) -> Cut {
         let inside = self.inside(shapes);
-        let middle = [0, 1].map(|k| self.middle[k] - by[k] * inside[k]);
+        self.moved([0, 1].map(|k| by[k] * inside[k]), shapes)
+    }
+
+    /// This place of the picture is in the middle, if it can be there.
+    pub fn aimed(self, middle: [f32; 2], shapes: Shapes) -> Cut {
         Cut { middle, ..self }.kept_inside(shapes)
     }
 
@@ -129,14 +144,24 @@ mod tests {
     }
 
     #[test]
-    fn picture_goes_with_the_hand_up_to_its_edge() {
-        let cut = Cut::whole().pulled([0.1, 0.5], SQUARE);
-        assert_eq!(cut.pixels(SIZE, 1.), ([260, 0], [900, 900]));
-        let cut = cut.pulled([-9., 0.], SQUARE);
+    fn frame_goes_up_to_the_edge_of_the_picture() {
+        let cut = Cut::whole().moved([-0.1, 0.5], SQUARE);
+        assert_eq!(cut.pixels(SIZE, 1.), ([190, 0], [900, 900]));
+        let cut = cut.moved([9., 0.], SQUARE);
         assert_eq!(cut.pixels(SIZE, 1.), ([700, 0], [900, 900]));
-        // The hand that comes back does not wait for the way it went too far.
-        let cut = cut.pulled([0.1, 0.], SQUARE);
+        let cut = cut.stepped([-0.1, 0.], SQUARE);
         assert_eq!(cut.pixels(SIZE, 1.), ([610, 0], [900, 900]));
+        let ([left, top], _) = cut.frame(SQUARE);
+        assert!((left * 1600. - 610.).abs() < 0.01 && top.abs() < 1e-4);
+    }
+
+    #[test]
+    fn frame_comes_to_the_place_it_was_shown() {
+        let near = Cut::whole().zoomed(3., [0.; 2], SQUARE);
+        let there = near.aimed([0.5, 0.25], SQUARE);
+        assert_eq!(there.pixels(SIZE, 1.), ([650, 75], [300, 300]));
+        let corner = near.aimed([1., 1.], SQUARE);
+        assert_eq!(corner.pixels(SIZE, 1.), ([1300, 600], [300, 300]));
     }
 
     #[test]
@@ -155,7 +180,7 @@ mod tests {
         let shapes = |picture| Shapes { picture, frame: 1. };
         let (lying, standing) = (shapes(16. / 9.), shapes(9. / 16.));
         let cut = Cut::whole().zoomed(3., [0.; 2], lying);
-        let cut = cut.pulled([1., 0.5], lying);
+        let cut = cut.stepped([-1., -0.5], lying);
         let ([left, top], side) = cut.pixels(SIZE, 1.);
         let turned = cut.turned(standing);
         let high = SIZE[1];
@@ -173,15 +198,16 @@ mod tests {
         #[test]
         fn frame_never_leaves_the_picture(
             width in 1u32..3000, height in 1u32..3000, frame in prop::sample::select(vec![1., 200. / 142.]),
-            steps in proptest::collection::vec((0u8..3, -3f32..3., -3f32..3., 0f32..6.), 0..12),
+            steps in proptest::collection::vec((0u8..4, -3f32..3., -3f32..3., 0f32..6.), 0..12),
         ) {
             let mut size = [width, height];
             let mut cut = Cut::whole();
             let of = |size: [u32; 2]| Shapes { picture: size[0] as f32 / size[1] as f32, frame };
             for (what, x, y, zoom) in steps {
                 cut = match what {
-                    0 => cut.pulled([x, y], of(size)),
+                    0 => cut.stepped([x, y], of(size)),
                     1 => cut.zoomed(zoom, [x / 6., y / 6.], of(size)),
+                    2 => cut.aimed([x, y], of(size)),
                     _ => {
                         size.reverse();
                         cut.turned(of(size))

@@ -1,9 +1,11 @@
-//! Cutting a picture. The frame stands still, and the person moves the picture
-//! under it, brings it nearer and turns it.
+//! Cutting a picture. All of it is seen, and the person moves a frame over it,
+//! pulls the frame by its corners and turns the picture.
 
 mod asks;
 mod cut;
+mod paint;
 mod source;
+mod stage;
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -11,21 +13,20 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, BorderStyle, Bounds, Context, Corners, CursorStyle, DispatchPhase, Edges, Entity,
-    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    Point, RenderImage, Role, ScrollDelta, ScrollEvent, Subscription, Window, black, canvas, div,
-    point, px, quad, size, transparent_black, white,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, RenderImage, Role,
+    ScrollDelta, ScrollEvent, Subscription, Window, canvas, div, px, white,
 };
 use image::RgbaImage;
 
-use crate::controls::slider;
+use crate::controls::bare_slider;
 use crate::look::face::{SENT, shown};
-use crate::look::{darkness, dp, gives_way};
+use crate::look::{darkness, dp, gives_way, shade};
 use crate::scene::round_corners;
 use crate::stories::{PAPER, PRINT};
 use crate::words::crop as say;
@@ -33,6 +34,7 @@ use crate::words::crop as say;
 pub use asks::ask;
 use cut::{Cut, Shapes, ZOOMS};
 pub use source::Source;
+use stage::Stage;
 
 /// What the picture is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,6 +92,13 @@ impl Piece {
         }
     }
 
+    fn shapes(&self, frame: Frame) -> Shapes {
+        Shapes {
+            picture: self.source.shape(),
+            frame: frame.shape(),
+        }
+    }
+
     /// For a place on the screen that is so many pixels wide.
     pub fn small(&self, frame: Frame, wide: u32) -> Option<Arc<RenderImage>> {
         Some(shown(self.source.cut(&self.cut, frame.shape(), wide)?))
@@ -102,8 +111,8 @@ impl Piece {
     }
 }
 
-/// The picture under the frame, and below it what turns it and brings it
-/// nearer.
+/// The picture with the frame over it, what comes out of that beside it, and
+/// below what turns the picture and makes the frame smaller.
 pub struct Crop {
     piece: Option<Piece>,
     frame: Frame,
@@ -111,22 +120,31 @@ pub struct Crop {
     turns: usize,
     /// What else is in the dialog, in points.
     around: f32,
-    /// Where the frame is in the window.
-    place: Rc<Cell<Bounds<Pixels>>>,
-    /// Where the hand that holds the picture was the last time.
-    hand: Option<Point<Pixels>>,
+    /// How it was drawn the last time.
+    stage: Rc<Cell<Option<Stage>>>,
+    hold: Option<Hold>,
     zoom: Entity<SliderState>,
     focus: FocusHandle,
     _sliding: Subscription,
 }
 
+/// What the hand has taken, and how everything was then.
+struct Hold {
+    from: Point<Pixels>,
+    /// Which way from the middle of the frame it is, if this is a corner.
+    corner: Option<[f32; 2]>,
+    cut: Cut,
+    stage: Stage,
+}
+
 /// In points.
-const HIGH: [f32; 2] = [170., 300.];
-/// Between the frame and the edge.
-const ASIDE: f32 = 14.;
+const HIGH: [f32; 2] = [140., 340.];
+/// The sample beside it, and what is between them.
+const BESIDE: f32 = 132.;
+const GAP: f32 = 20.;
 /// One press of an arrow, in frames.
 const STEP: f32 = 0.03;
-/// One turn of the wheel.
+/// One turn of the wheel or one press of a button.
 const NEARER: f32 = 1.2;
 const LINES_OF_WHEEL: f32 = 3.;
 
@@ -150,8 +168,8 @@ impl Crop {
             frame,
             turns: 0,
             around,
-            place: Rc::default(),
-            hand: None,
+            stage: Rc::default(),
+            hold: None,
             zoom,
             focus: cx.focus_handle().tab_stop(true),
             _sliding: sliding,
@@ -159,12 +177,11 @@ impl Crop {
     }
 
     pub fn show(&mut self, piece: Piece, window: &mut Window, cx: &mut Context<Self>) {
-        let zoom = piece.cut.zoom();
         if let Some(old) = self.piece.replace(piece) {
             drop_images(old.source, cx);
         }
-        (self.turns, self.hand) = (0, None);
-        self.tell_slider(zoom, window, cx);
+        (self.turns, self.hold) = (0, None);
+        self.tell_slider(window, cx);
         cx.notify();
     }
 
@@ -172,6 +189,7 @@ impl Crop {
         if let Some(old) = self.piece.take() {
             drop_images(old.source, cx);
         }
+        self.hold = None;
         cx.notify();
     }
 
@@ -186,7 +204,7 @@ impl Crop {
         let (old, new) = (piece.source.shape(), better.shape());
         if (old / new - 1.).abs() > 0.02 {
             // Very long ones are cut to be shown small.
-            piece.cut = Cut::whole();
+            (piece.cut, self.hold) = (Cut::whole(), None);
         }
         let old = std::mem::replace(&mut piece.source, better);
         drop_images(old, cx);
@@ -197,21 +215,15 @@ impl Crop {
         self.piece.as_ref()
     }
 
-    fn shapes(&self) -> Option<Shapes> {
-        Some(Shapes {
-            picture: self.piece.as_ref()?.source.shape(),
-            frame: self.frame.shape(),
-        })
-    }
-
     fn change(&mut self, cx: &mut Context<Self>, change: impl FnOnce(Cut, Shapes) -> Cut) {
-        let shapes = self.shapes();
-        if let (Some(piece), Some(shapes)) = (&mut self.piece, shapes) {
-            piece.cut = change(piece.cut, shapes);
+        if let Some(piece) = &mut self.piece {
+            piece.cut = change(piece.cut, piece.shapes(self.frame));
             cx.notify();
         }
     }
 
+    /// `there` stays where it is. It is counted from the middle of the frame, in
+    /// frames.
     fn come_nearer(&mut self, zoom: f32, there: [f32; 2], cx: &mut Context<Self>) {
         self.change(cx, |cut, shapes| cut.zoomed(zoom, there, shapes));
     }
@@ -219,220 +231,161 @@ impl Crop {
     /// So many times nearer than now.
     fn times(&mut self, times: f32, there: [f32; 2], window: &mut Window, cx: &mut Context<Self>) {
         let Some(piece) = &self.piece else { return };
-        let zoom = (piece.cut.zoom() * times).clamp(*ZOOMS.start(), *ZOOMS.end());
-        self.come_nearer(zoom, there, cx);
-        self.tell_slider(zoom, window, cx);
+        self.come_nearer(piece.cut.zoom() * times, there, cx);
+        self.tell_slider(window, cx);
     }
 
-    fn tell_slider(&self, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
-        let value = (zoom * 100.).round();
+    fn tell_slider(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let value = (self.zoom() * 100.).round();
         self.zoom
             .update(cx, |slider, cx| slider.set_value(value, window, cx));
     }
 
-    fn turn(&mut self, cx: &mut Context<Self>) {
+    fn zoom(&self) -> f32 {
+        let piece = self.piece.as_ref();
+        piece.map_or(*ZOOMS.start(), |piece| piece.cut.zoom())
+    }
+
+    fn turn(&mut self, times: usize, cx: &mut Context<Self>) {
         let Some(piece) = &mut self.piece else {
             return;
         };
-        let turned = piece.source.turned();
-        let old = std::mem::replace(&mut piece.source, turned);
-        self.turns += 1;
-        drop_images(old, cx);
-        self.change(cx, Cut::turned);
-    }
-
-    /// From the middle of the frame, in frames.
-    fn off_the_middle(&self, place: Point<Pixels>) -> [f32; 2] {
-        let frame = self.place.get();
-        let far = place - frame.center();
-        [far.x / frame.size.width, far.y / frame.size.height].map(finite)
-    }
-
-    fn take(&mut self, press: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.hand = Some(press.position);
-        window.focus(&self.focus, cx);
+        for _ in 0..times {
+            let turned = piece.source.turned();
+            let old = std::mem::replace(&mut piece.source, turned);
+            drop_images(old, cx);
+            piece.cut = piece.cut.turned(piece.shapes(self.frame));
+        }
+        self.turns += times;
         cx.notify();
     }
 
-    fn pull(&mut self, to: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some(from) = self.hand.replace(to) {
-            let size = self.place.get().size;
-            let by = [(to.x - from.x) / size.width, (to.y - from.y) / size.height].map(finite);
-            self.change(cx, |cut, shapes| cut.pulled(by, shapes));
+    /// As it was when the picture came.
+    fn put_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.turn((4 - self.turns % 4) % 4, cx);
+        self.change(cx, |_, _| Cut::whole());
+        self.tell_slider(window, cx);
+    }
+
+    fn is_touched(&self) -> bool {
+        let is_cut = |piece: &Piece| piece.cut != Cut::whole();
+        !self.turns.is_multiple_of(4) || self.piece.as_ref().is_some_and(is_cut)
+    }
+
+    fn take(&mut self, press: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let (Some(stage), place) = (self.stage.get(), press.position) else {
+            return;
+        };
+        let reach = dp(paint::REACH).to_pixels(window.rem_size());
+        let corner = stage.corner(place, reach);
+        if corner.is_none() && !stage.frame.contains(&place) {
+            if !stage.picture.contains(&place) {
+                return;
+            }
+            self.change(cx, |cut, shapes| cut.aimed(stage.part(place), shapes));
         }
+        self.hold = self.piece.as_ref().map(|piece| Hold {
+            from: place,
+            corner,
+            cut: piece.cut,
+            stage,
+        });
+        cx.notify();
+    }
+
+    fn pull(&mut self, to: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hold) = &self.hold else { return };
+        let (by, cut, stage) = (to - hold.from, hold.cut, hold.stage);
+        let Some(corner) = hold.corner else {
+            return self.change(cx, |_, shapes| cut.moved(stage.passed(by), shapes));
+        };
+        let zoom = cut.zoom() / stage.stretched(corner, by);
+        let opposite = corner.map(|way| -way / 2.);
+        self.change(cx, |_, shapes| cut.zoomed(zoom, opposite, shapes));
+        self.tell_slider(window, cx);
+    }
+
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        self.hold = None;
+        cx.notify();
     }
 
     fn roll(&mut self, wheel: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The dialog under it may scroll as well.
+        cx.stop_propagation();
+        let Some(stage) = self.stage.get().filter(|_| self.hold.is_none()) else {
+            return;
+        };
         let turned = match wheel.delta {
             ScrollDelta::Lines(lines) => lines.y / LINES_OF_WHEEL,
             ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / 60.,
         };
-        let there = self.off_the_middle(wheel.position);
+        let there = stage.off_the_middle(wheel.position);
         self.times(NEARER.powf(turned.clamp(-1., 1.)), there, window, cx);
-        // The dialog under it may scroll as well.
-        cx.stop_propagation();
     }
 
     fn press(&mut self, press: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // The frame goes there, so the picture goes back.
         let by = match press.keystroke.key.as_str() {
-            "left" => [STEP, 0.],
-            "right" => [-STEP, 0.],
-            "up" => [0., STEP],
-            "down" => [0., -STEP],
+            "left" => [-STEP, 0.],
+            "right" => [STEP, 0.],
+            "up" => [0., -STEP],
+            "down" => [0., STEP],
             "=" | "+" => return self.times(NEARER, [0.; 2], window, cx),
             "-" => return self.times(1. / NEARER, [0.; 2], window, cx),
             _ => return,
         };
         cx.stop_propagation();
-        self.change(cx, |cut, shapes| cut.pulled(by, shapes));
+        self.change(cx, |cut, shapes| cut.stepped(by, shapes));
     }
 
-    /// While the hand holds the picture, it may go anywhere in the window.
+    /// While the hand holds something, it may go anywhere in the window.
     fn listen(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let crop = cx.weak_entity();
         let listen = move |_: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
             let pulled = crop.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
-                    let _ = pulled.update(cx, |this, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            return this.pull(event.position, cx);
-                        }
+                    let _ = pulled.update(cx, |this, cx| match event.pressed_button {
+                        Some(MouseButton::Left) => this.pull(event.position, window, cx),
                         // It was let go outside the window.
-                        this.hand = None;
-                        cx.notify();
+                        _ => this.let_go(cx),
                     });
                 }
             });
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    let _ = crop.update(cx, |this, cx| {
-                        this.hand = None;
-                        cx.notify();
-                    });
+                    let _ = crop.update(cx, Self::let_go);
                 }
             });
         };
         canvas(|_, _, _| (), listen).size_0()
     }
 
-    fn view(&self, piece: Piece) -> impl IntoElement + use<> {
-        let (frame, place) = (self.frame, self.place.clone());
-        let shapes = Shapes {
-            picture: piece.source.shape(),
-            frame: frame.shape(),
-        };
-        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, _: &mut App| {
-            let aside = dp(ASIDE).to_pixels(window.rem_size()) * 2.;
-            let room = bounds.size.map(|side| (side - aside).max(px(1.)));
-            let [around, below] = frame.paper();
-            let shape = frame.shape();
-            let wide =
-                (room.width / (1. + around * 2.)).min(room.height / (1. / shape + around + below));
-            let middle = point(
-                bounds.center().x,
-                bounds.center().y - wide * (below - around) / 2.,
-            );
-            let there = Bounds::centered_at(middle, size(wide, wide / shape));
-            place.set(there);
-            there
-        };
-        let paint = move |bounds: Bounds<Pixels>,
-                          there: Bounds<Pixels>,
-                          window: &mut Window,
-                          _: &mut App| {
-            let (corner, sides) = piece.cut.picture(shapes);
-            let whole = Bounds::new(
-                there.origin + point(there.size.width * corner[0], there.size.height * corner[1]),
-                size(there.size.width * sides[0], there.size.height * sides[1]),
-            );
-            let wide = f32::from(whole.size.width) * window.scale_factor();
-            let image = piece.source.at(wide);
-            // It only fails when the video card has no room for it.
-            let _ = window.paint_image(bounds, whole, Corners::default(), image, 0, false);
-            let round = match frame {
-                Frame::Round => there.size.width / 2.,
-                Frame::Print => px(0.),
-            };
-            // One border, as wide as it takes to darken everything around.
-            let far = bounds.size.width + bounds.size.height;
-            window.paint_quad(quad(
-                there.dilate(far),
-                round + far,
-                transparent_black(),
-                far,
-                black().opacity(0.62),
-                BorderStyle::Solid,
-            ));
-            let [around, below] = frame.paper().map(|edge| there.size.width * edge);
-            let edges = Edges {
-                bottom: below.max(px(2.)),
-                ..Edges::all(around.max(px(2.)))
-            };
-            let paper = Bounds::from_corners(
-                there.origin - point(edges.left, edges.top),
-                there.bottom_right() + point(edges.right, edges.bottom),
-            );
-            window.paint_quad(quad(
-                paper,
-                round + edges.top,
-                transparent_black(),
-                edges,
-                white(),
-                BorderStyle::Solid,
-            ));
-        };
-        canvas(measure, paint).size_full()
-    }
-}
-
-/// Before it is drawn, the frame has no size.
-fn finite(part: f32) -> f32 {
-    if part.is_finite() { part } else { 0. }
-}
-
-/// Otherwise they would stay in the memory of the video card.
-fn drop_images(source: Source, cx: &mut App) {
-    let images: Vec<Arc<RenderImage>> = source.images();
-    // Not right now: the window may be busy with this very change.
-    cx.defer(move |cx| {
-        for image in images {
-            cx.drop_image(image, None);
-        }
-    });
-}
-
-impl Render for Crop {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn area(&self, high: Pixels, window: &Window, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let rem = window.rem_size();
-        let [least, most] = HIGH.map(|high| dp(high).to_pixels(rem));
-        let free = window.viewport_size().height - dp(self.around).to_pixels(rem);
-        let is_focused = self.focus.is_focused(window);
-        let ring = is_focused && window.last_input_was_keyboard();
-        let cursor = match self.hand {
-            Some(_) => CursorStyle::ClosedHand,
-            None => CursorStyle::OpenHand,
-        };
-        let zoom = self.piece.as_ref().map_or(1., |piece| piece.cut.zoom());
-        let area = div()
+        let ring = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let held = self.hold.as_ref().map(|hold| hold.corner);
+        let picture = self.piece.clone();
+        let picture =
+            picture.map(|piece| paint::stage(piece, self.frame, held, self.stage.clone()));
+        div()
             .id("crop")
             .test_support()
             .role(Role::Group)
-            .aria_label(say::area(zoom))
+            .aria_label(say::area(self.zoom()))
             .track_focus(&self.focus)
             .relative()
-            .w_full()
-            .h(free.clamp(least, most))
+            .flex_1()
+            .min_w_0()
+            .h(high)
             .overflow_hidden()
             .bg(darkness())
-            .cursor(cursor)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::take))
             .on_scroll(cx.listener(Self::roll))
             .on_key_down(cx.listener(Self::press))
-            .children(self.piece.clone().map(|piece| self.view(piece)))
-            .children(self.hand.is_some().then(|| self.listen(cx)))
+            .children(picture)
+            .children(self.hold.is_some().then(|| self.listen(cx)))
             .child(
                 div()
                     .absolute()
@@ -442,19 +395,122 @@ impl Render for Crop {
             .when(ring, |area| {
                 let ring = div().absolute().inset_0().rounded(theme.radius);
                 area.child(ring.border_2().border_color(theme.ring))
-            });
-        let turn = Button::new("turn")
-            .active(gives_way)
-            .size(dp(42.))
-            .p_0()
-            .child(Icon::from(IconName::RotateCwSquare).size(dp(19.)))
-            .accessibility_label(say::TURN)
-            .tooltip(say::TURN)
-            .on_click(cx.listener(|this, _, _, cx| this.turn(cx)));
-        let nearer = slider(say::NEARER, say::times(zoom), &self.zoom, cx);
+            })
+            .into_any_element()
+    }
+
+    /// What friends will see, at the sizes they will see it.
+    fn sample(&self, is_low: bool, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let one = |wide: f32| {
+            let high = wide / self.frame.shape();
+            let picture = self.piece.clone();
+            let place = div().flex_none().w(dp(wide)).h(dp(high));
+            match (picture, self.frame) {
+                (Some(piece), frame) => place.child(paint::sample(piece, frame)),
+                (None, Frame::Round) => place.rounded_full().bg(theme.muted),
+                (None, Frame::Print) => place.bg(theme.muted),
+            }
+        };
+        let samples = match self.frame {
+            Frame::Round => {
+                let large = one(if is_low { 84. } else { 112. });
+                // In a low window there is no room for all of them.
+                let small =
+                    (!is_low).then(|| h_flex().gap(dp(14.)).child(one(44.)).child(one(28.)));
+                let all = v_flex().items_center().gap(dp(16.));
+                all.child(large).children(small)
+            }
+            Frame::Print => {
+                let [around, below] = self.frame.paper();
+                let wide = BESIDE / (1. + around * 2.);
+                div()
+                    .p(dp(wide * around))
+                    .pb(dp(wide * below))
+                    .rounded(px(4.))
+                    .bg(white())
+                    .shadow(vec![shade(cx)])
+                    .child(one(wide))
+            }
+        };
+        let words = div()
+            .text_center()
+            .text_size(dp(13.))
+            .line_height(dp(18.))
+            .text_color(theme.muted_foreground)
+            .child(say::SAMPLE);
         v_flex()
-            .gap(dp(14.))
-            .child(area)
-            .child(h_flex().gap(dp(16.)).child(nearer).child(turn))
+            .id("crop-sample")
+            .test_support()
+            .flex_none()
+            .w(dp(BESIDE))
+            .items_center()
+            .gap(dp(12.))
+            .child(samples)
+            .child(words)
+            .into_any_element()
+    }
+
+    fn tools(&self, cx: &Context<Self>) -> AnyElement {
+        let zoom = self.zoom();
+        let tool = |id: &'static str, sign: IconName, words: &'static str| {
+            Button::new(id)
+                .active(gives_way)
+                .size(dp(42.))
+                .p_0()
+                .child(Icon::from(sign).size(dp(19.)))
+                .accessibility_label(words)
+                .tooltip(words)
+        };
+        let nearer = |id, sign, words, times: f32| {
+            let press = cx.listener(move |this, _, window, cx| {
+                this.times(times, [0.; 2], window, cx);
+            });
+            tool(id, sign, words).ghost().on_click(press)
+        };
+        let farther = nearer("farther", IconName::ZoomOut, say::FARTHER, 1. / NEARER)
+            .disabled(zoom <= *ZOOMS.start());
+        let nearer =
+            nearer("nearer", IconName::ZoomIn, say::NEARER, NEARER).disabled(zoom >= *ZOOMS.end());
+        let turn = tool("turn", IconName::RotateCwSquare, say::TURN)
+            .on_click(cx.listener(|this, _, _, cx| this.turn(1, cx)));
+        let put_back = tool("put-back", IconName::Undo2, say::PUT_BACK)
+            .disabled(!self.is_touched())
+            .on_click(cx.listener(|this, _, window, cx| this.put_back(window, cx)));
+        let slider = bare_slider(say::ZOOM, &self.zoom, cx);
+        h_flex()
+            .gap(dp(8.))
+            .child(farther)
+            .child(div().flex_1().min_w_0().child(slider))
+            .child(nearer)
+            .child(div().w(dp(8.)))
+            .child(turn)
+            .child(put_back)
+            .into_any_element()
+    }
+}
+
+/// Otherwise they would stay in the memory of the video card.
+fn drop_images(source: Source, cx: &mut App) {
+    // Not right now: the window may be busy with this very change.
+    cx.defer(move |cx| {
+        for image in source.images() {
+            cx.drop_image(image, None);
+        }
+    });
+}
+
+impl Render for Crop {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rem = window.rem_size();
+        let [least, most] = HIGH.map(|high| dp(high).to_pixels(rem));
+        let free = window.viewport_size().height - dp(self.around).to_pixels(rem);
+        let high = free.clamp(least, most);
+        let is_low = high < dp(230.).to_pixels(rem);
+        let both = h_flex()
+            .gap(dp(GAP))
+            .child(self.area(high, window, cx))
+            .child(self.sample(is_low, cx));
+        v_flex().gap(dp(14.)).child(both).child(self.tools(cx))
     }
 }

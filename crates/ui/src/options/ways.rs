@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{AnyElement, App, Context, Entity, FontWeight, SharedString, Task, Window, div, px};
 use tokio::sync::mpsc::UnboundedSender;
@@ -14,8 +15,8 @@ use super::parts::{Act, acts, note, title};
 use crate::faces::Faces;
 use crate::group;
 use crate::guise::Layer;
-use crate::link::{Check, Command, Group, Path, Update};
-use crate::look::{Ground, Look as _, dp};
+use crate::link::{Check, Command, Firewall, Group, Path, Update};
+use crate::look::{Ground, Look as _, dp, gives_way};
 use crate::words::{computers, household as say, options};
 
 const EVERY: Duration = Duration::from_secs(2);
@@ -27,6 +28,17 @@ enum Checked {
     Done(Check),
 }
 
+/// The firewall of the system.
+#[derive(Clone, Copy, PartialEq)]
+enum Wall {
+    /// There is nothing to tell about it.
+    Away,
+    Shut,
+    /// The system asks the person whether it may be opened.
+    Asking,
+    Opened,
+}
+
 pub struct WaysPage {
     commands: UnboundedSender<Command>,
     faces: Entity<Faces>,
@@ -36,6 +48,7 @@ pub struct WaysPage {
     paths: Option<Vec<Path>>,
     asking: Option<Task<()>>,
     checked: Checked,
+    wall: Wall,
 }
 
 impl Page for WaysPage {
@@ -46,6 +59,10 @@ impl Page for WaysPage {
     /// The ways change all the time, so they are asked for again and again, but
     /// only while somebody looks.
     fn begin(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.wall != Wall::Asking {
+            self.wall = Wall::Away;
+            self.send(Command::AskFirewall);
+        }
         self.asking = Some(cx.spawn(async move |this, cx| {
             while this
                 .update(cx, |this, _| this.send(Command::AskPaths))
@@ -69,6 +86,11 @@ impl Page for WaysPage {
         match update {
             Update::Paths(paths) => self.paths = Some(paths.clone()),
             Update::Network(check) => self.checked = Checked::Done(check.clone()),
+            Update::Firewall(Firewall::TurnsAway) => self.wall = Wall::Shut,
+            Update::Firewall(Firewall::LetsIn) if self.wall == Wall::Asking => {
+                self.wall = Wall::Opened;
+            }
+            Update::Firewall(Firewall::LetsIn) => {}
             _ => return,
         }
         cx.notify();
@@ -111,6 +133,7 @@ impl Render for WaysPage {
             }),
         );
         v_flex()
+            .children(self.wall(cx))
             .child(title(say::WAYS))
             .children(ways)
             .child(title(say::INTERNET))
@@ -128,12 +151,75 @@ impl WaysPage {
             paths: None,
             asking: None,
             checked: Checked::Never,
+            wall: Wall::Away,
         }
     }
 
     fn send(&self, command: Command) {
         // Without the engine the whole program is closing.
         let _ = self.commands.send(command);
+    }
+
+    fn wall(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (icon, title, about) = match self.wall {
+            Wall::Away => return None,
+            Wall::Opened => (IconName::ShieldCheck, say::WALL_OPENED, None),
+            _ => (IconName::ShieldAlert, say::WALL, Some(say::WALL_ABOUT)),
+        };
+        let is_asking = self.wall == Wall::Asking;
+        let pass = about.map(|_| {
+            let label = match is_asking {
+                true => say::WALL_ASKING,
+                false => say::WALL_PASS,
+            };
+            let button = Button::new("pass-firewall")
+                .active(gives_way)
+                .h(dp(38.))
+                .px(dp(16.))
+                .primary()
+                .label(label)
+                .disabled(is_asking)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.wall = Wall::Asking;
+                    this.send(Command::PassFirewall);
+                    cx.notify();
+                }));
+            h_flex().pt(dp(8.)).child(button)
+        });
+        let theme = cx.theme();
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(dp(4.))
+            .child(
+                div()
+                    .line_height(dp(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .children(about.map(|about| {
+                div()
+                    .text_size(dp(14.))
+                    .line_height(dp(21.))
+                    .text_color(theme.muted_foreground)
+                    .child(about)
+            }))
+            .children(pass);
+        let label = [Some(title), about];
+        let label: Vec<_> = label.into_iter().flatten().collect();
+        let card = h_flex()
+            .id("firewall")
+            .test_support()
+            .aria_label(label.join(". "))
+            .items_start()
+            .gap(dp(14.))
+            .mt(dp(20.))
+            .p(dp(16.))
+            .rounded(theme.radius + px(2.))
+            .bg(theme.muted)
+            .child(Icon::from(icon).size(dp(20.)).text_color(theme.primary))
+            .child(words);
+        Some(card.into_any_element())
     }
 
     fn way(&self, path: &Path, cx: &App) -> AnyElement {

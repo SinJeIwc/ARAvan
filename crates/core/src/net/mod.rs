@@ -7,6 +7,7 @@ mod dialer;
 mod download;
 mod files;
 mod frame;
+mod guess;
 mod hub;
 mod join;
 mod own;
@@ -30,7 +31,9 @@ use aravan_protocol::{
     VerifiedEvent,
 };
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::{Connection, ConnectionError, QuicTransportConfig, presets};
+use iroh::endpoint::{
+    Connection, ConnectionError, QuicTransportConfig, default_relay_mode, presets,
+};
 use iroh::protocol::{AcceptError, ProtocolHandler, Router};
 use iroh::{Endpoint, EndpointAddr, PublicKey, RelayMap, RelayMode, RelayUrl, SecretKey};
 use tokio::sync::broadcast;
@@ -43,6 +46,7 @@ pub use album::AlbumSize;
 pub use desk::Stopped;
 pub(crate) use dialer::keep_connected;
 pub(crate) use files::Files;
+use guess::{Doors, Relays};
 use hub::Hub;
 pub use join::{How, JoinError};
 pub use reach::{Reach, Surroundings};
@@ -190,8 +194,10 @@ pub struct Node {
     hub: Arc<Hub>,
     router: Router,
     lookup: MemoryLookup,
-    /// Downloads files, and asks friends whether they keep the album.
-    librarians: [JoinHandle<()>; 2],
+    doors: Doors,
+    /// Download files, ask friends whether they keep the album, and look for
+    /// direct ways to them.
+    helpers: [JoinHandle<()>; 3],
 }
 
 impl Node {
@@ -235,18 +241,21 @@ impl Node {
         let hub = Arc::new(Hub::new(journal, identity, folder, sound, screens, config)?);
         // The program may have been closed before it had the time.
         hub.confirm_guests().await.map_err(|_| Stopped)?;
+        let doors = Doors::new(endpoint.clone(), relays(&hub.config.network));
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))
             .spawn();
         Ok(Node {
-            librarians: [
+            helpers: [
                 tokio::spawn(files::tend(hub.clone())),
                 tokio::spawn(album::tend(hub.clone())),
+                tokio::spawn(guess::tend(Relays::of(hub.clone(), doors.clone()))),
             ],
             hub,
             router,
             lookup,
+            doors,
         })
     }
 
@@ -345,10 +354,10 @@ impl Node {
 
     /// What this computer looks like from the internet. Takes a few seconds.
     pub async fn surroundings(&self) -> Surroundings {
-        let (endpoint, config) = (self.router.endpoint(), &self.hub.config);
+        let config = &self.hub.config;
         match config.network {
             Network::Local => reach::nobody_around(),
-            _ => reach::look_around(endpoint, config.patience).await,
+            _ => reach::look_around(&self.doors, config.patience).await,
         }
     }
 
@@ -374,11 +383,22 @@ impl Node {
 
 impl Drop for Node {
     fn drop(&mut self) {
-        for librarian in &self.librarians {
-            librarian.abort();
+        for helper in &self.helpers {
+            helper.abort();
         }
         self.hub.shows.close();
         self.hub.moved();
+    }
+}
+
+/// Those that this network goes through.
+fn relays(network: &Network) -> RelayMap {
+    match network {
+        Network::Internet { relay: None } => default_relay_mode().relay_map(),
+        Network::Internet { relay: Some(url) } => RelayMap::from(url.clone()),
+        Network::Local => RelayMap::empty(),
+        #[cfg(feature = "testkit")]
+        Network::OnlyRelay(map) => map.clone(),
     }
 }
 

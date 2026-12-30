@@ -1,7 +1,7 @@
 //! What an admin may do with friends who do not exist.
 
 use aravan_protocol::{Right, RoleCard, RoleId};
-use aravan_ui::link::RoleChange;
+use aravan_ui::link::{Firewall, RoleChange};
 
 use super::voice::device;
 use super::*;
@@ -267,10 +267,14 @@ impl History {
                 self.space.automatic = what;
                 self.tell(Update::Space(self.space));
             }
+            Command::AskFirewall if std::env::args().any(|arg| arg == "--wall") => {
+                self.tell(Update::Firewall(Firewall::TurnsAway));
+            }
+            Command::PassFirewall => self.tell(Update::Firewall(Firewall::LetsIn)),
             Command::CheckNetwork => self.tell(Update::Network(Check {
                 verdict: "Обычный домашний интернет".into(),
-                about: "Напрямую получится почти со всеми. Если роутер строгий и у друга, вас \
-                        соединит ретранслятор."
+                about: "Напрямую получится почти со всеми. Если у друга строгий роутер, это \
+                        может занять несколько секунд, а пока вас соединяет ретранслятор."
                     .into(),
                 fits_a_node: std::env::args().any(|arg| arg == "--open"),
                 details: [

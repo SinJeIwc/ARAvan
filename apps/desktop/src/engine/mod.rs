@@ -44,6 +44,7 @@ use self::renewal::{Renewal, Word};
 use crate::autostart::Autostart;
 use crate::diary::{self, Diary};
 use crate::fingers::Fingers;
+use crate::firewall::Firewall;
 use crate::taste::Keeper;
 
 /// Friends have written, and the person does not see it.
@@ -67,6 +68,14 @@ pub enum Subject {
     /// Somebody adds photos to the album. The name of the channel is that of
     /// the event then.
     Photos,
+}
+
+/// What the engine needs from the system it runs on.
+pub struct Computer {
+    pub autostart: Autostart,
+    pub fingers: Arc<dyn Fingers>,
+    pub firewall: Arc<dyn Firewall>,
+    pub downloads: PathBuf,
 }
 
 /// Where the engine tells what has to be done outside of the window.
@@ -104,13 +113,17 @@ struct Window {
 impl Engine {
     pub fn start(
         config: Config,
-        autostart: Autostart,
-        fingers: Arc<dyn Fingers>,
-        downloads: PathBuf,
+        computer: Computer,
         diary: Diary,
         versions: Option<Source>,
         reports: Reports,
     ) -> std::io::Result<Engine> {
+        let Computer {
+            autostart,
+            fingers,
+            firewall,
+            downloads,
+        } = computer;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -135,6 +148,7 @@ impl Engine {
             },
             config,
             autostart,
+            firewall,
             notices: reports.notices,
             air: reports.air,
             warned: HashSet::new(),
@@ -217,6 +231,7 @@ struct Worker {
     config: Config,
     taste: Keeper,
     autostart: Autostart,
+    firewall: Arc<dyn Firewall>,
     notices: UnboundedSender<Notice>,
     air: watch::Sender<Air>,
     porter: Porter,

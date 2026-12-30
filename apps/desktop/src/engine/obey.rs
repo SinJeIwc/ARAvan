@@ -35,6 +35,8 @@ impl Worker {
             }
             Command::Monitor(fps) => return self.set_monitor(fps),
             Command::FetchNews => return self.fetch_the_version(),
+            Command::AskFirewall => return self.look_at_the_firewall(),
+            Command::PassFirewall => return self.pass_the_firewall(),
             Command::Restart => return self.put_on_the_version(),
             Command::ReleasePage => return self.show_the_release(),
             _ => {}
@@ -81,6 +83,8 @@ impl Worker {
             | Command::Picture(_)
             | Command::Monitor(_)
             | Command::FetchNews
+            | Command::AskFirewall
+            | Command::PassFirewall
             | Command::Restart
             | Command::ReleasePage => {}
             Command::Look(channel) => {

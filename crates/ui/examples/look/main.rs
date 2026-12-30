@@ -7,7 +7,8 @@
 //! with `--long` the first channel has a long history. What the friends have
 //! photographed is in `album.rs`. With `--come 7` the
 //! friend with that number enters the first room three seconds later. With
-//! `--news` there is a new version, see `news.rs`.
+//! `--news` there is a new version, see `news.rs`. With `--wall` the firewall
+//! of the system turns friends away.
 
 mod album;
 mod household;

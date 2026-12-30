@@ -35,8 +35,9 @@ tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
 
 [target.'cfg(windows)'.dependencies]
 # Asks whether the key to talk is down while a game is in front, and how long
-# nobody has touched the computer.
-winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
+# nobody has touched the computer. Reads the rules of the firewall and asks for
+# the rights to change them.
+winsafe = { version = "0.0.29", default-features = false, features = ["advapi", "shell", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Asks how long nobody has touched the computer. The window has it already.

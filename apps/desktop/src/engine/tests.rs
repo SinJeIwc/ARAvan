@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aravan_core::identity::MemoryKeyStore;
@@ -11,6 +12,7 @@ use aravan_ui::look::{Set, Sheet, Taste};
 use tokio::time::timeout;
 
 use crate::fingers::Fingers;
+use crate::firewall::Passed;
 use crate::taste;
 
 use super::*;
@@ -105,6 +107,28 @@ impl Hand {
     }
 }
 
+/// Stands in for the firewall of the system.
+#[derive(Default)]
+struct Wall {
+    is_shut: AtomicBool,
+    /// What comes of asking, one after another.
+    answers: Mutex<Vec<Passed>>,
+}
+
+impl Firewall for Wall {
+    fn is_shut(&self) -> bool {
+        self.is_shut.load(Ordering::SeqCst)
+    }
+
+    fn pass(&self) -> Passed {
+        let passed = self.answers.lock().unwrap().remove(0);
+        if passed == Passed::Yes {
+            self.is_shut.store(false, Ordering::SeqCst);
+        }
+        passed
+    }
+}
+
 struct Program {
     engine: Engine,
     notices: UnboundedReceiver<Notice>,
@@ -117,14 +141,27 @@ fn start(home: &Home, known: &[&Core]) -> Program {
 }
 
 fn start_from(home: &Home, versions: Option<Source>) -> Program {
-    launch(home.config(&[]), home, Arc::default(), versions)
+    launch(home.config(&[]), home, computer(home), versions)
+}
+
+fn computer(home: &Home) -> Computer {
+    Computer {
+        autostart: Autostart::none(),
+        fingers: Arc::new(Hand::default()),
+        firewall: Arc::new(Wall::default()),
+        downloads: home.downloads(),
+    }
 }
 
 fn start_with(config: Config, home: &Home, hand: Arc<Hand>) -> Program {
-    launch(config, home, hand, None)
+    let computer = Computer {
+        fingers: hand,
+        ..computer(home)
+    };
+    launch(config, home, computer, None)
 }
 
-fn launch(config: Config, home: &Home, hand: Arc<Hand>, versions: Option<Source>) -> Program {
+fn launch(config: Config, home: &Home, computer: Computer, versions: Option<Source>) -> Program {
     let (notice, notices) = mpsc::unbounded_channel();
     let (errand, errands) = mpsc::unbounded_channel();
     let air = watch::Sender::default();
@@ -134,12 +171,9 @@ fn launch(config: Config, home: &Home, hand: Arc<Hand>, versions: Option<Source>
         errands: errand,
         air,
     };
-    let (autostart, downloads) = (Autostart::none(), home.downloads());
-    let diary = home.diary.clone();
-    let engine = Engine::start(config, autostart, hand, downloads, diary, versions, reports);
-    let engine = engine.unwrap();
+    let engine = Engine::start(config, computer, home.diary.clone(), versions, reports);
     Program {
-        engine,
+        engine: engine.unwrap(),
         notices,
         errands,
         on_air,

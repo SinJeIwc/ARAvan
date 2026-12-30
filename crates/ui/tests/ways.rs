@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Check, Command, Path, Update};
+use aravan_ui::link::{Check, Command, Firewall, Path, Update};
 use common::{BORYA, Desk, VASYA, group, id, open, person, tab, user};
 use gpui_kit::TestAppContext;
 
@@ -98,6 +98,45 @@ fn verdict_is_told(cx: &mut TestAppContext) {
     assert_eq!(checks(&mut desk), 1, "once more");
     desk.hear(Update::Network(check(true)));
     assert!(desk.see("fits-a-node").is_some());
+}
+
+#[gpui_kit::test]
+fn firewall_that_turns_friends_away_can_be_opened(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    let count = |desk: &mut Desk, what: fn(&Command) -> bool| {
+        let orders = desk.orders().into_iter();
+        orders.filter(what).count()
+    };
+    let asks = |it: &Command| matches!(it, Command::AskFirewall);
+    let passes = |it: &Command| matches!(it, Command::PassFirewall);
+    assert_eq!(count(&mut desk, asks), 1);
+    assert!(desk.see("firewall").is_none(), "it is not known yet");
+    desk.hear(Update::Firewall(Firewall::LetsIn));
+    assert!(desk.see("firewall").is_none(), "there is nothing to do");
+
+    desk.hear(Update::Firewall(Firewall::TurnsAway));
+    let label = desk.label("firewall").unwrap();
+    assert!(label.contains("Windows не пускает"), "{label}");
+    assert_eq!(count(&mut desk, passes), 0, "only when the person wants it");
+    desk.click("pass-firewall");
+    assert_eq!(count(&mut desk, passes), 1);
+    desk.click("pass-firewall");
+    assert_eq!(count(&mut desk, passes), 0, "the system is asking already");
+
+    // The person has said no, and may change their mind.
+    desk.hear(Update::Firewall(Firewall::TurnsAway));
+    desk.click("pass-firewall");
+    assert_eq!(count(&mut desk, passes), 1);
+    desk.hear(Update::Firewall(Firewall::LetsIn));
+    assert!(desk.see("pass-firewall").is_none());
+    let label = desk.label("firewall").unwrap();
+    assert!(label.contains("больше не мешает"), "{label}");
+
+    desk.click(("tab", tab::FRIENDS));
+    desk.click(("tab", tab::WAYS));
+    assert_eq!(count(&mut desk, asks), 1, "it may be different by now");
+    desk.hear(Update::Firewall(Firewall::LetsIn));
+    assert!(desk.see("firewall").is_none(), "it was told already");
 }
 
 #[gpui_kit::test]

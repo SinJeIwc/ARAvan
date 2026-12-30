@@ -8,11 +8,13 @@ use std::time::Duration;
 
 use aravan_core::{Core, CoreError, Peer};
 use aravan_ui::link::{self, Check, Update};
+use aravan_ui::words::household;
 use aravan_words::{Network, network};
 use tokio::time::timeout;
 
 use super::Worker;
 use crate::diary::{Diary, last_crash};
+use crate::firewall::{Firewall, Passed};
 
 /// The answer is there already, unless the program has only just started or
 /// there is no internet.
@@ -32,6 +34,34 @@ impl Worker {
         });
         self.tell(Update::Paths(paths.collect()));
         Ok(())
+    }
+
+    pub(super) fn look_at_the_firewall(&self) {
+        self.ask_the_firewall(|_| None);
+    }
+
+    pub(super) fn pass_the_firewall(&self) {
+        self.ask_the_firewall(|firewall| match firewall.pass() {
+            Passed::Failed => Some(household::NOT_PASSED),
+            // They know themselves that they have said no.
+            Passed::Yes | Passed::Refused => None,
+        });
+    }
+
+    /// On a thread that nobody waits for: the window of the system may stay
+    /// open for minutes, and the program can be closed meanwhile.
+    fn ask_the_firewall(&self, first: fn(&dyn Firewall) -> Option<&'static str>) {
+        let Some(asker) = self.asker() else { return };
+        let firewall = self.firewall.clone();
+        std::thread::spawn(move || {
+            if let Some(trouble) = first(&*firewall) {
+                let _ = asker.send(Update::Trouble(trouble.into()));
+            }
+            let _ = asker.send(Update::Firewall(match firewall.is_shut() {
+                true => link::Firewall::TurnsAway,
+                false => link::Firewall::LetsIn,
+            }));
+        });
     }
 
     pub(super) fn check_network(&mut self, core: Arc<Core>) {

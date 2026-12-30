@@ -13,13 +13,18 @@ aravan-media = { path = "../media" }
 aravan-protocol = { path = "../protocol" }
 # How much place is left on the disk.
 fs4 = { version = "1.1", default-features = false }
+# With `iroh-relay` and `noq` asks a relay which port our router has opened. All
+# three come with iroh anyway.
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 # Photos from an iPhone.
 heifer = { version = "1.12", default-features = false, features = ["heic"] }
 iroh = { version = "1.7", default-features = false, features = ["portmapper", "tls-ring-ml-kem", "fast-apple-datapath", "unstable-net-report"] }
+iroh-relay = { version = "1.7", default-features = false }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 jiff = "1.1"
 keyring = "4.2"
+noq = { version = "1.7", default-features = false, features = ["runtime-tokio", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 sha2 = "0.11"
 thiserror = "2"

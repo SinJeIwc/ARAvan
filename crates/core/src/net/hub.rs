@@ -18,6 +18,7 @@ use tokio::time::{Instant, timeout};
 
 use super::desk::Desk;
 use super::files::Files;
+use super::guess::Link;
 use super::screen::Shows;
 use super::session::FAREWELL;
 use super::voice::{Heard, Voices};
@@ -79,6 +80,17 @@ struct Live {
     presence: Option<Presence>,
     /// This is another computer of our person, and they are sitting at it.
     is_used: bool,
+}
+
+impl Live {
+    fn path(&self) -> PathInfo {
+        let paths = self.connection.paths();
+        let selected = paths.iter().find(|path| path.is_selected());
+        PathInfo {
+            direct: selected.as_ref().is_some_and(|path| path.is_ip()),
+            rtt_ms: selected.map(|path| path.rtt().as_millis() as u32),
+        }
+    }
 }
 
 /// Someone who can be asked for files.
@@ -558,16 +570,20 @@ impl Hub {
 
     pub fn paths(&self) -> Vec<(DeviceId, PathInfo)> {
         let sessions = self.sessions.lock().unwrap();
-        let info = |live: &Live| {
-            let paths = live.connection.paths();
-            let selected = paths.iter().find(|path| path.is_selected());
-            PathInfo {
-                direct: selected.as_ref().is_some_and(|path| path.is_ip()),
-                rtt_ms: selected.map(|path| path.rtt().as_millis() as u32),
-            }
-        };
-        let found = sessions.iter().map(|(device, live)| (*device, info(live)));
+        let found = sessions.iter().map(|(device, live)| (*device, live.path()));
         found.collect()
+    }
+
+    /// For whoever looks for direct ways.
+    pub fn links(&self) -> Vec<Link> {
+        let sessions = self.sessions.lock().unwrap();
+        let links = sessions.iter().map(|(device, live)| Link {
+            device: *device,
+            session: live.session,
+            since: live.since,
+            is_direct: live.path().direct,
+        });
+        links.collect()
     }
 
     /// Lets every session say what it still has to say, then ends them all.

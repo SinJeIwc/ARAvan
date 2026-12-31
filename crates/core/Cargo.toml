@@ -34,7 +34,7 @@ tracing = "0.1"
 [target.'cfg(windows)'.dependencies]
 image = { version = "0.25", default-features = false, features = ["bmp"] }
 # Asks the system for a picture from a film.
-windows = { version = "0.62", features = ["Foundation", "Storage", "Storage_FileProperties", "Storage_Streams"] }
+windows = { version = "0.101", features = ["Foundation", "Storage", "Storage_FileProperties", "Storage_Streams"] }
 
 [dev-dependencies]
 aravan-media = { path = "../media", features = ["devices"] }

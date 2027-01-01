@@ -84,6 +84,8 @@ pub struct Speaker {
     silent_ticks: u32,
     /// After the cleaning.
     last: Tick,
+    /// A sound of our own to send along with the voice in the next frame.
+    along: Tick,
 }
 
 impl Speaker {
@@ -100,6 +102,7 @@ impl Speaker {
             number: 0,
             silent_ticks: 0,
             last: SILENCE,
+            along: SILENCE,
         }
     }
 
@@ -148,7 +151,18 @@ impl Speaker {
         self.send()
     }
 
+    /// A sound to put on top of the voice in the next frame, already as the
+    /// friends should hear it. It is added after the cleaning, because the
+    /// cleaner takes music for noise and throws it away.
+    pub fn play_along(&mut self, along: Tick) {
+        self.along = along;
+    }
+
     fn send(&mut self) -> Option<Frame> {
+        let along = std::mem::replace(&mut self.along, SILENCE);
+        for (last, along) in self.last.iter_mut().zip(along) {
+            *last = (*last + along).clamp(-1.0, 1.0);
+        }
         let begin = self.at.wrapping_sub(self.waiting_ticks() * TICK as u32);
         self.at = self.at.wrapping_add(TICK as u32);
         let is_silent = self.last.iter().all(|sample| sample.abs() < HISS);
@@ -298,4 +312,67 @@ fn cleaner(settings: &Settings) -> Option<AudioProcessing> {
 fn to_mono(tick: &Tick) -> [f32; TICK] {
     let pairs = tick.as_chunks::<2>().0;
     std::array::from_fn(|i| (pairs[i][0] + pairs[i][1]) / 2.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Music is not cleaned at all, so what goes in is what comes out and the
+    /// tests have nothing to guess.
+    fn speaker() -> Speaker {
+        Speaker::new(Settings::music())
+    }
+
+    fn tick(loud: f32) -> Tick {
+        let mut tick = SILENCE;
+        tick[0] = loud;
+        tick
+    }
+
+    #[test]
+    fn a_sound_played_along_goes_out_with_a_shut_microphone() {
+        let mut speaker = speaker();
+        speaker.play_along(tick(0.5));
+        speaker.say_nothing(&SILENCE);
+        assert_eq!(speaker.said()[0], 0.5, "pressing the button is saying it");
+    }
+
+    #[test]
+    fn it_is_sent_once_and_the_next_tick_is_its_own() {
+        let mut speaker = speaker();
+        speaker.play_along(tick(0.5));
+        speaker.say_nothing(&SILENCE);
+        speaker.say_nothing(&SILENCE);
+        assert_eq!(speaker.said()[0], 0.0);
+    }
+
+    #[test]
+    fn a_sound_is_added_on_top_of_the_voice() {
+        let mut speaker = speaker();
+        speaker.play_along(tick(0.25));
+        speaker.say(&tick(0.25));
+        assert_eq!(speaker.said()[0], 0.5);
+    }
+
+    #[test]
+    fn a_loud_sound_over_a_loud_voice_does_not_tear() {
+        let mut speaker = speaker();
+        speaker.play_along(tick(0.9));
+        speaker.say(&tick(0.9));
+        assert_eq!(speaker.said()[0], 1.0, "as loud as it goes, and no louder");
+    }
+
+    #[test]
+    fn a_sound_is_not_taken_for_silence_and_thrown_away() {
+        let mut speaker = speaker();
+        for _ in 0..SILENT_AFTER + 10 {
+            speaker.say_nothing(&SILENCE);
+        }
+        speaker.play_along(tick(0.5));
+        assert!(
+            speaker.say_nothing(&SILENCE).is_some(),
+            "after a long silence a sound still gets out"
+        );
+    }
 }

@@ -3,6 +3,7 @@
 //! way round.
 #![forbid(unsafe_code)]
 
+pub mod board;
 pub mod call;
 #[cfg(all(windows, feature = "devices"))]
 mod overhear;

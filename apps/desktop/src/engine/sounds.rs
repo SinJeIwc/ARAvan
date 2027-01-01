@@ -1,7 +1,7 @@
 //! The soundboard is a folder. Whatever WAVE files the person puts there
 //! become the buttons, so there is nothing to set up and nothing to forget.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use aravan_core::board::Sample;
@@ -12,9 +12,10 @@ const FOLDER: &str = "sounds";
 /// is a folder anyway.
 const MOST: usize = 24;
 
-/// What lies in the folder, by name and without the `.wav`. A folder that is
+/// Every WAVE file in the folder, by name and by where it lies. The name is
+/// what the person sees; the path is how we find it again. A folder that is
 /// not there yet is simply empty.
-pub fn look(data: &Path) -> Vec<String> {
+fn waves(data: &Path) -> Vec<(String, PathBuf)> {
     let Ok(folder) = std::fs::read_dir(data.join(FOLDER)) else {
         return Vec::new();
     };
@@ -22,25 +23,30 @@ pub fn look(data: &Path) -> Vec<String> {
         let path = file.path();
         let wave = path.extension()?.eq_ignore_ascii_case("wav");
         let name = path.file_stem()?.to_str()?.to_owned();
-        (wave && path.is_file()).then_some(name)
+        (wave && path.is_file()).then_some((name, path))
     };
-    let mut names: Vec<String> = folder.flatten().filter_map(named).collect();
-    names.sort();
-    names.truncate(MOST);
-    names
+    let mut found: Vec<(String, PathBuf)> = folder.flatten().filter_map(named).collect();
+    found.sort();
+    found.truncate(MOST);
+    found
 }
 
-/// Reads one of them, ready to play. Whatever we cannot read is not played,
-/// and the person hears nothing: there is nothing to say about a file that
-/// they put there themselves and can see.
+/// What lies in the folder, without the `.wav` and in the order they are
+/// shown.
+pub fn look(data: &Path) -> Vec<String> {
+    waves(data).into_iter().map(|(name, _)| name).collect()
+}
+
+/// Reads one of them, ready to play. We look the name up in the folder
+/// rather than build a path out of it: the file may be `Drum.WAV`, and on
+/// Linux and macOS no `Drum.wav` would be found. That also leaves no way for
+/// a name to become a path out of the folder.
+///
+/// Whatever we cannot read is not played and nothing is said about it: the
+/// person put that file there themselves and can see it.
 pub fn read(data: &Path, name: &str) -> Option<Arc<Sample>> {
-    // The name comes from our own list, but one with a path inside it must
-    // never reach the disk even so.
-    let plain = !name.is_empty() && !name.contains(['/', '\\']) && !name.contains("..");
-    if !plain {
-        return None;
-    }
-    let bytes = std::fs::read(data.join(FOLDER).join(format!("{name}.wav"))).ok()?;
+    let (_, path) = waves(data).into_iter().find(|(known, _)| known == name)?;
+    let bytes = std::fs::read(path).ok()?;
     Sample::read(&bytes).ok().map(Arc::new)
 }
 
@@ -83,6 +89,17 @@ mod tests {
     fn a_file_that_is_not_a_sound_is_not_played() {
         let data = folder(&["horn.wav"]);
         assert!(read(data.path(), "horn").is_none(), "it is only text");
+    }
+
+    /// Windows does not care how the `.wav` is written, and Linux and macOS
+    /// do. Whatever is shown must be playable on all three.
+    #[test]
+    fn a_name_is_found_however_the_wav_is_written() {
+        let data = folder(&["Drum.WAV"]);
+        assert_eq!(look(data.path()), ["Drum"]);
+        // Only the reading of the file fails, and it got that far.
+        assert!(read(data.path(), "Drum").is_none(), "it is only text");
+        assert!(read(data.path(), "drum").is_none(), "a name is not a guess");
     }
 
     #[test]

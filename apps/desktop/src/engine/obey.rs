@@ -215,6 +215,8 @@ impl Worker {
             Command::ListenToTrial => self.listen_to_trial(&core),
             Command::EndTrial => self.end_trial(core),
             Command::AskDevices => self.look_for_devices(core),
+            Command::AskSounds => self.tell_sounds(),
+            Command::PlaySound(name) => self.play_a_sound(&core, &name),
             Command::AskPaths => self.tell_paths(&core).await?,
             Command::CheckNetwork => self.check_network(core),
             Command::AskSpace => self.tell_space(&core).await?,

@@ -520,6 +520,36 @@ async fn devices_are_named_when_asked() {
     assert_eq!(devices.speakers, ["Колонки"]);
 }
 
+/// Nobody has put anything in the folder yet, and the window is told so
+/// rather than left waiting. What the folder may hold is the business of
+/// `engine::sounds`, which has its own tests.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_soundboard_is_an_answer_too() {
+    let home = Home::new();
+    let (_program, mut link, ..) = two_friends(&home).await;
+    order(&link, Command::AskSounds);
+    let sounds = hear(&mut link, |update| match update {
+        Update::Sounds(sounds) => Some(sounds),
+        _ => None,
+    });
+    assert!(sounds.await.is_empty());
+}
+
+/// A sound outside of a room goes nowhere, and that is not a reason to fall
+/// over: the window may ask while nobody is sitting anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sound_without_a_room_changes_nothing() {
+    let home = Home::new();
+    let (_program, mut link, ..) = two_friends(&home).await;
+    order(&link, Command::PlaySound("horn".into()));
+    order(&link, Command::AskSounds);
+    let sounds = hear(&mut link, |update| match update {
+        Update::Sounds(sounds) => Some(sounds),
+        _ => None,
+    });
+    assert!(sounds.await.is_empty(), "it is still answering us");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn talk_key_opens_the_microphone_only_while_it_is_held() {
     let (home, hand) = (Home::new(), Arc::<Hand>::default());

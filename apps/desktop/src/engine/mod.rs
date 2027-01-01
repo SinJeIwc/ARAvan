@@ -14,6 +14,7 @@ mod obey;
 mod pages;
 mod porter;
 mod renewal;
+mod sounds;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

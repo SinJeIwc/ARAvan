@@ -13,12 +13,15 @@ const LEAP: f32 = 150.;
 const GRAVITY: f32 = 700.;
 /// How long it takes to chew once.
 const BITE: f32 = 0.3;
+/// How long the name over a camel takes to come out and to go away again.
+const NAMING: f32 = 0.2;
 /// How high the loudest voice lifts a camel, and from where on it is speech.
 const SPEECH: f32 = 7.;
 const SPEAKS: f32 = 0.12;
 
 pub struct Walker {
     pub id: UserId,
+    pub name: String,
     pub rug: Hsla,
 }
 
@@ -40,6 +43,10 @@ pub(crate) struct Caravan {
 
 pub(crate) struct Camel {
     pub(crate) id: UserId,
+    /// What the friend is called, to write over the camel while they talk.
+    name: String,
+    /// How far the name has come out, from 0 to 1.
+    shown: f32,
     pub(super) rug: Hsla,
     pub(super) x: f32,
     pub(super) step: f32,
@@ -63,6 +70,19 @@ impl Camel {
 
     fn is_busy(&self) -> bool {
         self.busy || self.loud > SPEAKS
+    }
+
+    /// The name belongs over a camel whose friend talks, and nowhere else.
+    fn naming(&self) -> f32 {
+        match self.is_busy() {
+            true => 1.,
+            false => 0.,
+        }
+    }
+
+    /// What to write over the camel, and how far the name has come out.
+    pub(crate) fn name(&self) -> Option<(&str, f32)> {
+        (self.shown > 0.).then_some((self.name.as_str(), self.shown))
     }
 
     pub(crate) fn is_hopping(&self) -> bool {
@@ -117,10 +137,13 @@ impl Caravan {
         for (at, walker) in walkers.into_iter().enumerate() {
             if let Some(camel) = self.camels.iter_mut().find(|camel| camel.id == walker.id) {
                 camel.rug = walker.rug;
+                camel.name = walker.name;
                 continue;
             }
             self.camels.push(Camel {
                 id: walker.id,
+                name: walker.name,
+                shown: 0.,
                 rug: walker.rug,
                 x: self.behind() - at as f32 * LARGEST,
                 step: at as f32 * 1.7,
@@ -204,6 +227,7 @@ impl Caravan {
         for camel in &mut self.camels {
             (camel.height, camel.speed) = (0., 0.);
             (camel.chewing, camel.busy, camel.loud) = (0., false, 0.);
+            camel.shown = 0.;
         }
     }
 
@@ -228,6 +252,13 @@ impl Caravan {
                 camel.chewing += BITE;
             }
             camel.chewing = (camel.chewing - seconds).max(0.);
+            // It stops exactly on 0 or 1, so that the window may go to sleep.
+            let naming = camel.naming();
+            let step = seconds / NAMING;
+            camel.shown = match camel.shown < naming {
+                true => (camel.shown + step).min(naming),
+                false => (camel.shown - step).max(naming),
+            };
             camel.fly(seconds);
         }
         let gone = self.behind() - LARGEST + 1.;
@@ -243,7 +274,12 @@ mod tests {
 
     fn walkers(ids: &[u8]) -> Vec<Walker> {
         let ids = ids.iter().map(|n| UserId([*n; 32]));
-        ids.map(|id| Walker { id, rug: rug(id) }).collect()
+        let named = |id: UserId| Walker {
+            id,
+            name: format!("friend {}", id.0[0]),
+            rug: rug(id),
+        };
+        ids.map(named).collect()
     }
 
     fn on_a_road(width: f32, ids: &[u8]) -> Caravan {
@@ -261,6 +297,49 @@ mod tests {
 
     fn who(caravan: &Caravan) -> Vec<u8> {
         caravan.camels.iter().map(|camel| camel.id.0[0]).collect()
+    }
+
+    #[test]
+    fn camel_knows_the_name_of_its_friend() {
+        let mut caravan = on_a_road(240., &[1, 2]);
+        let names: Vec<&str> = caravan.camels.iter().map(|camel| &*camel.name).collect();
+        assert_eq!(names, ["friend 1", "friend 2"]);
+        let id = UserId([1; 32]);
+        let renamed = Walker {
+            id,
+            name: "ali".into(),
+            rug: rug(id),
+        };
+        caravan.walk(vec![renamed]);
+        assert_eq!(caravan.camels[0].name, "ali", "a new name, the same camel");
+    }
+
+    #[test]
+    fn the_name_shows_up_only_while_a_friend_speaks() {
+        let mut caravan = on_a_road(240., &[1, 2]);
+        wait(&mut caravan, 5.);
+        assert!(caravan.camels.iter().all(|camel| camel.name().is_none()));
+
+        caravan.speak(&[(UserId([2; 32]), 1.)]);
+        wait(&mut caravan, 2. * NAMING);
+        let (name, shown) = caravan.camels[1].name().expect("the one who speaks");
+        assert_eq!((name, shown), ("friend 2", 1.));
+        assert!(
+            caravan.camels[0].name().is_none(),
+            "the silent one has none"
+        );
+
+        caravan.speak(&[]);
+        wait(&mut caravan, 2. * NAMING);
+        assert!(caravan.camels[1].name().is_none(), "it goes away again");
+        assert!(!caravan.is_changing(), "it is not worth waking the window");
+
+        // Nobody looked for a while, so no frame came. One long step is
+        // enough to catch up with what was missed.
+        caravan.speak(&[(UserId([2; 32]), 1.)]);
+        caravan.advance(30., 1.);
+        let out = caravan.camels[1].name().map(|(_, shown)| shown);
+        assert_eq!(out, Some(1.), "the name is out at once");
     }
 
     #[test]

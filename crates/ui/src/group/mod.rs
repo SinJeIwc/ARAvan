@@ -16,6 +16,7 @@ mod news;
 mod reactions;
 mod search;
 mod sidebar;
+mod soundboard;
 mod text;
 pub mod title;
 mod typing;
@@ -114,6 +115,10 @@ pub struct GroupScreen {
     landscape: Entity<Landscape>,
     group: Group,
     voice: Option<Voice>,
+    /// What the person may play into the room, as the program last told us.
+    sounds: Vec<SharedString>,
+    /// The soundboard is open.
+    soundboard: bool,
     around: Around,
     /// `None` until the program has told.
     unread: Option<HashMap<ChannelId, Unread>>,
@@ -215,6 +220,8 @@ impl GroupScreen {
             landscape,
             group,
             voice: None,
+            sounds: Vec::new(),
+            soundboard: false,
             around: Around::default(),
             unread: None,
             faces,

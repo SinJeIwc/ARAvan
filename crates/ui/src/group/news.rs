@@ -55,6 +55,7 @@ impl GroupScreen {
             .update(cx, |stories, cx| stories.hear(&update, window, cx));
         match update {
             Update::Unread(unread) => self.count(unread, cx),
+            Update::Sounds(sounds) => self.sounds = sounds,
             Update::Stale => self.reload(cx),
             Update::Page {
                 channel,

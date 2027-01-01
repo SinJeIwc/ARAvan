@@ -177,7 +177,12 @@ impl GroupScreen {
         );
         let ears = [say::DEAFEN, say::UNDEAFEN];
         let ears = button("ears", IconName::Headphones, deaf, ears, (muted, !deaf));
-        h_flex().flex_none().child(microphone).child(ears)
+        let board = self.soundboard(cx);
+        h_flex()
+            .flex_none()
+            .child(microphone)
+            .child(ears)
+            .children(board)
     }
 }
 

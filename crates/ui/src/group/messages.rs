@@ -35,10 +35,12 @@ const EARLY: usize = 8;
 struct Can {
     id: EventId,
     text: String,
-    /// And put a reaction.
+    /// And put a reaction, and hold the message at the top.
     reply: bool,
     edit: bool,
     delete: bool,
+    /// It is held at the top of the channel already.
+    pinned: bool,
 }
 
 impl GroupScreen {
@@ -604,6 +606,7 @@ impl GroupScreen {
             reply: writes,
             edit: writes && mine,
             delete: writes && (mine || self.may(Right::Clean)),
+            pinned: message.pinned,
         })
     }
 
@@ -716,7 +719,13 @@ fn menu_of(menu: PopupMenu, can: &Can, screen: &WeakEntity<GroupScreen>) -> Popu
             cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         });
     let reply = item(say::REPLY, IconName::Reply, GroupScreen::reply);
+    // Pinning is about the channel, so it is not only for the author.
+    let hold = match can.pinned {
+        true => item(say::UNPIN, IconName::PinOff, GroupScreen::drop_it),
+        false => item(say::PIN, IconName::Pin, GroupScreen::hold),
+    };
     menu.when(can.reply, |menu| menu.item(reply))
+        .when(can.reply, |menu| menu.item(hold))
         .when(!can.text.is_empty(), |menu| menu.item(copy))
         .when(can.edit, |menu| {
             menu.item(item(say::EDIT, IconName::Pencil, GroupScreen::edit))

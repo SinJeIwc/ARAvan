@@ -65,6 +65,8 @@ icon_assets!(
         Pencil,
         PhoneOff,
         PictureInPicture2,
+        Pin,
+        PinOff,
         Play,
         Radar,
         RadioTower,

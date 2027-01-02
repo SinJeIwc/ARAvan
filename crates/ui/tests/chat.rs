@@ -512,3 +512,67 @@ fn lost_reply_and_an_empty_channel_are_drawn(cx: &mut TestAppContext) {
     assert!(desk.see("empty").is_none());
     assert!(desk.see(row(&answer)).unwrap().visible());
 }
+
+/// Held messages stand in a strip of their own between the name of the channel
+/// and the talk, so the row of the channel keeps all its buttons.
+#[gpui_kit::test]
+fn pinned_messages_stand_above_the_talk(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let held = said(BORYA, 0, "в субботу в шесть");
+    let other = said(ME, 10, "взял мангал");
+    desk.page(1, vec![held.clone(), other.clone()], true);
+    assert!(desk.see("pinned").is_none(), "nothing is held yet");
+
+    let pinned = Message {
+        pinned: true,
+        ..held.clone()
+    };
+    desk.hear(Update::Pinned {
+        channel: channel_id(1),
+        messages: vec![pinned.clone()],
+    });
+    let line = id("pinned-message", held.id.0);
+    assert_eq!(desk.label(line).unwrap(), "Боря: в субботу в шесть");
+    let strip = desk.see("pinned").expect("the strip is not drawn").bounds();
+    let name = desk.see("channel-name").unwrap().bounds();
+    let talk = desk.see(row(&other)).unwrap().bounds();
+    assert!(
+        name.bottom() <= strip.top(),
+        "under the name of the channel"
+    );
+    assert!(strip.bottom() <= talk.top(), "above the talk");
+
+    // The cross in the strip lets the message go.
+    desk.click(id("unpin", held.id.0));
+    let orders = desk.orders();
+    let let_go = |order: &Command| matches!(order, Command::Pin { message, pinned } if *message == held.id && !*pinned);
+    assert!(orders.iter().any(let_go), "it was not let go");
+
+    // And it leaves the strip as soon as the program says it is not held.
+    desk.message(held.clone());
+    assert!(desk.see("pinned").is_none());
+}
+
+/// Pinning is about the channel, so it is in the menu of anybody's message.
+#[gpui_kit::test]
+fn any_message_can_be_held_from_its_menu(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let theirs = said(BORYA, 0, "в субботу в шесть");
+    desk.page(1, vec![theirs.clone()], true);
+    desk.orders();
+    desk.at(|window, cx| window.right_click(row(&theirs), cx));
+    assert!(!desk.sees_label("Открепить"));
+    desk.click_label("Закрепить");
+    let orders = desk.orders();
+    let held = |order: &Command| matches!(order, Command::Pin { message, pinned } if *message == theirs.id && *pinned);
+    assert!(orders.iter().any(held), "it was not held");
+
+    // What is held already is offered the other way round.
+    desk.message(Message {
+        pinned: true,
+        ..theirs.clone()
+    });
+    desk.at(|window, cx| window.right_click(row(&theirs), cx));
+    assert!(!desk.sees_label("Закрепить"));
+    assert!(desk.sees_label("Открепить"));
+}

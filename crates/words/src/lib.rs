@@ -236,6 +236,12 @@ fn node(error: &NodeError) -> String {
                 .into()
         }
         NodeError::Journal(JournalError::OtherGroup) => "Здесь лежит история другой группы.".into(),
+        NodeError::Journal(JournalError::NoTimeLeft) => {
+            "Время на твоём допуске в группу поставлено концом света, а твои сообщения должны \
+             идти после него. Писать отсюда уже некуда. Попроси админа впустить тебя заново, \
+             в новый профиль: --profile ИМЯ."
+                .into()
+        }
         NodeError::Journal(e) => format!("Не получается записать историю: {e}"),
         NodeError::Stopped(_) => "ARAvan остановлен.".into(),
         NodeError::Folder(e) => format!("Не получается работать с папкой файлов: {e}"),

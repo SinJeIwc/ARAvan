@@ -44,6 +44,10 @@ pub enum JournalError {
     UnknownTarget,
     #[error("this history belongs to another group")]
     OtherGroup,
+    /// Our own event did not come after the one before it. The clock of this
+    /// computer cannot go any further: see [`Journal::write`].
+    #[error("the clock of this computer has nowhere left to go")]
+    NoTimeLeft,
 }
 
 /// What became of a batch of events.
@@ -328,6 +332,12 @@ impl Journal {
 
     /// Signs an event and saves it. When this returns, the event is on the
     /// disk and may be sent.
+    ///
+    /// Nothing is written when the clock has nowhere left to go: whoever let
+    /// us in may have stamped our admission with a time at the very end of
+    /// what a timestamp can hold, and our own events have to come after it.
+    /// That is a dead end, but not a reason to end the program: the person
+    /// hears that the message did not go, and the rest of the window lives.
     pub fn write(
         &mut self,
         identity: &Identity,
@@ -336,7 +346,7 @@ impl Journal {
         now_ms: u64,
     ) -> Result<VerifiedEvent, JournalError> {
         let mut written = self.write_all(identity, None, channel, vec![body], now_ms)?;
-        Ok(written.pop().expect("the event was written"))
+        written.pop().ok_or(JournalError::NoTimeLeft)
     }
 
     /// Writes all of these events or none. With the key of the person, what they

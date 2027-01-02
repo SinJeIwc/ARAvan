@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use crate::files::Attached;
 use crate::journal::{Journal, JournalError};
-use crate::store::{RARE, Stored, pos};
+use crate::store::{PINS_OF, RARE, Stored, pos};
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Channel {
@@ -70,6 +70,8 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     /// Whom it is for. The author of the message it answers is here too.
     pub mentions: Vec<UserId>,
+    /// It is held at the top of its channel for everybody.
+    pub pinned: bool,
 }
 
 impl Message {
@@ -420,6 +422,36 @@ impl Journal {
         Ok(messages)
     }
 
+    /// The messages that are pinned in a channel, in the order they were
+    /// written. One that has not arrived yet is not among them.
+    pub fn pinned(&self, channel: &ChannelId) -> Result<Vec<Message>, JournalError> {
+        let said = format!("{PINS_OF} AND channel = ?1 AND status = ?2 ORDER BY pos");
+        let said = self
+            .store()
+            .select(&said, params![&channel.0.0[..], ACCEPTED])?;
+        let mut held: Vec<EventId> = vec![];
+        for (event, _) in said {
+            let Some(target) = event.content.target else {
+                continue;
+            };
+            // The last word about a message is the only one that counts.
+            held.retain(|pinned| *pinned != target);
+            if event.content.kind == "message.pin" {
+                held.push(target);
+            }
+        }
+        let mut pinned = vec![];
+        for id in held {
+            if let Some((place, message)) = self.message(&id)?
+                && place == *channel
+            {
+                pinned.push(message);
+            }
+        }
+        pinned.sort_by_key(|message| (message.at, message.id));
+        Ok(pinned)
+    }
+
     /// One message and the channel it is in.
     pub fn message(&self, id: &EventId) -> Result<Option<(ChannelId, Message)>, JournalError> {
         let Some((event, Stored::Accepted)) = self.store().event(id)? else {
@@ -453,6 +485,7 @@ impl Journal {
             mentions,
             files: self.attached(files)?,
             reactions: vec![],
+            pinned: false,
         };
         let changes = "WHERE target = ?1 AND status = ?2 ORDER BY pos";
         let changes = self
@@ -470,6 +503,9 @@ impl Journal {
                         _ => None,
                     };
                 }
+                // The body of a pin may be gone, and the kind says everything.
+                ("message.pin", _) => message.pinned = true,
+                ("message.unpin", _) => message.pinned = false,
                 (_, Ok(Body::ReactionAdd { emoji, .. })) => message.react(author, &emoji),
                 (_, Ok(Body::ReactionRemove { emoji, .. })) => message.unreact(author, &emoji),
                 _ => {}
@@ -515,12 +551,120 @@ pub fn clean_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testchat::{CHANNEL, Chat};
-    use aravan_protocol::RoleCard;
-    use aravan_protocol::testkit::Actor;
+    use crate::store::Store;
+    use crate::testchat::{CHANNEL, Chat, NOW, message};
+    use aravan_protocol::testkit::{Actor, two_member_group};
+    use aravan_protocol::{GroupId, RoleCard, SignedEvent};
+    use proptest::prelude::*;
 
     fn some(texts: &[&str]) -> Vec<Option<String>> {
         texts.iter().map(|t| Some(t.to_string())).collect()
+    }
+
+    /// The texts of the pinned messages of the channel, from old to new.
+    fn pinned(journal: &Journal) -> Vec<Option<String>> {
+        let pinned = journal.pinned(&CHANNEL).unwrap();
+        pinned.into_iter().map(|message| message.text).collect()
+    }
+
+    /// Whoever pins has no say about the message, so any friend may.
+    #[test]
+    fn last_word_about_a_message_decides_whether_it_is_pinned() {
+        let mut chat = Chat::new();
+        let first = chat.say(true, "раз");
+        let second = chat.say(false, "два");
+        let pin = |target| Body::MessagePin { target };
+        let unpin = |target| Body::MessageUnpin { target };
+        assert!(pinned(&chat.journal).is_empty());
+        // Nobody has pinned it, and nothing happens.
+        chat.emit(true, Some(CHANNEL), unpin(second));
+        assert!(pinned(&chat.journal).is_empty());
+        chat.emit(false, Some(CHANNEL), pin(second));
+        chat.emit(true, Some(CHANNEL), pin(first));
+        // Twice is the same as once.
+        chat.emit(true, Some(CHANNEL), pin(first));
+        assert_eq!(pinned(&chat.journal), some(&["раз", "два"]));
+        let (_, message) = chat.journal.message(&first).unwrap().unwrap();
+        assert!(message.pinned);
+        chat.emit(false, Some(CHANNEL), unpin(first));
+        assert_eq!(pinned(&chat.journal), some(&["два"]));
+        assert!(!chat.journal.message(&first).unwrap().unwrap().1.pinned);
+        // A deleted message stays pinned, there is only nothing left in it.
+        chat.emit(false, Some(CHANNEL), Body::MessageDelete { target: second });
+        assert_eq!(pinned(&chat.journal), [None]);
+    }
+
+    /// Pinning is not about a message of ours, so it may come before it.
+    #[test]
+    fn message_that_is_not_here_yet_can_be_pinned_already() {
+        let mut chat = Chat::new();
+        let said = chat
+            .borya
+            .emit(chat.group, Some(CHANNEL), message("раз"), 20_000);
+        let pin = Body::MessagePin { target: said.id };
+        chat.emit(true, Some(CHANNEL), pin);
+        assert!(pinned(&chat.journal).is_empty());
+        chat.give(std::slice::from_ref(&said));
+        assert_eq!(pinned(&chat.journal), some(&["раз"]));
+    }
+
+    fn fresh(group: GroupId) -> Journal {
+        let store = Store::open_in_memory().unwrap();
+        Journal::empty(store, group, DeviceId([0xEE; 32])).unwrap()
+    }
+
+    /// Two messages, and everything that was said about pinning them. The last
+    /// word is «pin» about the first one and «unpin» about the second.
+    fn pinning_group() -> (GroupId, Vec<VerifiedEvent>) {
+        let (group, mut anya, mut borya, mut all) = two_member_group();
+        let first = anya.emit(group, Some(CHANNEL), message("раз"), 20_000);
+        let second = borya.emit(group, Some(CHANNEL), message("два"), 21_000);
+        let (one, two) = (first.id, second.id);
+        all.extend([first, second]);
+        for (by_anya, pins, target, now) in [
+            (false, true, one, 22_000),
+            (true, true, two, 23_000),
+            (true, false, one, 24_000),
+            (false, false, two, 25_000),
+            (true, true, one, 26_000),
+        ] {
+            let body = match pins {
+                true => Body::MessagePin { target },
+                false => Body::MessageUnpin { target },
+            };
+            let actor: &mut Actor = match by_anya {
+                true => &mut anya,
+                false => &mut borya,
+            };
+            all.push(actor.emit(group, Some(CHANNEL), body, now));
+        }
+        (group, all)
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        /// Events come as they please, in any order and more than once. The
+        /// messages that are pinned in the end have to be the same for everyone.
+        #[test]
+        fn pinning_converges_in_any_delivery_order(
+            order in Just((0..pinning_group().1.len()).collect::<Vec<_>>()).prop_shuffle(),
+        ) {
+            let (group, all) = pinning_group();
+            let mut in_order = fresh(group);
+            let raws: Vec<SignedEvent> = all.iter().map(|e| e.raw.clone()).collect();
+            in_order.receive(raws.clone(), NOW).unwrap();
+
+            let shuffled: Vec<SignedEvent> = order.iter().map(|&i| raws[i].clone()).collect();
+            let mut journal = fresh(group);
+            // An event after a gap is dropped, so the same batch comes again
+            // until nothing is missing.
+            for _ in 0..shuffled.len() {
+                journal.receive(shuffled.clone(), NOW).unwrap();
+            }
+            prop_assert_eq!(journal.have(), in_order.have());
+            prop_assert_eq!(pinned(&journal), pinned(&in_order));
+            prop_assert_eq!(pinned(&journal).len(), 1);
+        }
     }
 
     #[test]

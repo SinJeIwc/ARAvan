@@ -8,12 +8,21 @@ use aravan_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// The first one of protocol 3. In the older ones the decisions about people
 /// lack something that is signed, so there is no way to turn them into new ones.
 const OLDEST_VERSION: i64 = 5;
 /// It has no place for photos, and the rest is the same.
 const BEFORE_PHOTOS: i64 = 5;
+/// It has everything but the index of what is pinned.
+const BEFORE_PINS: i64 = 6;
+
+/// What is pinned in a channel. Pins are about a message, so they are not in
+/// `events_rare`, and of them alone there are few enough to read at once.
+const PINS: &str = "
+    CREATE INDEX events_pins ON events (channel, pos)
+        WHERE kind IN ('message.pin', 'message.unpin');
+";
 
 /// The photos of the album with everything that was changed in them later.
 /// `photo` is the rowid of the event. There is a row for each photo that was
@@ -114,6 +123,11 @@ const SCHEMA: &str = "
 pub(crate) const RARE: &str =
     "INDEXED BY events_rare WHERE kind <> 'message.create' AND target IS NULL";
 
+/// The beginning of a query for everything that was said about pinning in a
+/// channel. It has `events_pins`.
+pub(crate) const PINS_OF: &str =
+    "INDEXED BY events_pins WHERE kind IN ('message.pin', 'message.unpin')";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("the history was written by a newer version of ARAvan")]
@@ -172,15 +186,23 @@ impl Store {
                 let tx = db.transaction()?;
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(PHOTOS)?;
+                tx.execute_batch(PINS)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }
             BEFORE_PHOTOS => {
                 let tx = db.transaction()?;
                 tx.execute_batch(PHOTOS)?;
+                tx.execute_batch(PINS)?;
                 // There may be photos already that the old program did not
                 // understand, so everything has to be looked at again.
                 tx.execute("DELETE FROM meta WHERE key = 'judged_by'", [])?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
+            }
+            BEFORE_PINS => {
+                let tx = db.transaction()?;
+                tx.execute_batch(PINS)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }

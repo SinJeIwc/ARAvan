@@ -88,8 +88,22 @@ impl GroupScreen {
             .gap(dp(4.))
             .children(emblem.map(|emblem| div().flex_none().pr(dp(7.)).child(emblem)))
             .child(about)
+            .children(self.current().map(|_| self.digest(cx)))
             .child(self.magnifier(cx))
             .children(self.current().map(|channel| self.bell(channel, cx)))
+    }
+
+    /// What was said here today, told by the model on this computer. Whether
+    /// there is one at all, only the answer will say.
+    fn digest(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        Button::new("sum-up")
+            .active(gives_way)
+            .ghost()
+            .icon(IconName::Sparkles)
+            .size(dp(34.))
+            .tooltip(words::bot::SUM_UP)
+            .accessibility_label(words::bot::SUM_UP)
+            .on_click(cx.listener(|this, _, _, cx| this.sum_up_the_day(cx)))
     }
 
     fn magnifier(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

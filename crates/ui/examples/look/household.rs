@@ -1,7 +1,7 @@
 //! What an admin may do with friends who do not exist.
 
 use aravan_protocol::{Right, RoleCard, RoleId};
-use aravan_ui::link::{Firewall, RoleChange};
+use aravan_ui::link::{Firewall, RoleChange, Said};
 
 use super::voice::device;
 use super::*;
@@ -289,6 +289,22 @@ impl History {
                 .map(|(what, value)| (what.into(), value.into()))
                 .into(),
             })),
+            // A made-up model, so that the note can be seen without Ollama.
+            Command::SumUpTheDay(_) => self.tell(Update::Bot(Said::Answer(
+                "Утром спорили, брать ли билеты на девять или на одиннадцать, и взяли на \
+                 девять. Потом Боря прислал три снимка с прошлой поездки, и все вспомнили, \
+                 что палатку так никто и не починил. Договорились встретиться в субботу у \
+                 Васи и заодно посмотреть, что с ней."
+                    .into(),
+            ))),
+            Command::AskBot { question, .. } => match std::env::args().any(|arg| arg == "--mute") {
+                true => self.tell(Update::Bot(Said::Trouble(
+                    "Модель на этом компьютере молчит. Похоже, Ollama сейчас не запущена.".into(),
+                ))),
+                false => self.tell(Update::Bot(Said::Answer(format!(
+                    "Ты спросил «{question}». В этой переписке об этом ничего нет."
+                )))),
+            },
             _ => {}
         }
     }

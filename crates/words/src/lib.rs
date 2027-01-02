@@ -9,6 +9,7 @@ use std::io::ErrorKind;
 use aravan_core::files::Danger;
 use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
+use aravan_core::mind::MindError;
 use aravan_core::net::{JoinError, NodeError};
 use aravan_core::screen::ScreenError;
 use aravan_core::sound::Trouble;
@@ -70,6 +71,7 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::NoStories => "«Историй» в группе нет. Похоже, их только что удалили.".into(),
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
         CoreError::Screen(e) => screen(e),
+        CoreError::Mind(e) => model(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
         CoreError::Identity(e) => identity(e),
         CoreError::Join(e) => join(e),
@@ -127,6 +129,26 @@ fn screen(error: &ScreenError) -> String {
         }
         ScreenError::Gone => "Этого окна больше нет.".into(),
         ScreenError::Broken(e) => format!("С экраном что-то не так: {e}"),
+    }
+}
+
+/// The model works on this computer and nowhere else, so every trouble with
+/// it is something the person can put right themselves.
+fn model(error: &MindError) -> String {
+    match error {
+        MindError::Silent => {
+            "Модель на этом компьютере молчит. Похоже, Ollama сейчас не запущена.".into()
+        }
+        MindError::NoSuchModel(name) => format!(
+            "Модели «{name}» на этом компьютере нет. Её скачивают один раз, и дальше она \
+             работает без интернета."
+        ),
+        MindError::TooSlow => {
+            "Модель думает слишком долго. Попробуй ещё раз или возьми модель поменьше.".into()
+        }
+        MindError::Nonsense => "Модель ответила чем-то, что на ответ не похоже.".into(),
+        MindError::Refused(said) => format!("Модель не взялась отвечать: {said}"),
+        MindError::NoQuestion => "Вопроса нет. Напиши после команды, о чём спросить.".into(),
     }
 }
 
@@ -347,7 +369,24 @@ mod tests {
         UserId,
     };
 
+    use aravan_core::mind::MindError;
+
     use super::{clock, decision, explain, size};
+
+    /// Everything about the model is something the person can put right on
+    /// their own computer, so every phrase says what is wrong with it.
+    #[test]
+    fn words_about_the_model_in_words() {
+        let say = |trouble| explain(&CoreError::Mind(trouble));
+        assert!(say(MindError::Silent).contains("Ollama"));
+        let missing = say(MindError::NoSuchModel("qwen2.5:7b".into()));
+        assert!(missing.contains("«qwen2.5:7b»"), "{missing}");
+        assert!(missing.contains("без интернета"), "{missing}");
+        assert!(say(MindError::TooSlow).contains("долго"));
+        assert!(say(MindError::Nonsense).contains("не похоже"));
+        assert!(say(MindError::Refused("нет места".into())).contains("нет места"));
+        assert!(say(MindError::NoQuestion).contains("Вопроса нет"));
+    }
 
     #[test]
     fn words_about_roles_in_words() {

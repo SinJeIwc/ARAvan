@@ -23,6 +23,7 @@ impl GroupScreen {
         v_flex()
             .flex_none()
             .children(self.standing(cx))
+            .children(self.bot_note(cx))
             .children(has_field.then(|| self.composer(cx)))
             .into_any_element()
     }

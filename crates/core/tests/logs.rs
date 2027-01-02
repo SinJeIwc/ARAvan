@@ -6,10 +6,27 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use aravan_core::identity::{KeyStore, MemoryKeyStore};
+use aravan_core::mind::{Answered, Ask, Mind};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::{Config, Core};
 use aravan_protocol::Ticket;
 use data_encoding::HEXLOWER;
+
+/// A model that hears the question and answers nothing.
+struct Deaf;
+
+impl Mind for Deaf {
+    fn answer<'a>(&'a self, ask: Ask) -> Answered<'a> {
+        assert!(ask.talk.contains("fountain"), "the talk really went there");
+        Box::pin(std::future::ready(Err(
+            aravan_core::mind::MindError::Silent,
+        )))
+    }
+
+    fn model(&self) -> &str {
+        "глухой"
+    }
+}
 
 #[derive(Clone, Default)]
 struct Log(Arc<Mutex<Vec<u8>>>);
@@ -71,6 +88,8 @@ async fn logs_hold_no_secrets_and_no_texts() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // Asking a model about the day means handing it everything that was said.
+    anya.day_summary(&Deaf, channel).await.unwrap_err();
     let phrase = borya.phrase().unwrap().unwrap();
     borya.stop().await;
     anya.stop().await;

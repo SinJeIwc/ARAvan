@@ -73,6 +73,7 @@ fn run() -> Result<(), String> {
         fingers: Arc::new(Keyboard),
         firewall: Arc::new(firewall::System),
         downloads: args.downloads(),
+        mind: args.mind()?,
     };
     let config = args.config()?;
     let door = match after_update {

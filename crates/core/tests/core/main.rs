@@ -2,6 +2,7 @@
 
 #[path = "../../../media/tests/common/board.rs"]
 mod board;
+mod bot;
 mod channels;
 mod computers;
 mod files;

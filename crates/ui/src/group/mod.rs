@@ -1,6 +1,7 @@
 //! The group: channels and friends on the left, messages on the right.
 
 mod barred;
+mod bot;
 mod calling;
 mod cargo;
 mod channels;
@@ -41,6 +42,7 @@ use gpui_kit::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::bot::Note;
 use self::cargo::Cargo;
 use self::composer::Composer;
 pub use self::enclose::drop_here;
@@ -146,6 +148,9 @@ pub struct GroupScreen {
     options: Entity<Options>,
     /// While they are open, there are no messages.
     stories: Entity<Stories>,
+    /// What the bot has been asked and what it said. Nothing of it is kept:
+    /// it goes away with the window.
+    note: Option<Note>,
     /// Remembers what was found last.
     search: Option<Entity<Search>>,
     /// The panel is there.
@@ -237,6 +242,7 @@ impl GroupScreen {
             secret: None,
             options,
             stories,
+            note: None,
             search: None,
             searches: false,
             focus: cx.focus_handle(),
@@ -508,6 +514,8 @@ impl GroupScreen {
                     cx.propagate();
                 }
             }
+            // Before the field gives up replying: the note is on top of it.
+            _ if self.has_note() => self.forget_the_bot(cx),
             _ => cx.propagate(),
         }
     }

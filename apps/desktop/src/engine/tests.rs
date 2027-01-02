@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aravan_core::identity::MemoryKeyStore;
+use aravan_core::mind::NoMind;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
@@ -22,6 +23,7 @@ mod attention;
 #[path = "../../../../crates/media/tests/common/board.rs"]
 #[allow(dead_code, reason = "we need only a part of it")]
 mod board;
+mod bot;
 mod files;
 mod household;
 mod links;
@@ -150,6 +152,7 @@ fn computer(home: &Home) -> Computer {
         fingers: Arc::new(Hand::default()),
         firewall: Arc::new(Wall::default()),
         downloads: home.downloads(),
+        mind: Arc::new(NoMind),
     }
 }
 

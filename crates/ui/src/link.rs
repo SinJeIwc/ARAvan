@@ -113,6 +113,17 @@ pub enum Command {
         channel: Option<ChannelId>,
         before: Option<OrderKey>,
     },
+    /// What was said in this channel today, shortly. Answered with
+    /// [`Update::Bot`]. The model that tells it runs on this very computer, so
+    /// neither the talk nor the answer goes anywhere.
+    SumUpTheDay(ChannelId),
+    /// A question about this channel for the same model. Answered the same way.
+    AskBot {
+        channel: ChannelId,
+        question: String,
+    },
+    /// The person has read the answer, and nothing of it is kept.
+    ForgetBot,
     /// The person is writing something here right now.
     Typing(ChannelId),
     /// Only calls are told about in a muted channel.
@@ -435,6 +446,9 @@ pub enum Update {
         /// Not the continuation of what was found before.
         first: bool,
     },
+    /// What the model on this computer says. It retells what friends have
+    /// written, so it is the business of the one who asked and of nobody else.
+    Bot(Said),
     Voice(Voice),
     /// How loud everyone in our room speaks, from 0 to 1. Comes many times in a
     /// second, but only while something changes.
@@ -552,6 +566,13 @@ pub enum Update {
     /// Of this program.
     Version(String),
     News(News),
+}
+
+/// What has come of a question to the model on this computer.
+pub enum Said {
+    Answer(String),
+    /// Why there is no answer.
+    Trouble(String),
 }
 
 /// What the firewall of this computer does when a friend writes to us first.

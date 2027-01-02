@@ -143,6 +143,7 @@ impl GroupScreen {
                 let news = Notification::info(words::room::TAKEN_OVER);
                 window.push_notification(news, cx);
             }
+            Update::Bot(said) => self.hear_the_bot(said, cx),
             Update::Voice(voice) => self.voice = Some(voice),
             Update::Typing(who) => self.hear_typing(who, cx),
             Update::Show(channel) if Some(channel) == self.channel => {

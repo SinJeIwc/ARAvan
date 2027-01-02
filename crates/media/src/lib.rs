@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod call;
+pub mod note;
 #[cfg(all(windows, feature = "devices"))]
 mod overhear;
 pub mod screen;

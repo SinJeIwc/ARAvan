@@ -10,6 +10,7 @@ mod group;
 mod household;
 mod links;
 mod news;
+mod notes;
 mod obey;
 mod pages;
 mod porter;
@@ -356,6 +357,13 @@ impl Worker {
                 Next::Command(Some(command)) => self.obey(command).await,
                 // The window is closed.
                 Next::Command(None) => {
+                    // A note lives in the field the person was speaking into,
+                    // and that field has just gone. Nobody can send it now,
+                    // and leaving it would hold the microphone open with the
+                    // program out of sight.
+                    if let Some(core) = self.core() {
+                        self.drop_a_note(&core);
+                    }
                     self.window = None;
                     self.seen = None;
                     self.gallery.forget_shots();

@@ -955,6 +955,7 @@ fn enclosed(enclosure: Enclosure) -> File {
             file(&name, size, None)
         }
         Enclosure::Snapshot { name, png } => file(&name, png.len() as u64, None),
+        Enclosure::Sound { name, ogg } => file(&name, ogg.len() as u64, None),
     }
 }
 

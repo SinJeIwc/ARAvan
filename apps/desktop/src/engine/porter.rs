@@ -247,17 +247,21 @@ impl Table {
         for (n, file) in files.into_iter().enumerate() {
             paths.push(match file {
                 Enclosure::File(path) => path,
-                Enclosure::Snapshot { name, png } => {
-                    // Two of them may have one name.
-                    let folder = self.0.join(n.to_string());
-                    std::fs::create_dir_all(&folder)?;
-                    let path = folder.join(name);
-                    std::fs::write(&path, png)?;
-                    path
-                }
+                // Two of them may have one name, so each gets its own folder.
+                Enclosure::Snapshot { name, png } => self.write(n, &name, &png)?,
+                Enclosure::Sound { name, ogg } => self.write(n, &name, &ogg)?,
             });
         }
         Ok(paths)
+    }
+
+    /// Lays out something that was made in the program and never was a file.
+    fn write(&self, n: usize, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let folder = self.0.join(n.to_string());
+        std::fs::create_dir_all(&folder)?;
+        let path = folder.join(name);
+        std::fs::write(&path, bytes)?;
+        Ok(path)
     }
 }
 

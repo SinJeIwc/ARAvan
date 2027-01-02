@@ -1,6 +1,7 @@
 //! The field at the bottom: new messages, replies and corrections.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use aravan_protocol::{ChannelId, EventId, MAX_ATTACHMENTS};
 use gpui_kit::assets::IconName;
@@ -34,8 +35,15 @@ pub struct Composer {
     /// Messages that may still come back.
     sending: HashMap<u64, (ChannelId, Draft)>,
     next: u64,
-    trouble: Option<SharedString>,
+    pub(super) trouble: Option<SharedString>,
     pub calling: Calling,
+    /// When the voice note that is being spoken right now began. The window
+    /// only counts the time; the sound itself stays in the program.
+    pub(super) note: Option<Instant>,
+    /// How long a note that is already said is. The microphone is closed and
+    /// the sound waits in the program: the person still has to send it or
+    /// throw it away.
+    pub(super) said: Option<Duration>,
 }
 
 #[derive(Default, Clone)]
@@ -100,6 +108,8 @@ impl Composer {
             next: 0,
             trouble: None,
             calling: Calling::default(),
+            note: None,
+            said: None,
         }
     }
 
@@ -109,6 +119,21 @@ impl Composer {
 
     pub fn sent(&mut self, draft: u64) {
         self.sending.remove(&draft);
+    }
+
+    /// A voice note on its way. Nothing can be put back into the field if it
+    /// fails, because the sound is already gone, but the person still has to
+    /// be told, and that telling goes by draft.
+    pub(super) fn sending_a_note(&mut self, draft: u64, channel: ChannelId) {
+        self.sending.insert(draft, (channel, Draft::default()));
+    }
+
+    /// The message this one answers, if it answers one.
+    pub(super) fn replying_to(&self) -> Option<EventId> {
+        match self.purpose {
+            Purpose::Reply(id) => Some(id),
+            _ => None,
+        }
     }
 
     pub fn is_editing(&self) -> bool {
@@ -213,6 +238,9 @@ impl GroupScreen {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.composer.note.is_some() || self.composer.said.is_some() {
+            return self.submit_a_note(cx);
+        }
         let Some(channel) = self.channel else { return };
         let text = self.composer.text(cx).trim().to_string();
         let is_editing = self.composer.is_editing();
@@ -454,7 +482,9 @@ impl GroupScreen {
             .size(dp(34.))
             .mb(dp(2.))
             .tooltip(words::group::SEND)
-            .disabled(is_empty && !flies)
+            .disabled(
+                is_empty && !flies && self.composer.note.is_none() && self.composer.said.is_none(),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         let attach = Button::new("attach")
             .active(gives_way)
@@ -466,6 +496,33 @@ impl GroupScreen {
             .disabled(self.composer.is_editing())
             .on_click(cx.listener(|this, _, window, cx| this.ask_for_files(window, cx)));
         let screen = cx.weak_entity();
+        // While a note is being spoken it stands where the field is: there is
+        // nothing to write at that moment, and the two together would only
+        // ask which of them the person means.
+        let saying = self.recording(cx);
+        let writing = saying.is_none().then(|| {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .items_end()
+                .gap(dp(8.))
+                .child(
+                    div().flex_1().min_w_0().child(
+                        Textarea::new(&self.composer.field)
+                            .aria_label(say::MESSAGE)
+                            .appearance(false)
+                            .text_size(dp(15.))
+                            .on_paste(move |what, window, cx| {
+                                let pasted =
+                                    screen.update(cx, |screen, cx| screen.paste(what, window, cx));
+                                pasted.unwrap_or(false)
+                            }),
+                    ),
+                )
+                .child(div().mb(dp(2.)).child(self.smile(Choosing::AtTheField, cx)))
+                .child(attach)
+                .child(self.microphone(cx))
+        });
         let line = h_flex()
             .w_full()
             .items_end()
@@ -474,21 +531,8 @@ impl GroupScreen {
             .pl(dp(8.))
             .pr(dp(8.))
             .py(dp(6.))
-            .child(
-                div().flex_1().min_w_0().child(
-                    Textarea::new(&self.composer.field)
-                        .aria_label(say::MESSAGE)
-                        .appearance(false)
-                        .text_size(dp(15.))
-                        .on_paste(move |what, window, cx| {
-                            let pasted =
-                                screen.update(cx, |screen, cx| screen.paste(what, window, cx));
-                            pasted.unwrap_or(false)
-                        }),
-                ),
-            )
-            .child(div().mb(dp(2.)).child(self.smile(Choosing::AtTheField, cx)))
-            .child(attach)
+            .children(saying)
+            .children(writing)
             .child(send);
         v_flex()
             .flex_none()

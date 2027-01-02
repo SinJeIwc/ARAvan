@@ -13,6 +13,7 @@ mod messages;
 mod moments;
 mod mosaic;
 mod news;
+mod note;
 mod reactions;
 mod search;
 mod sidebar;

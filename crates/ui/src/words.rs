@@ -158,6 +158,21 @@ pub mod group {
 
     pub const MESSAGE: &str = "Сообщение";
     pub const SEND: &str = "Отправить";
+    pub const RECORD: &str = "Записать голосовое";
+    pub const DROP_NOTE: &str = "Удалить запись";
+    pub const NOT_IN_A_ROOM: &str =
+        "Пока ты в комнате, записать нельзя: микрофон занят разговором. Там можно просто сказать.";
+
+    /// While a voice note is being spoken, with the time on it.
+    pub fn recording(clock: String) -> String {
+        format!("Запись · {clock}")
+    }
+    /// A note that has grown as long as a note may be. The microphone is
+    /// already closed, so the words say what is left to do rather than that
+    /// something is still going on.
+    pub fn said(clock: String) -> String {
+        format!("Записано · {clock} · отправь или отмени")
+    }
     pub const EDITING: &str = "Исправляешь сообщение";
     pub const STOP_EDITING: &str = "Не исправлять";
     pub const STOP_REPLYING: &str = "Не отвечать";

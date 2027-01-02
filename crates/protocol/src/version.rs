@@ -12,7 +12,7 @@ pub struct ProtocolVersion {
 }
 
 /// The version this build speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 4, minor: 1 };
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion { major: 4, minor: 2 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Compat {

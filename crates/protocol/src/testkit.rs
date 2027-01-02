@@ -342,6 +342,8 @@ pub fn sample_bodies() -> Vec<Body> {
         Body::GroupRename {
             name: "Поход".into(),
         },
+        Body::MessagePin { target },
+        Body::MessageUnpin { target },
     ]
 }
 

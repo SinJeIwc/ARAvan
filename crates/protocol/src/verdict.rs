@@ -106,6 +106,8 @@ impl Timeline {
             Body::Erased if event.content.kind == "story.cover" => {
                 about_target(Some(Right::MakeStories))
             }
+            // Anybody may pin, so the message it is about need not be here.
+            Body::Erased if is_about_pinning(&event.content.kind) => Ok(Verdict::Accept),
             Body::MessageEdit { .. } | Body::Erased => about_target(None),
             Body::MessageDelete { .. } | Body::PhotoDelete { .. } => {
                 about_target(Some(Right::Clean))
@@ -117,6 +119,11 @@ impl Timeline {
             _ => Ok(Verdict::Accept),
         }
     }
+}
+
+/// Holding a message at the top of a channel or letting it go.
+fn is_about_pinning(kind: &str) -> bool {
+    matches!(kind, "message.pin" | "message.unpin")
 }
 
 #[cfg(test)]
@@ -186,6 +193,33 @@ mod tests {
         }
     }
 
+    /// Pinning is about the room and not about the message, so whoever wrote it
+    /// has nothing to say about it.
+    #[test]
+    fn anybody_pins_and_unpins_any_message() {
+        let (g, mut anya, mut borya, events) = two_member_group();
+        let t = Timeline::build(g, &events);
+        let pins = [
+            Body::MessagePin { target: TARGET },
+            Body::MessageUnpin { target: TARGET },
+        ];
+        for body in pins {
+            for actor in [&mut anya, &mut borya] {
+                let ev = actor.emit(g, CHANNEL, body.clone(), 4_000);
+                let verdict = t.verdict(&ev, None);
+                assert_eq!(verdict, Verdict::Accept, "{}", ev.content.kind);
+            }
+            // A friend with 4.1 passes it on without its body.
+            let whole = borya.emit(g, CHANNEL, body, 4_000);
+            let raw = SignedEvent {
+                body: None,
+                ..whole.raw.clone()
+            };
+            let erased = raw.verify().unwrap();
+            assert_eq!(t.verdict(&erased, None), Verdict::Accept);
+        }
+    }
+
     fn called(name: &str) -> Body {
         Body::GroupRename { name: name.into() }
     }
@@ -215,6 +249,8 @@ mod tests {
                     emoji: reaction,
                 },
             ),
+            (CHANNEL, Body::MessagePin { target: TARGET }),
+            (CHANNEL, Body::MessageUnpin { target: TARGET }),
             (
                 CHANNEL,
                 Body::ChannelRename {

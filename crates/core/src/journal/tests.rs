@@ -7,7 +7,7 @@ mod photos;
 use super::*;
 use aravan_protocol::testkit::{Actor, two_member_group};
 use aravan_protocol::{
-    Admission, BlobHash, ChannelKind, Cover, EventId, Look, PROTOCOL_VERSION, ProtocolVersion,
+    Admission, BlobHash, ChannelKind, Cover, EventId, Hlc, Look, PROTOCOL_VERSION, ProtocolVersion,
     Reject, Role, StoryCard, Ticket, VerifiedEvent,
 };
 use proptest::prelude::*;
@@ -207,6 +207,47 @@ fn events_of_a_newcomer_wait_for_their_admission() {
     assert_eq!(ids(&received.new), ids(&[added, device, said.clone()]));
     assert!(received.group_changed);
     assert_eq!(status(&journal, &said), Some(Stored::Accepted));
+}
+
+/// The time on an admission is chosen by whoever lets the newcomer in, and a
+/// program of theirs that somebody has altered can stamp it with the very
+/// last timestamp there is. Our own events have to come after our admission,
+/// so from there the clock has nowhere left to go. That is a dead end, and
+/// the answer to it is a refusal the window can say out loud -- never the end
+/// of the program, which would take the whole window down and do it again at
+/// every start, because the time is on the disk by then.
+#[test]
+fn a_message_is_refused_once_the_clock_has_nowhere_left_to_go() {
+    let (group, mut anya, _, events) = two_member_group();
+    let mut vasya = Actor::new(3, 3);
+    let user = vasya.user.id();
+    let via = Admission::ByAdmin;
+    let end = Hlc {
+        ms: u64::MAX,
+        c: u32::MAX,
+    };
+    let added = anya.emit_at(group, None, Body::MemberAdd { user, via }, end);
+    let device = vasya.add_device(group, 5_000);
+
+    let store = Store::open_in_memory().unwrap();
+    let mut journal = Journal::empty(store, group, vasya.device.id()).unwrap();
+    give(&mut journal, &events);
+    give(&mut journal, &[added, device]);
+    journal.follow_admission(&user);
+
+    let vasya = identity(&vasya, group);
+    // The first one still goes: it only has to come after the admission, and
+    // the very last timestamp does that.
+    let first = journal.write(&vasya, CHANNEL, message("привет"), NOW);
+    assert_eq!(first.unwrap().content.hlc, end);
+    // The next one has to come after that, and there is no after.
+    let then = journal.write(&vasya, CHANNEL, message("ну что, играем?"), NOW);
+    assert!(
+        matches!(then, Err(JournalError::NoTimeLeft)),
+        "expected a refusal, got {then:?}"
+    );
+    // And the history is no worse for the try.
+    assert_eq!(journal.have(), &journal.store().heads().unwrap());
 }
 
 /// Gena lost the race for an invite and is let in later. Their first events are

@@ -30,6 +30,8 @@
     <string>Чтобы друзья слышали тебя в голосовой комнате.</string>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Чтобы друзья слышали звук того, что ты показываешь.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Чтобы показать друзьям себя, а не только экран.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Чтобы соединяться с друзьями в той же сети напрямую.</string>
 </dict>

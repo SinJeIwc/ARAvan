@@ -130,3 +130,24 @@ fn the_screens_do_not_wait_for_the_cameras(cx: &mut TestAppContext) {
     desk.settle();
     assert_eq!(shown(&mut desk), (None, Some(0)));
 }
+
+/// A system that hands out the screen itself sends no list of screens at all
+/// -- the portal in Wayland does exactly that. The only rows in sight are
+/// then the cameras, and a press must still mean a screen: otherwise the one
+/// place where there is nothing to choose from is the one place where the
+/// button shows a face.
+#[gpui_kit::test]
+fn with_no_screens_at_all_a_press_still_means_a_screen(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(Update::Screens(vec![]));
+    desk.hear(cameras(&["Камера ноутбука"]));
+    desk.settle();
+    assert_eq!(
+        desk.is_chosen(("exhibit", 0usize)),
+        Some(false),
+        "the camera is not chosen by standing alone"
+    );
+    desk.click("show");
+    desk.settle();
+    assert_eq!(shown(&mut desk), (None, None), "the system is asked");
+}

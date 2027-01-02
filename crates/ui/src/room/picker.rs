@@ -48,7 +48,10 @@ pub struct Picker {
     room: WeakEntity<RoomView>,
     /// `None` until the program has looked around.
     found: Option<Vec<Exhibit>>,
-    chosen: usize,
+    /// Which row the person pressed, `None` while they have pressed none.
+    /// Then the button means a screen, whatever stands in the list: a camera
+    /// is shown because somebody chose it, never because it was first.
+    chosen: Option<usize>,
     manner: Manner,
     /// Kept by the program, because the settings show it too.
     fps: u32,
@@ -63,7 +66,7 @@ impl Picker {
         Picker {
             room,
             found: None,
-            chosen: 0,
+            chosen: None,
             manner,
             fps,
             cameras: None,
@@ -85,13 +88,13 @@ impl Picker {
 
     pub fn hear(&mut self, found: Vec<Exhibit>, cx: &mut Context<Self>) {
         self.found = Some(found);
-        self.chosen = 0;
+        self.chosen = None;
         cx.notify();
     }
 
     pub fn hear_cameras(&mut self, cameras: Vec<Exhibit>, cx: &mut Context<Self>) {
         self.cameras = Some(cameras);
-        self.chosen = 0;
+        self.chosen = None;
         cx.notify();
     }
 
@@ -100,15 +103,26 @@ impl Picker {
         cx.notify();
     }
 
+    /// Which row the button means. Nothing pressed: the first screen, and
+    /// nothing at all where there are no screens. A system that hands out
+    /// the screen itself (the portal in Wayland) sends an empty list, and
+    /// there the button must still mean a screen -- not the camera that
+    /// would otherwise be the only row in sight.
+    fn picked(&self) -> Option<usize> {
+        let screens = self.found.as_ref().map_or(0, Vec::len);
+        self.chosen.or_else(|| (screens > 0).then_some(0))
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(all) = self.all() else { return };
         let (manner, fps) = (self.manner, self.fps);
         // A camera is its own kind of source, and its number counts from the
         // first camera, which stands after all the screens.
         let screens = self.found.as_ref().map_or(0, Vec::len);
-        if let Some((true, _)) = all.get(self.chosen) {
+        let picked = self.picked();
+        if let Some((true, _)) = picked.and_then(|n| all.get(n)) {
             let order = Command::ShowCamera {
-                which: self.chosen - screens,
+                which: picked.unwrap_or(screens) - screens,
                 lines: manner.lines,
                 fps,
             };
@@ -116,7 +130,7 @@ impl Picker {
             return window.close_dialog(cx);
         }
         let order = Command::ShowScreen {
-            which: (!all.is_empty()).then_some(self.chosen),
+            which: picked.filter(|_| screens > 0),
             sharp: manner.sharp,
             lines: manner.lines,
             fps,
@@ -171,7 +185,7 @@ impl Picker {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let is_chosen = self.chosen == n;
+        let is_chosen = self.picked() == Some(n);
         let (width, height) = exhibit.pixels;
         let size = format!("{width} × {height}");
         let title = exhibit.title.clone();
@@ -244,7 +258,7 @@ impl Picker {
             .hover(|row| row.bg(theme.accent.opacity(0.6)))
             .focus_visible(|row| row.border_color(theme.ring))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.chosen = n;
+                this.chosen = Some(n);
                 cx.notify();
             }))
             .child(icon)

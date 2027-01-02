@@ -42,6 +42,9 @@ struct State {
     trial: Option<Trial>,
     /// The devices of the trial.
     tried: Choice,
+    /// A note that is already said and waits to be sent or thrown away. The
+    /// microphone is closed by then: the person only has to decide.
+    said: Option<(Vec<u8>, Duration)>,
     /// A voice note being spoken right now. There is at most one, and never
     /// one while we sit in a room: the microphone is already taken there.
     note: Option<Recorder>,
@@ -155,7 +158,9 @@ impl Hub {
         let choice = settings.choice();
         {
             let state = self.voices.state.lock().unwrap();
-            if state.room.is_some() || state.note.is_some() {
+            // A note that is already said is still a note: a new one must
+            // not quietly take its place.
+            if state.room.is_some() || state.note.is_some() || state.said.is_some() {
                 return false;
             }
         }
@@ -183,17 +188,43 @@ impl Hub {
         state.note.as_ref().map(Recorder::how_long)
     }
 
+    /// Closes the microphone but keeps what was said, and says how long it
+    /// is. Sending stays the person's own act, so nothing leaves here.
+    ///
+    /// `None` when there was no note, or when nothing was said into it; the
+    /// note is gone either way.
+    pub async fn hold_a_note(&self) -> Option<Duration> {
+        let note = self.voices.state.lock().unwrap().note.take()?;
+        let long = note.how_long();
+        // Closing a device takes its time, and so does the last frame.
+        let said = blocking(move || note.finish()).await?;
+        self.voices.state.lock().unwrap().said = Some((said, long));
+        Some(long)
+    }
+
     /// Closes the microphone and hands back the file. `None` when there was
     /// no note, or when nothing was said into it.
     pub async fn finish_a_note(&self) -> Option<Vec<u8>> {
+        if let Some((said, _)) = self.voices.state.lock().unwrap().said.take() {
+            return Some(said);
+        }
         let note = self.voices.state.lock().unwrap().note.take()?;
         // Closing a device takes its time, and so does the last frame.
         blocking(move || note.finish()).await
     }
 
-    /// Throws away a note without sending it.
+    /// How long a note that is already said is, for the name of the file.
+    pub fn note_said(&self) -> Option<Duration> {
+        let state = self.voices.state.lock().unwrap();
+        state.said.as_ref().map(|(_, long)| *long)
+    }
+
+    /// Throws away a note without sending it, whether it is still being
+    /// spoken or already said.
     pub fn drop_a_note(&self) {
-        self.voices.state.lock().unwrap().note = None;
+        let mut state = self.voices.state.lock().unwrap();
+        state.note = None;
+        state.said = None;
     }
 
     pub async fn enter_room(
@@ -224,6 +255,11 @@ impl Hub {
         if self.voices.room() != Some(channel) {
             self.close_show().await;
         }
+        // The call is about to take the microphone, and some computers refuse
+        // to open one device twice. What was said is kept, not thrown away:
+        // the person spoke it, and going into a room is not a way of saying
+        // they did not mean it.
+        self.hold_a_note().await;
         self.close_room().await;
         let mut mouth = Mouth::new(self, take, move |hub| hub.listeners(channel));
         let (sound, events) = (self.voices.sound.clone(), self.events.clone());

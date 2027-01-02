@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Update};
+use aravan_ui::link::{Command, LONGEST_NOTE, Update};
 use common::{Desk, open_group};
 use gpui_kit::TestAppContext;
 
@@ -80,4 +80,57 @@ fn a_microphone_that_is_busy_says_so(cx: &mut TestAppContext) {
         desk.sees_label("Пока ты в комнате, записать нельзя: микрофон занят разговором. Там можно просто сказать."),
         "and the person is told why"
     );
+}
+
+/// A note that has grown as long as a note may be used to send itself. A
+/// person who walked away from the computer would have had five minutes of
+/// their room go to their friends, and nobody asked for that.
+#[gpui_kit::test]
+fn a_note_that_is_long_enough_waits_instead_of_leaving(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("record");
+    began(&mut desk, true);
+    desk.orders();
+    desk.hear(Update::NoteHeld(LONGEST_NOTE));
+    let orders = desk.orders();
+    assert!(
+        !orders
+            .iter()
+            .any(|order| matches!(order, Command::SendNote { .. })),
+        "nothing left on its own"
+    );
+    assert!(
+        desk.see("drop-note").is_some(),
+        "the row stays, so the person can see and drop it"
+    );
+    assert!(desk.see("record").is_none(), "one note at a time");
+}
+
+/// What was said is not lost: the person presses send, and it goes.
+#[gpui_kit::test]
+fn a_note_that_waited_is_still_sent_by_hand(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("record");
+    began(&mut desk, true);
+    desk.hear(Update::NoteHeld(LONGEST_NOTE));
+    desk.orders();
+    desk.click("send");
+    assert!(
+        desk.orders()
+            .iter()
+            .any(|order| matches!(order, Command::SendNote { .. })),
+        "the press sent it"
+    );
+}
+
+/// Nothing was said into it, so there is nothing to wait for and the field
+/// comes back.
+#[gpui_kit::test]
+fn an_empty_note_that_ends_leaves_no_row(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.click("record");
+    began(&mut desk, true);
+    began(&mut desk, false);
+    assert!(desk.see("drop-note").is_none(), "the row is gone");
+    assert!(desk.see("record").is_some(), "the button is back");
 }

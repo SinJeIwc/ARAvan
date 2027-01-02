@@ -167,6 +167,12 @@ pub mod group {
     pub fn recording(clock: String) -> String {
         format!("Запись · {clock}")
     }
+    /// A note that has grown as long as a note may be. The microphone is
+    /// already closed, so the words say what is left to do rather than that
+    /// something is still going on.
+    pub fn said(clock: String) -> String {
+        format!("Записано · {clock} · отправь или отмени")
+    }
     pub const EDITING: &str = "Исправляешь сообщение";
     pub const STOP_EDITING: &str = "Не исправлять";
     pub const STOP_REPLYING: &str = "Не отвечать";

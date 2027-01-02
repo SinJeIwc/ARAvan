@@ -222,6 +222,12 @@ pub enum Command {
         channel: ChannelId,
         reply_to: Option<EventId>,
     },
+    /// Closes the microphone but keeps what was said, for the person to send
+    /// or throw away themselves. The note is as long as it may be, so taking
+    /// sound further would add nothing and holding the microphone would take
+    /// it from everything else. Answered with [`Update::NoteHeld`], or with
+    /// [`Update::Note(false)`] when nothing was said into it.
+    HoldNote,
     /// Ends the note and throws it away.
     DropNote,
     /// Answered with [`Update::Devices`].
@@ -476,6 +482,9 @@ pub enum Update {
     /// could not begin, which is what happens while we sit in a room: the call
     /// holds the microphone there.
     Note(bool),
+    /// The microphone is closed and what was said waits to be sent or thrown
+    /// away. The length is final, so the window stops counting.
+    NoteHeld(Duration),
     Devices(Devices),
     /// Empty where only the system may ask what to show.
     Screens(Vec<Exhibit>),

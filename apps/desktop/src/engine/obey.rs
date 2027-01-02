@@ -136,6 +136,7 @@ impl Worker {
                 channel,
                 reply_to,
             } => self.send_a_note(&core, draft, channel, reply_to).await,
+            Command::HoldNote => self.hold_a_note(&core).await,
             Command::DropNote => self.drop_a_note(&core),
             Command::Edit { id, text, .. } => core.edit(id, &text).await?,
             Command::Delete(id) => core.delete(id).await?,

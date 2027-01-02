@@ -19,6 +19,19 @@ impl Worker {
         self.tell(Update::Note(going));
     }
 
+    /// Closes the microphone on a note that has grown as long as a note may
+    /// be. What was said is kept in the program until the person sends it or
+    /// throws it away: a note that nobody meant to send must not leave on a
+    /// timer, and holding the microphone open would take it from the call,
+    /// from the soundboard and from every other program.
+    pub async fn hold_a_note(&mut self, core: &Core) {
+        match core.hold_a_note().await {
+            Some(long) => self.tell(Update::NoteHeld(long)),
+            // Nothing was said into it, so there is nothing to wait for.
+            None => self.tell(Update::Note(false)),
+        }
+    }
+
     /// Ends the note and sends it. A note that nobody spoke into is not a
     /// message, so nothing is sent for it.
     pub async fn send_a_note(
@@ -29,8 +42,12 @@ impl Worker {
         reply_to: Option<EventId>,
     ) {
         // The length has to be read before the note is closed, because the
-        // name says it.
-        let long = core.note_so_far().unwrap_or_default();
+        // name says it. A note that is already said keeps its own length:
+        // the microphone closed when it was held.
+        let long = core
+            .note_said()
+            .or_else(|| core.note_so_far())
+            .unwrap_or_default();
         let ogg = core.finish_a_note().await;
         self.tell(Update::Note(false));
         let Some(ogg) = ogg else {

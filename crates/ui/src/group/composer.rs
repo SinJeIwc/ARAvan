@@ -1,7 +1,7 @@
 //! The field at the bottom: new messages, replies and corrections.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use aravan_protocol::{ChannelId, EventId, MAX_ATTACHMENTS};
 use gpui_kit::assets::IconName;
@@ -40,6 +40,10 @@ pub struct Composer {
     /// When the voice note that is being spoken right now began. The window
     /// only counts the time; the sound itself stays in the program.
     pub(super) note: Option<Instant>,
+    /// How long a note that is already said is. The microphone is closed and
+    /// the sound waits in the program: the person still has to send it or
+    /// throw it away.
+    pub(super) said: Option<Duration>,
 }
 
 #[derive(Default, Clone)]
@@ -105,6 +109,7 @@ impl Composer {
             trouble: None,
             calling: Calling::default(),
             note: None,
+            said: None,
         }
     }
 
@@ -233,7 +238,7 @@ impl GroupScreen {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composer.note.is_some() {
+        if self.composer.note.is_some() || self.composer.said.is_some() {
             return self.submit_a_note(cx);
         }
         let Some(channel) = self.channel else { return };
@@ -477,7 +482,9 @@ impl GroupScreen {
             .size(dp(34.))
             .mb(dp(2.))
             .tooltip(words::group::SEND)
-            .disabled(is_empty && !flies && self.composer.note.is_none())
+            .disabled(
+                is_empty && !flies && self.composer.note.is_none() && self.composer.said.is_none(),
+            )
             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         let attach = Button::new("attach")
             .active(gives_way)

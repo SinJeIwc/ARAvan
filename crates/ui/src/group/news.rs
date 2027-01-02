@@ -126,6 +126,7 @@ impl GroupScreen {
                 window.push_notification(saved, cx);
             }
             Update::Note(going) => self.note_is_going(going, cx),
+            Update::NoteHeld(long) => self.note_is_held(long, cx),
             Update::Sent { draft } => self.composer.sent(draft),
             Update::Failed {
                 draft: Some(draft),

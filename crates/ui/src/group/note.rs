@@ -35,7 +35,11 @@ impl GroupScreen {
     /// What stands in the field while a note is being spoken: that it is
     /// going, how long for, and a way to throw it away.
     pub(super) fn recording(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let since = self.composer.note?;
+        let said = match (self.composer.note, self.composer.said) {
+            (Some(since), _) => Said::Going(since),
+            (None, Some(long)) => Said::Done(long),
+            (None, None) => return None,
+        };
         let away = Button::new("drop-note")
             .active(gives_way)
             .ghost()
@@ -56,12 +60,20 @@ impl GroupScreen {
                     .w(dp(8.))
                     .h(dp(8.))
                     .rounded_full()
-                    .bg(cx.theme().danger),
+                    // A note that is already said is not going on, and a red
+                    // dot would say that it is.
+                    .bg(match said {
+                        Said::Going(_) => cx.theme().danger,
+                        Said::Done(_) => cx.theme().muted_foreground,
+                    }),
             )
             .child(
                 div()
                     .text_size(dp(15.))
-                    .child(SharedString::from(say::recording(clock(since)))),
+                    .child(SharedString::from(match said {
+                        Said::Going(since) => say::recording(clock(since.elapsed())),
+                        Said::Done(long) => say::said(clock(long)),
+                    })),
             )
             .child(away);
         Some(row)
@@ -74,6 +86,7 @@ impl GroupScreen {
 
     fn drop_a_note(&mut self, cx: &mut Context<Self>) {
         self.composer.note = None;
+        self.composer.said = None;
         self.send(Command::DropNote);
         cx.notify();
     }
@@ -110,7 +123,7 @@ impl GroupScreen {
                         return false;
                     };
                     if since.elapsed() >= LONGEST_NOTE {
-                        this.submit_a_note(cx);
+                        this.hold_a_note(cx);
                         return false;
                     }
                     cx.notify();
@@ -124,11 +137,28 @@ impl GroupScreen {
         .detach();
     }
 
+    /// Closes the microphone on a note that has grown as long as a note may
+    /// be. What was said is kept, and sending it stays the person's own act:
+    /// a note nobody meant to send must not leave on a timer.
+    fn hold_a_note(&mut self, cx: &mut Context<Self>) {
+        self.composer.note = None;
+        self.send(Command::HoldNote);
+        cx.notify();
+    }
+
+    /// The program has closed the microphone and holds what was said.
+    pub(super) fn note_is_held(&mut self, long: Duration, cx: &mut Context<Self>) {
+        self.composer.note = None;
+        self.composer.said = Some(long);
+        cx.notify();
+    }
+
     /// Ends the note and sends it. The sound itself stays in the program; we
     /// only say where it goes.
     pub(super) fn submit_a_note(&mut self, cx: &mut Context<Self>) {
         let Some(channel) = self.channel else { return };
         self.composer.note = None;
+        self.composer.said = None;
         let draft = self.composer.number();
         let reply_to = self.composer.replying_to();
         // Nothing can be put back if it fails, but the person has to be told.
@@ -143,22 +173,29 @@ impl GroupScreen {
 }
 
 /// Minutes and seconds, as a clock shows them.
-fn clock(since: Instant) -> String {
-    let seconds = since.elapsed().as_secs();
+fn clock(long: Duration) -> String {
+    let seconds = long.as_secs();
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 #[cfg(test)]
 mod tests {
     use super::clock;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     #[test]
     fn the_clock_reads_like_a_clock() {
-        let ago = |seconds| Instant::now() - Duration::from_secs(seconds);
-        assert_eq!(clock(ago(0)), "0:00");
-        assert_eq!(clock(ago(7)), "0:07");
-        assert_eq!(clock(ago(61)), "1:01");
-        assert_eq!(clock(ago(600)), "10:00");
+        let long = Duration::from_secs;
+        assert_eq!(clock(long(0)), "0:00");
+        assert_eq!(clock(long(7)), "0:07");
+        assert_eq!(clock(long(61)), "1:01");
+        assert_eq!(clock(long(600)), "10:00");
     }
+}
+
+/// A note as the row shows it: still being spoken, or said and waiting.
+#[derive(Clone, Copy)]
+enum Said {
+    Going(Instant),
+    Done(Duration),
 }

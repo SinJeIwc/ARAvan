@@ -52,6 +52,18 @@ impl Core {
         self.node.hub().finish_a_note().await
     }
 
+    /// Closes the microphone on a note that is already as long as a note may
+    /// be, and keeps what was said until the person sends or drops it. Says
+    /// how long it is; `None` when there was nothing to keep.
+    pub async fn hold_a_note(&self) -> Option<Duration> {
+        self.node.hub().hold_a_note().await
+    }
+
+    /// How long a note that is already said is.
+    pub fn note_said(&self) -> Option<Duration> {
+        self.node.hub().note_said()
+    }
+
     /// Throws the note away without sending it.
     pub fn drop_a_note(&self) {
         self.node.hub().drop_a_note();

@@ -158,6 +158,21 @@ pub mod group {
 
     pub const MESSAGE: &str = "Сообщение";
     pub const SEND: &str = "Отправить";
+    pub const RECORD: &str = "Записать голосовое";
+    pub const DROP_NOTE: &str = "Удалить запись";
+    pub const NOT_IN_A_ROOM: &str =
+        "Пока ты в комнате, записать нельзя: микрофон занят разговором. Там можно просто сказать.";
+
+    /// While a voice note is being spoken, with the time on it.
+    pub fn recording(clock: String) -> String {
+        format!("Запись · {clock}")
+    }
+    /// A note that has grown as long as a note may be. The microphone is
+    /// already closed, so the words say what is left to do rather than that
+    /// something is still going on.
+    pub fn said(clock: String) -> String {
+        format!("Записано · {clock} · отправь или отмени")
+    }
     pub const EDITING: &str = "Исправляешь сообщение";
     pub const STOP_EDITING: &str = "Не исправлять";
     pub const STOP_REPLYING: &str = "Не отвечать";
@@ -420,6 +435,18 @@ pub mod files {
     pub const DISGUISE_OWN: &str = "Файл назван как обычный, а внутри другое. Если это назвал не \
                                     ты, похоже на вирус, и компьютер стоит проверить. У друзей \
                                     такой файл не откроется.";
+
+    pub const HEAR: &str = "Расшифровать";
+    pub const HEARING: &str = "Расшифровываю…";
+    pub const STOP_HEARING: &str = "Не надо";
+    pub const HEAR_AGAIN: &str = "Ещё раз";
+    pub const HEARD_NOTHING: &str = "Не получилось разобрать, что здесь сказано.";
+    pub const NO_SPEECH: &str = "Расшифровывать нечем. Нужна программа whisper: она ставится \
+                                 отдельно и работает на твоём компьютере, в интернет ничего не \
+                                 уходит. Как её поставить, написано в docs/guides/speech.md.";
+
+    /// So that nobody takes the text for something a friend has written.
+    pub const HEARD_BY_COMPUTER: &str = "Расшифровка";
 
     /// Whoever has sent it is not online.
     pub fn comes_with(friend: &str) -> String {

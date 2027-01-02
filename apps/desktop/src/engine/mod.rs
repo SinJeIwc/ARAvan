@@ -10,16 +10,19 @@ mod group;
 mod household;
 mod links;
 mod news;
+mod notes;
 mod obey;
 mod pages;
 mod porter;
 mod renewal;
+mod speech;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use aravan_core::speech::{Deaf, Stop};
 use aravan_core::view;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{BlobHash, ChannelId, DeviceId, UserId};
@@ -167,6 +170,8 @@ impl Engine {
             people: vec![],
             cargo: Cargo::default(),
             taken: vec![],
+            listening: HashMap::new(),
+            heard: JoinSet::new(),
             // Its clock belongs to the runtime as well.
             gallery: {
                 let _inside = runtime.enter();
@@ -264,6 +269,10 @@ struct Worker {
     people: Vec<view::Person>,
     cargo: Cargo,
     taken: Vec<Taken>,
+    /// The voice notes that are being read out right now, and the way to say
+    /// that they are not needed any more.
+    listening: HashMap<BlobHash, Stop>,
+    heard: JoinSet<(BlobHash, Result<String, Deaf>)>,
     gallery: Gallery,
     attention: Attention,
     booth: Booth,
@@ -278,6 +287,8 @@ enum Next {
     Entered(Box<Result<Core, CoreError>>),
     /// See [`Porter::done`].
     Carried(Option<String>),
+    /// A voice note has been read out, or it could not be.
+    Heard(BlobHash, Result<String, Deaf>),
     /// It is time to write down how the person likes the window.
     Taste,
     /// It is time to look whether the person is here.
@@ -322,6 +333,7 @@ impl Worker {
                     Err(_) => continue,
                 },
                 Some(trouble) = self.porter.done() => Next::Carried(trouble),
+                Some(Ok((file, said))) = self.heard.join_next() => Next::Heard(file, said),
                 rumour = self.booth.rumour() => Next::Rumour(rumour),
                 news = self.cinema.news() => Next::Showing(news),
                 word = self.renewal.word() => Next::Version(word),
@@ -342,6 +354,7 @@ impl Worker {
                     self.tell(Update::Version(env!("CARGO_PKG_VERSION").into()));
                     self.tell_news();
                     self.tell(Update::Sets(self.taste.sets()));
+                    self.tell_what_is_being_heard();
                     if let Some(picture) = self.taste.picture() {
                         self.tell(Update::Picture(picture.into()));
                     }
@@ -356,6 +369,13 @@ impl Worker {
                 Next::Command(Some(command)) => self.obey(command).await,
                 // The window is closed.
                 Next::Command(None) => {
+                    // A note lives in the field the person was speaking into,
+                    // and that field has just gone. Nobody can send it now,
+                    // and leaving it would hold the microphone open with the
+                    // program out of sight.
+                    if let Some(core) = self.core() {
+                        self.drop_a_note(&core);
+                    }
                     self.window = None;
                     self.seen = None;
                     self.gallery.forget_shots();
@@ -370,6 +390,7 @@ impl Worker {
                 Next::Version(word) => self.hear_about_versions(word),
                 Next::Album(word) => self.hear_about_the_album(word).await,
                 Next::Taste => self.keep_the_taste(),
+                Next::Heard(file, said) => self.hear_the_end(file, said),
                 Next::Carried(trouble) => {
                     self.owed.extend(trouble);
                     self.tell_what_is_owed();
@@ -423,6 +444,7 @@ impl Worker {
 
     async fn leave(&mut self) {
         self.events = None;
+        self.stop_listening().await;
         self.taken.clear();
         self.porter.finish().await;
         self.gallery.finish().await;
@@ -457,6 +479,7 @@ fn copy(config: &Config) -> Config {
         data_dir: config.data_dir.clone(),
         keys: config.keys.clone(),
         sound: config.sound.clone(),
+        speech: config.speech.clone(),
         screens: config.screens.clone(),
         computer: config.computer.clone(),
         net: config.net.clone(),

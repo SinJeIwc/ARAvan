@@ -6,6 +6,7 @@ mod enter;
 mod files;
 mod people;
 mod screen;
+mod speech;
 mod stories;
 mod voice;
 mod way;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use aravan_media::screen::{ScreenError, Screens};
 use aravan_media::sound::Sound;
+use aravan_media::speech::Speech;
 use aravan_protocol::{
     Attachment, BlobHash, Body, ChannelId, DeviceId, EventId, InviteError, Look, MAX_ATTACHMENTS,
     MAX_AVATAR_BYTES, MAX_MENTIONS, OrderKey, UserId, has_phrase,
@@ -41,6 +43,10 @@ pub struct Config {
     pub keys: Arc<dyn KeyStore>,
     /// Microphone and speakers for voice rooms.
     pub sound: Arc<dyn Sound>,
+    /// What turns a voice note into text, when the person has anything to do
+    /// it with. [`Deafness`](aravan_media::speech::Deafness) is the answer of
+    /// a computer that has not.
+    pub speech: Arc<dyn Speech>,
     /// What can be shown to friends, and the codecs for it.
     pub screens: Screens,
     /// What the person sees in the list of their computers. See [`system_name`].
@@ -134,6 +140,7 @@ pub struct Core {
     node: Arc<Node>,
     identity: Identity,
     keys: Arc<dyn KeyStore>,
+    speech: Arc<dyn Speech>,
     dialer: JoinHandle<()>,
     /// Released when the core is gone, also if the program crashes.
     _lock: File,

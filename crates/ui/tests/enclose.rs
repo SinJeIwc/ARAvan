@@ -32,7 +32,7 @@ fn sent(desk: &mut Desk) -> (ChannelId, u64, String, Vec<Enclosure>) {
 fn names(files: &[Enclosure]) -> Vec<String> {
     let names = files.iter().map(|file| match file {
         Enclosure::File(path) => path.to_str().unwrap().into(),
-        Enclosure::Snapshot { name, .. } => name.clone(),
+        Enclosure::Snapshot { name, .. } | Enclosure::Sound { name, .. } => name.clone(),
     });
     names.collect()
 }

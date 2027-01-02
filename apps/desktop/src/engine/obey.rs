@@ -130,6 +130,16 @@ impl Worker {
                 };
                 self.porter.send(core, parcel, self.asker());
             }
+            Command::Record => self.start_a_note(&core).await,
+            Command::SendNote {
+                draft,
+                channel,
+                reply_to,
+            } => self.send_a_note(&core, draft, channel, reply_to).await,
+            Command::HoldNote => self.hold_a_note(&core).await,
+            Command::DropNote => self.drop_a_note(&core),
+            Command::Hear(file) => self.hear_out(&core, file),
+            Command::StopHearing(file) => self.stop_hearing(file),
             Command::Edit { id, text, .. } => core.edit(id, &text).await?,
             Command::Delete(id) => core.delete(id).await?,
             Command::React {

@@ -5,6 +5,7 @@ use std::fs::{File, TryLockError};
 use std::path::Path;
 use std::sync::Arc;
 
+use aravan_media::speech::Speech;
 use aravan_protocol::{Body, BodyError, DeviceLink, MAX_NAME_BYTES, Ticket, UserKey};
 
 use super::computers::{Others, introduce};
@@ -43,7 +44,13 @@ impl Core {
         let node = start(&config, journal, &identity).await?;
         // Before 0.2.0 nobody said it, and a folder may move to another computer.
         introduce(&node, &config.computer).await;
-        Ok(Some(Core::run(node, identity, config.keys, lock)))
+        Ok(Some(Core::run(
+            node,
+            identity,
+            config.keys,
+            config.speech,
+            lock,
+        )))
     }
 
     /// Whether [`Core::open`] has something to open.
@@ -100,7 +107,13 @@ impl Core {
             Ok(node) => {
                 Way::end(&config, &founding.keys);
                 introduce(&node, &config.computer).await;
-                Ok(Core::run(node, founding.keys.identity, config.keys, lock))
+                Ok(Core::run(
+                    node,
+                    founding.keys.identity,
+                    config.keys,
+                    config.speech,
+                    lock,
+                ))
             }
             Err(e) => {
                 // Nobody can find it any more, or it would seem to be there.
@@ -158,7 +171,13 @@ impl Core {
         match Core::enter(&config, &way, &keys.identity, link, how, Some(name)).await {
             Ok(node) => {
                 Way::end(&config, &keys);
-                Ok(Core::run(node, keys.identity, config.keys, lock))
+                Ok(Core::run(
+                    node,
+                    keys.identity,
+                    config.keys,
+                    config.speech,
+                    lock,
+                ))
             }
             Err(e) => {
                 way.back(&config).await?;
@@ -194,7 +213,13 @@ impl Core {
         match Core::enter(&config, &way, &keys.identity, link, how, None).await {
             Ok(node) => {
                 Way::end(&config, &keys);
-                Ok(Core::run(node, keys.identity, config.keys, lock))
+                Ok(Core::run(
+                    node,
+                    keys.identity,
+                    config.keys,
+                    config.speech,
+                    lock,
+                ))
             }
             Err(e) => {
                 if !way.back(&config).await? {
@@ -233,13 +258,20 @@ impl Core {
         Ok(node)
     }
 
-    fn run(node: Node, identity: Identity, keys: Arc<dyn KeyStore>, lock: File) -> Core {
+    fn run(
+        node: Node,
+        identity: Identity,
+        keys: Arc<dyn KeyStore>,
+        speech: Arc<dyn Speech>,
+        lock: File,
+    ) -> Core {
         let node = Arc::new(node);
         let dialer = tokio::spawn(keep_connected(node.clone()));
         Core {
             node,
             identity,
             keys,
+            speech,
             dialer,
             _lock: lock,
         }

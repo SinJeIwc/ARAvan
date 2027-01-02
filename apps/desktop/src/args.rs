@@ -5,12 +5,16 @@ use std::sync::Arc;
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::sound::{NoSound, Sound};
+use aravan_core::speech::{Deafness, Program, Speech};
 use aravan_core::{Config, local, system_name};
 use clap::Parser;
 
 use crate::autostart::Autostart;
 
 const AFTER_UPDATE: &str = "--after-update";
+/// Beside the history: the program that turns a voice note into text, with
+/// its arguments, written by the person on one line.
+const SPEECH: &str = "speech.txt";
 
 #[derive(Parser)]
 #[command(name = "aravan", about = "ARAvan", version)]
@@ -102,10 +106,12 @@ impl Args {
             true => Arc::new(NoSound),
             false => Arc::new(aravan_media::System),
         };
+        let line = std::fs::read_to_string(data_dir.join(SPEECH)).unwrap_or_default();
         Ok(Config {
             data_dir,
             keys,
             sound,
+            speech: speech(&line),
             // Nobody sees them until the person shows one.
             screens: aravan_media::screen::Screens::system(),
             computer: system_name().into(),
@@ -119,6 +125,16 @@ impl Args {
                 ..NetConfig::default()
             },
         })
+    }
+}
+
+/// What this computer reads voice notes with. What the person wrote wins;
+/// otherwise we look for a program we know, and when there is none the
+/// window says so to whoever asks for a transcript.
+fn speech(line: &str) -> Arc<dyn Speech> {
+    match Program::said(line).or_else(Program::found) {
+        Some(program) => Arc::new(program),
+        None => Arc::new(Deafness),
     }
 }
 

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::{Painted, Picture, Plan, Screens, Watching};
+use aravan_core::speech::Deafness;
 use aravan_core::{Config, Core};
 use aravan_protocol::{ChannelKind, ChannelLook};
 use common::{Beeper, forget, report};
@@ -338,6 +339,7 @@ async fn main() -> Result<(), Failure> {
         data_dir: dir.path().join(name),
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(sound.clone()),
+        speech: Arc::new(Deafness),
         screens,
         computer: "Windows".into(),
         net: NetConfig {

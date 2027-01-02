@@ -8,6 +8,7 @@ use aravan_core::net::SYNC_ALPN;
 use aravan_core::room::{Seated, VoiceSettings};
 use aravan_core::screen::Plan;
 use aravan_core::sound::{Choice, Devices, Line, Sound, Trouble};
+use aravan_core::speech::Deafness;
 use aravan_media::voice::{Frame, Settings, Speaker, Tick, loudness};
 use aravan_protocol::{PROTOCOL_VERSION, Presence, Screen, Seat, SyncMsg, Voice, VoiceFrame};
 
@@ -140,6 +141,7 @@ pub struct Friend {
 pub fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Config {
     Config {
         sound: Arc::new(booth.clone()),
+        speech: Arc::new(Deafness),
         screens: Screens::over(Arc::new(board.clone())),
         computer: "Windows".into(),
         ..home.config(known)

@@ -8,6 +8,7 @@ mod files;
 mod originals;
 mod roles;
 mod screen;
+mod speech;
 mod stories;
 mod trial;
 mod voice;
@@ -22,6 +23,7 @@ use aravan_core::journal::{Journal, JournalError};
 use aravan_core::net::{JoinError, NetConfig, Network, NodeError, Reach};
 use aravan_core::screen::Screens;
 use aravan_core::sound::NoSound;
+use aravan_core::speech::Deafness;
 use aravan_core::store::Store;
 use aravan_core::unread::Notice;
 use aravan_core::view::{Decision, Message};
@@ -55,6 +57,7 @@ impl Home {
             data_dir: self.dir.path().into(),
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
+            speech: Arc::new(Deafness),
             screens: Screens::none(),
             computer: "Windows".into(),
             net: NetConfig {

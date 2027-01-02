@@ -190,6 +190,7 @@ mod tests {
     use crate::journal::Journal;
     use crate::net::NetConfig;
     use crate::sound::NoSound;
+    use crate::speech::Deafness;
 
     /// The program may end after any step. Everything is as it was then, also
     /// if the way back is cut short as well.
@@ -203,6 +204,7 @@ mod tests {
                     data_dir: folder.into(),
                     keys: Arc::new(MemoryKeyStore::default()),
                     sound: Arc::new(NoSound),
+                    speech: Arc::new(Deafness),
                     screens: Screens::none(),
                     computer: "Windows".into(),
                     net: NetConfig::default(),

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use aravan_core::identity::{KeyStore, MemoryKeyStore};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::speech::Deafness;
 use aravan_core::{Config, Core};
 use aravan_protocol::Ticket;
 use data_encoding::HEXLOWER;
@@ -44,6 +45,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
         data_dir: dirs[i].path().into(),
         keys: keys[i].clone(),
         sound: Arc::new(aravan_core::sound::NoSound),
+        speech: Arc::new(Deafness),
         screens: aravan_core::screen::Screens::none(),
         computer: "Windows".into(),
         net: NetConfig {

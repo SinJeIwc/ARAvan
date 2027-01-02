@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aravan_protocol::{
     BlobHash, ChannelId, ChannelLook, Cover, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights,
@@ -210,6 +211,30 @@ pub enum Command {
     /// They have said enough.
     ListenToTrial,
     EndTrial,
+    /// Opens the microphone and begins a voice note. Answered with
+    /// [`Update::Note`], which says whether it really began.
+    Record,
+    /// Ends the note and sends what was said into the channel. The sound
+    /// itself never comes to the window: the program keeps it and puts it
+    /// into the message on its own.
+    SendNote {
+        draft: u64,
+        channel: ChannelId,
+        reply_to: Option<EventId>,
+    },
+    /// Closes the microphone but keeps what was said, for the person to send
+    /// or throw away themselves. The note is as long as it may be, so taking
+    /// sound further would add nothing and holding the microphone would take
+    /// it from everything else. Answered with [`Update::NoteHeld`], or with
+    /// [`Update::Note(false)`] when nothing was said into it.
+    HoldNote,
+    /// Ends the note and throws it away.
+    DropNote,
+    /// Asks what is said in a voice note that has come. It takes minutes, and
+    /// the answers are [`Update::Heard`].
+    Hear(BlobHash),
+    /// The person does not want to wait for it after all.
+    StopHearing(BlobHash),
     /// Answered with [`Update::Devices`].
     AskDevices,
     /// Answered with [`Update::Paths`].
@@ -357,6 +382,12 @@ pub enum Enclosure {
         name: String,
         png: Arc<[u8]>,
     },
+    /// A voice note, which has never been a file either. The window never
+    /// makes one of these: the program puts it into the message itself.
+    Sound {
+        name: String,
+        ogg: Arc<[u8]>,
+    },
 }
 
 /// Where a photo from a batch goes.
@@ -383,6 +414,28 @@ pub struct PhotoChange {
     pub photo: EventId,
     pub story: Option<EventId>,
     pub taken: Taken,
+}
+/// How long a voice note may be. The window counts the time it shows, and
+/// `aravan_media::note::LONGEST` is what actually stops the recording; a test
+/// in the program keeps the two from drifting apart.
+pub const LONGEST_NOTE: Duration = Duration::from_secs(300);
+
+/// What a voice note says, as far as the window knows. Nobody else in the
+/// group sees this: every computer reads the recording for itself.
+///
+/// A transcript is the text of a message like any other, so this has no
+/// `Debug` either.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// Nobody has asked, or whoever asked changed their mind.
+    No,
+    /// Somebody is reading it out right now, and it takes minutes.
+    Going,
+    Said(String),
+    /// There is nothing on this computer that can do it.
+    Never,
+    /// It was tried and it did not work.
+    Failed,
 }
 
 /// What to do with the copy that was made.
@@ -448,6 +501,18 @@ pub enum Update {
         chosen: Sound,
         key: TalkKey,
     },
+    /// What a voice note says in words, or how far that has got.
+    Heard {
+        file: BlobHash,
+        said: Heard,
+    },
+    /// Whether a voice note is being spoken right now. `false` comes when one
+    /// could not begin, which is what happens while we sit in a room: the call
+    /// holds the microphone there.
+    Note(bool),
+    /// The microphone is closed and what was said waits to be sent or thrown
+    /// away. The length is final, so the window stops counting.
+    NoteHeld(Duration),
     Devices(Devices),
     /// Empty where only the system may ask what to show.
     Screens(Vec<Exhibit>),
@@ -1093,6 +1158,9 @@ pub struct File {
     pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
+    /// A voice note, which can be read as well as listened to. See
+    /// [`Command::Hear`].
+    pub voice: bool,
 }
 
 impl File {

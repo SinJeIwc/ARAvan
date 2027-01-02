@@ -28,6 +28,10 @@ struct Known {
     told: Delivery,
 }
 
+/// A voice note, the one kind of file that can be read as well as opened.
+/// Everything else with a sound in it is somebody's music.
+const NOTE: &str = "audio/ogg";
+
 /// Has to end in the downloads, even if the window is closed meanwhile.
 pub struct Taken {
     file: File,
@@ -48,6 +52,9 @@ impl Worker {
                 known.told = told;
                 if !known.messages.contains(&message.id) {
                     known.messages.push(message.id);
+                }
+                if file.mime == NOTE {
+                    self.tell_what_was_heard(core, file.hash);
                 }
                 news.push((file.hash, told));
             }
@@ -273,7 +280,9 @@ pub(super) fn told(file: Attached) -> File {
     let is_strange = file.mime == "image/heic" && file.pixels.is_none();
     let is_seen = plays || (PICTURES.contains(&&*file.mime) && !is_strange);
     let is_fit = is_seen && file.danger.is_none() && !file.blocked;
+    let voice = file.mime == NOTE && file.danger.is_none() && !file.blocked;
     File {
+        voice,
         picture: is_fit.then_some(Shape {
             preview: file.preview,
             pixels: file.pixels,

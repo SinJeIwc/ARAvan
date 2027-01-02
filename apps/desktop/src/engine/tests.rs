@@ -6,6 +6,7 @@ use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::screen::Screens;
 use aravan_core::sound::{NoSound, Sound};
+use aravan_core::speech::Deafness;
 use aravan_protocol::{ChannelKind, ChannelLook, EventId, Look, OrderKey, Role};
 use aravan_ui::link::{File, Group, Message, Person, Question};
 use aravan_ui::look::{Set, Sheet, Taste};
@@ -58,6 +59,7 @@ impl Home {
             data_dir: self.dir.path().into(),
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
+            speech: Arc::new(Deafness),
             screens: Screens::none(),
             computer: "Windows".into(),
             net: NetConfig {

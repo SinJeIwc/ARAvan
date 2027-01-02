@@ -390,6 +390,7 @@ fn file(name: &str, size: u64, danger: Option<&'static str>) -> File {
         danger,
         pretends: false,
         blocked: false,
+        voice: false,
     }
 }
 
@@ -955,6 +956,7 @@ fn enclosed(enclosure: Enclosure) -> File {
             file(&name, size, None)
         }
         Enclosure::Snapshot { name, png } => file(&name, png.len() as u64, None),
+        Enclosure::Sound { name, ogg } => file(&name, ogg.len() as u64, None),
     }
 }
 

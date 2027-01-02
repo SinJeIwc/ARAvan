@@ -4,10 +4,12 @@
 #![forbid(unsafe_code)]
 
 pub mod call;
+pub mod note;
 #[cfg(all(windows, feature = "devices"))]
 mod overhear;
 pub mod screen;
 pub mod sound;
+pub mod speech;
 #[cfg(feature = "devices")]
 mod system;
 pub mod trial;

@@ -94,6 +94,7 @@ impl GroupScreen {
                 self.look_again(id, window, cx);
             }
             Update::Files(files) => self.deliver(files, cx),
+            Update::Heard { file, said } => self.hear_note(file, said, cx),
             Update::Seen { picture, bytes } => {
                 if let Some(bytes) = &bytes {
                     self.view_whole(picture, bytes.clone(), window, cx);
@@ -125,6 +126,8 @@ impl GroupScreen {
                 let saved = Notification::success(words::files::saved(&folder));
                 window.push_notification(saved, cx);
             }
+            Update::Note(going) => self.note_is_going(going, cx),
+            Update::NoteHeld(long) => self.note_is_held(long, cx),
             Update::Sent { draft } => self.composer.sent(draft),
             Update::Failed {
                 draft: Some(draft),

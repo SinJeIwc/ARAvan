@@ -1,6 +1,7 @@
 //! Voice rooms, and who is writing right now.
 
 use std::collections::HashMap;
+use std::time::Duration;
 
 use aravan_media::sound::Devices;
 use aravan_media::trial::Stage;
@@ -29,6 +30,31 @@ impl Core {
         }
         let hub = self.node.hub();
         Ok(hub.enter_room(channel, settings, volumes).await?)
+    }
+
+    /// Opens the microphone for a voice note. Says whether it began: it does
+    /// not while we sit in a room, because the call holds the microphone
+    /// there, and whoever sits in a room can simply speak.
+    pub async fn start_a_note(&self) -> Result<bool, CoreError> {
+        let read = |journal: &mut Journal| journal.voice_settings();
+        let settings = self.read(read).await?;
+        Ok(self.node.hub().start_a_note(settings).await)
+    }
+
+    /// How long the note has been going, for the window to show.
+    pub fn note_so_far(&self) -> Option<Duration> {
+        self.node.hub().note_so_far()
+    }
+
+    /// Closes the microphone and hands back the file, ready to go as an
+    /// attachment. `None` when nothing was said into it.
+    pub async fn finish_a_note(&self) -> Option<Vec<u8>> {
+        self.node.hub().finish_a_note().await
+    }
+
+    /// Throws the note away without sending it.
+    pub fn drop_a_note(&self) {
+        self.node.hub().drop_a_note();
     }
 
     pub async fn leave_room(&self) {

@@ -10,6 +10,7 @@ mod group;
 mod household;
 mod links;
 mod news;
+mod notes;
 mod obey;
 mod pages;
 mod porter;

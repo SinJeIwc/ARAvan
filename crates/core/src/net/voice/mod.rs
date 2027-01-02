@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use aravan_media::call::Call;
+use aravan_media::note::Recorder;
 use aravan_media::sound::{Choice, Sound};
 use aravan_media::trial::Trial;
 use aravan_media::voice::Frame;
@@ -41,6 +42,9 @@ struct State {
     trial: Option<Trial>,
     /// The devices of the trial.
     tried: Choice,
+    /// A voice note being spoken right now. There is at most one, and never
+    /// one while we sit in a room: the microphone is already taken there.
+    note: Option<Recorder>,
     /// These two stay when the person goes to another room.
     muted: bool,
     deaf: bool,
@@ -141,6 +145,57 @@ impl State {
 }
 
 impl Hub {
+    /// Opens the microphone for a voice note and starts taking sound at once.
+    /// Says whether it began: it does not while we are in a room, because the
+    /// call holds the microphone there and some computers refuse to open one
+    /// device twice. Somebody sitting in a room can simply speak.
+    pub async fn start_a_note(&self, settings: VoiceSettings) -> bool {
+        let _door = self.voices.door.lock().await;
+        let sound = self.voices.sound.clone();
+        let choice = settings.choice();
+        {
+            let state = self.voices.state.lock().unwrap();
+            if state.room.is_some() || state.note.is_some() {
+                return false;
+            }
+        }
+        // Listening to oneself holds the same microphone, and it is only a
+        // probe: a note the person means to send comes first.
+        self.close_trial().await;
+        let events = self.events.clone();
+        let trouble = move |trouble| {
+            let _ = events.send(CoreEvent::SoundTrouble(trouble));
+        };
+        let recorder = blocking(move || Recorder::start(&*sound, choice, trouble)).await;
+        let mut state = self.voices.state.lock().unwrap();
+        // Going into a room while the microphone was opening wins: that is
+        // what the person did last.
+        if state.room.is_some() {
+            return false;
+        }
+        state.note = Some(recorder);
+        true
+    }
+
+    /// How long the note has been going, or `None` if none is.
+    pub fn note_so_far(&self) -> Option<Duration> {
+        let state = self.voices.state.lock().unwrap();
+        state.note.as_ref().map(Recorder::how_long)
+    }
+
+    /// Closes the microphone and hands back the file. `None` when there was
+    /// no note, or when nothing was said into it.
+    pub async fn finish_a_note(&self) -> Option<Vec<u8>> {
+        let note = self.voices.state.lock().unwrap().note.take()?;
+        // Closing a device takes its time, and so does the last frame.
+        blocking(move || note.finish()).await
+    }
+
+    /// Throws away a note without sending it.
+    pub fn drop_a_note(&self) {
+        self.voices.state.lock().unwrap().note = None;
+    }
+
     pub async fn enter_room(
         self: &Arc<Hub>,
         channel: ChannelId,

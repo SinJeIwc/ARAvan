@@ -29,10 +29,14 @@ impl Voices {
 }
 
 impl Hub {
-    /// In a room the microphone is busy, and nothing happens.
+    /// In a room the microphone is busy, and nothing happens. A voice note
+    /// holds it too, and that one the person means to send.
     pub async fn begin_trial(&self, settings: VoiceSettings) {
         let _door = self.voices.door.lock().await;
         if self.voices.room().is_some() {
+            return;
+        }
+        if self.voices.state.lock().unwrap().note.is_some() {
             return;
         }
         self.close_trial().await;

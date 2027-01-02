@@ -9,11 +9,13 @@
 //! any ordinary player, so a friend can keep it.
 
 use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ropus::{Application, Bitrate, Channels, DecodeMode, Decoder, Encoder, Signal};
 
-use crate::voice::{RATE, Tick};
+use crate::sound::{Choice, Line, Sound, Trouble};
+use crate::voice::{RATE, SILENCE, Tick};
 
 /// What Opus works on here: 20 ms of one channel, two ticks of the
 /// microphone. Shorter frames spend more of the file on their own headers.
@@ -223,6 +225,59 @@ impl Note {
     pub fn sound(&self) -> &[f32] {
         &self.sound
     }
+}
+
+/// A recording with the microphone open. While it lives the microphone is
+/// ours; dropping it closes the device and throws away what was said.
+pub struct Recorder {
+    said: Arc<Mutex<Recording>>,
+    _devices: Box<dyn Send + Sync>,
+}
+
+impl Recorder {
+    /// Opens the microphone and starts taking sound at once: whoever pressed
+    /// the button has already begun speaking.
+    pub fn start(
+        sound: &dyn Sound,
+        choice: Choice,
+        trouble: impl Fn(Trouble) + Send + Sync + 'static,
+    ) -> Recorder {
+        let said = Arc::new(Mutex::new(Recording::new()));
+        let hearing = said.clone();
+        let line = Line {
+            heard: Box::new(move |tick| lock(&hearing).hear(tick)),
+            // The speakers stay quiet. A recording is not a call, and hearing
+            // your own voice in your ears while you talk is horrible.
+            next: Box::new(|| SILENCE),
+            trouble: Box::new(trouble),
+        };
+        Recorder {
+            said,
+            _devices: sound.open(choice, line),
+        }
+    }
+
+    /// How much has been said, for the window to show while it goes on.
+    pub fn how_long(&self) -> Duration {
+        lock(&self.said).how_long()
+    }
+
+    pub fn is_full(&self) -> bool {
+        lock(&self.said).is_full()
+    }
+
+    /// Closes the microphone and hands back the file, or `None` if nothing
+    /// was said into it.
+    pub fn finish(self) -> Option<Vec<u8>> {
+        let said = std::mem::take(&mut *lock(&self.said));
+        said.finish()
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A thread that panicked while holding the sound is no reason to take the
+    // whole program down with it.
+    mutex.lock().unwrap_or_else(|held| held.into_inner())
 }
 
 /// The first packet of the file: what the sound is and how much of its start

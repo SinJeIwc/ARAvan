@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::ops::{Range, RangeInclusive};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use aravan_protocol::{
     BlobHash, ChannelId, ChannelLook, Cover, DeviceId, EventId, Hlc, Look, OrderKey, Right, Rights,
@@ -210,6 +211,19 @@ pub enum Command {
     /// They have said enough.
     ListenToTrial,
     EndTrial,
+    /// Opens the microphone and begins a voice note. Answered with
+    /// [`Update::Note`], which says whether it really began.
+    Record,
+    /// Ends the note and sends what was said into the channel. The sound
+    /// itself never comes to the window: the program keeps it and puts it
+    /// into the message on its own.
+    SendNote {
+        draft: u64,
+        channel: ChannelId,
+        reply_to: Option<EventId>,
+    },
+    /// Ends the note and throws it away.
+    DropNote,
     /// Answered with [`Update::Devices`].
     AskDevices,
     /// Answered with [`Update::Paths`].
@@ -357,6 +371,12 @@ pub enum Enclosure {
         name: String,
         png: Arc<[u8]>,
     },
+    /// A voice note, which has never been a file either. The window never
+    /// makes one of these: the program puts it into the message itself.
+    Sound {
+        name: String,
+        ogg: Arc<[u8]>,
+    },
 }
 
 /// Where a photo from a batch goes.
@@ -384,6 +404,10 @@ pub struct PhotoChange {
     pub story: Option<EventId>,
     pub taken: Taken,
 }
+/// How long a voice note may be. The window counts the time it shows, and
+/// `aravan_media::note::LONGEST` is what actually stops the recording; a test
+/// in the program keeps the two from drifting apart.
+pub const LONGEST_NOTE: Duration = Duration::from_secs(300);
 
 /// What to do with the copy that was made.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -448,6 +472,10 @@ pub enum Update {
         chosen: Sound,
         key: TalkKey,
     },
+    /// Whether a voice note is being spoken right now. `false` comes when one
+    /// could not begin, which is what happens while we sit in a room: the call
+    /// holds the microphone there.
+    Note(bool),
     Devices(Devices),
     /// Empty where only the system may ask what to show.
     Screens(Vec<Exhibit>),

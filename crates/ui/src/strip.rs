@@ -11,8 +11,8 @@ use std::collections::HashMap;
 use aravan_protocol::{ChannelId, DeviceId, UserId};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Context, Entity, Global, TitlebarOptions, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowKind, WindowOptions, div, px, size,
+    App, Bounds, Context, Entity, Global, Pixels, TitlebarOptions, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, px, size,
 };
 
 use crate::guise::Guise;
@@ -27,10 +27,40 @@ pub const STRIP_TITLE: &str = "ARAvan strip";
 /// Wide enough for a few camels and no taller than a line of notice.
 const WIDE: f32 = 620.;
 const TALL: f32 = 96.;
+/// A hair above the very edge of the screen, so the strip does not look glued
+/// to it.
+const ABOVE_THE_EDGE: f32 = 8.;
+
+/// Where the strip stands: along the bottom edge of the screen, in the middle
+/// of it. The middle of the screen is where a game lives and where the
+/// crosshair is, so the camels walk as low as they can: the strip is not a
+/// thing to look at, it is a thing to glance at.
+///
+/// The screen comes in rather than being asked for here, so that the place
+/// can be counted without one.
+fn down_at_the_bottom(screen: Option<Bounds<Pixels>>) -> Bounds<Pixels> {
+    let size = size(px(WIDE), px(TALL));
+    // Without a screen there is nothing to measure against. The corner will do
+    // until the system says otherwise: it is at least not the crosshair.
+    let Some(screen) = screen else {
+        return Bounds {
+            origin: point(px(0.), px(0.)),
+            size,
+        };
+    };
+    let middle = screen.origin.x + (screen.size.width - size.width) / 2.;
+    let bottom = screen.origin.y + screen.size.height - size.height - px(ABOVE_THE_EDGE);
+    Bounds {
+        origin: point(middle, bottom),
+        size,
+    }
+}
 
 pub fn strip_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        window_bounds: Some(WindowBounds::centered(None, size(px(WIDE), px(TALL)), cx)),
+        window_bounds: Some(WindowBounds::Windowed(down_at_the_bottom(
+            cx.primary_display().map(|display| display.bounds()),
+        ))),
         titlebar: Some(TitlebarOptions {
             title: Some(STRIP_TITLE.into()),
             appears_transparent: true,
@@ -244,6 +274,32 @@ mod tests {
         assert!(walking.contains(&user(1)), "я сижу здесь");
         assert!(walking.contains(&user(2)), "и Боря здесь");
         assert!(!walking.contains(&user(3)), "а Вася в другой комнате");
+    }
+
+    /// The middle of the screen is the crosshair, and the strip used to open
+    /// right on it. It belongs at the bottom edge, where it covers nothing
+    /// that is played.
+    #[test]
+    fn the_strip_stands_at_the_bottom_of_the_screen() {
+        // A second screen to the right of the first one, so that a place
+        // counted from zero instead of from the screen would be caught.
+        for origin in [point(px(0.), px(0.)), point(px(1920.), px(-120.))] {
+            let screen = Bounds {
+                origin,
+                size: size(px(1920.), px(1080.)),
+            };
+            let bounds = down_at_the_bottom(Some(screen));
+            assert_eq!(bounds.size, size(px(WIDE), px(TALL)), "as wide as planned");
+            let gap = screen.origin.y + screen.size.height - (bounds.origin.y + bounds.size.height);
+            assert_eq!(gap, px(ABOVE_THE_EDGE), "it lies on the bottom edge");
+            let left = bounds.origin.x - screen.origin.x;
+            let right = screen.origin.x + screen.size.width - (bounds.origin.x + bounds.size.width);
+            assert_eq!(left, right, "and in the middle from side to side");
+            let middle = screen.origin.y + screen.size.height / 2.;
+            assert!(bounds.origin.y > middle, "nowhere near the crosshair");
+        }
+        // Nothing is known about the screen, and the place is still a place.
+        assert_eq!(down_at_the_bottom(None).size, size(px(WIDE), px(TALL)));
     }
 
     /// Sitting nowhere, there is nothing to show.

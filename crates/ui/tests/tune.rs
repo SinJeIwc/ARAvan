@@ -455,3 +455,22 @@ fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
         assert!(desk.see("look-tab").is_some(), "{away}");
     }
 }
+
+/// The camels over a game can be turned off, and the choice is kept. The
+/// strip stands over somebody else's window, where the person cannot reach
+/// it, so the only way out of it is here.
+#[gpui_kit::test]
+fn the_camels_over_a_game_can_be_turned_off(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    assert!(taste(&mut desk).strip, "they walk until told otherwise");
+    desk.orders();
+    desk.click("strip");
+    assert!(!taste(&mut desk).strip, "the switch turned them off");
+    assert_eq!(
+        kept(&mut desk).map(|taste| taste.strip),
+        Some(false),
+        "and the program was told to keep it"
+    );
+    desk.click("strip");
+    assert!(taste(&mut desk).strip, "and back on again");
+}

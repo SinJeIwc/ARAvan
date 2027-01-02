@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
 use super::parts::{note, title, title_and};
-use crate::controls::{Choice, slider};
+use crate::controls::{Choice, slider, toggle_about};
 use crate::files;
 use crate::hint::hint;
 use crate::link::Command;
@@ -287,9 +287,25 @@ impl LookPage {
             logo.samples(logos, window, cx),
         ]);
         settings.extend(self.motion(window, cx));
+        settings.push(self.strip(cx));
         let more = hint("about-theme", say::THEME_MORE, say::THEME_ABOUT, cx);
         settings.extend([title_and(say::THEME, more), self.share(cx)]);
         settings
+    }
+
+    /// The camels over a game. It belongs here and not among the room's own
+    /// settings: it is about what the person sees, and the strip shows the
+    /// same caravan as the window.
+    fn strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let act = set(|taste: &mut Taste, on| taste.strip = on);
+        toggle_about(
+            "strip",
+            say::STRIP,
+            say::STRIP_ABOUT,
+            look::taste(cx).strip,
+            Some(act),
+            cx,
+        )
     }
 
     fn scales(&self, taste: &Taste, cx: &App) -> AnyElement {

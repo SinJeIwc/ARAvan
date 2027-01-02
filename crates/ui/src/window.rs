@@ -158,6 +158,14 @@ impl AppWindow {
             _taste: look::on_change(cx, |this, cx| {
                 let _ = this.commands.send(Command::Taste(look::taste(cx).clone()));
                 this.look_around(cx);
+                // Turned off, the strip goes at once: waiting for the next
+                // piece of news would leave it standing over the game after
+                // the person said they did not want it. Turned on, it opens
+                // with that news, which in a room comes several times a
+                // second.
+                if !look::taste(cx).strip {
+                    this.close_the_strip(cx);
+                }
             }),
             _room: cx.subscribe_in(&room, window, |this, _, event, window, cx| match event {
                 room::Event::Moved => this.arrange(window, cx),
@@ -213,17 +221,22 @@ impl AppWindow {
     }
 
     /// The strip is for a person who is in a room and looking at something
-    /// else. With our own window in front it would only cover it.
+    /// else. With our own window in front it would only cover it, and the
+    /// person may want nothing of ours over their game at all.
     fn look_after_the_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.seated && !window.is_window_active();
+        let wanted = self.seated && !window.is_window_active() && look::taste(cx).strip;
         match (wanted, self.strip.is_some()) {
             (true, false) => self.open_the_strip(cx),
-            (false, true) => {
-                if let Some((strip, _)) = self.strip.take() {
-                    let _ = strip.update(cx, |_, window, _| window.remove_window());
-                }
-            }
+            (false, true) => self.close_the_strip(cx),
             _ => {}
+        }
+    }
+
+    /// Takes the strip off the screen. Closing needs no window of ours, so
+    /// this is also what answers the switch in the settings.
+    fn close_the_strip(&mut self, cx: &mut Context<Self>) {
+        if let Some((strip, _)) = self.strip.take() {
+            let _ = strip.update(cx, |_, window, _| window.remove_window());
         }
     }
 

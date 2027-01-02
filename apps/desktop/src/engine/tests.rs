@@ -59,6 +59,7 @@ impl Home {
             keys: self.keys.clone(),
             sound: Arc::new(NoSound),
             screens: Screens::none(),
+            meaning: None,
             computer: "Windows".into(),
             net: NetConfig {
                 network: Network::Local,

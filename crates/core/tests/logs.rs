@@ -45,6 +45,7 @@ async fn logs_hold_no_secrets_and_no_texts() {
         keys: keys[i].clone(),
         sound: Arc::new(aravan_core::sound::NoSound),
         screens: aravan_core::screen::Screens::none(),
+        meaning: None,
         computer: "Windows".into(),
         net: NetConfig {
             network: Network::Local,

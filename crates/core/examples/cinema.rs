@@ -339,6 +339,7 @@ async fn main() -> Result<(), Failure> {
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(sound.clone()),
         screens,
+        meaning: None,
         computer: "Windows".into(),
         net: NetConfig {
             network: network(),

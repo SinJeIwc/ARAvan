@@ -4,6 +4,7 @@ mod channels;
 mod computers;
 mod enter;
 mod files;
+mod meaning;
 mod people;
 mod screen;
 mod stories;
@@ -31,6 +32,7 @@ use crate::CoreEvent;
 use crate::identity::{Identity, IdentityError, KeyStore, Keys};
 use crate::journal::{Journal, JournalError};
 use crate::net::{JoinError, NetConfig, Node, NodeError, Stopped, Surroundings};
+use crate::search::{Meaning, MeaningError};
 use crate::store::StoreError;
 use crate::unread::{Unread, mentioned};
 use crate::view::{Message, Person, clean_line};
@@ -43,6 +45,9 @@ pub struct Config {
     pub sound: Arc<dyn Sound>,
     /// What can be shown to friends, and the codecs for it.
     pub screens: Screens,
+    /// What counts the meaning of a message for the search, if this computer
+    /// has anything that can. Without it the search works by words alone.
+    pub meaning: Option<Arc<dyn Meaning>>,
     /// What the person sees in the list of their computers. See [`system_name`].
     pub computer: String,
     pub net: NetConfig,
@@ -87,6 +92,10 @@ pub enum CoreError {
     NoStories,
     #[error("this works only in a voice room")]
     NotInRoom,
+    #[error("this computer has nothing that counts the meaning of a message")]
+    NoMeaning,
+    #[error("the meaning of a message: {0}")]
+    Meaning(#[from] MeaningError),
     #[error("the screen: {0}")]
     Screen(#[from] ScreenError),
     #[error("the link is not valid: {0}")]
@@ -135,6 +144,9 @@ pub struct Core {
     identity: Identity,
     keys: Arc<dyn KeyStore>,
     dialer: JoinHandle<()>,
+    /// What the search by meaning asks, and the counting that fills it in.
+    meaning: Option<Arc<dyn Meaning>>,
+    counter: Option<JoinHandle<()>>,
     /// Released when the core is gone, also if the program crashes.
     _lock: File,
 }
@@ -143,6 +155,9 @@ impl Core {
     /// Closes the connections and the history.
     pub async fn stop(self) {
         self.dialer.abort();
+        if let Some(counter) = &self.counter {
+            counter.abort();
+        }
         self.node.stop().await;
     }
 

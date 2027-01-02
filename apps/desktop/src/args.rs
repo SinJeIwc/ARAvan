@@ -108,6 +108,7 @@ impl Args {
             sound,
             // Nobody sees them until the person shows one.
             screens: aravan_media::screen::Screens::system(),
+            meaning: None,
             computer: system_name().into(),
             net: NetConfig {
                 network: match self.local {

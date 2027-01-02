@@ -7,16 +7,16 @@ use std::time::{Duration, Instant};
 use aravan_protocol::UserId;
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    App, Bounds, Context, Entity, Global, Pixels, Subscription, Task, WeakEntity, Window, canvas,
-    px,
+    App, Bounds, Context, Entity, Global, Hsla, Pixels, ShapedLine, Subscription, Task, TextAlign,
+    WeakEntity, Window, canvas, point, px, white,
 };
 
 use super::camel::{Pose, camel};
-use super::caravan::{Caravan, LARGEST, Walker};
+use super::caravan::{Camel, Caravan, LARGEST, Walker};
 use super::easel::Easel;
-use super::veil::{Veil, Words};
+use super::veil::{Veil, Words, deep, enough};
 use super::weather::Fall;
-use super::{Hour, LAYERS, Picture, Place, ROAD, Scene, Weather, paint};
+use super::{Backdrop, Hour, LAYERS, Picture, Place, ROAD, Scene, Weather, paint};
 use crate::look::{BAR, GAP};
 use crate::motion::Motion;
 
@@ -27,6 +27,14 @@ const FRAME: Duration = Duration::from_micros(33_400);
 const PATIENCE: Duration = Duration::from_secs(5);
 /// More than any change takes.
 const LONG: f32 = 60.;
+/// How tall the letters of a name over a camel are, in pixels.
+const NAMING: f32 = 11.;
+/// How much room the name takes around its letters, in pixels.
+const AROUND: f32 = 5.;
+/// The crest of a camel over its feet, and how far the name floats over the
+/// crest, both in widths of the camel.
+const CREST: f32 = 0.95;
+const OVER: f32 = 0.2;
 /// How far the words are kept from the feet, in pixels.
 const FEET: f32 = 6.;
 
@@ -422,11 +430,115 @@ impl Landscape {
             camel(&pose, easel);
         }
     }
+
+    /// The names of the friends who talk, over their own camels. Nobody walks
+    /// across a picture, so there is nothing to name there either.
+    fn the_names(&self, tall: f32) -> Vec<Name> {
+        if self.picture.is_some() || tall < 1. {
+            return Vec::new();
+        }
+        let pixels = |pixels: f32| pixels / tall;
+        let width = pixels(self.caravan.size());
+        let name = |friend: &Camel| {
+            let (text, shown) = friend.name()?;
+            let x = pixels(friend.x);
+            let feet = self.scene.ground(ROAD, x) + 0.06 * width - pixels(friend.height());
+            let y = feet - (CREST + OVER) * width;
+            Some(Name {
+                text: text.to_owned(),
+                x,
+                y,
+                shown,
+                plate: plate(&self.scene, y),
+            })
+        };
+        self.caravan.camels.iter().filter_map(name).collect()
+    }
 }
 
 fn paint_a_picture(picture: &Picture, words: Option<Words>, easel: &mut Easel) {
     easel.picture(&picture.image, picture.wide);
     Veil::over(&picture.seen(easel.width), words).paint(easel);
+}
+
+/// A name to write over a camel. Everything is in heights of the window.
+struct Name {
+    text: String,
+    /// The middle of the name and the line its letters sit on.
+    x: f32,
+    y: f32,
+    /// How far the name has come out, from 0 to 1.
+    shown: f32,
+    /// As dark as it takes to read the name here.
+    plate: Hsla,
+}
+
+/// The letters of a name, measured but not yet written.
+struct Written {
+    line: ShapedLine,
+    /// The left edge of the letters and how wide they are, in heights.
+    left: f32,
+    wide: f32,
+    top: f32,
+    shown: f32,
+    plate: Hsla,
+}
+
+/// As dark as it takes to read a white name over what is at this height.
+fn plate(view: &dyn Backdrop, y: f32) -> Hsla {
+    let colour = deep(view.tone(y));
+    let behind = view.behind(y, [y, y]).into_iter();
+    colour.opacity(behind.fold(0., |most, behind| most.max(enough(colour, behind))))
+}
+
+/// The letters are measured before anything is painted, because the plates
+/// under them have to know how wide they are.
+fn measure(names: &[Name], tall: f32, window: &Window) -> Vec<Written> {
+    let system = window.text_system();
+    let style = window.text_style();
+    let written = |name: &Name| {
+        let mut run = style.to_run(name.text.len());
+        run.color = white().opacity(name.shown);
+        let text = name.text.clone();
+        let line = system.shape_line(text.into(), px(NAMING), &[run], None);
+        let wide = f32::from(line.width) / tall;
+        Written {
+            line,
+            left: name.x - wide / 2.,
+            wide,
+            top: name.y,
+            shown: name.shown,
+            plate: name.plate,
+        }
+    };
+    names.iter().map(written).collect()
+}
+
+fn paint_the_plates(written: &[Written], easel: &mut Easel) {
+    let around = easel.pixels(AROUND);
+    let tall = easel.pixels(NAMING * 1.4);
+    for name in written {
+        let (wide, high) = (name.wide + 2. * around, tall + 2. * around);
+        let at = [name.left - around, name.top - around];
+        let plate = name.plate.opacity(name.plate.a * name.shown);
+        easel.slab(at, [wide, high], high / 2., plate);
+    }
+}
+
+fn write_the_names(
+    written: Vec<Written>,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tall = f32::from(bounds.size.height);
+    for name in written {
+        let at = bounds.origin + point(px(name.left * tall), px(name.top * tall));
+        // If one name cannot be written, the others still can.
+        let _ = name
+            .line
+            .paint(at, px(NAMING * 1.4), TextAlign::Left, None, window, cx);
+    }
 }
 
 impl Render for Landscape {
@@ -440,18 +552,27 @@ impl Render for Landscape {
             |_, _, _| (),
             move |bounds, (), window, cx| {
                 let rem = window.rem_size();
-                let Some(mut easel) = Easel::new(bounds, window) else {
-                    return;
-                };
-                let this = this.read(cx);
-                let words = this.words(rem, &easel);
-                match &this.picture {
-                    Some(picture) => paint_a_picture(picture, words, &mut easel),
-                    None => this.paint_the_scene(words, &mut easel),
+                let tall = f32::from(bounds.size.height);
+                let names = this.read(cx).the_names(tall);
+                let written = measure(&names, tall, window);
+                {
+                    let Some(mut easel) = Easel::new(bounds, window) else {
+                        return;
+                    };
+                    let this = this.read(cx);
+                    let words = this.words(rem, &easel);
+                    match &this.picture {
+                        Some(picture) => paint_a_picture(picture, words, &mut easel),
+                        None => this.paint_the_scene(words, &mut easel),
+                    }
+                    for fall in &this.falls {
+                        paint::fall(fall, &mut easel);
+                    }
+                    paint_the_plates(&written, &mut easel);
                 }
-                for fall in &this.falls {
-                    paint::fall(fall, &mut easel);
-                }
+                // The letters go on last: while the easel is out, it holds
+                // the window and nothing else can write on it.
+                write_the_names(written, bounds, window, cx);
             },
         )
         .size_full()
@@ -462,7 +583,26 @@ impl Render for Landscape {
 mod tests {
     use gpui_kit::{TestAppContext, WindowHandle, size};
 
+    use super::super::veil::is_read;
     use super::*;
+    use crate::look::contrast::over;
+
+    /// A camel walks the road, so its name floats anywhere above it.
+    #[test]
+    fn name_over_a_camel_is_read() {
+        for place in Place::ALL {
+            for hour in Hour::ALL {
+                let scene = Scene::new(place, hour);
+                for part in 0..=10 {
+                    let y = 0.35 + 0.06 * part as f32;
+                    let plate = plate(&scene, y);
+                    for behind in scene.behind(y, [y, y]) {
+                        assert!(is_read(over(plate, behind)), "{place:?} {hour:?} {y}");
+                    }
+                }
+            }
+        }
+    }
 
     struct Lookout<'a> {
         cx: &'a mut TestAppContext,

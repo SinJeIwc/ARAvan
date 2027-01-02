@@ -178,7 +178,7 @@ impl Words {
     }
 }
 
-fn is_read(on: Hsla) -> bool {
+pub(super) fn is_read(on: Hsla) -> bool {
     contrast(white(), on) >= LEAST
 }
 
@@ -197,7 +197,7 @@ pub(super) fn deep(colour: Hsla) -> Hsla {
 }
 
 /// How dense a veil of this colour must be for words to be read.
-fn enough(veil: Hsla, behind: Hsla) -> f32 {
+pub(super) fn enough(veil: Hsla, behind: Hsla) -> f32 {
     if is_read(behind) {
         return 0.;
     }

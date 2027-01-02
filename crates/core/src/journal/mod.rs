@@ -269,6 +269,10 @@ impl Journal {
         &self.store
     }
 
+    pub(crate) fn store_mut(&mut self) -> &mut Store {
+        &mut self.store
+    }
+
     /// Number of events whose devices nobody has let in yet.
     pub fn waiting(&self) -> usize {
         self.waiting.count

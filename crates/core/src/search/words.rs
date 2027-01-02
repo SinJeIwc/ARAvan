@@ -1,7 +1,7 @@
 //! Finding messages by their words.
 
 use aravan_protocol::{ChannelId, EventId, OrderKey};
-use rusqlite::params;
+use rusqlite::{OptionalExtension as _, params};
 
 use crate::journal::{Journal, JournalError};
 use crate::store::{Store, StoreError, Stored, pos};
@@ -25,15 +25,28 @@ impl Store {
         self.db.prepare_cached(forget)?.execute([row])?;
         let files = shown.map(|message| &message.files[..]);
         let has_files = self.keep_attached(row, files.unwrap_or_default())?;
+        let was = "SELECT text FROM words WHERE rowid = ?1";
+        let was: Option<String> = self
+            .db
+            .prepare_cached(was)?
+            .query_row([row], |row| row.get(0))
+            .optional()?;
         let Some((shown, text)) = shown.and_then(|m| Some((m, m.text.as_ref()?))) else {
             let forget = "DELETE FROM words WHERE rowid = ?1";
             self.db.prepare_cached(forget)?.execute([row])?;
+            self.forget_meaning(row)?;
             return Ok(has_files);
         };
+        let text = fold(text);
         let keep = "INSERT OR REPLACE INTO words (rowid, text) VALUES (?1, ?2)";
-        self.db
-            .prepare_cached(keep)?
-            .execute(params![row, fold(text)])?;
+        self.db.prepare_cached(keep)?.execute(params![row, &text])?;
+        if was.as_ref() != Some(&text) {
+            // Whatever a model said about the text before, it was about another
+            // text. This one has to go to the model anew.
+            self.forget_meaning(row)?;
+            let queue = "INSERT OR IGNORE INTO to_measure (message) VALUES (?1)";
+            self.db.prepare_cached(queue)?.execute([row])?;
+        }
         for user in &shown.mentions {
             let keep = "INSERT OR IGNORE INTO mentions (user, message) VALUES (?1, ?2)";
             self.db

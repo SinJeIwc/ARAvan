@@ -3,7 +3,7 @@
 use aravan_core::view::Message as Said;
 use aravan_core::{Core, CoreError};
 use aravan_protocol::{ChannelId, EventId, OrderKey};
-use aravan_ui::link::{Message, Part, Update};
+use aravan_ui::link::{Counting, Find, Message, Part, Update};
 
 use super::Worker;
 use super::news::shown;
@@ -94,8 +94,26 @@ impl Worker {
         words: String,
         channel: Option<ChannelId>,
         before: Option<OrderKey>,
+        find: Find,
     ) -> Result<(), CoreError> {
-        let mut found = core.search(&words, channel, before, FOUND + 1).await?;
+        let mut found = match find {
+            Find::Words => core.search(&words, channel, before, FOUND + 1).await?,
+            Find::Meaning => match core.search_by_meaning(&words, channel, FOUND).await {
+                Ok(found) => {
+                    self.tell_counting(core).await;
+                    found
+                }
+                // Not a word about the model here: the person types letter
+                // after letter, and a complaint at each one would be in the
+                // way. The window says once, in its own place, that the
+                // search by meaning is not set up.
+                Err(e) => {
+                    tracing::debug!("the search by meaning: {e}");
+                    self.tell(Update::Counting(None));
+                    vec![]
+                }
+            },
+        };
         let more = found.len() > FOUND;
         found.truncate(FOUND);
         let mut messages = vec![];
@@ -105,11 +123,23 @@ impl Worker {
         self.tell(Update::Found {
             words,
             channel,
+            find,
             messages,
             more,
             first: before.is_none(),
         });
         Ok(())
+    }
+
+    /// How far the counting of meanings has got, or that there is nothing on
+    /// this computer to count them with.
+    pub(super) async fn tell_counting(&self, core: &Core) {
+        let counting = core.meaning_progress().await.ok().flatten();
+        let counting = counting.map(|progress| Counting {
+            counted: progress.counted,
+            left: progress.left,
+        });
+        self.tell(Update::Counting(counting));
     }
 }
 

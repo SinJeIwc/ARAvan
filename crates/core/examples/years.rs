@@ -134,6 +134,7 @@ fn config(folder: &std::path::Path, keys: Arc<MemoryKeyStore>, known: &[&Core]) 
         keys,
         sound: Arc::new(aravan_core::sound::NoSound),
         screens: aravan_core::screen::Screens::none(),
+        meaning: None,
         computer: "Windows".into(),
         net,
     }

@@ -458,6 +458,7 @@ fn copy(config: &Config) -> Config {
         keys: config.keys.clone(),
         sound: config.sound.clone(),
         screens: config.screens.clone(),
+        meaning: config.meaning.clone(),
         computer: config.computer.clone(),
         net: config.net.clone(),
     }

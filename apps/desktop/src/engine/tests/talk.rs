@@ -1,6 +1,6 @@
 //! What friends do in a channel besides writing.
 
-use aravan_ui::link::{Part, Unread};
+use aravan_ui::link::{Find, Part, Unread};
 
 use super::*;
 
@@ -189,6 +189,7 @@ async fn search_goes_page_by_page() {
                 words,
                 channel: Some(channel),
                 before,
+                find: Find::Words,
             },
         );
         let page = found(&mut link).await;

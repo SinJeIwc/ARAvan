@@ -104,7 +104,9 @@ impl Worker {
                 words,
                 channel,
                 before,
-            } => self.search(&core, words, channel, before).await?,
+                find,
+            } => self.search(&core, words, channel, before, find).await?,
+            Command::AskCounting => self.tell_counting(&core).await,
             Command::Typing(channel) => core.typing(channel),
             Command::Mute { channel, muted } => {
                 core.mute(channel, muted).await?;

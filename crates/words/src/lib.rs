@@ -11,6 +11,7 @@ use aravan_core::identity::IdentityError;
 use aravan_core::journal::JournalError;
 use aravan_core::net::{JoinError, NodeError};
 use aravan_core::screen::ScreenError;
+use aravan_core::search::MeaningError;
 use aravan_core::sound::Trouble;
 use aravan_core::store::StoreError;
 use aravan_core::view::{Decision, clean_line};
@@ -69,6 +70,10 @@ pub fn explain(error: &CoreError) -> String {
         CoreError::StoriesExist => "«Истории» в группе уже есть, а вторые не нужны.".into(),
         CoreError::NoStories => "«Историй» в группе нет. Похоже, их только что удалили.".into(),
         CoreError::NotInRoom => "Это работает только в голосовой комнате.".into(),
+        CoreError::NoMeaning => {
+            "Поиск по смыслу на этом компьютере не настроен. Поиск по словам работает.".into()
+        }
+        CoreError::Meaning(e) => meaning(e),
         CoreError::Screen(e) => screen(e),
         CoreError::Folder(e) => format!("Не получается работать с папкой данных: {e}"),
         CoreError::Identity(e) => identity(e),
@@ -117,6 +122,18 @@ pub fn decision(decision: &Decision) -> String {
 
 fn names_nobody(invites: &Closings) -> bool {
     invites.iter().all(|(_, door)| door.is_none())
+}
+
+fn meaning(error: &MeaningError) -> String {
+    match error {
+        MeaningError::Away(_) => {
+            "Программа, которая считает смысл, не отвечает. Поиск по словам работает.".into()
+        }
+        MeaningError::NoModel(name) => {
+            format!("Модель «{name}» не скачана. Поиск по словам работает и без неё.")
+        }
+        MeaningError::Strange => "Модель ответила непонятно. Попробуй поискать по словам.".into(),
+    }
 }
 
 fn screen(error: &ScreenError) -> String {

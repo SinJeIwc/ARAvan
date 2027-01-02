@@ -20,6 +20,7 @@ fn config(folder: std::path::PathBuf, known: &[&Core]) -> Config {
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(aravan_core::sound::NoSound),
         screens: aravan_core::screen::Screens::none(),
+        meaning: None,
         computer: "Windows".into(),
         net: NetConfig {
             network: Network::Local,

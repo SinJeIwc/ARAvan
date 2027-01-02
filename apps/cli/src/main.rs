@@ -171,6 +171,10 @@ fn config(args: &Args) -> Result<Config, String> {
         sound,
         // Nobody sees them until the person shows one.
         screens: aravan_media::screen::Screens::system(),
+        // The terminal looks for words only, so it does not spend the computer
+        // on counting meanings. The window does that, and what it counts lies
+        // in the same history.
+        meaning: None,
         computer: system_name().into(),
         net: NetConfig {
             network: match args.local {

@@ -8,12 +8,31 @@ use aravan_protocol::{
 };
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 /// The first one of protocol 3. In the older ones the decisions about people
 /// lack something that is signed, so there is no way to turn them into new ones.
 const OLDEST_VERSION: i64 = 5;
 /// It has no place for photos, and the rest is the same.
 const BEFORE_PHOTOS: i64 = 5;
+/// It has no place for what the messages are about.
+const BEFORE_MEANINGS: i64 = 6;
+
+/// What a model on this computer said each message is about, for the search by
+/// meaning. `message` is the rowid of the event, as in `words`. `to_measure` is
+/// the queue: whoever is in it has no numbers yet, or the ones it had are about
+/// a text that has been edited since.
+///
+/// These are numbers made out of the text, so they go the way the text goes:
+/// out of a deleted message, out of a deleted channel. The name of the model is
+/// in `meta`, and when it changes, all of this is counted again.
+const MEANINGS: &str = "
+    CREATE TABLE meanings (
+        message INTEGER PRIMARY KEY,
+        vector  BLOB NOT NULL
+    ) STRICT;
+    CREATE TABLE to_measure (message INTEGER PRIMARY KEY) STRICT;
+    INSERT INTO to_measure (message) SELECT rowid FROM words;
+";
 
 /// The photos of the album with everything that was changed in them later.
 /// `photo` is the rowid of the event. There is a row for each photo that was
@@ -172,15 +191,23 @@ impl Store {
                 let tx = db.transaction()?;
                 tx.execute_batch(SCHEMA)?;
                 tx.execute_batch(PHOTOS)?;
+                tx.execute_batch(MEANINGS)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }
             BEFORE_PHOTOS => {
                 let tx = db.transaction()?;
                 tx.execute_batch(PHOTOS)?;
+                tx.execute_batch(MEANINGS)?;
                 // There may be photos already that the old program did not
                 // understand, so everything has to be looked at again.
                 tx.execute("DELETE FROM meta WHERE key = 'judged_by'", [])?;
+                tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+                tx.commit()?;
+            }
+            BEFORE_MEANINGS => {
+                let tx = db.transaction()?;
+                tx.execute_batch(MEANINGS)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
                 tx.commit()?;
             }
@@ -237,6 +264,8 @@ impl Store {
             "words WHERE rowid",
             "mentions WHERE message",
             "attachments WHERE message",
+            "meanings WHERE message",
+            "to_measure WHERE message",
         ] {
             let forget =
                 format!("DELETE FROM {notes} IN (SELECT rowid FROM events WHERE {messages})");

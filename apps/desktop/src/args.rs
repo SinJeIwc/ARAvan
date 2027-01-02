@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::search::Ollama;
 use aravan_core::sound::{NoSound, Sound};
 use aravan_core::{Config, local, system_name};
 use clap::Parser;
@@ -24,6 +25,10 @@ pub struct Args {
     /// Только этот компьютер, для тестов
     #[arg(long, hide = true, requires = "data_dir")]
     local: bool,
+    /// Считать смыслы сообщений, чтобы искать по смыслу. Нужна Ollama с
+    /// моделью bge-m3 на этом компьютере
+    #[arg(long)]
+    meaning: bool,
     /// Адрес другого устройства, для тестов
     #[arg(long, hide = true)]
     known: Vec<String>,
@@ -108,6 +113,16 @@ impl Args {
             sound,
             // Nobody sees them until the person shows one.
             screens: aravan_media::screen::Screens::system(),
+            // Counting meanings sends what friends have written to another
+            // program on this computer, so nobody does it unasked: whoever
+            // wants to search by meaning says so, and until then the search
+            // works by words. A port nobody is listening on today may be
+            // taken by anything tomorrow, and the talk is not ours to hand
+            // over on a guess.
+            meaning: match self.meaning {
+                true => Some(Arc::new(Ollama::usual())),
+                false => None,
+            },
             computer: system_name().into(),
             net: NetConfig {
                 network: match self.local {

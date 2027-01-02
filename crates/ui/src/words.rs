@@ -356,17 +356,33 @@ pub mod search {
         false => "Найти сообщение (Ctrl+F)",
     };
     pub const EXAMPLE: &str = "Слово из сообщения";
+    pub const EXAMPLE_MEANING: &str = "О чём было сообщение";
     pub const WHERE: &str = "Где искать";
     pub const HERE: &str = "Здесь";
     pub const EVERYWHERE: &str = "Везде";
+    pub const HOW: &str = "Как искать";
+    pub const BY_WORDS: &str = "По словам";
+    pub const BY_MEANING: &str = "По смыслу";
     pub const MORE: &str = "Показать ещё";
     pub const CLOSE: &str = "Закрыть";
 
     pub const EMPTY: &str = "Что найти?";
     pub const EMPTY_ABOUT: &str = "Хватит и начала слова: «собак» найдёт и собаку, и собаки.";
+    pub const EMPTY_MEANING: &str = "О чём было сообщение?";
+    pub const EMPTY_MEANING_ABOUT: &str = "Расскажи своими словами: «чинили кран» найдёт разговор про кран, даже если этих слов там нет.";
     pub const NOTHING: &str = "Ничего не нашлось";
     pub const NOTHING_HERE: &str = "Попробуй другое слово или поищи везде.";
     pub const NOTHING_ANYWHERE: &str = "Попробуй другое слово, а лучше только его начало.";
+
+    /// The search by meaning has not been through the whole history yet.
+    pub fn counting(counted: usize, left: usize) -> String {
+        format!("Читаю переписку: {counted} из {}", counted + left)
+    }
+
+    pub const NO_MEANING: &str = "Поиск по смыслу не настроен";
+    pub const NO_MEANING_ABOUT: &str = "Для него нужна Ollama с моделью bge-m3 на этом компьютере, \
+         и программу надо запустить с ключом --meaning: сами по себе сообщения никуда не \
+         отправляются, даже соседней программе. Поиск по словам работает и без этого.";
 }
 
 pub mod files {

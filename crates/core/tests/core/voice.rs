@@ -141,6 +141,7 @@ pub fn config(home: &Home, booth: &Booth, board: &Board, known: &[&Core]) -> Con
     Config {
         sound: Arc::new(booth.clone()),
         screens: Screens::over(Arc::new(board.clone())),
+        meaning: None,
         computer: "Windows".into(),
         ..home.config(known)
     }

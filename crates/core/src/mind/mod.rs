@@ -40,6 +40,8 @@ pub enum MindError {
     Nonsense,
     #[error("the model refuses: {0}")]
     Refused(String),
+    #[error("there is no question to ask")]
+    NoQuestion,
 }
 
 /// An answer on its way. Thinking takes seconds, so nobody holds anything while

@@ -1,5 +1,6 @@
 //! What the window and the terminal use.
 
+mod bot;
 mod channels;
 mod computers;
 mod enter;
@@ -30,6 +31,7 @@ pub use self::stories::{Shot, Source};
 use crate::CoreEvent;
 use crate::identity::{Identity, IdentityError, KeyStore, Keys};
 use crate::journal::{Journal, JournalError};
+use crate::mind::MindError;
 use crate::net::{JoinError, NetConfig, Node, NodeError, Stopped, Surroundings};
 use crate::store::StoreError;
 use crate::unread::{Unread, mentioned};
@@ -89,6 +91,8 @@ pub enum CoreError {
     NotInRoom,
     #[error("the screen: {0}")]
     Screen(#[from] ScreenError),
+    #[error("the model: {0}")]
+    Mind(#[from] MindError),
     #[error("the link is not valid: {0}")]
     Link(#[from] InviteError),
     #[error("cannot use the data folder: {0}")]

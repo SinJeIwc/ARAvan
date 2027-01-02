@@ -231,6 +231,18 @@ impl Worker {
             Command::Talk(is_held) => self.hold_the_button(&core, is_held),
             Command::Volume { friend, volume } => core.set_volume(friend, volume).await?,
             Command::Screens => self.look_for_screens(core),
+            Command::Cameras => self.look_for_cameras(core),
+            Command::ShowCamera { which, lines, fps } => {
+                // A face is always in motion, and the computer's own sound
+                // has nothing to do with a camera.
+                let how = How {
+                    sharp: false,
+                    lines,
+                    fps,
+                    sound: false,
+                };
+                self.show_camera(core, which, how)?;
+            }
             Command::ShowScreen {
                 which,
                 sharp,

@@ -48,10 +48,17 @@ pub struct Picker {
     room: WeakEntity<RoomView>,
     /// `None` until the program has looked around.
     found: Option<Vec<Exhibit>>,
-    chosen: usize,
+    /// Which row the person pressed, `None` while they have pressed none.
+    /// Then the button means a screen, whatever stands in the list: a camera
+    /// is shown because somebody chose it, never because it was first.
+    chosen: Option<usize>,
     manner: Manner,
     /// Kept by the program, because the settings show it too.
     fps: u32,
+    /// The cameras of this computer, which stand at the top of the same list.
+    /// To everybody watching a face and a desktop are the same thing --
+    /// pictures -- so they are chosen in the same place.
+    cameras: Option<Vec<Exhibit>>,
 }
 
 impl Picker {
@@ -59,15 +66,35 @@ impl Picker {
         Picker {
             room,
             found: None,
-            chosen: 0,
+            chosen: None,
             manner,
             fps,
+            cameras: None,
         }
+    }
+
+    /// Everything that can be shown, the cameras first. `None` while the
+    /// program is still looking. The cameras are not waited for: if that
+    /// answer is slow or never comes, a screen can still be shown.
+    /// The screens come first, and not only because the button asks about a
+    /// screen. The first row is the chosen one until the person says
+    /// otherwise, and a camera standing there would put a face into the room
+    /// of anybody who pressed "show" without looking.
+    fn all(&self) -> Option<Vec<(bool, &Exhibit)>> {
+        let screens = self.found.as_ref()?.iter().map(|one| (false, one));
+        let cameras = self.cameras.iter().flatten().map(|one| (true, one));
+        Some(screens.chain(cameras).collect())
     }
 
     pub fn hear(&mut self, found: Vec<Exhibit>, cx: &mut Context<Self>) {
         self.found = Some(found);
-        self.chosen = 0;
+        self.chosen = None;
+        cx.notify();
+    }
+
+    pub fn hear_cameras(&mut self, cameras: Vec<Exhibit>, cx: &mut Context<Self>) {
+        self.cameras = Some(cameras);
+        self.chosen = None;
         cx.notify();
     }
 
@@ -76,11 +103,34 @@ impl Picker {
         cx.notify();
     }
 
+    /// Which row the button means. Nothing pressed: the first screen, and
+    /// nothing at all where there are no screens. A system that hands out
+    /// the screen itself (the portal in Wayland) sends an empty list, and
+    /// there the button must still mean a screen -- not the camera that
+    /// would otherwise be the only row in sight.
+    fn picked(&self) -> Option<usize> {
+        let screens = self.found.as_ref().map_or(0, Vec::len);
+        self.chosen.or_else(|| (screens > 0).then_some(0))
+    }
+
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(found) = &self.found else { return };
+        let Some(all) = self.all() else { return };
         let (manner, fps) = (self.manner, self.fps);
+        // A camera is its own kind of source, and its number counts from the
+        // first camera, which stands after all the screens.
+        let screens = self.found.as_ref().map_or(0, Vec::len);
+        let picked = self.picked();
+        if let Some((true, _)) = picked.and_then(|n| all.get(n)) {
+            let order = Command::ShowCamera {
+                which: picked.unwrap_or(screens) - screens,
+                lines: manner.lines,
+                fps,
+            };
+            let _ = self.room.update(cx, |room, _| room.send(order));
+            return window.close_dialog(cx);
+        }
         let order = Command::ShowScreen {
-            which: (!found.is_empty()).then_some(self.chosen),
+            which: picked.filter(|_| screens > 0),
             sharp: manner.sharp,
             lines: manner.lines,
             fps,
@@ -101,7 +151,7 @@ impl Picker {
         let free = window.viewport_size().height / (window.rem_size() / 15.) - REST;
         let place = v_flex().id("exhibits").w_full();
         let place = place.h(dp(free.clamp(110., 268.)));
-        let Some(found) = &self.found else {
+        let Some(found) = self.all() else {
             let looking = place
                 .items_center()
                 .justify_center()
@@ -119,25 +169,37 @@ impl Picker {
             let asks = asks.aria_label(say::SYSTEM_ASKS);
             return asks.child(note(say::SYSTEM_ASKS, cx)).into_any_element();
         }
-        let rows = found.iter().enumerate();
-        let rows: Vec<_> = rows.map(|(n, it)| self.row(n, it, cx)).collect();
+        let rows = found.into_iter().enumerate();
+        let rows: Vec<_> = rows
+            .map(|(n, (is_camera, it))| self.row(n, is_camera, it, cx))
+            .collect();
         let place = place.role(Role::ListBox).gap(dp(4.));
         place.overflow_y_scroll().children(rows).into_any_element()
     }
 
-    fn row(&self, n: usize, exhibit: &Exhibit, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        n: usize,
+        is_camera: bool,
+        exhibit: &Exhibit,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        let is_chosen = self.chosen == n;
+        let is_chosen = self.picked() == Some(n);
         let (width, height) = exhibit.pixels;
         let size = format!("{width} × {height}");
         let title = exhibit.title.clone();
-        let label = match &exhibit.app {
-            Some(app) => format!("{title}, {app}, {size}"),
-            None => format!("{title}, {size}"),
+        // A camera says nothing about its size until it is open, so its name
+        // and the word for what it is are all there is to go by.
+        let label = match (is_camera, &exhibit.app) {
+            (true, _) => format!("{title}, {}", say::CAMERA),
+            (false, Some(app)) => format!("{title}, {app}, {size}"),
+            (false, None) => format!("{title}, {size}"),
         };
-        let icon = match exhibit.is_window {
-            true => IconName::AppWindow,
-            false => IconName::Monitor,
+        let icon = match (is_camera, exhibit.is_window) {
+            (true, _) => IconName::Camera,
+            (false, true) => IconName::AppWindow,
+            (false, false) => IconName::Monitor,
         };
         let (paint, ink) = match is_chosen {
             true => (theme.primary, theme.primary_foreground),
@@ -167,6 +229,12 @@ impl Picker {
             .bg(paint)
             .text_color(ink)
             .child(Icon::from(icon).size(dp(18.)));
+        // Nothing is known about a camera's size until it is open, and a
+        // bare "0 × 0" would only look like a fault.
+        let size = match is_camera {
+            true => say::CAMERA.to_owned(),
+            false => size,
+        };
         let size = div()
             .flex_none()
             .text_size(dp(13.))
@@ -190,7 +258,7 @@ impl Picker {
             .hover(|row| row.bg(theme.accent.opacity(0.6)))
             .focus_visible(|row| row.border_color(theme.ring))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.chosen = n;
+                this.chosen = Some(n);
                 cx.notify();
             }))
             .child(icon)
@@ -277,7 +345,7 @@ impl Board for Picker {
         let show = button("show")
             .primary()
             .flex_1()
-            .disabled(self.found.is_none())
+            .disabled(self.all().is_none())
             .icon(IconName::ScreenShare)
             .label(say::SHOW_IT)
             .on_click(cx.listener(|this, _, window, cx| this.show(window, cx)));
@@ -290,6 +358,7 @@ impl Board for Picker {
 impl RoomView {
     pub(super) fn choose_a_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.send(Command::Screens);
+        self.send(Command::Cameras);
         let this = cx.weak_entity();
         let picker = cx.new(|_| Picker::new(this.clone(), self.manner, self.fps));
         self.picker = Some(picker.clone());

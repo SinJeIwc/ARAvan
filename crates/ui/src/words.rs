@@ -277,6 +277,10 @@ pub mod sound {
 }
 
 pub mod screen {
+    /// Said of a camera in the list of what can be shown, where the others
+    /// say their size.
+    pub const CAMERA: &str = "камера";
+
     use super::Quality;
 
     pub const SHOW: &str = "Показать экран";

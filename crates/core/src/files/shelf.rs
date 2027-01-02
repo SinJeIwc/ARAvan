@@ -18,6 +18,9 @@ use super::Lying;
 const PART: &str = ".part";
 /// The hashes of the pieces. A file of one piece does without them.
 const PIECES: &str = ".pieces";
+/// What a voice note in it says, once somebody has had it listened to. It
+/// lies beside the recording and goes away together with it.
+const HEARD: &str = ".heard";
 /// The names of files that are still being copied begin with this.
 const COPY: &str = "new-";
 
@@ -67,7 +70,7 @@ impl Shelf {
     /// The folder appears with the first file.
     pub fn open(folder: PathBuf) -> io::Result<Shelf> {
         let mut state = State::default();
-        let mut hashes = vec![];
+        let mut beside = vec![];
         let entries = match std::fs::read_dir(&folder) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             entries => Some(entries?),
@@ -87,7 +90,7 @@ impl Shelf {
             match ending {
                 "" => drop(state.here.insert(file, size)),
                 PART => drop(state.begun.insert(file, Begun { size, part: None })),
-                PIECES => hashes.push(file),
+                PIECES | HEARD => beside.push((file, ending.to_owned())),
                 _ => {}
             }
         }
@@ -95,9 +98,9 @@ impl Shelf {
             folder,
             state: Mutex::default(),
         };
-        for file in hashes {
+        for (file, ending) in beside {
             if !state.here.contains_key(&file) && !state.begun.contains_key(&file) {
-                std::fs::remove_file(shelf.path(&file, PIECES))?;
+                std::fs::remove_file(shelf.path(&file, &ending))?;
             }
         }
         *shelf.state.lock().unwrap() = state;
@@ -218,6 +221,19 @@ impl Shelf {
 
     pub fn read(&self, file: &BlobHash) -> io::Result<File> {
         File::open(self.path(file, ""))
+    }
+
+    /// What a voice note says in words, as far as it has been listened to
+    /// here. Nobody else knows it: every computer has the recording and makes
+    /// its own text of it.
+    pub fn heard(&self, file: &BlobHash) -> Option<String> {
+        String::from_utf8(std::fs::read(self.path(file, HEARD)).ok()?).ok()
+    }
+
+    /// Writes it down so that nobody has to wait for it a second time.
+    pub fn keep_heard(&self, file: &BlobHash, said: &str) -> io::Result<()> {
+        std::fs::create_dir_all(&self.folder)?;
+        std::fs::write(self.path(file, HEARD), said)
     }
 
     /// What we can give to others.
@@ -436,7 +452,7 @@ impl Shelf {
         for file in &unwanted {
             state.here.remove(file);
             state.begun.remove(file);
-            for ending in ["", PART, PIECES] {
+            for ending in ["", PART, PIECES, HEARD] {
                 remove(&self.path(file, ending));
             }
         }
@@ -709,6 +725,31 @@ mod tests {
         shelf.before_the_list();
         shelf.keep_only(&HashSet::new());
         assert_eq!(lying(&dir), [""; 0]);
+    }
+
+    /// What a voice note says is of no use without the note, and a text that
+    /// outlived its recording would be read by nobody and deleted by nothing.
+    #[test]
+    fn what_a_note_says_lives_and_dies_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = shelf(&dir);
+        let note = here.add(&mut &b"a note"[..]).unwrap().hash;
+        assert_eq!(here.heard(&note), None, "nobody has listened yet");
+        here.keep_heard(&note, "привет, я опоздаю").unwrap();
+        assert_eq!(here.heard(&note).as_deref(), Some("привет, я опоздаю"));
+        assert_eq!(
+            shelf(&dir).heard(&note).as_deref(),
+            Some("привет, я опоздаю"),
+            "and after a restart too"
+        );
+        here.before_the_list();
+        here.keep_only(&HashSet::new());
+        assert_eq!(here.heard(&note), None);
+        assert_eq!(lying(&dir), [""; 0]);
+
+        // One left over from a note that is gone goes at the next start.
+        here.keep_heard(&note, "и снова").unwrap();
+        assert_eq!(shelf(&dir).heard(&note), None);
     }
 
     /// The message with it was written after the list had been made.

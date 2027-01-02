@@ -28,6 +28,10 @@ pub mod sound {
     pub use aravan_media::trial::Stage;
     pub use aravan_media::voice::strength;
 }
+/// Turning a voice note into text, which every computer does for itself.
+pub mod speech {
+    pub use aravan_media::speech::*;
+}
 pub use files::Keeping;
 pub use net::AlbumSize;
 

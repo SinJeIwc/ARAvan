@@ -9,6 +9,7 @@ use aravan_core::files::{Choice as FileChoice, FileState};
 use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::room::VoiceSettings;
+use aravan_core::speech::Deafness;
 use aravan_core::{Config, Core};
 use aravan_protocol::{ChannelKind, ChannelLook};
 use common::{Beeper, forget, report};
@@ -22,6 +23,7 @@ fn config(folder: std::path::PathBuf, sound: &Beeper, known: &[&Core]) -> Config
         data_dir: folder,
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(sound.clone()),
+        speech: Arc::new(Deafness),
         screens: aravan_core::screen::Screens::none(),
         computer: "Windows".into(),
         net: NetConfig {

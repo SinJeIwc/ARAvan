@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use aravan_core::files::{Choice, FileState};
 use aravan_core::identity::MemoryKeyStore;
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::speech::Deafness;
 use aravan_core::{Config, Core};
 
 const MIB: usize = 1024 * 1024;
@@ -19,6 +20,7 @@ fn config(folder: std::path::PathBuf, known: &[&Core]) -> Config {
         data_dir: folder,
         keys: Arc::new(MemoryKeyStore::default()),
         sound: Arc::new(aravan_core::sound::NoSound),
+        speech: Arc::new(Deafness),
         screens: aravan_core::screen::Screens::none(),
         computer: "Windows".into(),
         net: NetConfig {

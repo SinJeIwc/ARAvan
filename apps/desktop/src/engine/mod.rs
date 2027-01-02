@@ -465,6 +465,7 @@ fn copy(config: &Config) -> Config {
         data_dir: config.data_dir.clone(),
         keys: config.keys.clone(),
         sound: config.sound.clone(),
+        speech: config.speech.clone(),
         screens: config.screens.clone(),
         computer: config.computer.clone(),
         net: config.net.clone(),

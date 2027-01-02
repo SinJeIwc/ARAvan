@@ -16,6 +16,7 @@ use std::sync::Arc;
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::sound::{NoSound, Sound};
+use aravan_core::speech::Deafness;
 use aravan_core::{Config, Core, CoreError, Others, local, system_name};
 use clap::{Parser, Subcommand};
 use iroh::RelayUrl;
@@ -169,6 +170,9 @@ fn config(args: &Args) -> Result<Config, String> {
         data_dir,
         keys,
         sound,
+        // The terminal has nowhere to show a transcript of a voice note, so
+        // it never asks for one.
+        speech: Arc::new(Deafness),
         // Nobody sees them until the person shows one.
         screens: aravan_media::screen::Screens::system(),
         computer: system_name().into(),

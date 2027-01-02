@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use aravan_core::identity::{Founding, MemoryKeyStore};
 use aravan_core::journal::{Journal, RoleChange};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::speech::Deafness;
 use aravan_core::store::Store;
 use aravan_core::{Config, Core};
 use aravan_protocol::testkit::Actor;
@@ -133,6 +134,7 @@ fn config(folder: &std::path::Path, keys: Arc<MemoryKeyStore>, known: &[&Core]) 
         data_dir: folder.into(),
         keys,
         sound: Arc::new(aravan_core::sound::NoSound),
+        speech: Arc::new(Deafness),
         screens: aravan_core::screen::Screens::none(),
         computer: "Windows".into(),
         net,

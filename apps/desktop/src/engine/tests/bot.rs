@@ -38,6 +38,8 @@ impl Mind for Parrot {
 /// a minute over a day of talk.
 #[derive(Default)]
 struct Slow {
+    /// Let go with `notify_one`: on a busy computer the task may not have
+    /// begun waiting yet, and the permit waits for it.
     go: Notify,
 }
 
@@ -154,7 +156,7 @@ async fn nothing_waits_for_a_model_that_thinks_long() {
         Some("пишем дальше")
     );
 
-    slow.go.notify_waiters();
+    slow.go.notify_one();
     let Said::Answer(answer) = said(&mut link).await else {
         panic!("no answer");
     };
@@ -175,7 +177,7 @@ async fn a_forgotten_question_brings_no_answer() {
     order(&link, Command::ForgetBot);
     send(&link, channel, "и так сойдёт");
     message(&mut link).await;
-    slow.go.notify_waiters();
+    slow.go.notify_one();
 
     // Nothing of the bot comes after that, only what was asked for.
     order(&link, Command::Load { channel, count: 50 });

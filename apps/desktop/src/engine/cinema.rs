@@ -23,10 +23,13 @@ const LOOK_AT_VIEWERS: Duration = Duration::from_secs(1);
 pub struct Cinema {
     /// What the person chooses from, as the window knows it.
     found: Vec<Source>,
+    /// The cameras, in their own list: the window shows them apart from the
+    /// screens, and a number means nothing without saying which list it is in.
+    cameras: Vec<Source>,
     /// As the window knows them.
     viewers: Vec<Viewer>,
     looked: Instant,
-    search: JoinSet<Result<Vec<Source>, CoreError>>,
+    search: JoinSet<Result<Found, CoreError>>,
     /// The system asks the person, who may think for minutes.
     question: JoinSet<Result<Show, CoreError>>,
     film: JoinSet<()>,
@@ -50,15 +53,23 @@ pub struct How {
 }
 
 pub enum News {
-    Found(Result<Vec<Source>, CoreError>),
+    Found(Result<Found, CoreError>),
     Chosen(Result<Show, CoreError>),
     Viewers,
+}
+
+/// What a search came back with. Cameras and screens both show pictures and
+/// go the same way from here on, so only the list they belong to differs.
+pub struct Found {
+    pub cameras: bool,
+    pub sources: Vec<Source>,
 }
 
 impl Default for Cinema {
     fn default() -> Cinema {
         Cinema {
             found: vec![],
+            cameras: vec![],
             viewers: vec![],
             looked: Instant::now(),
             search: JoinSet::new(),
@@ -76,6 +87,7 @@ impl Cinema {
     pub fn change_window(&mut self) {
         self.film.abort_all();
         self.found = vec![];
+        self.cameras = vec![];
         self.viewers = vec![];
     }
 
@@ -100,8 +112,43 @@ impl Cinema {
 impl Worker {
     pub fn look_for_screens(&mut self, core: Arc<Core>) {
         self.cinema.search.abort_all();
-        let search = async move { core.screens().await };
+        let search = async move {
+            let sources = core.screens().await?;
+            Ok(Found {
+                cameras: false,
+                sources,
+            })
+        };
         self.cinema.search.spawn(search);
+    }
+
+    /// Asks the person for the camera first where the system wants asking. A
+    /// refusal is an empty list: there is nothing we can show.
+    pub fn look_for_cameras(&mut self, core: Arc<Core>) {
+        self.cinema.search.abort_all();
+        let search = async move {
+            let sources = match core.ask_for_the_camera().await {
+                true => core.cameras().await,
+                false => vec![],
+            };
+            Ok(Found {
+                cameras: true,
+                sources,
+            })
+        };
+        self.cinema.search.spawn(search);
+    }
+
+    pub fn show_camera(
+        &mut self,
+        core: Arc<Core>,
+        which: usize,
+        how: How,
+    ) -> Result<(), CoreError> {
+        let source = self.cinema.cameras.get(which).cloned();
+        let source = source.ok_or(ScreenError::Gone)?;
+        self.show(core, Show { source, how });
+        Ok(())
     }
 
     pub fn show_screen(
@@ -155,9 +202,17 @@ impl Worker {
         let Some(core) = self.core() else { return };
         let told = match news {
             News::Found(Ok(found)) => {
-                let screens = found.iter().map(exhibit).collect();
-                self.cinema.found = found;
-                self.tell(Update::Screens(screens));
+                let shown = found.sources.iter().map(exhibit).collect();
+                match found.cameras {
+                    true => {
+                        self.cinema.cameras = found.sources;
+                        self.tell(Update::Cameras(shown));
+                    }
+                    false => {
+                        self.cinema.found = found.sources;
+                        self.tell(Update::Screens(shown));
+                    }
+                }
                 Ok(())
             }
             News::Chosen(Ok(show)) => {

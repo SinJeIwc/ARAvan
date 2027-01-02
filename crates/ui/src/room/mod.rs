@@ -245,6 +245,12 @@ impl RoomView {
                 }
                 return;
             }
+            Update::Cameras(found) => {
+                if let Some(picker) = &self.picker {
+                    picker.update(cx, |picker, cx| picker.hear_cameras(found.clone(), cx));
+                }
+                return;
+            }
             Update::Failed { draft: None, .. } => self.entering = None,
             _ => return,
         }

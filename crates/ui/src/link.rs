@@ -236,6 +236,20 @@ pub enum Command {
     ChooseKey(bool),
     /// What can be shown? Answered with [`Update::Screens`].
     Screens,
+    /// What cameras are there? Answered with [`Update::Cameras`]. Asks the
+    /// person for the camera first where the system wants asking.
+    Cameras,
+    /// Friends in the room see our face from now on. It goes the same way a
+    /// screen does: to everybody watching, a camera is one more thing that
+    /// shows pictures.
+    ShowCamera {
+        /// The number in the last list of cameras.
+        which: usize,
+        /// No picture is higher than this.
+        lines: u32,
+        /// So many in a second, if everything can keep up.
+        fps: u32,
+    },
     /// Friends in the room can watch it from now on.
     ShowScreen {
         /// The number in the last list, or nothing to let the system ask.
@@ -451,6 +465,9 @@ pub enum Update {
     Devices(Devices),
     /// Empty where only the system may ask what to show.
     Screens(Vec<Exhibit>),
+    /// The cameras of this computer. Empty where there are none, or where the
+    /// person said we may not look.
+    Cameras(Vec<Exhibit>),
     /// Who watches our screen.
     Viewers(Vec<Viewer>),
     Film(Film),

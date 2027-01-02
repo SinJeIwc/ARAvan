@@ -89,7 +89,10 @@ fn ask(desk: &mut Desk) {
     assert_eq!(desk.label("screen").as_deref(), Some("Показать экран"));
     desk.click("screen");
     desk.settle();
-    assert!(matches!(desk.orders()[..], [Command::Screens]));
+    // The cameras stand in the same list, so both are asked for at once.
+    let orders = desk.orders();
+    assert!(orders.iter().any(|order| matches!(order, Command::Screens)));
+    assert!(orders.iter().any(|order| matches!(order, Command::Cameras)));
 }
 
 #[gpui_kit::test]

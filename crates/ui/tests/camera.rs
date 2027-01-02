@@ -1,0 +1,117 @@
+//! Showing one's own face to the friends in the room. A camera stands in the
+//! same list as the screens, because to everybody watching it is the same
+//! thing: somebody is showing pictures.
+
+mod common;
+
+use aravan_ui::link::{Command, Exhibit, Update};
+use common::{BORYA, Desk, FIRE, ME, VASYA, open_rooms, seat, voice};
+use gpui_kit::TestAppContext;
+
+fn screens() -> Update {
+    Update::Screens(vec![Exhibit {
+        is_window: false,
+        title: "Экран 1".into(),
+        app: None,
+        pixels: (2560, 1440),
+    }])
+}
+
+fn cameras(names: &[&str]) -> Update {
+    let one = |name: &&str| Exhibit {
+        is_window: false,
+        title: (*name).into(),
+        app: None,
+        // A camera says nothing about its size until it is open.
+        pixels: (0, 0),
+    };
+    Update::Cameras(names.iter().map(one).collect())
+}
+
+/// The person sits in a room with two friends and opens the dialog.
+fn asking<'a>(cx: &'a mut TestAppContext) -> Desk<'a> {
+    let mut desk = open_rooms(cx);
+    desk.resize(1300., 900.);
+    let seats = [ME, BORYA, VASYA].map(|who| seat(FIRE, who));
+    desk.hear(Update::Voice(voice(seats.into())));
+    desk.orders();
+    desk.click("screen");
+    desk.settle();
+    desk
+}
+
+fn shown(desk: &mut Desk) -> (Option<usize>, Option<usize>) {
+    let (mut camera, mut screen) = (None, None);
+    for order in desk.orders() {
+        match order {
+            Command::ShowCamera { which, .. } => camera = Some(which),
+            Command::ShowScreen { which, .. } => screen = which,
+            _ => {}
+        }
+    }
+    (camera, screen)
+}
+
+#[gpui_kit::test]
+fn both_are_asked_for_at_once(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    let orders = desk.orders();
+    assert!(orders.iter().any(|o| matches!(o, Command::Screens)));
+    assert!(orders.iter().any(|o| matches!(o, Command::Cameras)));
+}
+
+#[gpui_kit::test]
+fn the_cameras_stand_at_the_top_and_one_can_be_shown(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(screens());
+    desk.hear(cameras(&["Камера ноутбука"]));
+    desk.settle();
+    assert_eq!(
+        desk.label(("exhibit", 0usize)).as_deref(),
+        Some("Камера ноутбука, камера"),
+        "the camera is the first row"
+    );
+    desk.click("show");
+    desk.settle();
+    assert_eq!(
+        shown(&mut desk),
+        (Some(0), None),
+        "the camera, not a screen"
+    );
+}
+
+/// The numbers in the list and the numbers the program keeps are counted
+/// apart, so a screen under a camera has to stay the screen it looks like.
+#[gpui_kit::test]
+fn a_screen_below_a_camera_is_still_that_screen(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(screens());
+    desk.hear(cameras(&["Камера ноутбука", "Logitech"]));
+    desk.click(("exhibit", 2usize));
+    desk.click("show");
+    desk.settle();
+    assert_eq!(shown(&mut desk), (None, Some(0)), "the first screen");
+}
+
+/// A computer with no camera, or one the system hid from us, must still be
+/// able to show a screen.
+#[gpui_kit::test]
+fn with_no_camera_the_screens_are_there_as_before(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(screens());
+    desk.hear(cameras(&[]));
+    desk.click("show");
+    desk.settle();
+    assert_eq!(shown(&mut desk), (None, Some(0)));
+}
+
+/// The answer about the cameras may be slow, and waiting for it would keep
+/// the person from showing anything at all.
+#[gpui_kit::test]
+fn the_screens_do_not_wait_for_the_cameras(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(screens());
+    desk.click("show");
+    desk.settle();
+    assert_eq!(shown(&mut desk), (None, Some(0)));
+}

@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use aravan_protocol::{BlobHash, ChannelId, ChannelLook, EventId, Hlc, Look, Rights, Role, UserId};
 use aravan_ui::link::{
-    Album, AlbumSpace, Automatic, Channel, Check, Command, Computer, Decision, Deed, Delivery,
-    Enclosure, File, Group, Invite, Link, Message, Part, Path, Person, Reaction, Reply, Shape,
-    Space, Standing, Unread, Update,
+    Album, AlbumSpace, Automatic, Channel, Check, Command, Computer, Counting, Decision, Deed,
+    Delivery, Enclosure, File, Find, Group, Invite, Link, Message, Part, Path, Person, Reaction,
+    Reply, Shape, Space, Standing, Unread, Update,
 };
 use aravan_ui::look::{Sheet, Taste};
 use aravan_ui::scene::{Hour, Picture, Place, Weather};
@@ -732,27 +732,54 @@ impl History {
         place.expect("the window knows it from here")
     }
 
-    fn search(&self, words: String, channel: Option<ChannelId>, before: Option<(Hlc, EventId)>) {
+    fn search(
+        &self,
+        words: String,
+        channel: Option<ChannelId>,
+        before: Option<(Hlc, EventId)>,
+        find: Find,
+    ) {
         let lower = |text: &str| text.to_lowercase().replace('ё', "е");
         let asked = lower(&words);
         let is_here = |n: usize| channel.is_none_or(|channel| number(channel) == n);
         let talks = self.talks.iter().enumerate().filter(|(n, _)| is_here(*n));
         let all = talks.flat_map(|(n, talk)| talk.iter().map(move |message| (n, message)));
+        // There is no model here, so by meaning this counts the words that
+        // are somewhere in the message, wherever that is. Enough to see how
+        // the panel behaves; the real one is in the core.
+        let met = |message: &Message| {
+            let text = lower(message.text.as_deref().unwrap_or_default());
+            let asked = asked.split_whitespace();
+            let met = |word: &str| match find {
+                Find::Words => text.split(' ').any(|begun| begun.starts_with(word)),
+                Find::Meaning => text.contains(word),
+            };
+            asked.filter(|word| met(word)).count()
+        };
+        let enough = |met: usize| match find {
+            Find::Words => met == asked.split_whitespace().count(),
+            Find::Meaning => met > 0,
+        };
         let mut messages: Vec<_> = all
+            .filter(|(_, message)| enough(met(message)))
             .filter(|(_, message)| {
-                let text = lower(message.text.as_deref().unwrap_or_default());
-                let mut asked = asked.split_whitespace();
-                asked.all(|word| text.split(' ').any(|begun| begun.starts_with(word)))
+                find == Find::Meaning
+                    || before.is_none_or(|before| (message.at, message.id) < before)
             })
-            .filter(|(_, message)| before.is_none_or(|before| (message.at, message.id) < before))
             .map(|(n, message)| (self::channel(n), message.clone()))
             .collect();
-        messages.sort_by_key(|(_, message)| std::cmp::Reverse((message.at, message.id)));
-        let more = messages.len() > 30;
+        match find {
+            Find::Words => {
+                messages.sort_by_key(|(_, message)| std::cmp::Reverse((message.at, message.id)));
+            }
+            Find::Meaning => messages.sort_by_key(|(_, message)| std::cmp::Reverse(met(message))),
+        }
+        let more = find == Find::Words && messages.len() > 30;
         messages.truncate(30);
         self.tell(Update::Found {
             words,
             channel,
+            find,
             messages,
             more,
             first: before.is_none(),
@@ -795,7 +822,12 @@ impl History {
                 words,
                 channel,
                 before,
-            } => self.search(words, channel, before),
+                find,
+            } => self.search(words, channel, before, find),
+            Command::AskCounting => {
+                let counted = self.talks.iter().map(Vec::len).sum();
+                self.tell(Update::Counting(Some(Counting { counted, left: 0 })));
+            }
             Command::Mute { channel, muted } => {
                 self.group.channels[number(channel)].muted = muted;
                 self.tell(Update::Group(self.group.clone()));

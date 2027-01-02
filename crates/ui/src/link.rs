@@ -106,13 +106,19 @@ pub enum Command {
     Check(BlobHash),
     /// Nobody in the group will keep this file.
     Block(BlobHash),
-    /// Messages with all these words, answered with [`Update::Found`]. `None`
+    /// Messages to show in the search, answered with [`Update::Found`]. `None`
     /// is every channel, and `before` is the last one that is known already.
+    /// There is no `before` for [`Find::Meaning`]: it answers with one page of
+    /// the closest and nothing after it.
     Search {
         words: String,
         channel: Option<ChannelId>,
         before: Option<OrderKey>,
+        find: Find,
     },
+    /// How much of the history the search by meaning knows, answered with
+    /// [`Update::Counting`].
+    AskCounting,
     /// The person is writing something here right now.
     Typing(ChannelId),
     /// Only calls are told about in a muted channel.
@@ -400,6 +406,22 @@ pub enum Question {
     DeviceLink,
 }
 
+/// What the search holds against the messages: the letters that were typed, or
+/// what the message was about.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Find {
+    Words,
+    Meaning,
+}
+
+/// How much of the history the search by meaning knows. Until `left` is zero,
+/// it has not seen the whole talk yet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Counting {
+    pub counted: usize,
+    pub left: usize,
+}
+
 // They are told one by one, so their size does not matter.
 #[allow(clippy::large_enum_variant)]
 pub enum Update {
@@ -425,16 +447,20 @@ pub enum Update {
         whole: bool,
         part: Part,
     },
-    /// From new to old.
+    /// By words from new to old, by meaning from the closest outwards.
     Found {
         words: String,
         channel: Option<ChannelId>,
+        find: Find,
         messages: Vec<(ChannelId, Message)>,
         /// There are others before these.
         more: bool,
         /// Not the continuation of what was found before.
         first: bool,
     },
+    /// How much of the history the search by meaning has been through. `None`
+    /// if nothing on this computer can count it at all.
+    Counting(Option<Counting>),
     Voice(Voice),
     /// How loud everyone in our room speaks, from 0 to 1. Comes many times in a
     /// second, but only while something changes.

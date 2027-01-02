@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
 use aravan_core::net::{NetConfig, Network};
+use aravan_core::search::Ollama;
 use aravan_core::sound::{NoSound, Sound};
 use aravan_core::{Config, local, system_name};
 use clap::Parser;
@@ -108,7 +109,9 @@ impl Args {
             sound,
             // Nobody sees them until the person shows one.
             screens: aravan_media::screen::Screens::system(),
-            meaning: None,
+            // It only answers if the person has put Ollama on this computer
+            // themselves. Until then the search works by words.
+            meaning: Some(Arc::new(Ollama::usual())),
             computer: system_name().into(),
             net: NetConfig {
                 network: match self.local {

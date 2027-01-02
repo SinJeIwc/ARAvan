@@ -2,7 +2,7 @@
 
 mod common;
 
-use aravan_ui::link::{Command, Message, Part, Update};
+use aravan_ui::link::{Command, Counting, Find, Message, Part, Update};
 use common::{BORYA, Desk, ME, channel_id, id, many, open_group, row, said, scroll, tab, top};
 use gpui_kit::{ElementId, Modifiers, TestAppContext, VisualTestContext, px};
 
@@ -22,10 +22,23 @@ fn answer(
     more: bool,
     first: bool,
 ) {
+    by(desk, Find::Words, words, channel, messages, more, first);
+}
+
+fn by(
+    desk: &mut Desk,
+    find: Find,
+    words: &str,
+    channel: Option<u8>,
+    messages: &[(u8, &Message)],
+    more: bool,
+    first: bool,
+) {
     let messages = messages.iter();
     desk.hear(Update::Found {
         words: words.into(),
         channel: channel.map(channel_id),
+        find,
         messages: messages
             .map(|(channel, message)| (channel_id(*channel), (*message).clone()))
             .collect(),
@@ -602,4 +615,115 @@ fn what_is_found_changes_with_the_message(cx: &mut TestAppContext) {
     let mut deleted = two.clone();
     deleted.text = None;
     assert_eq!(change(deleted), None);
+}
+
+/// What was asked and how it was to be found.
+fn ways(desk: &mut Desk) -> Vec<(String, Find)> {
+    let asked = desk.orders().into_iter().filter_map(|order| match order {
+        Command::Search { words, find, .. } => Some((words, find)),
+        _ => None,
+    });
+    asked.collect()
+}
+
+#[gpui_kit::test]
+fn a_message_is_found_by_what_it_was_about(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.press("secondary-f");
+    desk.write("чинили кран");
+    desk.settle();
+    assert_eq!(ways(&mut desk), [("чинили кран".into(), Find::Words)]);
+
+    desk.click_label("По смыслу");
+    desk.settle();
+    let asked = desk.all_orders();
+    assert!(
+        asked
+            .iter()
+            .any(|order| matches!(order, Command::AskCounting)),
+        "it asks at once whether there is anything to count with"
+    );
+    let asked: Vec<_> = asked
+        .into_iter()
+        .filter_map(|order| match order {
+            Command::Search {
+                words,
+                before,
+                find,
+                ..
+            } => Some((words, before.is_some(), find)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, [("чинили кран".into(), false, Find::Meaning)]);
+
+    // The words are in neither of them, and they are found all the same: the
+    // closest first, in the order the core gave them.
+    let (close, far) = (
+        said(BORYA, 5, "смеситель на кухне больше не течёт"),
+        said(ME, 9, "завтра зайду"),
+    );
+    by(
+        &mut desk,
+        Find::Meaning,
+        "чинили кран",
+        Some(1),
+        &[(1, &close), (1, &far)],
+        false,
+        true,
+    );
+    for message in [&close, &far] {
+        assert!(desk.see(hit(message)).is_some());
+    }
+    assert!(
+        desk.see("more-found").is_none(),
+        "by meaning there is one page of the closest and nothing after it"
+    );
+
+    // And back: the same words, now letter by letter.
+    desk.click_label("По словам");
+    desk.settle();
+    assert_eq!(ways(&mut desk), [("чинили кран".into(), Find::Words)]);
+}
+
+#[gpui_kit::test]
+fn the_window_says_when_there_is_nothing_to_count_the_meaning_with(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.press("secondary-f");
+    desk.settle();
+    desk.click_label("По смыслу");
+    desk.settle();
+    assert!(desk.see("no-meaning").is_none(), "nobody has answered yet");
+    desk.hear(Update::Counting(None));
+    desk.settle();
+    assert!(desk.see("no-meaning").is_some());
+
+    // The search by words is not touched by any of it.
+    desk.click_label("По словам");
+    desk.write("кот");
+    desk.settle();
+    assert!(desk.see("no-meaning").is_none());
+    assert_eq!(ways(&mut desk), [("кот".into(), Find::Words)]);
+    let found_one = said(BORYA, 0, "кот");
+    found(&mut desk, "кот", Some(1), &[(1, &found_one)]);
+    assert!(desk.see(hit(&found_one)).is_some());
+}
+
+#[gpui_kit::test]
+fn the_window_shows_how_much_has_been_counted(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    desk.press("secondary-f");
+    let counted = |counted, left| Update::Counting(Some(Counting { counted, left }));
+    desk.hear(counted(12, 100));
+    desk.settle();
+    assert!(
+        desk.see("counting").is_none(),
+        "the search by words knows the whole history anyway"
+    );
+    desk.click_label("По смыслу");
+    desk.settle();
+    assert!(desk.see("counting").is_some());
+    desk.hear(counted(112, 0));
+    desk.settle();
+    assert!(desk.see("counting").is_none(), "there is nothing left");
 }

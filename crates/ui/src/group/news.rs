@@ -11,6 +11,7 @@ use gpui_kit::{App, Context, ListOffset, Window, px};
 use super::GroupScreen;
 use super::feed::Change;
 use super::moments::Moment;
+use super::search::Asked;
 use crate::link::{Album, Group, Question, Unread, Update};
 use crate::words;
 
@@ -71,10 +72,23 @@ impl GroupScreen {
             Update::Found {
                 words,
                 channel,
+                find,
                 messages,
                 more,
                 first,
-            } => self.found((words, channel), &messages, more, first, cx),
+            } => {
+                let question = Asked {
+                    words,
+                    channel,
+                    find,
+                };
+                self.found(question, &messages, more, first, cx);
+            }
+            Update::Counting(counting) => {
+                if let Some(search) = self.search.clone() {
+                    search.update(cx, |search, cx| search.counts(counting, cx));
+                }
+            }
             Update::Message {
                 channel, message, ..
             } if Some(channel) == self.channel => {

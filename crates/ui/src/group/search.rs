@@ -1,4 +1,4 @@
-//! Looking for a message by its words.
+//! Looking for a message: by its words, or by what it was about.
 
 use std::ops::Range;
 use std::time::Duration;
@@ -20,7 +20,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::feed::local;
 use super::{GroupScreen, id};
 use crate::controls::Choice;
-use crate::link::{Command, Message};
+use crate::link::{Command, Counting, Find, Message};
 use crate::look::face::{Face, face};
 use crate::look::signs::Emblem;
 use crate::look::{Ground, Look, dp, gives_way};
@@ -38,16 +38,26 @@ pub enum Event {
     Go(ChannelId, EventId),
 }
 
-/// The words, and the channel if not all of them.
-type Question = (String, Option<ChannelId>);
+/// The words, what to hold them against, and the channel if not all of them.
+#[derive(Clone, PartialEq)]
+pub struct Asked {
+    pub words: String,
+    pub channel: Option<ChannelId>,
+    pub find: Find,
+}
 
 pub struct Search {
     commands: UnboundedSender<Command>,
     field: Entity<InputState>,
     everywhere: bool,
+    find: Find,
+    /// How much of the history the search by meaning has been through.
+    counting: Option<Counting>,
+    /// Nothing on this computer counts meanings, so it finds nothing at all.
+    no_model: bool,
     /// The channel that is open.
     here: Option<ChannelId>,
-    asked: Option<Question>,
+    asked: Option<Asked>,
     waiting: Waiting,
     hits: Vec<Hit>,
     more: bool,
@@ -102,6 +112,9 @@ impl Search {
             commands,
             field,
             everywhere: false,
+            find: Find::Words,
+            counting: None,
+            no_model: false,
             here: None,
             asked: None,
             waiting: Waiting::No,
@@ -130,14 +143,45 @@ impl Search {
         self.here = channel;
     }
 
-    fn question(&self, cx: &App) -> Option<Question> {
+    fn question(&self, cx: &App) -> Option<Asked> {
         let words = self.field.read(cx).value().trim().to_string();
         let channel = match self.everywhere {
             true => None,
             false => Some(self.here?),
         };
         let has_words = words.contains(char::is_alphanumeric);
-        has_words.then_some((words, channel))
+        has_words.then_some(Asked {
+            words,
+            channel,
+            find: self.find,
+        })
+    }
+
+    /// The person has said what to hold the words against.
+    fn find_by(&mut self, find: Find, window: &mut Window, cx: &mut Context<Self>) {
+        self.find = find;
+        let example = match find {
+            Find::Words => say::EXAMPLE,
+            Find::Meaning => say::EXAMPLE_MEANING,
+        };
+        self.field
+            .update(cx, |field, cx| field.set_placeholder(example, window, cx));
+        if find == Find::Meaning {
+            // Perhaps there is nothing on this computer that can do it, and
+            // then it is better to say so before the person waits for hits.
+            let _ = self.commands.send(Command::AskCounting);
+        }
+        // The button took the focus, and the person still has words to type.
+        self.focus(window, cx);
+        self.ask(cx);
+        cx.notify();
+    }
+
+    /// What the program says about the counting that goes on in the background.
+    pub fn counts(&mut self, counting: Option<Counting>, cx: &mut Context<Self>) {
+        self.no_model = counting.is_none();
+        self.counting = counting;
+        cx.notify();
     }
 
     /// Unless it has been asked already.
@@ -167,24 +211,28 @@ impl Search {
     }
 
     fn send(&mut self, before: Option<OrderKey>) {
-        let Some((words, channel)) = self.asked.clone() else {
+        let Some(question) = self.asked.clone() else {
             return;
         };
+        // The search by meaning answers with one page of the closest, and
+        // there is nothing after it to ask for.
+        let before = before.filter(|_| question.find == Find::Words);
         self.waiting = match before {
             Some(_) => Waiting::More,
             None => Waiting::First,
         };
         // Without the engine the whole program is closing.
         let _ = self.commands.send(Command::Search {
-            words,
-            channel,
+            words: question.words,
+            channel: question.channel,
             before,
+            find: question.find,
         });
     }
 
     /// Whether this is what we are waiting for, and not an answer to what was
     /// in the field before.
-    fn expects(&self, question: &Question, first: bool) -> bool {
+    fn expects(&self, question: &Asked, first: bool) -> bool {
         let waiting = match first {
             true => Waiting::First,
             false => Waiting::More,
@@ -324,23 +372,41 @@ impl Search {
             )
     }
 
+    /// How much of the history the search by meaning has been through, while
+    /// that is not all of it.
+    fn counted(&self, cx: &App) -> Option<impl IntoElement + use<>> {
+        let counting = self.counting.filter(|_| self.find == Find::Meaning)?;
+        let left = (counting.left > 0).then_some(counting)?;
+        Some(
+            div()
+                .id("counting")
+                .test_support()
+                .text_size(dp(13.))
+                .text_color(cx.theme().muted_foreground)
+                .child(say::counting(left.counted, left.left)),
+        )
+    }
+
     /// Instead of what has been found.
     fn nothing(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         if !self.hits.is_empty() || self.waiting == Waiting::First {
             return None;
         }
+        let by_meaning = self.find == Find::Meaning;
         let was_asked = self.asked.is_some();
-        let (what, about) = match (was_asked, self.everywhere) {
-            (false, _) => (say::EMPTY, say::EMPTY_ABOUT),
-            (true, false) => (say::NOTHING, say::NOTHING_HERE),
-            (true, true) => (say::NOTHING, say::NOTHING_ANYWHERE),
+        let (what, about) = match (by_meaning && self.no_model, was_asked, self.everywhere) {
+            (true, _, _) => (say::NO_MEANING, say::NO_MEANING_ABOUT),
+            (false, false, _) if by_meaning => (say::EMPTY_MEANING, say::EMPTY_MEANING_ABOUT),
+            (false, false, _) => (say::EMPTY, say::EMPTY_ABOUT),
+            (false, true, false) => (say::NOTHING, say::NOTHING_HERE),
+            (false, true, true) => (say::NOTHING, say::NOTHING_ANYWHERE),
         };
         let icon = Icon::from(IconName::Search).size(dp(26.));
         let nothing = v_flex()
-            .id(if was_asked {
-                "nothing-found"
-            } else {
-                "nothing-asked"
+            .id(match (by_meaning && self.no_model, was_asked) {
+                (true, _) => "no-meaning",
+                (false, true) => "nothing-found",
+                (false, false) => "nothing-asked",
             })
             .test_support()
             .w_full()
@@ -388,6 +454,21 @@ impl Render for Search {
             },
         );
         let places = places.segments(window, cx);
+        let this = cx.weak_entity();
+        let ways = Choice::new(
+            "how",
+            say::HOW,
+            self.find,
+            [Find::Words, Find::Meaning],
+            |find| match find {
+                Find::Words => say::BY_WORDS,
+                Find::Meaning => say::BY_MEANING,
+            },
+            move |find, window, cx| {
+                let _ = this.update(cx, |this, cx| this.find_by(find, window, cx));
+            },
+        );
+        let ways = ways.segments(window, cx);
         let icon = Icon::from(IconName::Search)
             .size(dp(16.))
             .text_color(cx.theme().muted_foreground);
@@ -437,7 +518,9 @@ impl Render for Search {
                     .pb(dp(10.))
                     .gap(dp(10.))
                     .child(field)
-                    .child(places),
+                    .child(ways)
+                    .child(places)
+                    .children(self.counted(cx)),
             )
             .child(
                 v_flex()
@@ -466,12 +549,14 @@ impl Hit {
 }
 
 impl GroupScreen {
-    fn hit(&self, channel: ChannelId, message: &Message, question: &Question, cx: &App) -> Hit {
-        let (words, only_in) = question;
+    fn hit(&self, channel: ChannelId, message: &Message, question: &Asked, cx: &App) -> Hit {
         let place = self.group.channels.iter().find(|place| place.id == channel);
-        let place = place.filter(|_| only_in.is_none());
+        let place = place.filter(|_| question.channel.is_none());
         let at = local(message.at.ms);
-        let (text, marks) = shown(message.text.as_deref().unwrap_or_default(), words);
+        let text = message.text.as_deref().unwrap_or_default();
+        // By meaning the words may be in none of the messages, and then there
+        // is simply nothing to mark.
+        let (text, marks) = shown(text, &question.words);
         Hit {
             channel,
             id: message.id,
@@ -487,7 +572,7 @@ impl GroupScreen {
 
     pub fn found(
         &mut self,
-        question: Question,
+        question: Asked,
         messages: &[(ChannelId, Message)],
         more: bool,
         first: bool,

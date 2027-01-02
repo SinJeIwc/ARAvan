@@ -189,7 +189,7 @@ pub mod room {
 
     pub const SOUNDBOARD: &str = "Саундпад";
     pub const NO_SOUNDS: &str =
-        "Пока пусто. Положи wav-файлы в папку sounds рядом с настройками, и они станут кнопками.";
+        "Пока пусто. Положи wav-файлы в папку sounds рядом с историей, и они станут кнопками.";
 
     pub fn play(name: &str) -> String {
         format!("Сыграть «{name}»")

@@ -184,15 +184,30 @@ impl Speech for Program {
             let it = it.replace("{file}", &file.to_string_lossy());
             it.replace("{folder}", &folder.path.to_string_lossy())
         };
-        let mut running = Command::new(&self.path)
+        let mut running = Command::new(&self.path);
+        running
             .args(self.arguments.iter().map(fill))
             .current_dir(&folder.path)
             .stdin(Stdio::null())
             .stdout(Stdio::from(written))
             // Whatever it grumbles about is not ours to pass on.
             .stderr(Stdio::null())
-            .spawn()
-            .map_err(broke)?;
+            // Russian words come out as nonsense when the program writes
+            // them in whatever the system calls its own letters, and into a
+            // file it always writes rather than to a screen. So we say which
+            // letters we want before it starts.
+            .env("PYTHONIOENCODING", "utf-8")
+            .env("PYTHONUTF8", "1");
+        // Ours is a window program, and a child of it would otherwise flash
+        // a black console over the game for as long as it runs.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+
+            const NO_WINDOW: u32 = 0x0800_0000;
+            running.creation_flags(NO_WINDOW);
+        }
+        let mut running = running.spawn().map_err(broke)?;
         loop {
             if stop.is_asked() {
                 // It may have finished in the meantime, and then this is a

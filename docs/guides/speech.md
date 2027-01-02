@@ -32,7 +32,11 @@ pip install -U openai-whisper
 
 Сгодится любая, которая умеет взять файл и напечатать текст. Напиши её рядом с историей в файл `speech.txt` одной строкой: сначала программа, потом аргументы. `{file}` в аргументах заменится на путь к записи, а `{folder}` — на папку, в которой она лежит.
 
-На Windows история лежит в `%LOCALAPPDATA%\ARAvan\main`, так что файл будет `%LOCALAPPDATA%\ARAvan\main\speech.txt`. Например, для whisper.cpp:
+На Windows история лежит в `%LOCALAPPDATA%\ARAvan\main`, так что файл будет `%LOCALAPPDATA%\ARAvan\main\speech.txt`. На маке это `~/Library/Application Support/ARAvan/main/speech.txt`, в Linux — `~/.local/share/ARAvan/main/speech.txt`.
+
+На маке и в Linux этот файл нужен чаще, чем кажется. Программу, запущенную не из терминала, система знакомит с куда более коротким списком мест, чем тебя: whisper, поставленный через Homebrew или pip, в этом списке обычно не значится, и окно честно скажет, что расшифровывать нечем, хотя в терминале всё работает. Тогда напиши в `speech.txt` полный путь к программе — узнать его можно командой `which whisper`. Если whisper сам зовёт `ffmpeg`, ему тоже нужен полный путь, иначе он не найдёт и его.
+
+Например, для whisper.cpp:
 
 ```
 C:\whisper\whisper-cli.exe -m C:\whisper\ggml-small.bin -l ru --no-timestamps --no-prints -f {file}

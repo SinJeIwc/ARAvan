@@ -9,6 +9,7 @@ pub mod note;
 mod overhear;
 pub mod screen;
 pub mod sound;
+pub mod speech;
 #[cfg(feature = "devices")]
 mod system;
 pub mod trial;

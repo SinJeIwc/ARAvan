@@ -128,6 +128,8 @@ impl Worker {
     ) -> Result<(), CoreError> {
         let mut news: HashMap<ChannelId, News> = HashMap::new();
         let (seen, mut last_seen) = (self.read_at_once(core).await?, None);
+        // The channel whose pinned messages are not what the window was told.
+        let mut repinned = None;
         let channels = match said.is_empty() {
             true => vec![],
             false => core.channels().await?,
@@ -137,6 +139,12 @@ impl Worker {
                 continue;
             };
             if self.window.is_some() {
+                if let Some((place, known)) = &self.pinned
+                    && *place == channel
+                    && message.pinned != known.contains(&id)
+                {
+                    repinned = Some(channel);
+                }
                 self.tell_files_of(core, std::slice::from_ref(&message));
                 let message = shown(core, &self.people, message.clone()).await?;
                 self.tell(Update::Message {
@@ -167,6 +175,9 @@ impl Worker {
                 None => news.insert(channel, new),
                 Some(known) => news.insert(channel, known.and(new)),
             };
+        }
+        if let Some(channel) = repinned {
+            self.tell_pinned(core, channel).await?;
         }
         match (seen, last_seen) {
             (Some(channel), _) if is_shown_anew => core.mark_read(channel).await?,
@@ -314,5 +325,6 @@ pub(super) async fn shown(
         reactions: reactions.collect(),
         names: called,
         to_me: said.mentions.contains(&core.user()),
+        pinned: said.pinned,
     })
 }

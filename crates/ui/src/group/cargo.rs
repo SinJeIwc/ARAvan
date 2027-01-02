@@ -643,6 +643,7 @@ mod tests {
             reactions: vec![],
             names: vec![],
             to_me: false,
+            pinned: false,
         }
     }
 

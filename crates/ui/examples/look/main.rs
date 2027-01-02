@@ -450,6 +450,7 @@ fn message(id: EventId, author: UserId, ms: u64, text: String) -> Message {
         at: Hlc { ms, c: 0 },
         names: names(&text),
         to_me: author != user(ME) && calls_me(&text),
+        pinned: false,
         text: Some(text),
         edited: false,
         reply: None,

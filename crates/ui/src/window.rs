@@ -1118,6 +1118,7 @@ mod tests {
             reactions: vec![],
             names: vec![],
             to_me: false,
+            pinned: false,
         };
         let page = Update::Page {
             channel: channel(1).id,
@@ -1298,6 +1299,7 @@ mod tests {
             reactions: vec![],
             names: vec![],
             to_me: false,
+            pinned: false,
         };
         let comes = |new| Update::Message {
             channel: here,
@@ -1407,6 +1409,7 @@ mod tests {
             reactions: vec![],
             names: vec![],
             to_me: false,
+            pinned: false,
         };
         let channel = channel(1).id;
         updates

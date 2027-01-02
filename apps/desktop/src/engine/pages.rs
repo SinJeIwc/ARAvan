@@ -85,6 +85,24 @@ impl Worker {
             whole,
             part,
         });
+        self.tell_pinned(core, channel).await
+    }
+
+    /// What is held at the top of the channel. There are few of them, so they
+    /// all go at once.
+    pub(super) async fn tell_pinned(
+        &mut self,
+        core: &Core,
+        channel: ChannelId,
+    ) -> Result<(), CoreError> {
+        let said = core.pinned(channel).await?;
+        self.tell_files_of(core, &said);
+        let mut messages: Vec<Message> = vec![];
+        for message in said {
+            messages.push(shown(core, &self.people, message).await?);
+        }
+        self.pinned = Some((channel, messages.iter().map(|m| m.id).collect()));
+        self.tell(Update::Pinned { channel, messages });
         Ok(())
     }
 

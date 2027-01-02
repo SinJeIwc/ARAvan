@@ -301,14 +301,29 @@ impl SoundPage {
         set: fn(bool) -> SoundChange,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_clean = self.chosen.as_ref().is_some_and(|sound| sound.music);
-        let is_free = !is_clean || id == "music";
+        let chosen = self.chosen.as_ref();
+        let is_clean = chosen.is_some_and(|sound| sound.music);
+        // Going deeper says nothing while the noise removal itself is off.
+        let has_noise = chosen.is_none_or(|sound| sound.noise);
+        let is_free = match id {
+            "music" => true,
+            "strong" => !is_clean && has_noise,
+            _ => !is_clean,
+        };
         let this = cx.weak_entity();
         let act = move |on, _: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.change(set(on), cx));
         };
-        let more = || hint("about-music", say::MUSIC_MORE, say::MUSIC_ABOUT, cx);
-        let more = (id == "music").then(more);
+        let more = match id {
+            "music" => Some(hint("about-music", say::MUSIC_MORE, say::MUSIC_ABOUT, cx)),
+            "strong" => Some(hint(
+                "about-strong",
+                say::STRONG_MORE,
+                say::STRONG_ABOUT,
+                cx,
+            )),
+            _ => None,
+        };
         toggle(id, label, more, on && is_free, is_free.then_some(act), cx)
     }
 
@@ -410,6 +425,7 @@ impl SoundPage {
             title(say::VOICE),
             self.part("echo", say::ECHO, sound.echo, SoundChange::Echo, cx),
             self.part("noise", say::NOISE, sound.noise, SoundChange::Noise, cx),
+            self.part("strong", say::STRONG, sound.strong, SoundChange::Strong, cx),
             self.part("gain", say::GAIN, sound.gain, SoundChange::Gain, cx),
             self.part("music", say::MUSIC, sound.music, SoundChange::Music, cx),
             title_and(

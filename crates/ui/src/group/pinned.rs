@@ -26,9 +26,14 @@ impl GroupScreen {
             return None;
         }
         let left = self.pinned.len().saturating_sub(SHOWN);
+        // The program hands them over oldest first, and the strip shows the
+        // last few of them, newest at the top. Somebody who has just held a
+        // message looks for it here, and in a channel that has been held in
+        // all year the oldest three are the least of anybody's worries.
         let held: Vec<_> = self
             .pinned
             .iter()
+            .rev()
             .take(SHOWN)
             .map(|held| self.held(channel, held, cx))
             .collect();

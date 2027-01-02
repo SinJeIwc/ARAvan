@@ -553,6 +553,45 @@ fn pinned_messages_stand_above_the_talk(cx: &mut TestAppContext) {
     assert!(desk.see("pinned").is_none());
 }
 
+/// The strip holds three, and in a channel that has been held in for a year
+/// the three worth seeing are the newest: somebody who has just held a
+/// message looks for it right here. What is older is counted under them.
+#[gpui_kit::test]
+fn the_newest_held_messages_are_the_ones_in_sight(cx: &mut TestAppContext) {
+    let mut desk = open_group(cx);
+    let talk: Vec<_> = (0..5)
+        .map(|n| said(BORYA, n * 10, &format!("разговор {n}")))
+        .collect();
+    desk.page(1, talk.clone(), true);
+    desk.hear(Update::Pinned {
+        channel: channel_id(1),
+        messages: talk
+            .iter()
+            .map(|said| Message {
+                pinned: true,
+                ..said.clone()
+            })
+            .collect(),
+    });
+
+    for newest in &talk[2..] {
+        let line = id("pinned-message", newest.id.0);
+        assert!(
+            desk.see(line).is_some(),
+            "{:?} is held and new, so it is in the strip",
+            newest.text
+        );
+    }
+    for oldest in &talk[..2] {
+        let line = id("pinned-message", oldest.id.0);
+        assert!(
+            desk.see(line).is_none(),
+            "{:?} is held but old, so it is only counted",
+            oldest.text
+        );
+    }
+}
+
 /// Pinning is about the channel, so it is in the menu of anybody's message.
 #[gpui_kit::test]
 fn any_message_can_be_held_from_its_menu(cx: &mut TestAppContext) {

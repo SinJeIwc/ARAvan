@@ -8,8 +8,8 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, Focusable as _, Rems, SharedString, StyleRefinement,
-    Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyElement, AnyWindowHandle, App, Context, Entity, Focusable as _, Rems, SharedString,
+    StyleRefinement, Subscription, Task, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -23,6 +23,7 @@ use crate::options::Tab;
 use crate::paper::{Done, Paper};
 use crate::room::{self, RoomView, Size, Stage, StageEvent};
 use crate::scene::{Badge, Hour, Landscape, Picture, Place, look_out};
+use crate::strip::{self, Strip, strip_options};
 use crate::welcome::Welcome;
 use crate::words;
 
@@ -51,6 +52,14 @@ pub struct AppWindow {
     landscape: Entity<Landscape>,
     /// Beside the messages or over them, when it is open.
     room: Entity<RoomView>,
+    /// The camels over a game, while the person sits in a room and works
+    /// somewhere else. `None` when there is nothing to show them over.
+    strip: Option<(AnyWindowHandle, Entity<Strip>)>,
+    /// A window takes a moment to open, and meanwhile nobody may ask for a
+    /// second one.
+    opening: Option<Task<()>>,
+    /// The room this computer sits in, as the strip needs to know it.
+    seated: bool,
     /// The screen of a friend.
     stage: Option<(Entity<Stage>, Subscription)>,
     badge: Entity<Badge>,
@@ -135,6 +144,9 @@ impl AppWindow {
             faces,
             screen: Screen::Waiting,
             paper: None,
+            strip: None,
+            opening: None,
+            seated: false,
             badge: cx.new(|cx| Badge::small(landscape.clone(), cx)),
             landscape,
             news: None,
@@ -188,7 +200,56 @@ impl AppWindow {
         })
     }
 
+    /// The strip hears the same news the window does, and comes and goes
+    /// with the room.
+    fn strip_hears(&mut self, update: &Update, window: &mut Window, cx: &mut Context<Self>) {
+        if let Update::Voice(voice) = update {
+            self.seated = voice.own().is_some();
+        }
+        if let Some((_, strip)) = &self.strip {
+            strip.update(cx, |strip, cx| strip.hear(update, cx));
+        }
+        self.look_after_the_strip(window, cx);
+    }
+
+    /// The strip is for a person who is in a room and looking at something
+    /// else. With our own window in front it would only cover it.
+    fn look_after_the_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let wanted = self.seated && !window.is_window_active();
+        match (wanted, self.strip.is_some()) {
+            (true, false) => self.open_the_strip(cx),
+            (false, true) => {
+                if let Some((strip, _)) = self.strip.take() {
+                    let _ = strip.update(cx, |_, window, _| window.remove_window());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn open_the_strip(&mut self, cx: &mut Context<Self>) {
+        if self.opening.is_some() {
+            return;
+        }
+        let app = &mut **cx;
+        let opening = gpui_kit::open_window(strip_options(app), app, |window, cx| {
+            cx.new(|cx| Strip::new(window, cx))
+        });
+        self.opening = Some(cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            let _ = this.update(cx, |this, cx| {
+                this.opening = None;
+                let Ok(strip) = opened else { return };
+                this.strip = Some(strip);
+                // The system learns of a window a moment after it opens, so
+                // the program looks for it itself, and more than once.
+                strip::dress(cx);
+            });
+        }));
+    }
+
     fn hear(&mut self, update: Update, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip_hears(&update, window, cx);
         match update {
             Update::Outside { trouble, has_group } => {
                 self.leave_the_group(window, cx);

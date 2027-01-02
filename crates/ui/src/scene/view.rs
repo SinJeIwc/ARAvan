@@ -47,6 +47,10 @@ pub struct Landscape {
     /// `None` is as the place has it.
     weather: Option<Weather>,
     caravan: Caravan,
+    /// Only the camels, over nothing at all. That is the strip over a game:
+    /// whatever is behind it belongs to somebody else, so the scene is not
+    /// painted and the names carry their own plates.
+    bare: bool,
     road: Option<Bounds<Pixels>>,
     /// Where the name of the voice room is.
     hall: Option<Bounds<Pixels>>,
@@ -75,6 +79,7 @@ impl Landscape {
             falls: Vec::new(),
             weather: None,
             caravan: Caravan::default(),
+            bare: false,
             road: None,
             hall: None,
             title: None,
@@ -94,6 +99,17 @@ impl Landscape {
         };
         landscape.changed(cx);
         landscape
+    }
+
+    /// The same camels with nothing around them: no sky, no land, no
+    /// weather. This is what goes over a game, where everything behind the
+    /// window belongs to somebody else. The place still decides where the
+    /// road lies, it is simply never painted.
+    pub fn strip(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Landscape {
+            bare: true,
+            ..Landscape::new(Place::Sea, Hour::Day, window, cx)
+        }
     }
 
     /// The channel that is opened lies below the last one, so the road goes
@@ -449,7 +465,10 @@ impl Landscape {
                 x,
                 y,
                 shown,
-                plate: plate(&self.scene, y),
+                plate: match self.bare {
+                    true => BARE_PLATE,
+                    false => plate(&self.scene, y),
+                },
             })
         };
         self.caravan.camels.iter().filter_map(name).collect()
@@ -483,6 +502,15 @@ struct Written {
     shown: f32,
     plate: Hsla,
 }
+
+/// Over a game we know nothing about what is behind, so the plate hides it
+/// whole instead of counting how much of it has to show through.
+const BARE_PLATE: Hsla = Hsla {
+    h: 0.,
+    s: 0.,
+    l: 0.08,
+    a: 1.,
+};
 
 /// As dark as it takes to read a white name over what is at this height.
 fn plate(view: &dyn Backdrop, y: f32) -> Hsla {
@@ -561,12 +589,15 @@ impl Render for Landscape {
                     };
                     let this = this.read(cx);
                     let words = this.words(rem, &easel);
-                    match &this.picture {
-                        Some(picture) => paint_a_picture(picture, words, &mut easel),
-                        None => this.paint_the_scene(words, &mut easel),
+                    match (this.bare, &this.picture) {
+                        (true, _) => this.paint_the_caravan(&mut easel),
+                        (false, Some(picture)) => paint_a_picture(picture, words, &mut easel),
+                        (false, None) => this.paint_the_scene(words, &mut easel),
                     }
-                    for fall in &this.falls {
-                        paint::fall(fall, &mut easel);
+                    if !this.bare {
+                        for fall in &this.falls {
+                            paint::fall(fall, &mut easel);
+                        }
                     }
                     paint_the_plates(&written, &mut easel);
                 }
@@ -586,6 +617,26 @@ mod tests {
     use super::super::veil::is_read;
     use super::*;
     use crate::look::contrast::over;
+
+    /// On the strip there is no scene behind the name, only somebody else's
+    /// game, and it may be any colour at all -- even white. So the plate has
+    /// to hide whatever is there instead of counting how much of it to let
+    /// through.
+    #[test]
+    fn a_name_on_the_strip_is_read_over_anything() {
+        assert_eq!(BARE_PLATE.a, 1., "подложка обязана быть непрозрачной");
+        let anything = [
+            gpui_kit::white(),
+            gpui_kit::black(),
+            Hsla::from(gpui_kit::rgb(0xff0000)),
+            Hsla::from(gpui_kit::rgb(0x00ff00)),
+            Hsla::from(gpui_kit::rgb(0x0000ff)),
+            Hsla::from(gpui_kit::rgb(0xffff00)),
+        ];
+        for behind in anything {
+            assert!(is_read(over(BARE_PLATE, behind)), "{behind:?}");
+        }
+    }
 
     /// A camel walks the road, so its name floats anywhere above it.
     #[test]

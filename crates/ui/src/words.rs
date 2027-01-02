@@ -187,6 +187,14 @@ pub mod room {
     pub const IS_MUTED: &str = "микрофон выключен";
     pub const IS_DEAF: &str = "ничего не слышит";
 
+    pub const SOUNDBOARD: &str = "Саундпад";
+    pub const NO_SOUNDS: &str =
+        "Пока пусто. Положи wav-файлы в папку sounds рядом с историей, и они станут кнопками.";
+
+    pub fn play(name: &str) -> String {
+        format!("Сыграть «{name}»")
+    }
+
     pub const NOBODY: &str = "Здесь пока никого. Зайди, и друзья это увидят.";
     pub const ENTER: &str = "Зайти";
     pub const ENTERING: &str = "Захожу…";

@@ -17,7 +17,7 @@ use aravan_words::explain;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use super::{Air, Worker, next};
+use super::{Air, Worker, next, sounds};
 use crate::fingers::{self, ESCAPE, Fingers};
 use crate::taste::replace;
 
@@ -405,6 +405,22 @@ impl Worker {
                 speakers: found.speakers,
             }));
         });
+    }
+
+    /// What the person may play into the room. The folder is theirs, so we
+    /// look again every time they ask rather than remember what was there.
+    pub fn tell_sounds(&mut self) {
+        let Some(answer) = self.asker() else { return };
+        let names = sounds::look(&self.config.data_dir);
+        let _ = answer.send(Update::Sounds(names.into_iter().map(Into::into).collect()));
+    }
+
+    /// A short file, read on the press. Keeping them all in memory would cost
+    /// more than reading one does.
+    pub fn play_a_sound(&mut self, core: &Core, name: &str) {
+        if let Some(sound) = sounds::read(&self.config.data_dir, name) {
+            core.play_sound(sound);
+        }
     }
 
     pub fn hold_the_button(&mut self, core: &Core, is_held: bool) {

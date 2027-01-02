@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use aravan_media::board::Sample;
 use aravan_media::call::Call;
 use aravan_media::sound::{Choice, Sound};
 use aravan_media::trial::Trial;
@@ -293,6 +294,16 @@ impl Hub {
         }
         drop(state);
         self.show_seat();
+    }
+
+    /// Plays a short sound of ours into the room we sit in, if we sit in one.
+    /// It is not an event and nobody keeps it: a sound that came while you
+    /// were away is a sound you missed.
+    pub fn play_sound(&self, sound: Arc<Sample>) {
+        let state = self.voices.state.lock().unwrap();
+        if let Some(room) = &state.room {
+            room.call.play(sound);
+        }
     }
 
     pub async fn change_voice(

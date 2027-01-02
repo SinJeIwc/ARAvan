@@ -534,3 +534,54 @@ fn number_of_friends_does_not_push_the_name_away(cx: &mut TestAppContext) {
     desk.hear(Update::Voice(voice(seats.into())));
     assert_eq!(wide(&mut desk), alone);
 }
+
+/// There is nobody to play a sound to until the person sits down.
+#[gpui_kit::test]
+fn the_soundboard_comes_with_the_room(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![])));
+    assert!(desk.see("soundboard").is_none(), "nowhere to play it");
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    assert!(desk.see("soundboard").is_some(), "now there is a room");
+}
+
+/// The folder belongs to the person, so it is looked at again on every
+/// opening rather than remembered from the first one.
+#[gpui_kit::test]
+fn opening_the_soundboard_asks_what_is_in_the_folder(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    desk.orders();
+    desk.click("soundboard");
+    let asked = desk.orders();
+    let asked = asked.iter().filter(|o| matches!(o, Command::AskSounds));
+    assert_eq!(asked.count(), 1);
+}
+
+#[gpui_kit::test]
+fn an_empty_folder_says_where_the_sounds_go(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    desk.click("soundboard");
+    desk.hear(Update::Sounds(vec![]));
+    assert!(desk.sees_label("Саундпад"));
+    assert!(
+        desk.see(("sound", 0usize)).is_none(),
+        "there is nothing to press"
+    );
+}
+
+#[gpui_kit::test]
+fn a_press_plays_the_sound_that_was_pressed(cx: &mut TestAppContext) {
+    let mut desk = open_rooms(cx);
+    desk.hear(Update::Voice(voice(vec![seat(FIRE, ME)])));
+    desk.click("soundboard");
+    desk.hear(Update::Sounds(vec!["рог".into(), "барабан".into()]));
+    desk.orders();
+    desk.click(("sound", 1usize));
+    let played = desk.orders().into_iter().find_map(|order| match order {
+        Command::PlaySound(name) => Some(name),
+        _ => None,
+    });
+    assert_eq!(played.as_deref(), Some("барабан"));
+}

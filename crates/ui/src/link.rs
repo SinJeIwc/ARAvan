@@ -212,6 +212,11 @@ pub enum Command {
     EndTrial,
     /// Answered with [`Update::Devices`].
     AskDevices,
+    /// What is in the soundboard folder? Answered with [`Update::Sounds`].
+    AskSounds,
+    /// Plays one of them into the room for everyone to hear. A name that is
+    /// not there any more is simply not played.
+    PlaySound(SharedString),
     /// Answered with [`Update::Paths`].
     AskPaths,
     /// Answered with [`Update::Network`] in a few seconds.
@@ -449,6 +454,9 @@ pub enum Update {
         key: TalkKey,
     },
     Devices(Devices),
+    /// The names of the sounds that the person may play, without the `.wav`
+    /// and in the order they are shown.
+    Sounds(Vec<SharedString>),
     /// Empty where only the system may ask what to show.
     Screens(Vec<Exhibit>),
     /// Who watches our screen.

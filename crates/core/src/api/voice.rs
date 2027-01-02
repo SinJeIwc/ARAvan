@@ -1,7 +1,9 @@
 //! Voice rooms, and who is writing right now.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
+use aravan_media::board::Sample;
 use aravan_media::sound::Devices;
 use aravan_media::trial::Stage;
 use aravan_protocol::{ChannelId, DeviceId, Reject, UserId};
@@ -69,6 +71,12 @@ impl Core {
     /// We do not hear anyone, and nobody hears us.
     pub fn set_deaf(&self, deaf: bool) {
         self.node.hub().set_deaf(deaf);
+    }
+
+    /// Plays a short sound of ours into the room, for everyone in it. Does
+    /// nothing outside of a room: there is nobody to play it to.
+    pub fn play_sound(&self, sound: Arc<Sample>) {
+        self.node.hub().play_sound(sound);
     }
 
     /// The person holds the key to talk, or has let it go. Changes nothing if

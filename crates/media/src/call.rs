@@ -11,6 +11,7 @@ use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, sync_channel};
 use std::sync::{Arc, Mutex};
 
+use crate::board::{Board, Sample};
 use crate::sound::{Choice, Line, Sound, Trouble};
 use crate::voice::{Frame, Listener, Mixer, SILENCE, Settings, Speaker, Tick, loudness};
 use crate::{QUEUE, lock};
@@ -21,6 +22,7 @@ pub struct Call<Who> {
     _devices: Box<dyn Send + Sync>,
     ears: Arc<Mutex<Ears<Who>>>,
     mouth: Arc<Mouth>,
+    board: Arc<Mutex<Board>>,
 }
 
 /// What the thread of the microphone has to know.
@@ -67,17 +69,24 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
             loudness: AtomicU32::new(0),
             level: AtomicU32::new(0),
         });
+        let board = Arc::new(Mutex::new(Board::default()));
         let (from_microphone, ticks) = sync_channel(QUEUE);
         let from_speakers = from_microphone.clone();
         let (listening, speaking) = (ears.clone(), mouth.clone());
+        let (playing, heard_here) = (board.clone(), board.clone());
         // Ends when the devices are closed and with them the channel.
-        std::thread::spawn(move || speak(&speaking, &ticks, out));
+        std::thread::spawn(move || speak(&speaking, &heard_here, &ticks, out));
         let line = Line {
             heard: Box::new(move |tick| {
                 let _ = from_microphone.try_send((Sounded::Here, *tick));
             }),
             next: Box::new(move || {
-                let tick = lock(&listening).next();
+                let mut tick = lock(&listening).next();
+                // The person hears their own soundboard too, and the echo
+                // cleaner is told about it along with everything else.
+                for (tick, own) in tick.iter_mut().zip(*lock(&playing).last()) {
+                    *tick = (*tick + own).clamp(-1.0, 1.0);
+                }
                 let _ = from_speakers.try_send((Sounded::Played, tick));
                 tick
             }),
@@ -87,7 +96,24 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
             _devices: sound.open(choice, line),
             ears,
             mouth,
+            board,
         }
+    }
+
+    /// Plays a short sound of ours into the call, from the beginning. The
+    /// friends hear it, and so does the person. It goes out even while the
+    /// microphone is closed: pressing the button is saying something.
+    pub fn play(&self, sound: Arc<Sample>) {
+        lock(&self.board).play(sound);
+    }
+
+    /// Cuts short whatever the soundboard is playing.
+    pub fn stop_playing(&self) {
+        lock(&self.board).stop();
+    }
+
+    pub fn is_playing(&self) -> bool {
+        lock(&self.board).is_playing()
     }
 
     /// A friend has said something. Another `take` means that the numbers of
@@ -152,7 +178,12 @@ impl<Who: Eq + Hash + Clone + Send + 'static> Call<Who> {
     }
 }
 
-fn speak(mouth: &Mouth, ticks: &Receiver<(Sounded, Tick)>, mut out: impl FnMut(Frame)) {
+fn speak(
+    mouth: &Mouth,
+    board: &Mutex<Board>,
+    ticks: &Receiver<(Sounded, Tick)>,
+    mut out: impl FnMut(Frame),
+) {
     let mut speaker = Speaker::new(lock(&mouth.settings).clone());
     for (sounded, tick) in ticks {
         if let Sounded::Played = sounded {
@@ -163,6 +194,9 @@ fn speak(mouth: &Mouth, ticks: &Receiver<(Sounded, Tick)>, mut out: impl FnMut(F
         if settings != *speaker.settings() {
             speaker.change(settings);
         }
+        // The microphone is the clock of the soundboard: a tick of the one is
+        // a tick of the other.
+        speaker.play_along(lock(board).tick());
         let is_open = lock(&mouth.microphone).is_open_for_a_tick();
         let frame = match is_open {
             true => speaker.say(&tick),

@@ -4,6 +4,7 @@
 mod album;
 mod attention;
 mod booth;
+mod bot;
 mod cinema;
 mod files;
 mod group;
@@ -20,6 +21,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use aravan_core::mind::Mind;
 use aravan_core::view;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
 use aravan_protocol::{BlobHash, ChannelId, DeviceId, UserId};
@@ -76,6 +78,9 @@ pub struct Computer {
     pub fingers: Arc<dyn Fingers>,
     pub firewall: Arc<dyn Firewall>,
     pub downloads: PathBuf,
+    /// Whoever answers the bot here. A computer without a model says so and
+    /// goes on working as before.
+    pub mind: Arc<dyn Mind>,
 }
 
 /// Where the engine tells what has to be done outside of the window.
@@ -123,6 +128,7 @@ impl Engine {
             fingers,
             firewall,
             downloads,
+            mind,
         } = computer;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -142,6 +148,8 @@ impl Engine {
             cinema: Cinema::default(),
             porter: Porter::new(&config.data_dir, downloads, diary, reports.errands),
             checks: JoinSet::new(),
+            mind,
+            thinking: JoinSet::new(),
             owed: match diary::has_crashed(&config.data_dir) {
                 true => vec![words::household::HAS_CRASHED.into()],
                 false => vec![],
@@ -237,6 +245,10 @@ struct Worker {
     porter: Porter,
     /// Of the network.
     checks: JoinSet<()>,
+    /// Answers the bot, here on this computer.
+    mind: Arc<dyn Mind>,
+    /// The question the model is chewing over right now.
+    thinking: JoinSet<()>,
     /// Troubles that happened without a window.
     owed: Vec<String>,
     /// What this window has heard about friends. Their computers go on calling,
@@ -427,6 +439,7 @@ impl Worker {
         self.porter.finish().await;
         self.gallery.finish().await;
         self.checks.shutdown().await;
+        self.thinking.shutdown().await;
         self.booth.finish().await;
         self.cinema.finish().await;
         self.air.send_replace(Air::default());

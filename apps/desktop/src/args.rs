@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aravan_core::identity::{KeyStore, OsKeyStore};
+use aravan_core::mind::{Mind, Ollama, USUAL_ADDRESS, USUAL_MODEL};
 use aravan_core::net::{NetConfig, Network};
 use aravan_core::sound::{NoSound, Sound};
 use aravan_core::{Config, local, system_name};
@@ -27,6 +28,12 @@ pub struct Args {
     /// Адрес другого устройства, для тестов
     #[arg(long, hide = true)]
     known: Vec<String>,
+    /// Имя модели, которая делает сводку дня и отвечает на /bot
+    #[arg(long, default_value = USUAL_MODEL)]
+    model: String,
+    /// Где на этом компьютере слушает Ollama с этой моделью
+    #[arg(long, default_value = USUAL_ADDRESS)]
+    model_address: String,
     /// Не открывать окно, остаться возле часов
     #[arg(long)]
     pub background: bool,
@@ -71,6 +78,20 @@ impl Args {
         let folders = folders.into_iter().flatten().flatten();
         let folders = folders.map(|folder| folder.path());
         folders.filter(|path| path.is_dir()).collect()
+    }
+
+    /// Whoever answers the bot. The model is another program on this computer,
+    /// and nothing of the talk leaves it.
+    pub fn mind(&self) -> Result<Arc<dyn Mind>, String> {
+        let ollama = Ollama::new(&self.model_address, &self.model);
+        let ollama = ollama.ok_or_else(|| {
+            format!(
+                "Непонятный адрес модели: {}. Он должен начинаться с http:// и вести на этот \
+                 компьютер, например {USUAL_ADDRESS}",
+                self.model_address
+            )
+        })?;
+        Ok(Arc::new(ollama))
     }
 
     /// Where files go when a person opens or saves them.

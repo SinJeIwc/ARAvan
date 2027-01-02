@@ -105,6 +105,9 @@ impl Worker {
                 channel,
                 before,
             } => self.search(&core, words, channel, before).await?,
+            Command::SumUpTheDay(channel) => self.sum_up_the_day(core, channel),
+            Command::AskBot { channel, question } => self.ask_the_bot(core, channel, question),
+            Command::ForgetBot => self.forget_the_bot(),
             Command::Typing(channel) => core.typing(channel),
             Command::Mute { channel, muted } => {
                 core.mute(channel, muted).await?;

@@ -191,6 +191,15 @@ async fn read_all(mut recv: RecvStream, incoming: mpsc::Sender<Result<SyncMsg, S
     }
 }
 
+/// Waits for the answer to a greeting. Both sides get the same time, and the
+/// guesses in `net::guess` need that: one of them has waited for the whole way
+/// there and back, and for the other one the greeting was there already.
+async fn halfway<T>(answer: impl Future<Output = T>) -> (T, Instant) {
+    let asked = Instant::now();
+    let answer = answer.await;
+    (answer, asked + asked.elapsed() / 2)
+}
+
 struct Session {
     hub: Arc<Hub>,
     device: DeviceId,
@@ -221,10 +230,11 @@ enum Out {
 
 impl Session {
     async fn talk(&mut self) -> Result<(), SessionEnd> {
-        self.greet().await?;
+        let since = self.greet().await?;
         let registered = self.hub.register(
             self.device,
             self.dialer,
+            since,
             self.connection.clone(),
             self.guest,
         )?;
@@ -270,8 +280,9 @@ impl Session {
         self.from_peer.recv().await.ok_or(SessionEnd::Closed)?
     }
 
-    /// Both sides say who they are and check that they can talk.
-    async fn greet(&mut self) -> Result<(), SessionEnd> {
+    /// Both sides say who they are and check that they can talk. Tells when
+    /// that was, by [`halfway`].
+    async fn greet(&mut self) -> Result<Instant, SessionEnd> {
         let group = self.hub.desk.run(|journal| journal.group()).await?;
         self.say(&SyncMsg::Hello {
             version: self.hub.config.version,
@@ -280,7 +291,8 @@ impl Session {
             now_ms: self.hub.now_ms(),
         })
         .await?;
-        let hello = timeout(self.hub.config.patience, self.hear()).await;
+        let patience = self.hub.config.patience;
+        let (hello, since) = halfway(timeout(patience, self.hear())).await;
         let (version, app, now_ms) = match hello.map_err(|_| SessionEnd::Silent)?? {
             SyncMsg::Hello {
                 version,
@@ -312,7 +324,7 @@ impl Session {
         {
             self.hub.emit(CoreEvent::WrongClock { user, ahead_ms });
         }
-        Ok(())
+        Ok(since)
     }
 
     /// Ends well only when the program is about to stop.
@@ -575,5 +587,34 @@ impl Session {
                 Ok(first_of(SyncMsg::event_batches(events), outbox))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::sleep;
+
+    #[tokio::test(start_paused = true)]
+    async fn both_sides_count_from_the_same_time() {
+        const WAY: Duration = Duration::from_millis(240);
+        let (to_second, mut greeting) = mpsc::channel(1);
+        let (to_first, mut answer) = mpsc::channel(1);
+        let first = async {
+            to_second.send(()).await.unwrap();
+            let heard = async {
+                answer.recv().await.unwrap();
+                sleep(WAY).await;
+            };
+            halfway(heard).await.1
+        };
+        let second = async {
+            greeting.recv().await.unwrap();
+            sleep(WAY).await;
+            to_first.send(()).await.unwrap();
+            halfway(async {}).await.1
+        };
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first, second);
     }
 }

@@ -23,8 +23,10 @@ mod rows;
 pub mod scene;
 mod secret;
 mod stories;
+mod strip;
 mod welcome;
 mod window;
 pub mod words;
 
+pub use strip::{Dress, STRIP_TITLE, Strip, strip_options};
 pub use window::{AppWindow, window_options};

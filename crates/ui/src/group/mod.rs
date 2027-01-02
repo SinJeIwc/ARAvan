@@ -574,6 +574,7 @@ impl GroupScreen {
         let faces = self.faces.read(cx);
         let walkers = online.iter().map(|person| Walker {
             id: person.id,
+            name: person.name.clone(),
             rug: faces.guise(person.id).own(),
         });
         let walkers = walkers.collect();

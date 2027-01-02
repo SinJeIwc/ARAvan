@@ -43,6 +43,10 @@ pub struct Taste {
     pub talk: Talk,
     pub motion: Motion,
     pub logo: Logo,
+    /// Whether the camels walk over a game while the person sits in a room
+    /// and looks at something else. Somebody who plays with the sound alone,
+    /// or who wants nothing of their own over the game, turns it off.
+    pub strip: bool,
 }
 
 /// What the messages lie on.
@@ -80,6 +84,7 @@ impl Default for Taste {
             talk: Talk::default(),
             motion: Motion::default(),
             logo: Logo::default(),
+            strip: true,
         }
     }
 }
@@ -231,6 +236,7 @@ mod tests {
             talk: Talk::Bubbles,
             motion: Motion::Calm,
             logo: Logo::Loaf,
+            strip: false,
         }
     }
 

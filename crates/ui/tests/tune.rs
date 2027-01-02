@@ -2,6 +2,7 @@
 
 mod common;
 
+use aravan_ui::Dress;
 use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
@@ -454,4 +455,30 @@ fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
         assert!(desk.see("hint").is_none(), "{away}");
         assert!(desk.see("look-tab").is_some(), "{away}");
     }
+}
+
+/// The camels over a game can be turned off, and the choice is kept. The
+/// strip stands over somebody else's window, where the person cannot reach
+/// it, so the only way out of it is here.
+#[gpui_kit::test]
+fn the_camels_over_a_game_can_be_turned_off(cx: &mut TestAppContext) {
+    let mut desk = open_tab(cx);
+    // Only a system that can dress the strip gets the switch at all: an
+    // undressed strip would take the clicks the game should have had.
+    assert!(
+        desk.see("strip").and_then(|switch| switch.disabled()) == Some(true),
+        "with nobody to dress it the switch is dead"
+    );
+    desk.at(|_, cx| cx.set_global(Dress(|_| {})));
+    assert!(taste(&mut desk).strip, "they walk until told otherwise");
+    desk.orders();
+    desk.click("strip");
+    assert!(!taste(&mut desk).strip, "the switch turned them off");
+    assert_eq!(
+        kept(&mut desk).map(|taste| taste.strip),
+        Some(false),
+        "and the program was told to keep it"
+    );
+    desk.click("strip");
+    assert!(taste(&mut desk).strip, "and back on again");
 }

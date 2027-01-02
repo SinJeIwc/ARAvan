@@ -22,13 +22,14 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use super::page::Page;
 use super::parts::{note, title, title_and};
-use crate::controls::{Choice, slider};
+use crate::controls::{Choice, slider, toggle_about};
 use crate::files;
 use crate::hint::hint;
 use crate::link::Command;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Logo, Picture, Place, Vista, Weather, still};
+use crate::strip;
 use crate::words::{look as say, options};
 
 pub struct LookPage {
@@ -287,9 +288,29 @@ impl LookPage {
             logo.samples(logos, window, cx),
         ]);
         settings.extend(self.motion(window, cx));
+        settings.push(self.strip(cx));
         let more = hint("about-theme", say::THEME_MORE, say::THEME_ABOUT, cx);
         settings.extend([title_and(say::THEME, more), self.share(cx)]);
         settings
+    }
+
+    /// The camels over a game. It belongs here and not among the room's own
+    /// settings: it is about what the person sees, and the strip shows the
+    /// same caravan as the window.
+    fn strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Where nobody can dress the strip, there is no strip: the switch
+        // stands there turned off and unpressable rather than promising
+        // camels that would only get in the way.
+        let can = strip::can_dress(cx);
+        let act = set(|taste: &mut Taste, on| taste.strip = on);
+        toggle_about(
+            "strip",
+            say::STRIP,
+            say::STRIP_ABOUT,
+            can && look::taste(cx).strip,
+            can.then_some(act),
+            cx,
+        )
     }
 
     fn scales(&self, taste: &Taste, cx: &App) -> AnyElement {

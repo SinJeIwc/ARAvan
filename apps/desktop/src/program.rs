@@ -60,6 +60,7 @@ pub fn run(start: Start) {
     app.on_reopen(open);
     app.run(move |cx| {
         cx.set_app_identity("ARAvan.Desktop", "ARAvan");
+        crate::strip::dresser(cx);
         look::init(cx);
         look::change(cx, |taste| *taste = start.taste);
         let (tray, wishes) = Tray::new(look::taste(cx).logo).ok().unzip();

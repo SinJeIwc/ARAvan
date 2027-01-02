@@ -186,6 +186,27 @@ impl Composer {
     }
 }
 
+/// The question after `/bot`, if that is what was written. An empty one means
+/// the person has asked for the command alone and wants to know what it does.
+/// `/boty` is a message like any other.
+fn asked_of_the_bot(text: &str) -> Option<&str> {
+    let word = ["/bot", "/бот"]
+        .into_iter()
+        .find(|word| starts_with(text, word))?;
+    let rest = &text[word.len()..];
+    match rest.chars().next() {
+        None => Some(""),
+        Some(first) if first.is_whitespace() => Some(rest.trim()),
+        Some(_) => None,
+    }
+}
+
+/// The command is written the same way, whether with a capital letter or not.
+fn starts_with(text: &str, word: &str) -> bool {
+    let head = text.get(..word.len()).unwrap_or_default();
+    head.to_lowercase() == word
+}
+
 impl GroupScreen {
     /// The person goes on writing there, unless something lies over the field.
     fn put(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -216,6 +237,16 @@ impl GroupScreen {
         let Some(channel) = self.channel else { return };
         let text = self.composer.text(cx).trim().to_string();
         let is_editing = self.composer.is_editing();
+        // A question to the bot is not a message. It goes to the model on this
+        // computer, so the field empties and friends hear nothing of it.
+        let is_plain = !is_editing && self.composer.files.is_empty();
+        if let Some(question) = asked_of_the_bot(&text).filter(|_| is_plain) {
+            self.ask_the_bot(question, cx);
+            self.composer.trouble = None;
+            self.put("", window, cx);
+            self.stop_typing();
+            return;
+        }
         if text.is_empty() && (is_editing || self.composer.files.is_empty()) {
             return;
         }
@@ -544,5 +575,37 @@ impl GroupScreen {
             .text_color(cx.theme().muted_foreground)
             .children(preparing)
             .children(typing)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::asked_of_the_bot;
+
+    #[test]
+    fn the_bot_is_asked_by_a_word_at_the_very_start() {
+        assert_eq!(
+            asked_of_the_bot("/bot о чём спорили?"),
+            Some("о чём спорили?")
+        );
+        assert_eq!(
+            asked_of_the_bot("/бот  о чём спорили? "),
+            Some("о чём спорили?")
+        );
+        assert_eq!(asked_of_the_bot("/Bot кто тут?"), Some("кто тут?"));
+        // The command alone is a question about the command itself.
+        assert_eq!(asked_of_the_bot("/bot"), Some(""));
+        assert_eq!(asked_of_the_bot("/bot   "), Some(""));
+        // And these are messages, whatever they look like.
+        for message in [
+            "/botanist уже идёт",
+            "/ботинки жмут",
+            "напиши /bot и вопрос",
+            "bot, привет",
+            "/",
+            "",
+        ] {
+            assert_eq!(asked_of_the_bot(message), None, "{message}");
+        }
     }
 }

@@ -173,6 +173,24 @@ pub mod group {
     pub const COPIED: &str = "Скопировано";
 }
 
+/// The model that answers on this computer. It is not a friend in the group:
+/// it knows only what the program has just told it.
+pub mod bot {
+    pub const NAME: &str = "Бот";
+    pub const SUM_UP: &str = "Сводка дня";
+    pub const THINKING: &str = "Думаю…";
+    pub const CLOSE: &str = "Убрать";
+    /// Under every answer, so that nobody takes it for a message.
+    pub const ONLY_YOURS: &str = "Это видно только тебе: ни в переписку, ни друзьям не уходит.";
+    /// When the person has written the command and nothing after it.
+    pub const ASK_SOMETHING: &str = "Напиши вопрос после «/bot», например «/bot о чём спорили вчера». Бот читает только \
+         эту переписку: про погоду и другие новости снаружи он ничего не знает.";
+
+    pub fn asked(question: &str) -> String {
+        format!("/bot {question}")
+    }
+}
+
 pub mod room {
     pub const TAKEN_OVER: &str = "Теперь ты в комнате с другого своего компьютера.";
     pub const ROOMS: &str = "Комнаты";

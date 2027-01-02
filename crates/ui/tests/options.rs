@@ -115,6 +115,7 @@ fn sound_opens_from_the_voice_room(cx: &mut TestAppContext) {
     let chosen = Sound {
         echo: true,
         noise: true,
+        strong: false,
         gain: false,
         music: false,
         hold_to_talk: true,

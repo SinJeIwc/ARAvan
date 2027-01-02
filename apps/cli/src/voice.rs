@@ -189,6 +189,13 @@ impl Chat<'_> {
                 settings.noise = !settings.noise;
                 println!("Шумодав {}.", on(settings.noise));
             }
+            "strong" => {
+                settings.strong = !settings.strong;
+                println!("Сильный шумодав {}.", on(settings.strong));
+                if settings.strong && !settings.noise {
+                    println!("Сам шумодав при этом выключен: включи его /sound noise.");
+                }
+            }
             "volume" | "threshold" => {
                 let Ok(percent) = number.trim().parse() else {
                     println!("Напиши число: /sound volume 150 или /sound threshold 30.");
@@ -267,7 +274,8 @@ fn show_sound(settings: &VoiceSettings, microphones: &[String], speakers: &[Stri
     show_scales(settings);
     println!(
         "Выбрать другие: /sound mic 1, /sound speakers 2, а 0 вернёт как в системе.\n\
-         /sound noise включает и выключает шумодав, /sound music — чистый звук для музыки.\n\
+         /sound noise включает и выключает шумодав, /sound strong давит шум глубже, \
+         /sound music — чистый звук для музыки.\n\
          /sound volume 150 сделает микрофон громче, а с /sound threshold 30 друзья не услышат \
          того, что тише."
     );

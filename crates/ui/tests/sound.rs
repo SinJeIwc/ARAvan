@@ -14,6 +14,7 @@ fn usual() -> Sound {
     Sound {
         echo: true,
         noise: true,
+        strong: false,
         gain: false,
         music: false,
         hold_to_talk: false,
@@ -119,6 +120,26 @@ fn lost_microphone_is_named(cx: &mut TestAppContext) {
     assert_eq!(label.as_deref(), Some("Колонки: как в системе"));
 }
 
+/// Pressing the noise deeper says nothing while the noise removal is off.
+#[gpui_kit::test]
+fn deeper_noise_removal_waits_for_the_noise_removal(cx: &mut TestAppContext) {
+    let quiet = Sound {
+        noise: false,
+        ..usual()
+    };
+    let mut desk = open_sound(cx, quiet, TalkKey::Unset);
+    assert!(is_off_limits(&mut desk, "Убирать шум сильнее"));
+    desk.click_label("Убирать шум сильнее");
+    assert!(changes(&mut desk).is_empty());
+
+    desk.hear(told(usual(), TalkKey::Unset));
+    assert!(!is_off_limits(&mut desk, "Убирать шум сильнее"));
+    assert!(!is_on(&mut desk, "Убирать шум сильнее"));
+    desk.click_label("Убирать шум сильнее");
+    assert!(changes(&mut desk) == [SoundChange::Strong(true)]);
+    assert!(is_on(&mut desk, "Убирать шум сильнее"));
+}
+
 #[gpui_kit::test]
 fn clean_sound_turns_the_rest_off(cx: &mut TestAppContext) {
     let mut desk = open_sound(cx, usual(), TalkKey::Unset);
@@ -130,8 +151,12 @@ fn clean_sound_turns_the_rest_off(cx: &mut TestAppContext) {
 
     desk.click_label("Чистый звук");
     assert!(changes(&mut desk) == [SoundChange::Music(true)]);
-    for label in ["Убирать эхо", "Убирать шум", "Тихий голос делать громче"]
-    {
+    for label in [
+        "Убирать эхо",
+        "Убирать шум",
+        "Убирать шум сильнее",
+        "Тихий голос делать громче",
+    ] {
         assert!(!is_on(&mut desk, label), "{label}");
         assert!(is_off_limits(&mut desk, label), "{label}");
     }

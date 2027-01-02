@@ -255,6 +255,7 @@ fn by_key() -> Sound {
     Sound {
         echo: false,
         noise: false,
+        strong: false,
         gain: false,
         music: false,
         hold_to_talk: true,

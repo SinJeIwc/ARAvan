@@ -262,6 +262,187 @@ fn noise_becomes_quieter_and_the_voice_does_not() {
     assert!(own > -4.0, "the voice is {own} dB quieter");
 }
 
+/// A key pressed every 150 ms: a short crack that is gone before the usual
+/// noise removal has learnt it.
+struct Keys {
+    dice: Dice,
+    now: usize,
+}
+
+/// Samples in one crack.
+const CRACK: usize = RATE * 3 / 1000;
+
+impl Keys {
+    fn new() -> Keys {
+        Keys {
+            dice: Dice(7),
+            now: 0,
+        }
+    }
+
+    fn tick(&mut self) -> Tick {
+        let mut tick = SILENCE;
+        if self.now.is_multiple_of(15) {
+            for (i, pair) in tick
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .take(CRACK)
+                .enumerate()
+            {
+                let dying = 1.0 - i as f32 / CRACK as f32;
+                pair.fill((self.dice.roll() - 0.5) * dying);
+            }
+        }
+        self.now += 1;
+        tick
+    }
+}
+
+/// A key is over before the noise removal has learnt it, so going deeper
+/// hardly helps against keys: about a decibel, where a hum gives seven. What
+/// matters is that it does not make them worse and does not eat the voice that
+/// goes on between them. `docs/architecture/media.md` says what would help.
+#[test]
+fn keys_are_no_worse_and_the_voice_between_them_stays() {
+    let settings = |strong| Settings {
+        echo: false,
+        gain: false,
+        strong,
+        ..Settings::default()
+    };
+    let run = |strong| {
+        let mut speaker = Speaker::new(settings(strong));
+        let mut keys = Keys::new();
+        let mut voice = Voice::new(150.0);
+        let (mut cracks, mut left, mut said, mut heard) = (vec![], vec![], vec![], vec![]);
+        for now in 0..10 * TICKS_PER_SECOND {
+            let mut tick = keys.tick();
+            let crack = tick;
+            if now >= 6 * TICKS_PER_SECOND {
+                let own = voice.tick();
+                tick.iter_mut().zip(own).for_each(|(all, own)| *all += own);
+                said.push(own);
+            }
+            speaker.say(&tick);
+            match now / TICKS_PER_SECOND {
+                3..=5 => {
+                    cracks.push(crack);
+                    left.push(*speaker.said());
+                }
+                6.. => heard.push(*speaker.said()),
+                _ => {}
+            }
+        }
+        (decibels(&left, &cracks), decibels(&heard, &said))
+    };
+    let (usual, _) = run(false);
+    let (strong, voice) = run(true);
+    assert!(strong <= usual, "the keys: {strong} dB against {usual} dB");
+    assert!(voice > -4.0, "the voice is {voice} dB quieter");
+}
+
+/// In a quiet room it has nothing to remove, and a quiet voice is the first
+/// thing such a thing eats.
+#[test]
+fn strong_noise_removal_keeps_a_quiet_voice() {
+    let settings = |strong| Settings {
+        echo: false,
+        gain: false,
+        strong,
+        ..Settings::default()
+    };
+    let said = |strong| {
+        let mut speaker = Speaker::new(settings(strong));
+        let mut voice = Voice::new(130.0);
+        let ticks = (0..3 * TICKS_PER_SECOND).map(|_| {
+            speaker.say(&voice.tick().map(|sample| sample * WHISPER));
+            *speaker.said()
+        });
+        ticks.collect::<Vec<_>>()
+    };
+    let (usual, strong) = (said(false), said(true));
+    let eaten = decibels(&strong[TICKS_PER_SECOND..], &usual[TICKS_PER_SECOND..]);
+    assert!(eaten > -3.0, "the whisper is {eaten} dB quieter");
+}
+
+/// Out of silence it must not make a sound of its own.
+#[test]
+fn strong_noise_removal_invents_no_sound() {
+    let mut speaker = Speaker::new(Settings {
+        echo: false,
+        gain: false,
+        strong: true,
+        ..Settings::default()
+    });
+    for _ in 0..3 * TICKS_PER_SECOND {
+        speaker.say(&SILENCE);
+    }
+    for _ in 0..TICKS_PER_SECOND {
+        speaker.say(&SILENCE);
+        let loudest = speaker
+            .said()
+            .iter()
+            .fold(0.0f32, |most, sample| most.max(sample.abs()));
+        assert!(loudest < 1e-4, "{loudest} came out of silence");
+    }
+}
+
+/// The hum of a room is what it is for in the first place.
+#[test]
+fn strong_noise_removal_presses_the_hum_deeper() {
+    let removed = |strong| {
+        let mut speaker = Speaker::new(Settings {
+            echo: false,
+            gain: false,
+            strong,
+            ..Settings::default()
+        });
+        let mut dice = Dice(1);
+        let (mut hums, mut left) = (vec![], vec![]);
+        for now in 0..5 * TICKS_PER_SECOND {
+            let mut tick = SILENCE;
+            for pair in tick.as_chunks_mut::<2>().0 {
+                pair.fill((dice.roll() - 0.5) * 0.02);
+            }
+            speaker.say(&tick);
+            if now >= 2 * TICKS_PER_SECOND {
+                hums.push(tick);
+                left.push(*speaker.said());
+            }
+        }
+        decibels(&left, &hums)
+    };
+    let (usual, strong) = (removed(false), removed(true));
+    assert!(usual < -10.0, "the hum is only {usual} dB quieter");
+    assert!(
+        strong < usual - 5.0,
+        "the hum: {strong} dB against {usual} dB"
+    );
+}
+
+/// Turning it on and off must not be a switch that does nothing.
+#[test]
+fn strong_noise_removal_does_nothing_when_noise_removal_is_off() {
+    let settings = |strong| Settings {
+        echo: false,
+        noise: false,
+        gain: false,
+        strong,
+        ..Settings::default()
+    };
+    let said = |strong| {
+        let mut speaker = Speaker::new(settings(strong));
+        let mut voice = Voice::new(130.0);
+        let ticks = (0..TICKS_PER_SECOND).map(|_| {
+            speaker.say(&voice.tick());
+            *speaker.said()
+        });
+        ticks.collect::<Vec<_>>()
+    };
+    assert!(said(true) == said(false));
+}
+
 /// Of the usual voice.
 const WHISPER: f32 = 0.12;
 

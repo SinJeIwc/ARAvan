@@ -72,6 +72,7 @@ fn remembered(fps: u32) -> Update {
     let chosen = Sound {
         echo: true,
         noise: true,
+        strong: false,
         gain: true,
         music: false,
         hold_to_talk: false,

@@ -478,6 +478,7 @@ fn sound(settings: VoiceSettings) -> Sound {
     Sound {
         echo: settings.echo,
         noise: settings.noise,
+        strong: settings.strong,
         gain: settings.gain,
         music: settings.music,
         hold_to_talk: settings.hold_to_talk,
@@ -493,6 +494,7 @@ fn settings(sound: Sound) -> VoiceSettings {
     VoiceSettings {
         echo: sound.echo,
         noise: sound.noise,
+        strong: sound.strong,
         gain: sound.gain,
         music: sound.music,
         hold_to_talk: sound.hold_to_talk,

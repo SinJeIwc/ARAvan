@@ -904,6 +904,9 @@ pub struct Sound {
     /// Remove what the speakers play from the microphone.
     pub echo: bool,
     pub noise: bool,
+    /// Press the noise down about twice as far. Does nothing without
+    /// [`Sound::noise`].
+    pub strong: bool,
     /// Make a quiet voice louder.
     pub gain: bool,
     /// Better sound without any of the above.
@@ -929,6 +932,7 @@ pub struct Sound {
 pub enum SoundChange {
     Echo(bool),
     Noise(bool),
+    Strong(bool),
     Gain(bool),
     Music(bool),
     HoldToTalk(bool),
@@ -947,6 +951,7 @@ impl Sound {
         match change {
             SoundChange::Echo(on) => self.echo = on,
             SoundChange::Noise(on) => self.noise = on,
+            SoundChange::Strong(on) => self.strong = on,
             SoundChange::Gain(on) => self.gain = on,
             SoundChange::Music(on) => self.music = on,
             SoundChange::HoldToTalk(on) => self.hold_to_talk = on,

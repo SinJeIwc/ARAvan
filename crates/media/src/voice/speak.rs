@@ -3,7 +3,7 @@
 use ropus::{Application, Bitrate, Channels, Encoder, Signal};
 use sonora::config::{
     AdaptiveDigital, EchoCanceller, GainController2, HighPassFilter, MaxProcessingRate,
-    NoiseSuppression, Pipeline,
+    NoiseSuppression, NoiseSuppressionLevel, Pipeline,
 };
 use sonora::{AudioProcessing, Config, StreamConfig};
 
@@ -25,6 +25,9 @@ pub struct Settings {
     pub echo: bool,
     /// Remove the hum of the computer and the like.
     pub noise: bool,
+    /// Press the noise down about twice as far. Quiet speech suffers for it.
+    /// Does nothing without [`Settings::noise`].
+    pub strong: bool,
     /// Make quiet people louder.
     pub gain: bool,
     pub quality: Quality,
@@ -49,6 +52,9 @@ impl Default for Settings {
         Settings {
             echo: true,
             noise: true,
+            // The usual depth is enough for a fan and a hum, and this one is
+            // paid for with quiet speech. Whoever has a loud room turns it on.
+            strong: false,
             gain: true,
             quality: Quality::Speech,
             volume: 100,
@@ -238,8 +244,8 @@ impl Speaker {
 }
 
 impl Settings {
-    fn cleaning(&self) -> [bool; 3] {
-        [self.echo, self.noise, self.gain]
+    fn cleaning(&self) -> [bool; 4] {
+        [self.echo, self.noise, self.strong, self.gain]
     }
 }
 
@@ -282,7 +288,13 @@ fn cleaner(settings: &Settings) -> Option<AudioProcessing> {
         },
         high_pass_filter: Some(HighPassFilter::default()),
         echo_canceller: echo.then(EchoCanceller::default),
-        noise_suppression: noise.then(NoiseSuppression::default),
+        noise_suppression: noise.then(|| NoiseSuppression {
+            level: match settings.strong {
+                true => NoiseSuppressionLevel::VeryHigh,
+                false => NoiseSuppressionLevel::Moderate,
+            },
+            ..NoiseSuppression::default()
+        }),
         gain_controller2: gain.then(|| GainController2 {
             adaptive_digital: Some(AdaptiveDigital::default()),
             ..GainController2::default()

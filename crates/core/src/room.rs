@@ -30,6 +30,9 @@ pub struct VoiceSettings {
     pub echo: bool,
     /// Remove the hum of the computer and the like.
     pub noise: bool,
+    /// Press the noise down about twice as far. Quiet speech suffers for it.
+    /// Does nothing without [`VoiceSettings::noise`].
+    pub strong: bool,
     /// Make a quiet voice louder.
     pub gain: bool,
     /// Better sound, on two sides and without any of the above.
@@ -53,6 +56,7 @@ impl Default for VoiceSettings {
         VoiceSettings {
             echo: true,
             noise: true,
+            strong: false,
             gain: true,
             music: false,
             hold_to_talk: false,
@@ -70,6 +74,7 @@ impl VoiceSettings {
         Settings {
             echo: self.echo,
             noise: self.noise,
+            strong: self.strong,
             gain: self.gain,
             quality: match self.music {
                 true => Quality::Music,
@@ -122,6 +127,7 @@ impl Journal {
         Ok(VoiceSettings {
             echo: is_on("echo", usual.echo)?,
             noise: is_on("noise", usual.noise)?,
+            strong: is_on("strong", usual.strong)?,
             gain: is_on("gain", usual.gain)?,
             music: is_on("music", usual.music)?,
             hold_to_talk: is_on("hold_to_talk", usual.hold_to_talk)?,
@@ -141,6 +147,7 @@ impl Journal {
         for (key, value) in [
             ("echo", on(settings.echo)),
             ("noise", on(settings.noise)),
+            ("strong", on(settings.strong)),
             ("gain", on(settings.gain)),
             ("music", on(settings.music)),
             ("hold_to_talk", on(settings.hold_to_talk)),

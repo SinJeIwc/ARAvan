@@ -91,6 +91,7 @@ impl Hall {
             sound: Sound {
                 echo: true,
                 noise: true,
+                strong: false,
                 gain: true,
                 music: false,
                 hold_to_talk: false,

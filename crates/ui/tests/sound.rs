@@ -14,6 +14,7 @@ fn usual() -> Sound {
     Sound {
         echo: true,
         noise: true,
+        strong: false,
         gain: false,
         music: false,
         hold_to_talk: false,

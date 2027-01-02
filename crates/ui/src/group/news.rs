@@ -125,6 +125,7 @@ impl GroupScreen {
                 let saved = Notification::success(words::files::saved(&folder));
                 window.push_notification(saved, cx);
             }
+            Update::Note(going) => self.note_is_going(going, cx),
             Update::Sent { draft } => self.composer.sent(draft),
             Update::Failed {
                 draft: Some(draft),

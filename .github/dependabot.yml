@@ -1,12 +1,19 @@
 version: 2
+multi-ecosystem-groups:
+  updates:
+    schedule:
+      interval: monthly
 updates:
   - package-ecosystem: cargo
-    directories:
-      - /
-      - /crates/protocol/fuzz
-    schedule:
-      interval: weekly
+    # Not crates/protocol/fuzz: the robot does not see the workspace its parent
+    # belongs to and ends with an error.
+    directory: /
+    patterns: ["*"]
+    multi-ecosystem-group: updates
+    # Versions that break our code are raised by hand: one of them would fail
+    # the whole pull request.
+    versioning-strategy: lockfile-only
   - package-ecosystem: github-actions
     directory: /
-    schedule:
-      interval: weekly
+    patterns: ["*"]
+    multi-ecosystem-group: updates

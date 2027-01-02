@@ -12,6 +12,7 @@ mod firewall;
 mod notices;
 mod program;
 mod single;
+mod strip;
 mod taste;
 mod tray;
 

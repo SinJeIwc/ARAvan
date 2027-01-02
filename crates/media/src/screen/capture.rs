@@ -10,7 +10,7 @@ use kessel_video::{
 
 use super::beat::Beat;
 use super::format::Formats;
-use super::{Picture, Plan, ScreenError, Screens, Source};
+use super::{Picture, Plan, ScreenError, Screens, Source, Taken};
 
 /// A picture that does not change is repeated a few times: the codec makes it
 /// a little better every time.
@@ -137,11 +137,14 @@ impl Camera {
         // We choose the size and the moments ourselves: the library throws
         // away a picture that comes too early, even if it is the last one.
         let mut constraints = CaptureConstraints::new(8192, 8192, 240);
-        constraints.cursor = true;
+        constraints.cursor = !self.source.is_camera();
         let bell = self.bell.clone();
         let wake = Arc::new(move || bell.order(|_| ()));
         let video = &self.screens.video;
-        let frames = video.open_screen(&self.source.selection, constraints, wake)?;
+        let frames = match &self.source.taken {
+            Taken::Screen(selection) => video.open_screen(selection, constraints, wake),
+            Taken::Camera(id) => video.open_camera(Some(id), constraints, wake),
+        }?;
         self.frames = Some(frames);
         Ok(())
     }

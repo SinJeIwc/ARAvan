@@ -20,8 +20,9 @@ use std::sync::{Arc, LazyLock, OnceLock};
 pub use capture::Capture;
 pub use format::Look;
 use kessel_video::{
-    DecodeError, DecoderConfig, EncoderConfig, PickOptions, ScreenKind, ScreenSelection,
-    ScreenSourceInfo, VideoBackend, VideoCodec, VideoDecoder, VideoEncoder, VideoError, Wake,
+    CameraInfo, DecodeError, DecoderConfig, EncoderConfig, Permission, PickOptions, ScreenKind,
+    ScreenSelection, ScreenSourceInfo, VideoBackend, VideoCodec, VideoDecoder, VideoEncoder,
+    VideoError, Wake,
 };
 pub use pace::Rate;
 pub use paint::{Painted, Painter};
@@ -57,16 +58,33 @@ pub struct Plan {
     pub fps: u32,
 }
 
-/// A screen or a window.
+/// A screen, a window or a camera.
 #[derive(Clone, Debug)]
 pub struct Source {
     pub is_window: bool,
     pub title: String,
     /// The program that the window belongs to.
     pub app: Option<String>,
+    /// Zero until it is open, for a camera and for what the system picked.
     pub width: u32,
     pub height: u32,
-    selection: ScreenSelection,
+    pub(super) taken: Taken,
+}
+
+/// Where the pictures come from. A camera gives them the same way a screen
+/// does, which is why showing a face and showing a desktop are one thing to
+/// everybody above this.
+#[derive(Clone, Debug)]
+pub(super) enum Taken {
+    Screen(ScreenSelection),
+    /// By the id the system gives the camera.
+    Camera(String),
+}
+
+impl Source {
+    pub fn is_camera(&self) -> bool {
+        matches!(self.taken, Taken::Camera(_))
+    }
 }
 
 /// One compressed picture. Tells only what has changed since the last one.
@@ -146,8 +164,50 @@ impl Screens {
             app: None,
             width: 0,
             height: 0,
-            selection,
+            taken: Taken::Screen(selection),
         })
+    }
+
+    /// The cameras of this computer, the system's own first. Empty where
+    /// there are none or where we may not look.
+    pub fn cameras(&self) -> Vec<Source> {
+        let named = |camera: CameraInfo| Source {
+            is_window: false,
+            title: camera.name,
+            app: None,
+            width: 0,
+            height: 0,
+            taken: Taken::Camera(camera.id),
+        };
+        let mut cameras = self.video.cameras();
+        cameras.sort_by_key(|camera| !camera.is_default);
+        cameras.into_iter().map(named).collect()
+    }
+
+    /// Asks for the camera if nobody has been asked yet, and waits for the
+    /// answer. macOS and Android will not open one before this; everywhere
+    /// else there is nothing to ask and the answer comes at once.
+    ///
+    /// The screen is not asked about anywhere in here, because a refusal
+    /// there comes back from the opening itself as
+    /// [`ScreenError::NotAllowed`]. A camera has to be asked about first, or
+    /// on those systems it never opens and the person is told it is broken
+    /// when really nobody ever asked them.
+    pub fn ask_for_the_camera(&self) -> bool {
+        match self.video.camera_permission() {
+            Permission::Granted => true,
+            Permission::NotDetermined => {
+                let (tell, answer) = channel();
+                let done = Box::new(move |given| {
+                    let _ = tell.send(given);
+                });
+                self.video.request_camera_permission(done);
+                answer.recv() == Ok(Permission::Granted)
+            }
+            // Refused, forbidden by policy, or something a newer system
+            // has thought up that we had better not guess about.
+            _ => false,
+        }
     }
 
     /// What we can watch. Takes a moment for the first time.
@@ -189,7 +249,7 @@ impl From<ScreenSourceInfo> for Source {
             app: source.app,
             width: source.width,
             height: source.height,
-            selection: ScreenSelection::Listed(source.id),
+            taken: Taken::Screen(ScreenSelection::Listed(source.id)),
         }
     }
 }

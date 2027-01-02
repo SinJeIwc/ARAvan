@@ -16,6 +16,21 @@ impl Core {
         Ok(blocking(move || screens.list()).await?)
     }
 
+    /// The cameras of this computer, the system's own first. A camera is a
+    /// source like a screen, so showing one goes the same way: see
+    /// [`Core::show_screen`].
+    pub async fn cameras(&self) -> Vec<Source> {
+        let screens = self.node.hub().shows.screens.clone();
+        blocking(move || screens.cameras()).await
+    }
+
+    /// Asks the person for the camera where the system wants asking, and
+    /// waits. Says whether we may look.
+    pub async fn ask_for_the_camera(&self) -> bool {
+        let screens = self.node.hub().shows.screens.clone();
+        blocking(move || screens.ask_for_the_camera()).await
+    }
+
     /// Lets the system ask the person what to show.
     pub async fn pick_screen(&self) -> Result<Source, CoreError> {
         let screens = self.node.hub().shows.screens.clone();

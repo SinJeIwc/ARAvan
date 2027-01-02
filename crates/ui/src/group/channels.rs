@@ -280,6 +280,7 @@ impl GroupScreen {
             None => {
                 self.channel = None;
                 self.feed = Feed::default();
+                self.pinned = vec![];
                 self.rows.update(cx, |rows, cx| rows.reset(0, cx));
                 self.look(window, cx);
             }

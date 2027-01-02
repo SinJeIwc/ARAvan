@@ -137,8 +137,17 @@ pub mod group {
     pub const COPY: &str = "Скопировать";
     pub const EDIT: &str = "Исправить";
     pub const DELETE: &str = "Удалить";
+    pub const PIN: &str = "Закрепить";
+    pub const UNPIN: &str = "Открепить";
+    pub const PINNED: &str = "Закреплённое";
     pub const DELETE_ASK: &str = "Удалить сообщение?";
     pub const DELETE_ABOUT: &str = "Оно исчезнет у всех друзей, и вернуть его не получится.";
+
+    /// How many pinned messages do not fit above the talk.
+    pub fn pinned_left(n: usize) -> String {
+        let word = super::counted(n, ["закреплённое", "закреплённых", "закреплённых"]);
+        format!("и ещё {n} {word}")
+    }
 
     pub const FOLLOW_ASK: &str = "Точно открыть эту ссылку?";
     pub const FOLLOW_ANYWAY: &str = "Всё равно открыть";

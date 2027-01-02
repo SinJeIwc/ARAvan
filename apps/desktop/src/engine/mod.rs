@@ -22,7 +22,7 @@ use std::thread::JoinHandle;
 
 use aravan_core::view;
 use aravan_core::{Config, Core, CoreError, CoreEvent};
-use aravan_protocol::{BlobHash, ChannelId, DeviceId, UserId};
+use aravan_protocol::{BlobHash, ChannelId, DeviceId, EventId, UserId};
 use aravan_ui::link::{Command, Link, Unread, Update};
 use aravan_ui::words;
 use aravan_words::explain;
@@ -163,6 +163,7 @@ impl Engine {
             words_wait: false,
             unread: HashMap::new(),
             typing: vec![],
+            pinned: None,
             avatars: HashMap::new(),
             people: vec![],
             cargo: Cargo::default(),
@@ -259,6 +260,8 @@ struct Worker {
     unread: HashMap<ChannelId, Unread>,
     /// Who is writing, as the window knows it.
     typing: Vec<(ChannelId, UserId)>,
+    /// What is held at the top of a channel, as the window knows it.
+    pinned: Option<(ChannelId, Vec<EventId>)>,
     avatars: HashMap<BlobHash, Arc<[u8]>>,
     /// Everybody in the group, to find their names in texts.
     people: Vec<view::Person>,

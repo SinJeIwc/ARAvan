@@ -49,6 +49,44 @@ async fn reaction_changes_the_message_and_is_no_news() {
     assert_eq!((&*news.text, news.count), ("конец", 1));
 }
 
+/// The texts of what is held at the top of the channel.
+async fn pinned(link: &mut Link) -> Vec<String> {
+    hear(link, |update| match update {
+        Update::Pinned { messages, .. } => {
+            Some(messages.into_iter().filter_map(|said| said.text).collect())
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pinned_messages_are_told_to_the_window() {
+    let home = Home::new();
+    let (_program, mut link, borya, channel) = two_friends(&home).await;
+    let id = borya
+        .send(channel, "в субботу в шесть", None)
+        .await
+        .unwrap();
+    assert!(!message(&mut link).await.pinned);
+    // The channel is opened, and nothing is held at its top yet.
+    order(&link, Command::Load { channel, count: 1 });
+    assert!(pinned(&mut link).await.is_empty());
+
+    let pin = |pinned| Command::Pin {
+        message: id,
+        pinned,
+    };
+    order(&link, pin(true));
+    assert!(message(&mut link).await.pinned);
+    assert_eq!(pinned(&mut link).await, ["в субботу в шесть"]);
+
+    // A friend lets it go, and the window hears about it as well.
+    borya.pin(id, false).await.unwrap();
+    while message(&mut link).await.pinned {}
+    assert!(pinned(&mut link).await.is_empty());
+}
+
 fn quiet(link: &Link, channel: ChannelId, muted: bool) {
     order(link, Command::Mute { channel, muted });
 }

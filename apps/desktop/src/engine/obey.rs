@@ -137,6 +137,7 @@ impl Worker {
                 emoji,
                 put,
             } => core.react(message, &emoji, put).await?,
+            Command::Pin { message, pinned } => core.pin(message, pinned).await?,
             Command::Fetch(file) => self.fetch(&core, file).await?,
             Command::Take(file) => self.take(&core, file).await?,
             Command::Stop(file) => self.stop_file(&core, file).await?,

@@ -28,7 +28,7 @@ pub const MAX_CLOSINGS: usize = 128;
 pub const MAX_AVATAR_BYTES: usize = 256 * 1024;
 
 /// Names of the event types, in the order of the [`Body`] variants.
-pub const KINDS: [&str; 35] = [
+pub const KINDS: [&str; 37] = [
     "group.create",
     "device.add",
     "device.revoke",
@@ -64,6 +64,8 @@ pub const KINDS: [&str; 35] = [
     "photo.delete",
     "story.cover",
     "group.rename",
+    "message.pin",
+    "message.unpin",
 ];
 
 /// Random bytes in front of the fields. When a text is erased, its hash stays,
@@ -321,6 +323,15 @@ pub enum Body {
     GroupRename {
         name: String,
     },
+    /// Holds this message at the top of its channel for everybody. The last
+    /// event about a message counts, so pinning it twice changes nothing.
+    MessagePin {
+        target: EventId,
+    },
+    /// Whether anything was pinned or not.
+    MessageUnpin {
+        target: EventId,
+    },
     /// The text was deleted and is gone.
     Erased,
     /// Made by a newer version. Stored and passed on, but not shown.
@@ -506,6 +517,8 @@ impl Body {
             | Body::ChannelDelete
             | Body::ChannelLook(_)
             | Body::MessageDelete { .. }
+            | Body::MessagePin { .. }
+            | Body::MessageUnpin { .. }
             | Body::StoryDelete { .. }
             | Body::StoryCover { .. }
             | Body::PhotoDelete { .. }
@@ -527,6 +540,8 @@ fn has_target(kind: &str) -> bool {
         kind,
         "message.edit"
             | "message.delete"
+            | "message.pin"
+            | "message.unpin"
             | "reaction.add"
             | "reaction.remove"
             | "story.edit"
@@ -542,7 +557,10 @@ fn has_target(kind: &str) -> bool {
 pub fn is_erasable(kind: &str) -> bool {
     // An older program lets a kind that it does not know pass without a body.
     // If we did not, the logs with such an event could not be taken from it.
-    let is_newer = matches!(kind, "story.cover" | "group.rename") || !KINDS.contains(&kind);
+    let is_newer = matches!(
+        kind,
+        "story.cover" | "group.rename" | "message.pin" | "message.unpin"
+    ) || !KINDS.contains(&kind);
     matches!(kind, "message.create" | "message.edit" | "photo.add") || is_newer
 }
 
@@ -605,7 +623,9 @@ mod tests {
                 | Body::StoryDelete { target }
                 | Body::PhotoEdit { target, .. }
                 | Body::PhotoDelete { target }
-                | Body::StoryCover { target, .. } => Some(target),
+                | Body::StoryCover { target, .. }
+                | Body::MessagePin { target }
+                | Body::MessageUnpin { target } => Some(target),
                 _ => None,
             };
             assert_eq!(sealed.target, expected, "{}", sealed.kind);
@@ -660,6 +680,8 @@ mod tests {
                 "photo.delete",
                 "story.cover",
                 "group.rename",
+                "message.pin",
+                "message.unpin",
             ]
         );
     }

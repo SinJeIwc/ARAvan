@@ -545,7 +545,7 @@ mod tests {
     #[test]
     fn hello_starts_the_same_in_every_version() {
         let mut bytes = hello("0.1.0").encode().unwrap();
-        assert_eq!(bytes[..3], [0, 4, 1]);
+        assert_eq!(bytes[..3], [0, 4, 2]);
         bytes[1] = 5;
         bytes.extend([1, 2, 3]);
         let SyncMsg::Hello { version, .. } = SyncMsg::decode(&bytes).unwrap() else {

@@ -13,6 +13,7 @@ mod messages;
 mod moments;
 mod mosaic;
 mod news;
+mod pinned;
 mod reactions;
 mod search;
 mod sidebar;
@@ -55,7 +56,7 @@ use self::viewer::Viewer;
 use self::way::Way;
 use crate::faces::Faces;
 use crate::guise::Layer;
-use crate::link::{Channel, Command, File, Group, Person, Unread, Voice};
+use crate::link::{Channel, Command, File, Group, Message, Person, Unread, Voice};
 use crate::look::{self, GAP, Look, dp};
 use crate::motion::Moments;
 use crate::options::{self, Options, Tab};
@@ -122,6 +123,8 @@ pub struct GroupScreen {
     /// The room that the person has turned to since they looked at a channel.
     in_room: Option<ChannelId>,
     feed: Feed,
+    /// What is held at the top of the open channel, as the program has told it.
+    pinned: Vec<Message>,
     rows: Entity<MessageScrollerState>,
     composer: Composer,
     moments: Moments<Moment>,
@@ -221,6 +224,7 @@ impl GroupScreen {
             channel: None,
             in_room: None,
             feed: Feed::default(),
+            pinned: vec![],
             rows,
             composer,
             moments: Moments::default(),
@@ -644,6 +648,7 @@ impl GroupScreen {
             _ => 0.,
         };
         self.feed = Feed::default();
+        self.pinned = vec![];
         self.rows.update(cx, |rows, cx| rows.reset(0, cx));
         self.send(page);
         self.search_here(cx);
@@ -703,6 +708,7 @@ impl GroupScreen {
                 }
             }))
             .child(self.header(cx))
+            .children(self.at_the_top(cx))
             .child(self.messages(cx))
             .child(self.aside(cx))
             .child(self.below(cx))

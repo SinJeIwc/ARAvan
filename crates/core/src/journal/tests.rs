@@ -905,7 +905,7 @@ fn assert_does_not_grow(what: &str, cost_with: impl Fn(u64) -> u64) {
 #[test]
 fn long_history_does_not_slow_the_screen_down() {
     type Ask = fn(&Journal, &UserId);
-    let asks: [(&str, Ask); 7] = [
+    let asks: [(&str, Ask); 8] = [
         ("name", |journal, _| drop(journal.group_name().unwrap())),
         ("channels", |journal, _| drop(journal.channels().unwrap())),
         ("people", |journal, _| drop(journal.people().unwrap())),
@@ -918,6 +918,10 @@ fn long_history_does_not_slow_the_screen_down() {
         }),
         ("album", |journal, me| {
             assert_eq!(journal.album(me).unwrap().unwrap().photos.len(), 1);
+        }),
+        ("pinned", |journal, _| {
+            let channel = journal.channels().unwrap()[0].id;
+            assert!(journal.pinned(&channel).unwrap().is_empty());
         }),
         ("mark read", |journal, _| {
             let channel = journal.channels().unwrap()[0].id;

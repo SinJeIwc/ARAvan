@@ -82,6 +82,11 @@ pub enum Command {
         emoji: String,
         put: bool,
     },
+    /// Holds a message at the top of its channel for everybody, or lets it go.
+    Pin {
+        message: EventId,
+        pinned: bool,
+    },
     /// Get this file from friends, however large or strange it is.
     Fetch(BlobHash),
     /// Loads it and puts a copy into the downloads. Answered with
@@ -463,6 +468,12 @@ pub enum Update {
         message: Message,
         /// Otherwise something in it has changed.
         new: bool,
+    },
+    /// Everything that is held at the top of the channel, in the order it was
+    /// written. Comes when the channel is opened and whenever it changes.
+    Pinned {
+        channel: ChannelId,
+        messages: Vec<Message>,
     },
     /// What has become of these files. Comes before the messages they are in.
     Files(Vec<(BlobHash, Delivery)>),
@@ -1077,6 +1088,8 @@ pub struct Message {
     pub names: Vec<Range<usize>>,
     /// It calls the person or answers them.
     pub to_me: bool,
+    /// It is held at the top of the channel for everybody.
+    pub pinned: bool,
 }
 
 #[derive(Clone, PartialEq)]

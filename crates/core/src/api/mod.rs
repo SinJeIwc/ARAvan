@@ -236,6 +236,11 @@ impl Core {
         self.read(move |journal| journal.message(&id)).await
     }
 
+    /// See [`Journal::pinned`].
+    pub async fn pinned(&self, channel: ChannelId) -> Result<Vec<Message>, CoreError> {
+        self.read(move |journal| journal.pinned(&channel)).await
+    }
+
     /// See [`Journal::search`].
     pub async fn search(
         &self,
@@ -368,6 +373,16 @@ impl Core {
     /// Our own message, or any if we may clean up after the others.
     pub async fn delete(&self, target: EventId) -> Result<(), CoreError> {
         self.change(target, Body::MessageDelete { target }).await
+    }
+
+    /// Holds a message at the top of its channel for all the friends, or lets
+    /// it go again.
+    pub async fn pin(&self, target: EventId, pinned: bool) -> Result<(), CoreError> {
+        let body = match pinned {
+            true => Body::MessagePin { target },
+            false => Body::MessageUnpin { target },
+        };
+        self.change(target, body).await
     }
 
     async fn change(&self, target: EventId, body: Body) -> Result<(), CoreError> {

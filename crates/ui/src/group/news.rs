@@ -75,6 +75,9 @@ impl GroupScreen {
                 more,
                 first,
             } => self.found((words, channel), &messages, more, first, cx),
+            Update::Pinned { channel, messages } if Some(channel) == self.channel => {
+                self.hold_these(messages, cx);
+            }
             Update::Message {
                 channel, message, ..
             } if Some(channel) == self.channel => {
@@ -84,6 +87,7 @@ impl GroupScreen {
                 if let Some(old) = old.map(|old| old.reactions.clone()) {
                     self.notice_reactions(&old, &message, cx);
                 }
+                self.held_anew(&message, cx);
                 let change = self.feed.put(message);
                 match change {
                     Change::Added(_) => self.moments.begin(Moment::Arrived(id), cx),

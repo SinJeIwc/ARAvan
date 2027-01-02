@@ -529,6 +529,7 @@ pub fn said(author: u8, minute: u64, text: &str) -> Message {
         reactions: vec![],
         names: vec![],
         to_me: false,
+        pinned: false,
     }
 }
 

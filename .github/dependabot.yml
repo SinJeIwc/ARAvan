@@ -5,9 +5,9 @@ multi-ecosystem-groups:
       interval: monthly
 updates:
   - package-ecosystem: cargo
-    directories:
-      - /
-      - /crates/protocol/fuzz
+    # Not crates/protocol/fuzz: the robot does not see the workspace its parent
+    # belongs to and ends with an error.
+    directory: /
     patterns: ["*"]
     multi-ecosystem-group: updates
     # Versions that break our code are raised by hand: one of them would fail

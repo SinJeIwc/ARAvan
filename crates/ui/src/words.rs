@@ -436,6 +436,18 @@ pub mod files {
                                     ты, похоже на вирус, и компьютер стоит проверить. У друзей \
                                     такой файл не откроется.";
 
+    pub const HEAR: &str = "Расшифровать";
+    pub const HEARING: &str = "Расшифровываю…";
+    pub const STOP_HEARING: &str = "Не надо";
+    pub const HEAR_AGAIN: &str = "Ещё раз";
+    pub const HEARD_NOTHING: &str = "Не получилось разобрать, что здесь сказано.";
+    pub const NO_SPEECH: &str = "Расшифровывать нечем. Нужна программа whisper: она ставится \
+                                 отдельно и работает на твоём компьютере, в интернет ничего не \
+                                 уходит. Как её поставить, написано в docs/guides/speech.md.";
+
+    /// So that nobody takes the text for something a friend has written.
+    pub const HEARD_BY_COMPUTER: &str = "Расшифровка";
+
     /// Whoever has sent it is not online.
     pub fn comes_with(friend: &str) -> String {
         format!("загрузится, когда {friend} будет в сети")

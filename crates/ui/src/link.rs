@@ -230,6 +230,11 @@ pub enum Command {
     HoldNote,
     /// Ends the note and throws it away.
     DropNote,
+    /// Asks what is said in a voice note that has come. It takes minutes, and
+    /// the answers are [`Update::Heard`].
+    Hear(BlobHash),
+    /// The person does not want to wait for it after all.
+    StopHearing(BlobHash),
     /// Answered with [`Update::Devices`].
     AskDevices,
     /// Answered with [`Update::Paths`].
@@ -415,6 +420,24 @@ pub struct PhotoChange {
 /// in the program keeps the two from drifting apart.
 pub const LONGEST_NOTE: Duration = Duration::from_secs(300);
 
+/// What a voice note says, as far as the window knows. Nobody else in the
+/// group sees this: every computer reads the recording for itself.
+///
+/// A transcript is the text of a message like any other, so this has no
+/// `Debug` either.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Heard {
+    /// Nobody has asked, or whoever asked changed their mind.
+    No,
+    /// Somebody is reading it out right now, and it takes minutes.
+    Going,
+    Said(String),
+    /// There is nothing on this computer that can do it.
+    Never,
+    /// It was tried and it did not work.
+    Failed,
+}
+
 /// What to do with the copy that was made.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Then {
@@ -477,6 +500,11 @@ pub enum Update {
     Sound {
         chosen: Sound,
         key: TalkKey,
+    },
+    /// What a voice note says in words, or how far that has got.
+    Heard {
+        file: BlobHash,
+        said: Heard,
     },
     /// Whether a voice note is being spoken right now. `false` comes when one
     /// could not begin, which is what happens while we sit in a room: the call
@@ -1130,6 +1158,9 @@ pub struct File {
     pub pretends: bool,
     /// By an admin: nobody keeps it any more.
     pub blocked: bool,
+    /// A voice note, which can be read as well as listened to. See
+    /// [`Command::Hear`].
+    pub voice: bool,
 }
 
 impl File {

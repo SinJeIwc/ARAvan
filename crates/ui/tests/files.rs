@@ -20,6 +20,7 @@ fn file(name: &str, size: u64) -> File {
         danger: None,
         pretends: false,
         blocked: false,
+        voice: false,
     }
 }
 
@@ -283,6 +284,7 @@ fn blocked_file_offers_nothing(cx: &mut TestAppContext) {
     let mut desk = open_group(cx);
     let bad = File {
         blocked: true,
+        voice: false,
         danger: Some("это программа"),
         ..file("вирус.exe", 100)
     };
@@ -980,6 +982,7 @@ fn file_on_its_way_can_be_called_off(cx: &mut TestAppContext) {
 
     let banned = File {
         blocked: true,
+        voice: false,
         ..film
     };
     show(&mut desk, &banned, Delivery::Waiting);

@@ -32,6 +32,7 @@ fn theirs() -> Message {
         danger: None,
         pretends: false,
         blocked: false,
+        voice: false,
     };
     Message {
         files: vec![file],

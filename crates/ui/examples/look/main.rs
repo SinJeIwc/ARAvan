@@ -390,6 +390,7 @@ fn file(name: &str, size: u64, danger: Option<&'static str>) -> File {
         danger,
         pretends: false,
         blocked: false,
+        voice: false,
     }
 }
 

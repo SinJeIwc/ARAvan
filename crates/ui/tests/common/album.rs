@@ -64,6 +64,7 @@ pub fn photo(n: u8, author: u8, story: u8) -> Photo {
             danger: None,
             pretends: false,
             blocked: false,
+            voice: false,
         },
         taken: Taken::Unknown,
         seconds: None,

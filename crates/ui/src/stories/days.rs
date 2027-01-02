@@ -156,6 +156,7 @@ mod tests {
                 danger: None,
                 pretends: false,
                 blocked: false,
+                voice: false,
             },
             taken: *taken,
             seconds: None,

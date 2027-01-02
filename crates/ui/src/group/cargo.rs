@@ -20,7 +20,7 @@ use super::{GroupScreen, id};
 use crate::board::Ask;
 use crate::files;
 use crate::hint::alarm;
-use crate::link::{Command, Delivery, File, Then};
+use crate::link::{Command, Delivery, File, Heard, Then};
 use crate::look::{self, Look, dp, gives_way};
 use crate::scene::Trail;
 use crate::words::files as say;
@@ -28,6 +28,8 @@ use crate::words::files as say;
 #[derive(Default)]
 pub struct Cargo {
     deliveries: HashMap<BlobHash, Delivery>,
+    /// What the voice notes say, as far as anybody has asked.
+    heard: HashMap<BlobHash, Heard>,
     /// Those that are before the eyes and on their way.
     roads: HashMap<Load, Road>,
 }
@@ -54,6 +56,11 @@ impl Cargo {
     pub fn delivery(&self, file: BlobHash) -> Delivery {
         let delivery = self.deliveries.get(&file);
         delivery.copied().unwrap_or(Delivery::Waiting)
+    }
+
+    pub fn heard(&self, file: BlobHash) -> Heard {
+        let said = self.heard.get(&file);
+        said.cloned().unwrap_or(Heard::No)
     }
 
     /// Whoever is not drawn in this frame is forgotten in the next one.
@@ -134,6 +141,12 @@ pub fn stop(id: ElementId) -> Button {
 impl GroupScreen {
     pub fn delivery(&self, file: &File) -> Delivery {
         self.cargo.delivery(file.hash)
+    }
+
+    /// What a voice note says, or how far the reading of it has got.
+    pub fn hear_note(&mut self, file: BlobHash, said: Heard, cx: &mut Context<Self>) {
+        self.cargo.heard.insert(file, said);
+        cx.notify();
     }
 
     /// What has become of the files.
@@ -345,6 +358,7 @@ impl GroupScreen {
         });
         let warning = file.danger.filter(|_| !file.blocked && !file.pretends);
         let warning = warning.map(|danger| self.warning(file, danger, is_here, cx));
+        let speech = (file.voice && is_here).then(|| self.speech(file, cx));
         let does = (is_here || is_absent) && file.danger.is_none();
         let pressed = file.clone();
         v_flex()
@@ -374,6 +388,77 @@ impl GroupScreen {
             .child(line)
             .children(about)
             .children(warning)
+            .children(speech)
+    }
+
+    /// What a voice note says, under the card, and the way to ask for it.
+    /// Reading it out takes minutes, so whoever is waiting sees that it goes
+    /// on and can say that they do not need it after all.
+    fn speech(&mut self, file: &File, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hash = file.hash;
+        let button = |kind, label: &'static str, stops: bool, cx: &mut Context<Self>| {
+            Button::new(id(kind, &hash.0))
+                .active(gives_way)
+                .h(dp(26.))
+                .px(dp(12.))
+                .label(label)
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    // The card is behind it, and it opens the file.
+                    cx.stop_propagation();
+                    if click.click_count() < 2 {
+                        this.send(match stops {
+                            true => Command::StopHearing(hash),
+                            false => Command::Hear(hash),
+                        });
+                    }
+                }))
+        };
+        let quiet = |kind, what: SharedString, cx: &mut Context<Self>| {
+            div()
+                .id(id(kind, &hash.0))
+                .test_support()
+                .aria_label(what.clone())
+                .text_size(dp(13.))
+                .line_height(dp(19.))
+                .text_color(cx.theme().faint())
+                .child(what)
+        };
+        let said = self.cargo.heard(hash);
+        let text = match &said {
+            Heard::Said(text) => Some(
+                v_flex()
+                    .gap(dp(4.))
+                    .child(quiet("heard-by", say::HEARD_BY_COMPUTER.into(), cx))
+                    .child(
+                        div()
+                            .id(id("heard", &hash.0))
+                            .test_support()
+                            .aria_label(text.clone())
+                            .line_height(dp(21.))
+                            .child(SharedString::from(text.clone())),
+                    ),
+            ),
+            _ => None,
+        };
+        let about = match &said {
+            Heard::Never => Some(say::NO_SPEECH),
+            Heard::Failed => Some(say::HEARD_NOTHING),
+            Heard::Going => Some(say::HEARING),
+            _ => None,
+        };
+        let press = match &said {
+            Heard::No => Some(button("hear", say::HEAR, false, cx)),
+            Heard::Going => Some(button("note-stop", say::STOP_HEARING, true, cx)),
+            Heard::Failed => Some(button("hear", say::HEAR_AGAIN, false, cx)),
+            Heard::Said(_) | Heard::Never => None,
+        };
+        v_flex()
+            .gap(dp(8.))
+            .px(dp(14.))
+            .pb(dp(12.))
+            .children(text)
+            .children(about.map(|about| quiet("about-heard", about.into(), cx)))
+            .children(press)
     }
 
     fn warning(
@@ -628,6 +713,7 @@ mod tests {
             danger: None,
             pretends: false,
             blocked: false,
+            voice: false,
         };
         Message {
             id: EventId([n; 32]),

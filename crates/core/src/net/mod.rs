@@ -241,7 +241,12 @@ impl Node {
         let hub = Arc::new(Hub::new(journal, identity, folder, sound, screens, config)?);
         // The program may have been closed before it had the time.
         hub.confirm_guests().await.map_err(|_| Stopped)?;
-        let doors = Doors::new(endpoint.clone(), relays(&hub.config.network));
+        // Who has a relay of their own does not want anyone else to know.
+        let near = match hub.config.network {
+            Network::Internet { relay: None } => Some(guess::NEAR.to_owned()),
+            _ => None,
+        };
+        let doors = Doors::new(endpoint.clone(), relays(&hub.config.network), near);
         let router = Router::builder(endpoint)
             .accept(SYNC_ALPN, SyncHandler(hub.clone()))
             .accept(JOIN_ALPN, JoinHandler(hub.clone()))

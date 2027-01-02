@@ -5,6 +5,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use aravan_media::screen::Screens;
 use aravan_media::sound::Sound;
@@ -577,11 +578,15 @@ impl Hub {
     /// For whoever looks for direct ways.
     pub fn links(&self) -> Vec<Link> {
         let sessions = self.sessions.lock().unwrap();
-        let links = sessions.iter().map(|(device, live)| Link {
-            device: *device,
-            session: live.session,
-            since: live.since,
-            is_direct: live.path().direct,
+        let links = sessions.iter().map(|(device, live)| {
+            let path = live.path();
+            Link {
+                device: *device,
+                session: live.session,
+                since: live.since,
+                rtt: Duration::from_millis(path.rtt_ms.unwrap_or_default().into()),
+                is_direct: path.direct,
+            }
         });
         links.collect()
     }
@@ -611,6 +616,7 @@ impl Hub {
         self: &Arc<Hub>,
         device: DeviceId,
         dialer: DeviceId,
+        since: Instant,
         connection: Connection,
         guest: Option<Guest>,
     ) -> Result<Registered, SessionEnd> {
@@ -634,7 +640,7 @@ impl Hub {
                 device,
                 Live {
                     session,
-                    since: Instant::now(),
+                    since,
                     dialer,
                     connection,
                     pieces: Arc::new(Semaphore::new(LANES)),

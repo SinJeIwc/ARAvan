@@ -124,9 +124,34 @@ fn place(address: &str) -> Option<String> {
         Some((_, port)) => !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()),
         None => false,
     };
+    let (host, port) = match has_port {
+        true => rest.rsplit_once(':').unwrap_or((rest, "80")),
+        false => (rest, "80"),
+    };
+    // The question holds what friends have written, and the promise is that
+    // it does not leave this computer. A model somewhere else would break
+    // that promise quietly, with nobody to notice, so an address that leads
+    // anywhere else is refused outright rather than trusted to be a friend's
+    // own server.
+    if !is_here(host) {
+        return None;
+    }
     match has_port {
         true => Some(rest.into()),
-        false => Some(format!("{rest}:80")),
+        false => Some(format!("{host}:{port}")),
+    }
+}
+
+/// Whether a host is this very computer. Only that is allowed to answer.
+fn is_here(host: &str) -> bool {
+    let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    let bare = bare.unwrap_or(host);
+    if bare.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    match bare.parse::<std::net::IpAddr>() {
+        Ok(address) => address.is_loopback(),
+        Err(_) => false,
     }
 }
 
@@ -149,6 +174,31 @@ mod tests {
             "http:// x",
         ] {
             assert!(place(wrong).is_none(), "{wrong}");
+        }
+    }
+
+    /// The talk of friends goes to a model on this computer and nowhere
+    /// else. An address that leads elsewhere is not a model we know: it is
+    /// somebody else's server, and the program refuses it instead of sending
+    /// the channel there.
+    #[test]
+    fn a_model_somewhere_else_is_refused() {
+        for away in [
+            "http://example.com:11434",
+            "http://192.168.1.50:11434",
+            "http://10.0.0.3",
+            "http://[2001:db8::1]:11434",
+            "http://0.0.0.0:11434",
+        ] {
+            assert!(place(away).is_none(), "{away}");
+        }
+        for here in [
+            "http://127.0.0.1:11434",
+            "http://127.4.5.6:11434",
+            "http://LocalHost:11434",
+            "http://[::1]:11434",
+        ] {
+            assert!(place(here).is_some(), "{here}");
         }
     }
 }

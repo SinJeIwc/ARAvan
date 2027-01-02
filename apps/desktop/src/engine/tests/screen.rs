@@ -326,3 +326,20 @@ async fn friends_still_see_the_screen_without_a_window() {
     hall.borya.delete_channel(room).await.unwrap();
     is(&mut air, Air::default()).await;
 }
+
+/// The window asks about the screens and about the cameras at the same press,
+/// and the two searches must not cut each other short. They used to share one
+/// set of tasks, where whichever was asked for second killed the first, and
+/// the list of screens never came.
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_about_cameras_does_not_lose_the_screens() {
+    let mut hall = hall().await;
+    order(&hall.link, Command::Screens);
+    order(&hall.link, Command::Cameras);
+    let screens = hear(&mut hall.link, |update| match update {
+        Update::Screens(screens) => Some(screens),
+        _ => None,
+    })
+    .await;
+    assert!(!screens.is_empty(), "the screens came anyway");
+}

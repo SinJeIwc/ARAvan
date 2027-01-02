@@ -73,10 +73,14 @@ impl Picker {
     /// Everything that can be shown, the cameras first. `None` while the
     /// program is still looking. The cameras are not waited for: if that
     /// answer is slow or never comes, a screen can still be shown.
+    /// The screens come first, and not only because the button asks about a
+    /// screen. The first row is the chosen one until the person says
+    /// otherwise, and a camera standing there would put a face into the room
+    /// of anybody who pressed "show" without looking.
     fn all(&self) -> Option<Vec<(bool, &Exhibit)>> {
         let screens = self.found.as_ref()?.iter().map(|one| (false, one));
         let cameras = self.cameras.iter().flatten().map(|one| (true, one));
-        Some(cameras.chain(screens).collect())
+        Some(screens.chain(cameras).collect())
     }
 
     pub fn hear(&mut self, found: Vec<Exhibit>, cx: &mut Context<Self>) {
@@ -100,19 +104,19 @@ impl Picker {
         let Some(all) = self.all() else { return };
         let (manner, fps) = (self.manner, self.fps);
         // A camera is its own kind of source, and its number counts from the
-        // top of the list, where the cameras are.
+        // first camera, which stands after all the screens.
+        let screens = self.found.as_ref().map_or(0, Vec::len);
         if let Some((true, _)) = all.get(self.chosen) {
             let order = Command::ShowCamera {
-                which: self.chosen,
+                which: self.chosen - screens,
                 lines: manner.lines,
                 fps,
             };
             let _ = self.room.update(cx, |room, _| room.send(order));
             return window.close_dialog(cx);
         }
-        let cameras = self.cameras.as_ref().map_or(0, Vec::len);
         let order = Command::ShowScreen {
-            which: (!all.is_empty()).then(|| self.chosen - cameras),
+            which: (!all.is_empty()).then_some(self.chosen),
             sharp: manner.sharp,
             lines: manner.lines,
             fps,

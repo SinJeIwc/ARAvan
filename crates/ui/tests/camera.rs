@@ -61,16 +61,17 @@ fn both_are_asked_for_at_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_cameras_stand_at_the_top_and_one_can_be_shown(cx: &mut TestAppContext) {
+fn the_cameras_stand_below_the_screens_and_one_can_be_shown(cx: &mut TestAppContext) {
     let mut desk = asking(cx);
     desk.hear(screens());
     desk.hear(cameras(&["Камера ноутбука"]));
     desk.settle();
     assert_eq!(
-        desk.label(("exhibit", 0usize)).as_deref(),
+        desk.label(("exhibit", 1usize)).as_deref(),
         Some("Камера ноутбука, камера"),
-        "the camera is the first row"
+        "the camera stands under the screen"
     );
+    desk.click(("exhibit", 1usize));
     desk.click("show");
     desk.settle();
     assert_eq!(
@@ -80,17 +81,31 @@ fn the_cameras_stand_at_the_top_and_one_can_be_shown(cx: &mut TestAppContext) {
     );
 }
 
-/// The numbers in the list and the numbers the program keeps are counted
-/// apart, so a screen under a camera has to stay the screen it looks like.
+/// Pressing "show" without choosing anything shows a screen. A camera in that
+/// place would put a face into the room of anybody who pressed the button the
+/// way they always do.
 #[gpui_kit::test]
-fn a_screen_below_a_camera_is_still_that_screen(cx: &mut TestAppContext) {
+fn a_press_without_choosing_never_shows_a_face(cx: &mut TestAppContext) {
+    let mut desk = asking(cx);
+    desk.hear(screens());
+    desk.hear(cameras(&["Камера ноутбука"]));
+    desk.settle();
+    desk.click("show");
+    desk.settle();
+    assert_eq!(shown(&mut desk), (None, Some(0)), "a screen went out");
+}
+
+/// The numbers in the list and the numbers the program keeps are counted
+/// apart, so a camera under the screens has to stay the camera it looks like.
+#[gpui_kit::test]
+fn a_camera_below_the_screens_is_still_that_camera(cx: &mut TestAppContext) {
     let mut desk = asking(cx);
     desk.hear(screens());
     desk.hear(cameras(&["Камера ноутбука", "Logitech"]));
     desk.click(("exhibit", 2usize));
     desk.click("show");
     desk.settle();
-    assert_eq!(shown(&mut desk), (None, Some(0)), "the first screen");
+    assert_eq!(shown(&mut desk), (Some(1), None), "the second camera");
 }
 
 /// A computer with no camera, or one the system hid from us, must still be

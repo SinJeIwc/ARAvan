@@ -29,7 +29,11 @@ pub struct Cinema {
     /// As the window knows them.
     viewers: Vec<Viewer>,
     looked: Instant,
+    /// The screens and the cameras are looked for in their own task sets. The
+    /// window asks for both at once, and one search must never cut the other
+    /// one short.
     search: JoinSet<Result<Found, CoreError>>,
+    cameras_search: JoinSet<Result<Found, CoreError>>,
     /// The system asks the person, who may think for minutes.
     question: JoinSet<Result<Show, CoreError>>,
     film: JoinSet<()>,
@@ -73,6 +77,7 @@ impl Default for Cinema {
             viewers: vec![],
             looked: Instant::now(),
             search: JoinSet::new(),
+            cameras_search: JoinSet::new(),
             question: JoinSet::new(),
             film: JoinSet::new(),
             volume: watch::Sender::new(1.0),
@@ -96,6 +101,7 @@ impl Cinema {
         let is_watched = !self.viewers.is_empty();
         tokio::select! {
             found = next(&mut self.search) => News::Found(found),
+            found = next(&mut self.cameras_search) => News::Found(found),
             chosen = next(&mut self.question) => News::Chosen(chosen),
             () = sleep_until(self.looked + LOOK_AT_VIEWERS), if is_watched => News::Viewers,
         }
@@ -105,6 +111,7 @@ impl Cinema {
     pub async fn finish(&mut self) {
         self.film.shutdown().await;
         self.search.shutdown().await;
+        self.cameras_search.shutdown().await;
         self.question.shutdown().await;
     }
 }
@@ -125,7 +132,7 @@ impl Worker {
     /// Asks the person for the camera first where the system wants asking. A
     /// refusal is an empty list: there is nothing we can show.
     pub fn look_for_cameras(&mut self, core: Arc<Core>) {
-        self.cinema.search.abort_all();
+        self.cinema.cameras_search.abort_all();
         let search = async move {
             let sources = match core.ask_for_the_camera().await {
                 true => core.cameras().await,
@@ -136,7 +143,7 @@ impl Worker {
                 sources,
             })
         };
-        self.cinema.search.spawn(search);
+        self.cinema.cameras_search.spawn(search);
     }
 
     pub fn show_camera(

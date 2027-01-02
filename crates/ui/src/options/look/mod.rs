@@ -29,6 +29,7 @@ use crate::link::Command;
 use crate::look::{self, GLASS, PAINTS, RADIUS, Sheet, TEXT, Talk, Taste, dp, gives_way};
 use crate::motion::Motion;
 use crate::scene::{Hour, Logo, Picture, Place, Vista, Weather, still};
+use crate::strip;
 use crate::words::{look as say, options};
 
 pub struct LookPage {
@@ -297,13 +298,17 @@ impl LookPage {
     /// settings: it is about what the person sees, and the strip shows the
     /// same caravan as the window.
     fn strip(&self, cx: &mut Context<Self>) -> AnyElement {
+        // Where nobody can dress the strip, there is no strip: the switch
+        // stands there turned off and unpressable rather than promising
+        // camels that would only get in the way.
+        let can = strip::can_dress(cx);
         let act = set(|taste: &mut Taste, on| taste.strip = on);
         toggle_about(
             "strip",
             say::STRIP,
             say::STRIP_ABOUT,
-            look::taste(cx).strip,
-            Some(act),
+            can && look::taste(cx).strip,
+            can.then_some(act),
             cx,
         )
     }

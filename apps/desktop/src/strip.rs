@@ -10,24 +10,34 @@
 //! one: a name is the only handle on a window that a safe library gives, and
 //! nothing here is worth a line of `unsafe`.
 
-use std::time::Duration;
-
-use aravan_ui::{Dress, STRIP_TITLE};
 use gpui_kit::App;
 
-/// The system learns about a new window a moment after it is opened, and how
-/// long a moment is nobody says. So we try again for about two seconds and
-/// then let it be: an undressed strip is still a strip, it simply takes
-/// clicks the game should have had.
-const AGAIN: Duration = Duration::from_millis(250);
-const TRIES: usize = 8;
-
-/// Left for the window crate at the start of the program.
+/// Left for the window crate at the start of the program, and only where
+/// there is something to leave. Without it the window opens no strip at all,
+/// and that is the point: an undressed strip would take the clicks the game
+/// should have had, and friends would see it when the screen is shown.
+/// Better no camels over the game than camels in the way of it.
+///
+/// Only Windows is asked for any of this so far. The setting says so, and on
+/// the other systems the switch stands there turned off and unpressable.
+#[cfg(windows)]
 pub fn dresser(cx: &mut App) {
-    cx.set_global(Dress(dress));
+    cx.set_global(aravan_ui::Dress(dress));
 }
 
+#[cfg(not(windows))]
+pub fn dresser(_: &mut App) {}
+
+#[cfg(windows)]
 fn dress(cx: &mut App) {
+    use std::time::Duration;
+
+    /// The system learns about a new window a moment after it is opened, and
+    /// how long a moment is nobody says. So we try again for about two
+    /// seconds and then let it be.
+    const AGAIN: Duration = Duration::from_millis(250);
+    const TRIES: usize = 8;
+
     cx.spawn(async move |cx| {
         for _ in 0..TRIES {
             if put_on() {
@@ -39,15 +49,9 @@ fn dress(cx: &mut App) {
     .detach();
 }
 
-/// Whether the strip is dressed. On every system but Windows there is
-/// nothing to put on, and saying so at once ends the waiting.
-#[cfg(not(windows))]
-fn put_on() -> bool {
-    true
-}
-
 #[cfg(windows)]
 fn put_on() -> bool {
+    use aravan_ui::STRIP_TITLE;
     use winsafe::{COLORREF, HWND, HwndPlace, POINT, SIZE, co};
 
     let Ok(Some(strip)) = HWND::FindWindow(None, Some(STRIP_TITLE)) else {

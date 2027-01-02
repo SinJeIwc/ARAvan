@@ -224,7 +224,10 @@ impl AppWindow {
     /// else. With our own window in front it would only cover it, and the
     /// person may want nothing of ours over their game at all.
     fn look_after_the_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let wanted = self.seated && !window.is_window_active() && look::taste(cx).strip;
+        let wanted = self.seated
+            && !window.is_window_active()
+            && look::taste(cx).strip
+            && strip::can_dress(cx);
         match (wanted, self.strip.is_some()) {
             (true, false) => self.open_the_strip(cx),
             (false, true) => self.close_the_strip(cx),

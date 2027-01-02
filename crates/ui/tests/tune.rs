@@ -2,6 +2,7 @@
 
 mod common;
 
+use aravan_ui::Dress;
 use aravan_ui::link::{Command, Update};
 use aravan_ui::look::{self, GLASS, RADIUS, Sheet, TEXT, Talk, Taste};
 use aravan_ui::motion::Motion;
@@ -462,6 +463,13 @@ fn sign_tells_more_when_pressed(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_camels_over_a_game_can_be_turned_off(cx: &mut TestAppContext) {
     let mut desk = open_tab(cx);
+    // Only a system that can dress the strip gets the switch at all: an
+    // undressed strip would take the clicks the game should have had.
+    assert!(
+        desk.see("strip").and_then(|switch| switch.disabled()) == Some(true),
+        "with nobody to dress it the switch is dead"
+    );
+    desk.at(|_, cx| cx.set_global(Dress(|_| {})));
     assert!(taste(&mut desk).strip, "they walk until told otherwise");
     desk.orders();
     desk.click("strip");

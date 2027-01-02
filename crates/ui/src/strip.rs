@@ -88,6 +88,14 @@ pub struct Dress(pub fn(&mut App));
 
 impl Global for Dress {}
 
+/// Whether there is anybody to dress the strip. Where there is not, the
+/// strip is not opened at all: clicks would stop at it instead of reaching
+/// the game, and friends would see it in a shown screen. So far only Windows
+/// leaves a dresser here.
+pub fn can_dress(cx: &App) -> bool {
+    cx.has_global::<Dress>()
+}
+
 /// Asks the program to dress the strip. Does nothing where nobody left
 /// anything here, which is every test and every system but Windows.
 pub fn dress(cx: &mut App) {

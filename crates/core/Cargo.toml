@@ -26,9 +26,12 @@ jiff = "1.1"
 keyring = "4.2"
 noq = { version = "1.7", default-features = false, features = ["runtime-tokio", "rustls"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+# The model is asked in JSON. Texts of friends go into it, and a quote or a
+# line break in them must not break the question apart.
+serde_json = "1"
 sha2 = "0.11"
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 tracing = "0.1"
 
 [target.'cfg(windows)'.dependencies]

@@ -7,6 +7,7 @@ pub mod files;
 pub mod identity;
 pub mod journal;
 pub mod local;
+pub mod mind;
 pub mod net;
 pub mod room;
 pub mod screen;
